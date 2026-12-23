@@ -20,7 +20,7 @@ import {
   yDocToSnapshot,
 } from '@deft/sheet-schema';
 import { encodedStateBytes, setCollabLimitsForTest } from '../src/collab/limits.js';
-import { holdsOrdinaryStructs, sheetCellsAfter } from '../src/collab/sheet-update-check.js';
+import { hasTaken, holdsOrdinaryStructs, sheetCellsAfter } from '../src/collab/sheet-update-check.js';
 import { chargeFor, SizeAccount, type DecodedUpdate } from '../src/collab/size-account.js';
 import { fullSheetCheck, scratchCopy, type FullCheck } from './fixtures/sheet-full-check.js';
 
@@ -65,14 +65,16 @@ class LiveSheet {
   cells: number | null = null;
   partial = 0;
   full = 0;
-  /** An accepted edit did not apply; `brokenBy` says which check had accepted it. */
-  broken = false;
-  brokenBy: 'partial' | 'full' | null = null;
 
   constructor(state: Uint8Array, private readonly mayUsePartial: boolean) {
-    this.doc.clientID = 1;
-    Y.applyUpdate(this.doc, state);
+    this.apply(state);
     this.account = new SizeAccount(encodedStateBytes(this.doc));
+  }
+
+  /** Yjs gives a document a new random client id when an update carries structs under its own: both documents keep the same one, so that their sizes compare. */
+  private apply(update: Uint8Array): void {
+    Y.applyUpdate(this.doc, update);
+    this.doc.clientID = 1;
   }
 
   receive(update: Uint8Array): FullCheck {
@@ -84,9 +86,10 @@ class LiveSheet {
     } catch {
       return { accepted: false, reason: 'malformed' };
     }
+    if (decoded.structs.some((struct) => struct.length < 1)) return { accepted: false, reason: 'empty struct' };
     let result: FullCheck | null = null;
     if (this.mayUsePartial && this.cells !== null && this.account.fitsFast(charge)) {
-      const cells = sheetCellsAfter(this.doc, decoded, this.cells);
+      const cells = sheetCellsAfter(this.doc, update, decoded, this.cells);
       if (cells !== null) result = { accepted: true, cells, bound: Infinity };
     }
     const partial = result !== null;
@@ -98,22 +101,18 @@ class LiveSheet {
     if (!result.accepted) return result;
     const seq = this.account.admit(charge);
     const covered = this.account.covered(seq);
-    try {
-      Y.applyUpdate(this.doc, update);
-    } catch {
-      this.broken = true;
-      this.brokenBy = partial ? 'partial' : 'full';
-      return result;
-    }
+    this.apply(update);
+    const taken = hasTaken(this.doc, decoded);
+    assert.ok(taken || !partial, 'an edit accepted without a copy is applied whole');
     this.account.settle(seq);
     this.account.rebase(result.bound, covered);
-    this.cells = result.cells;
+    this.cells = taken ? result.cells : null;
     return result;
   }
 
   /** A change made by the server itself (a restore, a sort): it was checked elsewhere. */
   write(delta: Uint8Array): void {
-    Y.applyUpdate(this.doc, delta);
+    this.apply(delta);
     this.account = new SizeAccount(encodedStateBytes(this.doc));
     this.cells = null;
   }
@@ -220,8 +219,12 @@ const colMetaValue = (r: Random, bad: boolean): unknown => {
   const good = { name: `Col ${r.int(0, 9)}`, type: r.pick(['auto', 'text', 'number']), width: r.int(SHEET_LIMITS.minColWidth, SHEET_LIMITS.maxColWidth) };
   if (!bad) return r.chance(0.3) ? { ...good, type: 'select', options: [{ id: 'a', label: 'A' }] } : good;
   return r.pick<unknown>([{ ...good, width: 1.5 }, { ...good, extra: 1 }, { ...good, name: '' }, { ...good, options: [] }, 'x', null, deep(20), () => new Y.Map(),
+    withPrototypeKey(good), withPrototypeKey({ name: good.name, type: good.type }), { ...good, format: withPrototypeKey({ decimals: 1 }) },
+    { ...good, type: 'select', options: [withPrototypeKey({ id: 'a', label: 'A' })] },
     { ...good, format: { decimals: 99 } }, { ...good, type: 'select', options: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }]);
 };
+/** `value` with an own key `__proto__`, which reading an encoded value turns into its prototype. */
+const withPrototypeKey = (value: object): unknown => JSON.parse(`{"__proto__":{"width":120},${JSON.stringify(value).slice(1)}`);
 const BAD_KEYS = ['', 'x', 'r1', 'c1', 'r1:c1:c2', '__proto__', 'constructor', 'r:c', 'r1:r2'];
 const ROOT_NAMES = [...Object.values(KEYS), 'deft_meta', 'document', 'other'];
 
@@ -236,18 +239,14 @@ class Person {
     this.doc?.destroy();
     this.doc = new Y.Doc();
     this.doc.clientID = this.r.int(2, 2 ** 31);
-    try {
-      Y.applyUpdate(this.doc, state);
-    } catch {
-      // This person edits an empty document until the sheet is replaced.
-    }
+    Y.applyUpdate(this.doc, state);
     const { doc } = this;
     this.undo = new Y.UndoManager([doc.getMap(KEYS.cells), doc.getArray(KEYS.rows), doc.getArray(KEYS.cols), doc.getMap(KEYS.colMeta), doc.getMap(KEYS.deletedRows),
       doc.getMap(KEYS.deletedCols)] as unknown as ConstructorParameters<typeof Y.UndoManager>[0], { trackedOrigins: new Set(['me']), captureTimeout: 0 });
     doc.on('update', (update: Uint8Array, origin: unknown) => { if (origin === 'me' || origin === this.undo) this.made.push(update); });
   }
 
-  /** Receives a change, or starts again from the live state. */
+  /** Receives a change. A person who missed earlier ones may not be able to take it, and starts again from the live state. */
   take(update: Uint8Array, live: Y.Doc): void {
     try {
       Y.applyUpdate(this.doc, update);
@@ -329,6 +328,9 @@ class Person {
   }
 }
 
+const structLength = ({ kind, values, len }: Struct): number =>
+  (kind === 'any' ? values?.length ?? 0 : kind === 'string' ? 4 : kind === 'deleted' || kind === 'gc' || kind === 'skip' ? len ?? 1 : 1);
+
 /** Structs an editor never writes: random neighbours, parents, keys and contents, mostly from known pieces. */
 function handBuilt(r: Random, live: Y.Doc): Uint8Array {
   const clients = [...live.store.clients.keys()];
@@ -355,14 +357,14 @@ function handBuilt(r: Random, live: Y.Doc): Uint8Array {
     if (root === KEYS.rows) return r.chance(0.5) ? rowId() : newRowId();
     if (root === KEYS.cols) return r.chance(0.5) ? colId() : newColId();
     if (root === KEYS.deletedRows || root === KEYS.deletedCols) return true;
-    if (root === KEYS.colMeta) return colMetaValue(r, false);
+    if (root === KEYS.colMeta) return real(colMetaValue(r, r.chance(0.15)));
     if (root === KEYS.meta) return 1;
     return r.pick<unknown>(['', 'x', 5, false, null]);
   };
   const made: Id[] = [];
   const anId = (): Id => (made.length > 0 && r.chance(0.35) ? r.pick(made) : currentIds.length > 0 && r.chance(0.7) ? r.pick(currentIds) : heldId());
   const sections = Array.from({ length: r.pick([1, 1, 1, 2]) }, () => {
-    const client = r.chance(0.8) ? r.int(2, 2 ** 40) : r.pick(clients);
+    const client = r.chance(0.1) ? live.clientID : r.chance(0.8) ? r.int(2, 2 ** 40) : r.pick(clients);
     const start = Y.getState(live.store, client) + (r.chance(0.05) ? r.pick([-1, 1, 5]) : 0);
     let clock = Math.max(0, start);
     const first = clock;
@@ -374,15 +376,27 @@ function handBuilt(r: Random, live: Y.Doc): Uint8Array {
       else if (where < 4) s.right = anId();
       else if (where < 5) { s.origin = anId(); s.right = anId(); }
       else { s.parent = r.chance(0.95) ? root : anId(); s.key = keyFor(root); }
+      // A key next to a neighbour says nothing: the neighbour's counts.
+      if (where < 5 && r.chance(0.2)) s.key = keyFor(root);
       s.values = Array.from({ length: r.chance(0.8) ? 1 : r.int(0, 3) }, () => valueFor(root));
       s.len = r.chance(0.9) ? 1 : r.int(0, 3);
       made.push({ client, clock });
-      clock += s.kind === 'any' ? s.values.length : s.kind === 'string' ? 4 : s.kind === 'deleted' || s.kind === 'gc' || s.kind === 'skip' ? s.len : 1;
+      clock += structLength(s);
       return s;
     });
     return { client, clock: first, structs };
   });
   const deletions = Array.from({ length: r.pick([0, 0, 1, 2]) }, () => ({ ...anId(), len: r.chance(0.9) ? 1 : r.int(0, 4) }));
+  if (r.chance(0.08)) {
+    // One client's structs in two sections.
+    const at = r.int(0, sections.length - 1);
+    const { client, clock, structs } = sections[at]!;
+    const cut = r.int(0, structs.length);
+    const second = { client, clock: clock + structs.slice(0, cut).reduce((sum, s) => sum + structLength(s), 0), structs: structs.slice(cut) };
+    sections.splice(at, 1, { client, clock, structs: structs.slice(0, cut) });
+    sections.splice(r.int(at + 1, sections.length), 0, second);
+  }
+  if (r.chance(0.05)) sections.splice(r.int(0, sections.length), 0, { client: r.chance(0.5) ? sections[0]!.client : r.int(2, 2 ** 31), clock: r.int(0, 3), structs: [] });
   return buildUpdate(sections, deletions);
 }
 
@@ -402,9 +416,22 @@ function lowerSheetLimits(limits: Partial<Record<'maxRows' | 'maxCols' | 'maxPop
   return () => { Object.assign(SHEET_LIMITS, previous); };
 }
 
-const NOTHING = Y.decodeUpdate(Uint8Array.of(0, 0));
 /** The document waits for a missing update, or holds a struct no editor writes. */
-const isStuck = (doc: Y.Doc) => doc.store.pendingStructs !== null || doc.store.pendingDs !== null || !holdsOrdinaryStructs(doc, NOTHING);
+const isStuck = (doc: Y.Doc) => !holdsOrdinaryStructs(doc);
+
+/** True when a row or column item names its right neighbour at or before its left one: Yjs then places it by what arrived first. */
+const namesNeighboursCrossed = (doc: Y.Doc): boolean => [KEYS.rows, KEYS.cols].some((root) => {
+  const places = new Map<unknown, number>();
+  for (let item = doc.getArray(root)._start; item; item = item.right) places.set(item, places.size);
+  const placeOf = (id: Y.ID) => places.get(Y.getItem(doc.store, id))! + id.clock / 2 ** 53;
+  return [...places.keys()].some((item) => item instanceof Y.Item && item.origin && item.rightOrigin && placeOf(item.rightOrigin) <= placeOf(item.origin));
+});
+/** A sheet as it reads, whatever the order of its rows and columns. */
+const unordered = (read: unknown): unknown => {
+  if (typeof read === 'string') return read;
+  const sheet = read as ReturnType<typeof yDocToSnapshot>;
+  return { ...sheet, rows: [...sheet.rows].sort(), cols: [...sheet.cols].sort() };
+};
 
 const visible = (doc: Y.Doc): unknown => {
   try {
@@ -421,10 +448,11 @@ const FIRST_SEED = Number(process.env.SHEET_CHECK_SEED ?? 1_000);
 const SEEDS = Array.from({ length: 20 }, (_, i) => FIRST_SEED + i * 7919);
 
 test('the partial check decides every random edit as the full check does', async (t) => {
-  const warn = console.warn;
-  console.warn = () => undefined;
-  t.after(() => { console.warn = warn; });
-  const totals = { edits: 0, accepted: 0, refused: 0, partial: 0, full: 0, broken: 0 };
+  // Yjs reports every held-back or odd update, and every client id it changes.
+  const { log, warn } = console;
+  Object.assign(console, { log: () => undefined, warn: () => undefined });
+  t.after(() => { Object.assign(console, { log, warn }); });
+  const totals = { edits: 0, accepted: 0, refused: 0, partial: 0, full: 0 };
   const reasons = new Map<string, number>();
 
   for (const [n, seed] of SEEDS.entries()) {
@@ -433,7 +461,7 @@ test('the partial check decides every random edit as the full check does', async
       const restoreIds = seedIds(r);
       const restoreSheet = lowerSheetLimits({ maxRows: 24, maxCols: 9, maxPopulatedCells: 30 });
       // Every fourth run keeps the document near its size cap.
-      const restoreCollab = setCollabLimitsForTest(n % 4 === 3 ? { docWarnBytes: 2_500, docMaxBytes: 4_500 } : { docWarnBytes: 60_000, docMaxBytes: 400_000 });
+      const restoreCollab = setCollabLimitsForTest(n % 4 === 3 ? { docWarnBytes: 2_500, docMaxBytes: 3_500 } : { docWarnBytes: 60_000, docMaxBytes: 400_000 });
       try {
         /** A new sheet, from half empty to well over the cell limit. */
         const newSheet = (): Uint8Array => {
@@ -469,9 +497,6 @@ test('the partial check decides every random edit as the full check does', async
             from?.join(Y.encodeStateAsUpdate(sheet.doc));
           } else {
             totals.accepted += 1;
-            assert.equal(sheet.broken, reference.broken, `${context}: only one document could take the edit`);
-            assert.notEqual(sheet.brokenBy, 'partial', `${context}: accepted without a copy, but not applied`);
-            if (sheet.broken) return;
             assert.ok(sheet.cells === null || sheet.cells >= countPopulatedCellsInYDoc(sheet.doc), `${context}: the cell bound is too low`);
             for (const person of people) if (person !== from && !r.chance(0.15)) person.take(update, sheet.doc);
           }
@@ -479,13 +504,15 @@ test('the partial check decides every random edit as the full check does', async
           const read = visible(sheet.doc);
           assert.deepEqual(read, visible(reference.doc), context);
           if (sheet.cells !== null && totals.edits % 4 === 0) {
-            assert.deepEqual(visible(scratchCopy(sheet.doc)), read, `${context}: a copy reads differently, so the partial check must not run`);
+            const copy = visible(scratchCopy(sheet.doc));
+            const compared = namesNeighboursCrossed(sheet.doc) ? [unordered(copy), unordered(read)] : [copy, read];
+            assert.deepEqual(compared[0], compared[1], `${context}: a copy reads differently, so the partial check must not run`);
           }
           // Measured on a copy, a size can be a few bytes under the live document's: Yjs merges structs differently in the two.
           assert.ok(sheet.account.estimate >= Math.min(encodedStateBytes(sheet.doc), reference.account.estimate), `${context}: the size estimate is too low`);
         };
 
-        /** The latest state every struct of which has been applied. */
+        /** The latest state that holds only ordinary structs and nothing back. */
         let sound = state;
         /** Unloaded and loaded again, as it was or as it last was sound. */
         const reload = (keep: boolean) => {
@@ -506,8 +533,7 @@ test('the partial check decides every random edit as the full check does', async
             reload(false);
           }
           // A document that waits for good is left after a few edits.
-          if (sheet.broken) { totals.broken += 1; reload(false); }
-          else if (!isStuck(sheet.doc)) sound = Y.encodeStateAsUpdate(sheet.doc);
+          if (!isStuck(sheet.doc)) sound = Y.encodeStateAsUpdate(sheet.doc);
           else if (r.chance(0.2)) reload(false);
           const roll = r.int(0, 99);
           // Every second run is mostly hand-built structs.
@@ -571,14 +597,16 @@ test('the partial check decides every random edit as the full check does', async
       }
     });
   }
-  t.diagnostic(`${totals.edits} edits compared: ${totals.accepted} accepted (${totals.partial} without a copy), ${totals.refused} refused, ${totals.full} checked in full, ${totals.broken} not applied`);
+  t.diagnostic(`${totals.edits} edits compared: ${totals.accepted} accepted (${totals.partial} without a copy), ${totals.refused} refused, ${totals.full} checked in full`);
   t.diagnostic(`reasons: ${JSON.stringify(Object.fromEntries([...reasons].sort((a, b) => b[1] - a[1])))}`);
   // The run means something only if it exercises both ways of deciding, and refusals for every kind of limit.
   assert.ok(totals.edits > STEPS * 10);
   assert.ok(totals.partial > totals.edits / 10);
-  for (const reason of ['cell cap', 'size cap', 'malformed']) assert.ok((reasons.get(reason) ?? 0) > 0, reason);
+  for (const reason of ['cell cap', 'size cap', 'malformed', 'empty struct']) assert.ok((reasons.get(reason) ?? 0) > 0, reason);
   for (const code of ['ROW_LIMIT_EXCEEDED', 'COL_LIMIT_EXCEEDED', 'INVALID_SHEET']) assert.ok([...reasons.keys()].some((key) => key.startsWith(code)), code);
 });
+
+const partialCheck = (live: Y.Doc, update: Uint8Array, cells: number) => sheetCellsAfter(live, update, Y.decodeUpdate(update), cells);
 
 /** The bound after `change`, made by an editor on a copy of `live`; null when it needs the full check. */
 function boundAfter(live: Y.Doc, cells: number, change: (doc: Y.Doc) => void): number | null {
@@ -589,7 +617,7 @@ function boundAfter(live: Y.Doc, cells: number, change: (doc: Y.Doc) => void): n
   editor.transact(() => change(editor));
   assert.equal(updates.length, 1);
   assert.equal(fullSheetCheck(live, updates[0]!).accepted, true);
-  return sheetCellsAfter(live, Y.decodeUpdate(updates[0]!), cells);
+  return partialCheck(live, updates[0]!, cells);
 }
 
 function sheetWith(cells: number) {
@@ -635,7 +663,7 @@ test('at the cell limit an edit that adds no cell needs no copy, and one that ad
     const vector = Y.encodeStateVector(editor);
     editor.getMap(KEYS.cells).set(cellKey(rows[19]!, cols[0]!), 1);
     const update = Y.encodeStateAsUpdate(editor, vector);
-    assert.equal(sheetCellsAfter(doc, Y.decodeUpdate(update), 30), null);
+    assert.equal(partialCheck(doc, update, 30), null);
     assert.deepEqual(fullSheetCheck(doc, update), { accepted: false, reason: 'cell cap' });
   } finally {
     restore();
@@ -656,9 +684,9 @@ test('changes that can show cells again, change the sheet settings or wait for a
   editor.on('update', (update: Uint8Array) => updates.push(update));
   editor.getArray<string>(KEYS.rows).insert(0, [newRowId()]);
   editor.getArray<string>(KEYS.rows).insert(1, [newRowId()]);
-  assert.equal(sheetCellsAfter(doc, Y.decodeUpdate(updates[1]!), 12), null, 'its predecessor is missing');
+  assert.equal(partialCheck(doc, updates[1]!, 12), null, 'its predecessor is missing');
   Y.applyUpdate(doc, updates[1]!);
-  assert.equal(sheetCellsAfter(doc, Y.decodeUpdate(updates[0]!), 12), null, 'the document holds an update back');
+  assert.equal(partialCheck(doc, updates[0]!, 12), null, 'the document holds an update back');
 });
 
 test('structs no editor writes are checked in full, and keep the document on the full check', () => {
@@ -669,9 +697,12 @@ test('structs no editor writes are checked in full, and keep the document on the
   const mark = doc.getMap(KEYS.deletedRows)._map.get(rows[0]!)!.id;
   const row = doc.getArray(KEYS.rows)._start!.id;
   const alone = (struct: Struct) => buildUpdate([{ client: 90, clock: 0, structs: [struct] }], []);
-  const bound = (struct: Struct) => sheetCellsAfter(doc, Y.decodeUpdate(alone(struct)), 12);
+  const bound = (struct: Struct) => partialCheck(doc, alone(struct), 12);
 
   assert.equal(bound({ kind: 'any', values: ['x'], origin: cell }), 12, 'an ordinary overwrite');
+  assert.equal(bound({ kind: 'any', values: ['x'], origin: cell, key: 'no cell key' }), 12, 'a key next to a neighbour is not read');
+  assert.equal(bound({ kind: 'any', values: ['x'], right: cell, key }), null);
+  assert.equal(bound({ kind: 'any', values: ['r1'], origin: row, key }), 12, 'and the item is a row id like its neighbour');
   // Lands after the mark and takes its place, without a deletion in the update.
   assert.equal(bound({ kind: 'deleted', origin: mark }), null);
   assert.equal(bound({ kind: 'any', values: ['x'], right: cell }), null);
@@ -684,15 +715,115 @@ test('structs no editor writes are checked in full, and keep the document on the
   assert.equal(bound({ kind: 'gc', len: 1 }), null);
   assert.equal(bound({ kind: 'type', parent: KEYS.cells, key }), null);
 
-  assert.equal(holdsOrdinaryStructs(doc, NOTHING), true);
+  assert.equal(holdsOrdinaryStructs(doc), true);
   for (const struct of [
     { kind: 'any', values: ['x'], right: cell },
     { kind: 'any', values: ['x', 'y'], origin: cell },
-    { kind: 'any', values: [], parent: KEYS.cells, key },
+    { kind: 'any', values: [], parent: KEYS.cells, key: cellKey(rows[19]!, cols[0]!) },
   ] satisfies Struct[]) {
-    assert.equal(holdsOrdinaryStructs(doc, Y.decodeUpdate(alone(struct))), false);
     const copy = scratchCopy(doc);
     Y.applyUpdate(copy, alone(struct));
-    assert.equal(holdsOrdinaryStructs(copy, NOTHING), false);
+    assert.equal(holdsOrdinaryStructs(copy), false);
   }
+});
+
+test('after a full check, rows put in the middle or several at once leave the next edits to the partial check', () => {
+  const { doc } = sheetWith(12);
+  const after = (change: (rows: Y.Array<string>) => void) => {
+    const copy = scratchCopy(doc);
+    copy.clientID = 80;
+    change(copy.getArray<string>(KEYS.rows));
+    const full = fullSheetCheck(doc, Y.encodeStateAsUpdate(copy, Y.encodeStateVector(doc)));
+    return full.accepted ? full.cells : 'refused';
+  };
+  assert.equal(after((rows) => rows.insert(5, [newRowId()])), 12);
+  assert.equal(after((rows) => rows.insert(5, [newRowId(), newRowId(), newRowId()])), 12);
+  assert.equal(after((rows) => rows.push([newRowId(), newRowId()])), 12);
+  assert.equal(after((rows) => { rows.insert(3, [newRowId()]); rows.insert(3, [newRowId(), newRowId()]); rows.delete(4, 1); }), 12);
+});
+
+test('a struct of no length in a stored sheet keeps it on the full check, also where a copy leaves it out', () => {
+  const doc = new Y.Doc();
+  // The first struct of its client: an encoded state starts after it.
+  Y.applyUpdate(doc, buildUpdate([{ client: 90, clock: 0, structs: [
+    { kind: 'any', values: [], parent: KEYS.rows }, { kind: 'any', values: ['r1'], parent: KEYS.rows },
+  ] }], []));
+  const copy = scratchCopy(doc);
+  assert.equal(copy.store.clients.get(90)!.length, 1);
+  assert.equal(holdsOrdinaryStructs(copy), true);
+  assert.equal(holdsOrdinaryStructs(doc), false);
+
+  // The last one of its client, after an item whose neighbour has to be looked up.
+  const last = sheetWith(12).doc;
+  last.getArray(KEYS.rows).insert(1, ['rNext']);
+  const [structs] = last.store.clients.values();
+  const { id } = structs!.at(-1)!;
+  structs!.push(new Y.GC(Y.createID(id.client, id.clock + 1), 0));
+  assert.equal(holdsOrdinaryStructs(last), false);
+});
+
+test('an item beside one from another place keeps the document on the full check', () => {
+  const { doc, rows, cols } = sheetWith(12);
+  const key = cellKey(rows[10]!, cols[0]!);
+  const first: Struct = { kind: 'any', values: ['a'], parent: KEYS.cells, key };
+  const clear = { client: 90, clock: 0, len: 1 };
+  Y.applyUpdate(doc, buildUpdate([{ client: 90, clock: 0, structs: [first] }], [clear]));
+  assert.equal(holdsOrdinaryStructs(doc), true);
+  // Only its second value is new, and Yjs puts that next to the first item.
+  const update = buildUpdate([{ client: 90, clock: 0, structs: [{ kind: 'any', values: ['rSecond0', 'rSecond1'], parent: KEYS.rows }] }], []);
+  assert.equal(partialCheck(doc, update, 12), null);
+  const full = fullSheetCheck(doc, update);
+  assert.equal(full.accepted && full.cells, null);
+  Y.applyUpdate(doc, update);
+  assert.equal(holdsOrdinaryStructs(doc), false);
+});
+
+test('an update with two sections for one client, or a section without structs, is checked in full', () => {
+  const { doc, rows, cols } = sheetWith(12);
+  const cell = (row: number, value: string): Struct => ({ kind: 'any', values: [value], parent: KEYS.cells, key: cellKey(rows[row]!, cols[0]!) });
+  const one = { client: 90, clock: 0, structs: [cell(10, 'a')] };
+  const next = { client: 90, clock: 1, structs: [cell(11, 'b')] };
+  const other = { client: 91, clock: 0, structs: [cell(12, 'c')] };
+  const bound = (...sections: Parameters<typeof buildUpdate>[0]) => partialCheck(doc, buildUpdate(sections, []), 12);
+  assert.equal(bound({ ...one, structs: [...one.structs, ...next.structs] }), 14);
+  assert.equal(bound(one, other), 14);
+  assert.equal(bound(one, next), null);
+  assert.equal(bound(one, other, next), null);
+  assert.equal(bound(one, { client: 91, clock: 0, structs: [] }), null);
+  assert.equal(bound(one, { client: 90, clock: 1, structs: [] }), null);
+
+  const update = buildUpdate([one, next], []);
+  Y.applyUpdate(doc, update);
+  assert.equal(hasTaken(doc, Y.decodeUpdate(update)), false, 'only the second section is read, and it waits for the first');
+});
+
+test('an edit under the client id of the server document is decided like any other', () => {
+  const { doc, rows, cols } = sheetWith(12);
+  doc.clientID = 90;
+  const key = cellKey(rows[10]!, cols[0]!);
+  const update = buildUpdate([{ client: 90, clock: 0, structs: [{ kind: 'any', values: ['x'], parent: KEYS.cells, key }] }], []);
+  assert.equal(partialCheck(doc, update, 12), 13);
+  const full = fullSheetCheck(doc, update);
+  assert.equal(full.accepted && full.cells, 13);
+  Y.applyUpdate(doc, update);
+  assert.equal(hasTaken(doc, Y.decodeUpdate(update)), true);
+  assert.equal(doc.getMap(KEYS.cells).get(key), 'x');
+  // The next one, whichever id the document took meanwhile.
+  assert.equal(boundAfter(doc, 13, (d) => d.getMap(KEYS.cells).set(key, 'y')), 13);
+});
+
+test('a document has taken an update once every struct is in it and every deletion is made', () => {
+  const { doc, rows, cols } = sheetWith(12);
+  const editor = scratchCopy(doc);
+  editor.clientID = 81;
+  editor.getMap(KEYS.cells).delete(cellKey(rows[0]!, cols[0]!));
+  editor.getMap(KEYS.cells).set(cellKey(rows[1]!, cols[0]!), 'new');
+  const update = Y.decodeUpdate(Y.encodeStateAsUpdate(editor, Y.encodeStateVector(doc)));
+  assert.equal(hasTaken(doc, update), false);
+  assert.equal(hasTaken(doc, { structs: [], ds: update.ds }), false, 'a deletion is missing');
+  assert.equal(hasTaken(doc, { structs: update.structs, ds: { clients: new Map() } as typeof update.ds }), false, 'a struct is missing');
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(editor));
+  assert.equal(hasTaken(doc, update), true);
+  Y.applyUpdate(doc, buildUpdate([{ client: 92, clock: 4, structs: [{ kind: 'any', values: ['r1'], parent: KEYS.rows }] }], []));
+  assert.equal(hasTaken(doc, update), false, 'something is held back');
 });

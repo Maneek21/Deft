@@ -371,6 +371,13 @@ export function derivedIsBehind(doc: Y.Doc, storedJson: JSONContent): boolean {
 
 const SIZE_WARNING_MAP = 'deft_meta';
 
+/**
+ * The most the size warning adds to a document's encoded state: one item with
+ * its root type, key and value, and at most one deletion (the value it
+ * replaces). Under 100 bytes with the largest client ids and clocks.
+ */
+export const SIZE_WARNING_BYTES = 128;
+
 /** True when the document already carries the size warning. */
 export function hasSizeWarning(doc: Y.Doc): boolean {
   return doc.getMap(SIZE_WARNING_MAP).get('size_warning') === true;

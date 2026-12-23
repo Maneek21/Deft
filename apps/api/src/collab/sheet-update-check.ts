@@ -23,8 +23,10 @@
 // present), removing a deleted-row or deleted-column mark (its cells show
 // again), map entries of several values or with a right neighbour, nested
 // types, other root types, structs the document already holds,
-// garbage-collected, skipped or missing structs, and anything whose place
-// can't be resolved.
+// garbage-collected, skipped or missing structs, an update with two sections
+// for one client or a section without structs (Y.decodeUpdate and
+// Y.applyUpdate read those differently), and anything whose place can't be
+// resolved.
 //
 // The populated-cell cap uses an upper bound: the bound before, plus every
 // cell the edit could fill, plus every filled cell an added row or column id
@@ -64,23 +66,62 @@ function findPlaced(placed: Placed[] | undefined, clock: number): Placed | null 
   return null;
 }
 
+/** How many clients' sections an encoded update says it has: the variable-length number it starts with. */
+function sectionCount(update: Uint8Array): number {
+  let count = 0;
+  let unit = 1;
+  for (const byte of update) {
+    count += (byte & 127) * unit;
+    if (byte < 128) break;
+    unit *= 128;
+  }
+  return count;
+}
+
 /**
- * True when `live` with `update` applied is sure to hold only structs an
- * editor writes: none of no length, no live map entry of several values, and no
- * map entry that names a right neighbour. What a later edit does to a document
- * holding others can't be told from the edit alone, so such a document always
- * takes the full check. Where the update leaves it open (structs held back
- * until now, longer than one, or with a right neighbour) this is false, and the
- * next full check tells. Walks every struct of `live`.
+ * True when `doc` holds only structs an editor writes: none of no length, no
+ * live map entry of several values, no map entry that names a right neighbour,
+ * and no item that names a neighbour from another place, which a copy would
+ * read in that other place. Such a document reads the same as a copy of it,
+ * but for the order of rows or columns where an item names its right neighbour
+ * at or before its left one; no limit and no validity rule depends on that order.
+ * What a later edit does to any other can't be told from the edit alone, so
+ * those always take the full check: later edits may be checked alone when this
+ * holds for the live document and for its copy with the checked edit applied,
+ * so for the live document once it has taken that edit. Walks every struct.
  */
-export function holdsOrdinaryStructs(live: Y.Doc, update: DecodedUpdate): boolean {
-  if (live.store.pendingStructs !== null) return false;
-  if (update.structs.some((struct) => struct.length !== 1 || (struct instanceof Y.Item && struct.rightOrigin !== null))) return false;
-  for (const structs of live.store.clients.values()) {
+export function holdsOrdinaryStructs(doc: Y.Doc): boolean {
+  const { store } = doc;
+  if (store.pendingStructs !== null || store.pendingDs !== null) return false;
+  // First: Yjs can't look structs up reliably among ones of no length.
+  for (const structs of store.clients.values()) if (structs.some((struct) => struct.length === 0)) return false;
+  const isBeside = (item: Y.Item, id: Y.ID | null): boolean => {
+    if (id === null) return true;
+    if (id.clock >= Y.getState(store, id.client)) return false;
+    const neighbour = Y.getItem(store, id);
+    return neighbour instanceof Y.Item && neighbour.parent === item.parent && neighbour.parentSub === item.parentSub;
+  };
+  for (const structs of store.clients.values()) {
     for (const struct of structs) {
-      if (struct.length === 0) return false;
-      if (!(struct instanceof Y.Item) || struct.parentSub === null) continue;
-      if (struct.rightOrigin !== null || (struct.length > 1 && !struct.deleted)) return false;
+      if (!(struct instanceof Y.Item)) continue;
+      if (!isBeside(struct, struct.origin) || !isBeside(struct, struct.rightOrigin)) return false;
+      if (struct.parentSub !== null && (struct.rightOrigin !== null || (struct.length > 1 && !struct.deleted))) return false;
+    }
+  }
+  return true;
+}
+
+/** True when `live` has taken all of `update`: every struct is in it, every deletion is made, and nothing is held back. */
+export function hasTaken(live: Y.Doc, update: DecodedUpdate): boolean {
+  const { store } = live;
+  if (store.pendingStructs !== null || store.pendingDs !== null) return false;
+  if (update.structs.some(({ id, length }) => Y.getState(store, id.client) < id.clock + length)) return false;
+  for (const [client, ranges] of update.ds.clients) {
+    const structs = store.clients.get(client) ?? [];
+    for (const { clock, len } of ranges) {
+      if (len < 1) continue;
+      if (Y.getState(store, client) < clock + len) return false;
+      for (let i = Y.findIndexSS(structs, clock); i < structs.length && structs[i]!.id.clock < clock + len; i += 1) if (!structs[i]!.deleted) return false;
     }
   }
   return true;
@@ -89,11 +130,11 @@ export function holdsOrdinaryStructs(live: Y.Doc, update: DecodedUpdate): boolea
 /**
  * `cells` is an upper bound on the populated cells of `live`, a document that
  * passed the full check and holds only ordinary structs
- * (holdsOrdinaryStructs). Returns that bound for the document with `update`
- * applied when the full check is certain to pass on it, else null. The size
- * cap is the caller's. Changes nothing.
+ * (holdsOrdinaryStructs). Returns that bound for the document with `encoded`
+ * applied (`update` is what it decodes to) when the full check is certain to
+ * pass on it, else null. The size cap is the caller's. Changes nothing.
  */
-export function sheetCellsAfter(live: Y.Doc, update: DecodedUpdate, cells: number): number | null {
+export function sheetCellsAfter(live: Y.Doc, encoded: Uint8Array, update: DecodedUpdate, cells: number): number | null {
   const { store } = live;
   if (store.pendingStructs !== null || store.pendingDs !== null) return null;
   const yCells = live.getMap<unknown>(SHEET_YDOC_KEYS.cells);
@@ -183,6 +224,8 @@ export function sheetCellsAfter(live: Y.Doc, update: DecodedUpdate, cells: numbe
       if (!place || !isHarmless(struct, place)) return null;
       placed.push({ clock, end: clock + struct.length, place });
     }
+    // One section for each client that has structs, else the update isn't applied as it was decoded.
+    if (sectionCount(encoded) !== placedByClient.size) return null;
 
     // The size charge (size-account.ts) covers what one deletion adds to the
     // encoded state for each struct the edit brings and each live one it

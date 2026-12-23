@@ -18,7 +18,7 @@ import test from 'node:test';
 import * as Y from 'yjs';
 import { BLOCK_ID_TYPES, ensureBlockIds, getDocumentSchema, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
-import { deriveContent, derivedIsBehind, markSizeWarning } from '../src/collab/persistence.js';
+import { deriveContent, derivedIsBehind, markSizeWarning, SIZE_WARNING_BYTES } from '../src/collab/persistence.js';
 import * as sizeAccount from '../src/collab/size-account.js';
 
 const { chargeFor, SizeAccount } = sizeAccount;
@@ -143,6 +143,45 @@ test('a measurement keeps the charges after it on top', () => {
   // A looser bound than the estimate leaves it as it is.
   account.rebase(3_000, atEncode);
   assert.equal(account.estimate, 1_500 + 800);
+});
+
+test('an account is loose only while changes have been applied since its latest measurement, also one that did not lower the estimate', () => {
+  const account = new SizeAccount(1_000);
+  assert.equal(account.loose, false);
+  const seq = account.admit(10);
+  assert.equal(account.loose, false, 'not applied yet');
+  account.settle(seq);
+  assert.equal(account.loose, true);
+  account.rebase(1_100, account.covered());
+  assert.equal(account.estimate, 1_010, 'the measurement is the larger bound');
+  assert.equal(account.loose, false);
+  account.settle(account.admit(10));
+  assert.equal(account.loose, true);
+  account.rebase(1_005, account.covered());
+  assert.equal(account.estimate, 1_005);
+  assert.equal(account.loose, false);
+});
+
+test('the size warning adds at most SIZE_WARNING_BYTES to a state', (t) => {
+  t.after(setCollabLimitsForTest({ docWarnBytes: 0 }));
+  const added = (doc: Y.Doc) => {
+    const before = Y.encodeStateAsUpdate(doc).byteLength;
+    markSizeWarning(doc, before);
+    assert.equal(doc.getMap('deft_meta').get('size_warning'), true);
+    return Y.encodeStateAsUpdate(doc).byteLength - before;
+  };
+  const empty = new Y.Doc();
+  empty.clientID = Number.MAX_SAFE_INTEGER;
+  // Replaces another value, written under another large client id and at a large clock.
+  const filled = new Y.Doc();
+  filled.clientID = Number.MAX_SAFE_INTEGER;
+  filled.getArray('rows').push(['x']);
+  for (const structs of filled.store.clients.values()) structs[0]!.length = 2 ** 45;
+  filled.getMap('deft_meta').set('size_warning', false);
+  filled.clientID = Number.MAX_SAFE_INTEGER - 1;
+  const sizes = [added(empty), added(filled)];
+  assert.ok(sizes[0]! > 35 && sizes[1]! > 40, `the largest ids and clocks count: ${sizes}`);
+  for (const size of sizes) assert.ok(size < 100 && size < SIZE_WARNING_BYTES, `${size}`);
 });
 
 test('a dropped admission gives its charge back', () => {

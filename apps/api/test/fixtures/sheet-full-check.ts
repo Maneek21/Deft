@@ -35,17 +35,17 @@ function normalizedBytes(scratch: Y.Doc): number {
 export function fullSheetCheck(document: Y.Doc, update: Uint8Array): FullCheck {
   let after: Y.Doc | null = null;
   try {
-    const decoded = Y.decodeUpdate(update);
     after = scratchCopy(document);
     Y.applyUpdate(after, update);
     const beforeCells = countPopulatedCellsInYDoc(document);
-    const { populatedCells: cells } = validateSheetYDoc(after, { allowOverCellCap: true });
-    if (!withinSheetCellCap(beforeCells, cells)) return { accepted: false, reason: 'cell cap' };
+    const { populatedCells } = validateSheetYDoc(after, { allowOverCellCap: true });
+    if (!withinSheetCellCap(beforeCells, populatedCells)) return { accepted: false, reason: 'cell cap' };
+    const cells = holdsOrdinaryStructs(document) && holdsOrdinaryStructs(after) ? populatedCells : null;
     markSizeWarning(after, encodedStateBytes(after));
     const bytes = encodedStateBytes(after);
     if (!withinSizeCap(0, bytes) && !withinSizeCap(normalizedBytes(scratchCopy(document)), bytes)) return { accepted: false, reason: 'size cap' };
     const exact = after.store.pendingStructs === null && after.store.pendingDs === null;
-    return { accepted: true, cells: holdsOrdinaryStructs(document, decoded) ? cells : null, bound: exact ? bytes : boundFor(after, bytes) };
+    return { accepted: true, cells, bound: exact ? bytes : boundFor(after, bytes) };
   } catch (error) {
     return { accepted: false, reason: error instanceof SheetValidationError ? `${error.code}: ${error.message}` : 'malformed' };
   } finally {

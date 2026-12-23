@@ -120,6 +120,8 @@ export class SizeAccount {
   private baseCovered = 0;
   /** The cumulative charge of every admission, less those dropped. */
   private charged = 0;
+  /** The cumulative charge the latest measurement covered, whether or not the estimate stands on it. */
+  private measured = 0;
   private last = 0;
   /** The charge of each admission not yet settled (in flight: a frame being handled, a write being stored). */
   private readonly unsettled = new Map<number, number>();
@@ -138,9 +140,9 @@ export class SizeAccount {
     return this.unsettled.size;
   }
 
-  /** True when changes have been applied since the measurement the estimate stands on, so measuring again could lower it. */
+  /** True when changes have been applied since the latest measurement, so measuring again could lower the estimate. */
   get loose(): boolean {
-    return this.covered() !== this.baseCovered;
+    return this.covered() > this.measured;
   }
 
   /** True when a change charged `charge` may pass without measuring: the bound with it stays below the fast threshold (90% of the cap). */
@@ -181,6 +183,7 @@ export class SizeAccount {
    * estimate becomes that bound when it is the smaller.
    */
   rebase(bytes: number, covered: number): void {
+    this.measured = Math.max(this.measured, covered);
     if (bytes + (this.charged - covered) > this.estimate) return;
     this.base = bytes;
     this.baseCovered = covered;

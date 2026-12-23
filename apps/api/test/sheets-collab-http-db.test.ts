@@ -32,9 +32,9 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { relayedAwarenessState } from '../src/collab/awareness.js';
-import { setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src/collab/limits.js';
-import { writeStore } from '../src/collab/persistence.js';
-import { collabStateForTest } from '../src/collab/server.js';
+import { COLLAB_LIMITS, setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src/collab/limits.js';
+import { SIZE_WARNING_BYTES, writeStore } from '../src/collab/persistence.js';
+import { collabStateForTest, collabTestSeams } from '../src/collab/server.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
@@ -621,6 +621,248 @@ test('edits to an open sheet are checked without copying it, and a refused one l
       restoreBudget?.();
       editor.destroy();
       observer.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+/** A new sheet, open in the live editor of `person`, whose edits are being checked without a copy. */
+async function openSheet(title: string, person: string) {
+  const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  assert.equal(createRes.status, 201);
+  const { document: doc } = (await createRes.json()) as { document: { id: string } };
+  const client = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(person, fx!.orgId) });
+  await client.waitSynced();
+  const rows = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
+  const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  const ids = rows.toArray();
+  const cells = client.ydoc.getMap<unknown>(SHEET_YDOC_KEYS.cells);
+  const settled = () => pollUntil(() => !client.provider.hasUnsyncedChanges, `${title}: the server takes the edits`);
+  cells.set(cellKey(ids[0]!, cols[0]!), 'first');
+  await settled();
+  return {
+    id: doc.id, client, rows, cells, settled,
+    at: (row: number, col: number) => cellKey(ids[row]!, cols[col]!),
+    bound: () => collabStateForTest().approxBytes(doc.id)!,
+    bytes: () => collabStateForTest().encodedBytes(doc.id)!,
+  };
+}
+type OpenSheet = Awaited<ReturnType<typeof openSheet>>;
+
+test('after a full check, rows put in the middle or several at once are checked without a copy again', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheet('Rows In The Middle', fx!.people.member);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    try {
+      for (const ids of [['rMiddle1'], ['rMiddle2', 'rMiddle3', 'rMiddle4']]) {
+        // A write by the server: the next edit is checked in full.
+        await writeDocument({
+          documentId: sheet.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'restore',
+          mutate: (ydoc) => { ydoc.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(2, 0), ids[0]!); },
+        });
+        await pollUntil(() => sheet.cells.get(sheet.at(2, 0)) === ids[0], 'the written cell arrives');
+        const before = fullChecks();
+        sheet.rows.insert(5, ids);
+        await sheet.settled();
+        assert.equal(fullChecks(), before + 1);
+        sheet.rows.insert(8, ids.map((id) => `${id.slice(0, -1)}x${id.slice(-1)}`));
+        await sheet.settled();
+        sheet.cells.set(sheet.at(1, 1), ids[0]!);
+        await sheet.settled();
+        assert.equal(fullChecks(), before + 1, `${ids.length} at once`);
+      }
+      assert.deepEqual(sheet.client.closes, []);
+    } finally {
+      sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('a frame that was not applied whole, or that is held back, leaves the next one to the full check', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheet('Not Applied Whole', fx!.people.member);
+    const fullChecks = () => collabStateForTest().sheetFullChecks;
+    const { integrate, delete: remove } = Y.Item.prototype;
+    const { error } = console;
+    const other = rawCollab(srv!.url);
+    try {
+      /** Has the server fail to apply the next frame, at its first item or its first deletion. */
+      const failNext = (method: 'integrate' | 'delete') => {
+        collabTestSeams.afterSizeCheck = () => {
+          collabTestSeams.afterSizeCheck = null;
+          console.error = () => undefined;
+          Y.Item.prototype[method] = () => {
+            Object.assign(Y.Item.prototype, { integrate, delete: remove });
+            throw new Error('not applied');
+          };
+        };
+      };
+      for (const [method, edit] of [
+        ['integrate', () => sheet.cells.set(sheet.at(1, 0), 'x')], ['delete', () => sheet.cells.delete(sheet.at(0, 0))],
+      ] as const) {
+        const before = fullChecks();
+        failNext(method);
+        edit();
+        await pollUntil(() => collabTestSeams.afterSizeCheck === null && Y.Item.prototype[method] === { integrate, delete: remove }[method], `${method} fails once`);
+        await sheet.settled();
+        console.error = error;
+        assert.equal(fullChecks(), before, 'the frame itself was checked alone');
+        // Another person's edit, which doesn't wait for the lost one.
+        const editor = connectCollab({ url: srv!.url, documentId: sheet.id, token: await tokenFor(fx!.people.admin, fx!.orgId) });
+        try {
+          await editor.waitSynced();
+          const settled = () => pollUntil(() => !editor.provider.hasUnsyncedChanges, 'the server takes the edit');
+          await settled();
+          assert.ok(fullChecks() > before, `${method}: the next frame is checked in full`);
+        } finally {
+          editor.destroy();
+        }
+        // Made good, so the document holds everything again.
+        sheet.client.provider.forceSync();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await sheet.settled();
+        sheet.cells.set(sheet.at(3, 0), method);
+        await sheet.settled();
+      }
+
+      await other.authenticate(`doc:${sheet.id}`, await tokenFor(fx!.people.admin, fx!.orgId));
+      const waiting = new Y.Doc();
+      waiting.clientID = 90;
+      const updates: Uint8Array[] = [];
+      waiting.on('update', (update: Uint8Array) => updates.push(update));
+      waiting.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(4, 0), 'one');
+      waiting.getMap(SHEET_YDOC_KEYS.cells).set(sheet.at(4, 1), 'two');
+      other.send(collabFrames.update(`doc:${sheet.id}`, updates[1]!));
+      other.send(collabFrames.update(`doc:${sheet.id}`, Uint8Array.of(0, 0)));
+      const before = fullChecks();
+      await pollUntil(() => fullChecks() === before + 2, 'both frames are checked in full');
+      other.send(collabFrames.update(`doc:${sheet.id}`, updates[0]!));
+      await pollUntil(() => sheet.cells.get(sheet.at(4, 1)) === 'two', 'the frame held back is applied');
+    } finally {
+      console.error = error;
+      collabTestSeams.afterSizeCheck = null;
+      Object.assign(Y.Item.prototype, { integrate, delete: remove });
+      other.ws.terminate();
+      sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('at a tight memory budget open sheets are measured one after another until it is met, and an edit is refused only after that', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    await collabStateForTest().unloadIdle(5000);
+    const sheets: OpenSheet[] = [];
+    const restores: Array<() => void> = [];
+    try {
+      for (const title of ['Loose One', 'Loose Two', 'Loose Three']) sheets.push(await openSheet(title, fx!.people.member));
+      const [one, two, three] = sheets as [OpenSheet, OpenSheet, OpenSheet];
+      const measured = () => collabStateForTest().sheetMeasurements;
+      const slack = (sheet: OpenSheet) => sheet.bound() - sheet.bytes();
+      const loosen = async () => {
+        for (const sheet of [one, two]) {
+          sheet.client.ydoc.transact(() => { for (let i = 0; i < 60; i += 1) sheet.cells.set(sheet.at(i, 2), measured() + i); });
+          await sheet.settled();
+          assert.ok(slack(sheet) > 5_000, 'its charge is far above its size');
+        }
+      };
+      /** The budget the next small edit of the third sheet needs when `freed` bytes of the bounds are given back. */
+      const tighten = (freed: number) => restores.push(setCollabLimitsForTest({
+        memoryBudgetBytes: collabStateForTest().reservedBytes + (three.bound() + 1_000 - freed) * SHEET_HEAP_FACTOR,
+      }));
+
+      await loosen();
+      let before = measured();
+      tighten(slack(one) - 1_000);
+      three.cells.set(three.at(1, 0), 'one is enough');
+      await three.settled();
+      assert.equal(measured(), before + 1);
+      assert.ok(slack(one) < 200);
+      assert.ok(slack(two) > 5_000, 'not measured');
+      restores.pop()!();
+
+      await loosen();
+      before = measured();
+      tighten(slack(one) + slack(two) - 1_000);
+      three.cells.set(three.at(2, 0), 'both are needed');
+      await three.settled();
+      assert.ok(measured() >= before + 2);
+      assert.ok(slack(one) < 200 && slack(two) < 200);
+      restores.pop()!();
+
+      await loosen();
+      before = measured();
+      tighten(slack(one) + slack(two) + 5_000);
+      three.cells.set(three.at(3, 0), 'not even then');
+      assert.equal((await three.client.waitClosed(3000)).code, 4429);
+      assert.ok(measured() >= before + 2, 'measured before the refusal');
+      assert.ok(slack(one) < 200 && slack(two) < 200);
+      restores.pop()!();
+      assert.deepEqual([one.client.closes, two.client.closes], [[], []]);
+    } finally {
+      for (const restore of restores.reverse()) restore();
+      for (const sheet of sheets) sheet.client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+    assert.equal(collabStateForTest().reservedBytes, 0);
+  });
+});
+
+test('a sheet above the warning size that does not carry the warning yet is measured without a copy, and once', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    await collabStateForTest().unloadIdle(5000);
+    const large = await openSheet('Above The Warning Size', fx!.people.member);
+    const small = await openSheet('Beside It', fx!.people.member);
+    const other = rawCollab(srv!.url);
+    const restores: Array<() => void> = [];
+    try {
+      const measured = () => collabStateForTest().sheetMeasurements;
+      large.client.ydoc.transact(() => { for (let i = 0; i < 60; i += 1) large.cells.set(large.at(i, 2), i); });
+      await large.settled();
+      restores.push(setCollabLimitsForTest({ docWarnBytes: 100 }));
+      const { memoryBudgetBytes } = COLLAB_LIMITS;
+      const refuse = async (sheet: OpenSheet) => {
+        restores.push(setCollabLimitsForTest({ memoryBudgetBytes: 1 }));
+        sheet.cells.set(sheet.at(1, 0), 'no room');
+        assert.equal((await sheet.client.waitClosed(3000)).code, 4429);
+        restores.pop()!();
+        assert.equal(COLLAB_LIMITS.memoryBudgetBytes, memoryBudgetBytes);
+      };
+      let before = measured();
+      const fullChecks = collabStateForTest().sheetFullChecks;
+      await refuse(small);
+      assert.ok(measured() > before);
+      assert.equal(large.client.ydoc.getMap('deft_meta').get('size_warning'), undefined);
+      assert.equal(large.bound(), large.bytes() + SIZE_WARNING_BYTES);
+      assert.equal(collabStateForTest().sheetFullChecks, fullChecks);
+
+      // A full check counts the warning's few bytes exactly. After a frame that brings nothing,
+      // measuring can't lower the bound, and happens once.
+      large.client.ydoc.getMap(SHEET_YDOC_KEYS.meta).set('frozenRows', 2);
+      await large.settled();
+      assert.ok(large.bound() < large.bytes() + SIZE_WARNING_BYTES);
+      await other.authenticate(`doc:${large.id}`, await tokenFor(fx!.people.admin, fx!.orgId));
+      const bound = large.bound();
+      other.send(collabFrames.update(`doc:${large.id}`, Uint8Array.of(0, 0)));
+      await pollUntil(() => large.bound() > bound, 'the frame is charged');
+      before = measured();
+      await refuse(large);
+      assert.equal(measured(), before + 1);
+      restores.push(setCollabLimitsForTest({ memoryBudgetBytes: 1 }));
+      other.send(collabFrames.update(`doc:${large.id}`, Uint8Array.of(0, 0)));
+      assert.equal((await other.closed(3000)).code, 4429);
+      assert.equal(measured(), before + 1, 'nothing was applied since');
+      restores.pop()!();
+    } finally {
+      for (const restore of restores.reverse()) restore();
+      other.ws.terminate();
+      large.client.destroy();
+      small.client.destroy();
     }
     await collabStateForTest().unloadIdle(5000);
   });
