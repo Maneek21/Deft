@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- **Import tasks from a CSV.** **Import CSV** on the Tasks page and in a project adds up to 1,000 tasks from a file, with a check before anything is added and **Undo import** for 24 hours. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized. The database upgrade `0.3.0-preview.172.6` adds one table.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
