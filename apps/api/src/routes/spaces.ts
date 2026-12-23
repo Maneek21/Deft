@@ -13,7 +13,7 @@ import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
-import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
+import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, lockAffectedAgentsInTx } from '../lib/agent-stopped-work.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { applyAccessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { parseSharedCursor, spaceDocuments } from '../lib/chat-documents.js';
@@ -56,6 +56,8 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
   const { removed, closedActions, documentLoss, stoppedWork } = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
+    // The agents before the room, which the delete locks: a schedule's work takes them in this order (lib/agent-schedules.ts).
+    await lockAffectedAgentsInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId });
     const removed = await tx.delete(spaceMembers)
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
       .returning();

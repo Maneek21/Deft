@@ -126,6 +126,62 @@ test('one run waits at a time, however often it is called', options, async () =>
   assert.equal((await ws.run(sql`SELECT count(*)::int AS n FROM files WHERE org_id = ${ws.orgId} AND message_id IS NULL`)).rows[0]!.n, 0);
 });
 
+test('the newest call replaces the one that still waits, and nothing is read from a call that starts nothing', options, async () => {
+  const { room, hook, id } = await setup();
+  for (const n of [1, 2, 3]) assert.equal(await call(hook, JSON.stringify({ n })), 200);
+  const waiting = await jobs('agent-schedule-run');
+  assert.deepEqual(waiting.map(job => job.data.outside.text), ['{\n  "n": 3\n}']);
+  // One that has begun is left alone; the next call waits behind it.
+  await ws.run(sql`UPDATE job_queue SET status = 'running' WHERE id = ${waiting[0]!.id}`);
+  await call(hook, '{"n":4}');
+  assert.equal((await jobs('agent-schedule-run')).length, 1);
+  await ws.run(sql`UPDATE job_queue SET status = 'pending' WHERE id = ${waiting[0]!.id}`);
+  await work();
+  const [message, ...more] = await posted(room);
+  assert.equal(more.length, 0);
+  assert.match((await localFileStore.get(message.storage_key)).toString('utf8'), /"n": 3/);
+  await request(owner, 'POST', `/schedules/${id}/pause`);
+  const stringify = JSON.stringify;
+  let read = 0;
+  JSON.stringify = ((value: any, ...rest: any[]) => { if (value?.big) read += 1; return (stringify as any)(value, ...rest); }) as never;
+  try { assert.equal(await call(hook, '{"big":true}'), 200); } finally { JSON.stringify = stringify; }
+  assert.equal(read, 0);
+});
+
+test('a call\'s body is read before its webhook is held', options, async () => {
+  const { hook } = await setup();
+  const events: string[] = [];
+  const { Client } = await import('pg');
+  const [query, parse, stringify] = [Client.prototype.query, JSON.parse, JSON.stringify];
+  Client.prototype.query = function (this: unknown, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+    if (/^begin/i.test(text)) events.push('begin');
+    return (query as any).apply(this, args);
+  } as never;
+  JSON.parse = ((text: string, ...rest: any[]) => { if (text === '{"marked":1}') events.push('parse'); return (parse as any)(text, ...rest); }) as never;
+  JSON.stringify = ((value: any, ...rest: any[]) => { if (value?.marked) events.push('format'); return (stringify as any)(value, ...rest); }) as never;
+  try { await call(hook, '{"marked":1}'); } finally { Client.prototype.query = query; JSON.parse = parse; JSON.stringify = stringify; }
+  assert.deepEqual(events, ['parse', 'format', 'begin']);
+  await work();
+});
+
+test('the Webhooks page is told which webhooks start a schedule, without its prompt or room', options, async () => {
+  const { agent, hook, id } = await setup();
+  const spare = await hookFor(agent.id, owner);
+  const starts = async (actor: string) => {
+    const { webhooks } = (await request(actor, 'GET', `/hooks?employee_id=${agent.id}`)).body;
+    assert.ok(!JSON.stringify(webhooks).includes('Sum up'));
+    return [hook.id, spare.id].map(each => webhooks.find((one: { id: string }) => one.id === each).schedules);
+  };
+  for (const actor of [owner, admin]) assert.deepEqual(await starts(actor), ['on', null]);
+  for (const status of ['ended', 'stopped', 'paused']) {
+    await ws.run(sql`UPDATE agent_schedules SET status = ${status}, next_run_at = NULL WHERE id = ${id}`);
+    assert.deepEqual(await starts(admin), ['off', null], status);
+  }
+  await request(owner, 'DELETE', `/schedules/${id}`);
+  assert.deepEqual(await starts(admin), [null, null]);
+});
+
 test('what was sent is cut at its limit, and an empty call sends no file', options, async () => {
   const { room, hook } = await setup();
   await call(hook, JSON.stringify({ big: 'é'.repeat(MAX_OUTSIDE_DATA_BYTES) }));

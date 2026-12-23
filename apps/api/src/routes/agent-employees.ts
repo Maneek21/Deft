@@ -92,6 +92,7 @@ import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-s
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
+import { stopSchedulesInTx, tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -2973,8 +2974,10 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     // render it as a real employee.
     // The agent's membership ends on the membership locked path
     // (lib/membership-guard.ts), under the choke point's locks.
+    let stoppedSchedules: StoppedSchedule[] = [];
     const managed = await manageAgent({ userId: user.id, changes: { deleteAgent: true }, orgId: user.org_id, requiresOwner: false, retireAccount: true }, id, async (tx, agent) => {
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
+      stoppedSchedules = await stopSchedulesInTx(tx, user.org_id, 'agent_gone', { employeeIds: [id] });
       // A clone shares its source's user (POST /:id/clone). While another
       // employee still names that user, the user stays in the workspace and
       // keeps its personal drive: only this employee goes. manageAgent holds
@@ -3035,6 +3038,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     });
     if (!managed.ok) return managementRefused(c, managed);
     await refreshDeliveryLines(user.org_id, { employeeId: id });
+    await tellSchedulesStopped(stoppedSchedules);
     await finishDriveLosses(managed.value);
 
     // Module proposals temporarily contain record values for review. Close
@@ -3142,6 +3146,7 @@ agentEmployeeRoutes.post('/:id/take-over', async (c) => {
     }
     invalidatePlatformContextCacheFor(managed.agent.employeeId);
     await finishStoppedAgentWork(managed.value.stopped);
+    await tellSchedulesStopped(managed.value.stoppedSchedules);
     await refreshDeliveryLines(user.org_id, { employeeId: c.req.param('id') });
     await finishDriveLosses(managed.value.documentLosses);
     return c.json({ success: true, is_active: false, rooms_left: managed.value.roomsLeft });

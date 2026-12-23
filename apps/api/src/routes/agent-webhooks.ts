@@ -39,7 +39,8 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { encrypt, decrypt } from '../lib/encryption.js';
 import { requireOrgAdmin } from '../lib/org-admin-guard.js';
 import { manageAgent } from '../lib/agent-management.js';
-import { queueWebhookRuns } from '../lib/agent-schedules.js';
+import { queueWebhookRuns, webhookSchedulesSql, webhookStartsSchedule } from '../lib/agent-schedules.js';
+import { outsideDataFrom, type OutsideData } from '../lib/agent-schedule-outside-data.js';
 
 export const agentWebhookRoutes = new Hono();
 
@@ -154,6 +155,7 @@ agentWebhookRoutes.get('/', async (c) => {
         last_fired_at: agentWebhooks.last_fired_at,
         fire_count: agentWebhooks.fire_count,
         created_at: agentWebhooks.created_at,
+        schedules: webhookSchedulesSql(),
       })
       .from(agentWebhooks)
       .where(
@@ -276,15 +278,18 @@ publicAgentWebhookRoutes.post(
       return c.json({ error: 'Invalid webhook authentication', code: 'UNAUTHORIZED' }, 401);
     }
 
-    const payload = rawBody
-      ? (() => {
-          try {
-            return JSON.parse(rawBody);
-          } catch {
-            return {};
-          }
-        })()
-      : {};
+    let json: { value: unknown } | null = null;
+    try {
+      if (rawBody) json = { value: JSON.parse(rawBody) };
+    } catch {
+      // Not JSON.
+    }
+    const payload = json ? json.value : {};
+
+    // What a schedule's run is given, read before the transaction below holds the webhook, and only for a schedule that is on.
+    let read: OutsideData | null | undefined;
+    const outside = () => read === undefined ? read = outsideDataFrom(rawBody, json) : read;
+    if (await webhookStartsSchedule(hook)) outside();
 
     // A "Post messages only" employee is never woken (lib/agent-posting-only.ts);
     // the webhook still answers as before, so its sender sees no difference.
@@ -307,7 +312,7 @@ publicAgentWebhookRoutes.post(
         .returning({ id: agentWebhooks.id });
       if (!live) return false;
       // A webhook that a schedule uses posts that schedule's prompt instead (lib/agent-schedules.ts).
-      if (await queueWebhookRuns(tx, hook, rawBody)) return true;
+      if (await queueWebhookRuns(tx, hook, outside)) return true;
       if (wakeable) await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', {
         employee_id: hook.agent_employee_id,
         org_id: hook.org_id,
