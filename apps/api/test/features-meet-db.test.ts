@@ -1,6 +1,8 @@
 /**
  * Where members' own agents, schedules, webhooks, the workspace settings, links outside and email meet: what an own
  * agent does not have, what the switch and a departure stop, and changes at the same moment that never wait on each other.
+ * Also sections, hours, project updates, sign-ins, Usage and the undo of an import: what each keeps or ends when a person
+ * leaves, what no agent, key or connected AI app is told of them, and which task an undo keeps.
  *
  * Run: pnpm --filter @deft/api test test/features-meet-db.test.ts
  */
@@ -15,15 +17,25 @@ import { PERSONAL_PROGRAM_CAPABILITY, programPolls } from '../src/lib/agent-pers
 import { runDueSchedules } from '../src/lib/agent-schedules.js';
 import { closeDb, db } from '../src/lib/db.js';
 import { forgetMailPauseForTest, hostedMailDeps } from '../src/lib/hosted-mail.js';
+import { issueEmployeeToken, issuePersonalMcpToken } from '../src/lib/mcp-token.js';
+import { HUMAN_READ_TOOLS } from '../src/lib/mcp-tools/human.js';
+import { READ_ONLY_TOOLS } from '../src/lib/mcp-tools/index.js';
 import { sendMissedMail } from '../src/lib/missed-mail.js';
+import { endOtherSignIns } from '../src/lib/sign-ins.js';
 import { agentChannelRoutes } from '../src/routes/agent-channel.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { agentScheduleRoutes } from '../src/routes/agent-schedules.js';
 import { agentWebhookRoutes } from '../src/routes/agent-webhooks.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { personalAgentRoutes } from '../src/routes/personal-agents.js';
+import { projectHealthRoutes, projectUpdateRoutes } from '../src/routes/project-updates.js';
+import { spaceSectionRoutes } from '../src/routes/space-sections.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
+import { taskImportRoutes } from '../src/routes/task-imports.js';
+import { timeRoutes } from '../src/routes/time.js';
+import { usageRoutes } from '../src/routes/usage.js';
 import { workspaceRoutes } from '../src/routes/workspace.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { inviteMailService } from './fixtures/invite-mail-service.js';
@@ -34,6 +46,8 @@ const options = { skip: !safeTestDatabaseUrl() };
 const savedMail = { ...hostedMailDeps };
 let ws: Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
 let owner: string, admin: string, member: string;
+/** A task of the workspace's one project. */
+let shopTask: string;
 
 const app = new Hono();
 app.route('/mcp', mcpServerV1Routes).route('/channel', agentChannelRoutes);
@@ -42,10 +56,12 @@ app.use('/web/*', async (c, next) => {
   await next();
 });
 app.route('/web/personal', personalAgentRoutes).route('/web/agents', agentEmployeeRoutes).route('/web/schedules', agentScheduleRoutes)
-  .route('/web/webhooks', agentWebhookRoutes).route('/web/members', memberRoutes).route('/web/spaces', spaceRoutes).route('/web/workspace', workspaceRoutes);
+  .route('/web/webhooks', agentWebhookRoutes).route('/web/members', memberRoutes).route('/web/spaces', spaceRoutes).route('/web/workspace', workspaceRoutes)
+  .route('/web/inbox', inboxRoutes).route('/web/projects', projectUpdateRoutes).route('/web/health', projectHealthRoutes).route('/web/sections', spaceSectionRoutes)
+  .route('/web/imports', taskImportRoutes).route('/web/time', timeRoutes).route('/web/usage', usageRoutes);
 
-async function web(actor: string, method: string, path: string, body?: object) {
-  const res = await app.request(`/web${path}`, { method, headers: { 'content-type': 'application/json', 'x-user': actor }, ...(body ? { body: JSON.stringify(body) } : {}) });
+async function web(actor: string, method: string, path: string, body?: object, headers: Record<string, string> = {}) {
+  const res = await app.request(`/web${path}`, { method, headers: { 'content-type': 'application/json', 'x-user': actor, ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { status: res.status, body: await res.json().catch(() => null) as Record<string, any> };
 }
 const rows = async (query: ReturnType<typeof sql>) => (await ws.run(query)).rows as any[];
@@ -81,6 +97,7 @@ before(async () => {
   owner = await ws.person('Olive Owner', 'owner');
   admin = await ws.person('Ada Admin', 'admin');
   member = await ws.person('Mo Member');
+  shopTask = await ws.task(owner);
 });
 beforeEach(async () => { if (!options.skip) await db.delete(userMail); });
 after(async () => {
@@ -209,6 +226,157 @@ test('an email that got no answer is not tried again for somebody who has left m
   assert.deepEqual(service.personMails.map((mail) => mail.person_id), [stays]);
 });
 
+// ─── Sections, hours, project updates, sign-ins, Usage, imports ───────────
+
+const today = () => new Date().toISOString().slice(0, 10);
+const logHours = (person: string, task: string, minutes: number, note: string | null = null) =>
+  web(person, 'POST', `/time/tasks/${task}?tz=UTC`, { day: today(), minutes, note }, { 'Idempotency-Key': randomUUID() });
+const hoursOf = (person: string, scope: 'mine' | 'everyone') => web(person, 'GET', `/time?scope=${scope}&from=${today()}&to=${today()}`);
+const say = (person: string, project: string, note = '') => web(person, 'POST', `/projects/${project}/updates`, { health: 'at_risk', note });
+async function signIn(person: string) {
+  const id = randomUUID();
+  await ws.run(sql`INSERT INTO web_sessions (id, org_id, user_id, refresh_token_hash, expires_at) VALUES (${id}, ${ws.orgId}, ${person}, ${`h-${id}`}, now() + interval '7 days')`);
+  return id;
+}
+const live = async (person: string) => (await rows(sql`SELECT count(*)::int AS n FROM web_sessions WHERE user_id = ${person} AND revoked_at IS NULL`))[0].n;
+async function call(key: string, name: string, args: object = {}) {
+  const res = await app.request('/mcp', {
+    method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  return res.text();
+}
+
+for (const how of ['removed', 'made a guest'] as const) {
+  test(`somebody ${how}: sections, hours, project updates and sign-ins each do what is theirs`, options, async () => {
+    const person = await ws.person('Wim Writer');
+    const [kept, left] = [await ws.room('private', [owner, person]), await ws.room('public', [owner])];
+    const task = shopTask;
+    await ws.run(sql`UPDATE projects SET lead_id = ${person} WHERE id = ${ws.projectId}`);
+    const section = (await web(person, 'POST', '/sections', { name: 'Mine', space_id: kept })).body.section;
+    assert.ok(section.id);
+    assert.equal((await logHours(person, task, 45, 'Drafted')).status, 201);
+    const update = await say(person, ws.projectId, '<p>Late</p>');
+    assert.equal(update.status, 201, JSON.stringify(update.body));
+    await signIn(person);
+    const places = async () => (await rows(sql`SELECT count(*)::int AS n FROM space_section_channels WHERE user_id = ${person}`))[0].n;
+    assert.equal(await places(), 1);
+
+    const gone = how === 'removed';
+    assert.equal((gone ? await web(owner, 'DELETE', `/members/${person}`, {}) : await web(owner, 'PATCH', `/members/${person}`, { role: 'guest' })).status, 200);
+    // A channel they are no longer in leaves their section; a guest keeps both.
+    assert.equal(await places(), gone ? 0 : 1);
+    if (!gone) assert.equal((await web(person, 'PUT', `/sections/channels/${left}`, { section_id: section.id })).status, 404);
+    assert.equal(await live(person), gone ? 0 : 1);
+    // Their hours and what they wrote stay for those who saw them; they add nothing more.
+    const all = (await hoursOf(owner, 'everyone')).body;
+    assert.ok(all.entries.some((entry: any) => entry.person.name === 'Wim Writer' && entry.minutes === 45 && entry.note === 'Drafted'));
+    assert.equal((await hoursOf(person, 'mine')).status, 404);
+    assert.equal((await logHours(person, task, 5)).status, 404);
+    assert.ok([403, 404].includes((await say(person, ws.projectId)).status));
+    const shown = (await web(owner, 'GET', `/projects/${ws.projectId}/updates`)).body.updates.find((row: any) => row.id === update.body.update.id);
+    assert.deepEqual([shown.author_name, shown.health, shown.can_delete], ['Wim Writer', 'at_risk', true]);
+    // A guest who still leads the project reads its mark; nobody who left does.
+    assert.equal((await web(person, 'GET', '/health')).body.projects.length, gone ? 0 : 1);
+    await ws.run(sql`UPDATE projects SET lead_id = NULL WHERE id = ${ws.projectId}`);
+  });
+}
+
+test('no agent, own agent or connected AI app is told of hours, sections or sign-ins by any tool that reads', options, async () => {
+  const person = await ws.person('Hana Hours');
+  const room = await ws.room('private', [person]);
+  const task = await ws.task(person);
+  assert.equal((await web(person, 'POST', '/sections', { name: 'Zebra section', space_id: room })).status, 201);
+  assert.equal((await logHours(person, task, 77, 'Quokka hours')).status, 201);
+  await signIn(person);
+  const own = await connect(person);
+  const shared = await issueEmployeeToken(ws.orgId, (await ws.agent('Reader', person)).id);
+  const personal = (await issuePersonalMcpToken({ orgId: ws.orgId, userId: person, roleAtConsent: 'member', name: 'App', scopes: ['read:workspace', 'read:private_spaces', 'read:dms'] as never, createdBy: person })).raw;
+  const args = { task_identifier: task, task_id: task, id: task, project_id: ws.projectId, space_id: room, query: 'Quokka', user_id: person, thread_id: task };
+  let asked = 0;
+  for (const [key, tools] of [[own.mcp, Object.keys(READ_ONLY_TOOLS)], [shared, Object.keys(READ_ONLY_TOOLS)], [personal, [...HUMAN_READ_TOOLS]]] as const) {
+    for (const name of tools) {
+      const wanted = await call(key, name, args);
+      for (const secret of ['Zebra section', 'Quokka hours', 'signed_in_at']) assert.ok(!wanted.includes(secret), `${name}: ${secret}`);
+      assert.doesNotMatch(wanted, /"(?:my_minutes|total_minutes|minutes|section_id|sign_ins)\\?"/, name);
+      asked += 1;
+    }
+  }
+  assert.ok(asked > 40, String(asked));
+  assert.match(await call(own.mcp, 'task_detail', { task_identifier: task }), /Pick a name/, 'the task itself is read');
+});
+
+test('a mention in a project update waits in the inbox with the mentions, and counts for the late email while the project can be opened', options, async () => {
+  const guest = await ws.person('Gia Guest', 'guest'), named = await ws.person('Nia Named');
+  const room = await ws.room('private', [owner, guest]);
+  await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${ws.projectId}, ${room})`);
+  assert.equal((await say(owner, ws.projectId, `<p>[[deft:person:${guest}]] and [[deft:person:${named}]]</p>`)).status, 201);
+  for (const person of [guest, named]) {
+    const tab = async (kind: string) => (await web(person, 'GET', `/inbox?kind=${kind}`)).body.items as any[];
+    assert.match(JSON.stringify(await tab('mention')), /mentioned you in an update on Shop/);
+    assert.doesNotMatch(JSON.stringify(await tab('task_assigned')), /mentioned you in an update/);
+    await db.insert(userMail).values({ user_id: person, confirmed_email: `${person}@test.invalid`, confirmed_at: new Date(), last_used_at: new Date(Date.now() - 10 * 3_600_000) });
+    await ws.run(sql`UPDATE notifications SET created_at = now() - interval '5 hours' WHERE user_id = ${person}`);
+  }
+  // The guest loses the project, and with it the notice.
+  await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${ws.projectId}`);
+  const service = inviteMailService();
+  forgetMailPauseForTest();
+  Object.assign(hostedMailDeps, savedMail, { env: HOSTED_ENV, fetch: service.fetch });
+  await sendMissedMail();
+  assert.deepEqual(service.personMails.map((mail) => [mail.person_id, mail.unread_count, mail.mention_count]), [[named, 0, 1]]);
+  assert.doesNotMatch(JSON.stringify((await web(guest, 'GET', '/inbox?kind=mention')).body), /update on Shop/);
+});
+
+test('Usage counts what an agent does for a schedule or a webhook, not the work that waits for it', options, async () => {
+  const agent = await ws.agent('Clerk', owner);
+  const room = await ws.room('private', [owner, agent.userId]);
+  const key = await issueEmployeeToken(ws.orgId, agent.id);
+  const counts = async (who = owner) => ((await web(who, 'GET', '/usage')).body.agents as any[]).find((row) => row.id === agent.id)!;
+  assert.equal((await counts()).last_7_days.actions, 0);
+  const id = await scheduled(owner, agent, room);
+  await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+  await runDueSchedules();
+  assert.ok((await rows(sql`SELECT 1 FROM messages WHERE space_id = ${room}`)).length > 0, 'the schedule asked');
+  await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, source, params, approval_tier, approval_status)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${agent.userId}, ${agent.id}, 'trigger_dispatch', 'trigger', '{}', 'auto', 'pending')`);
+  assert.equal((await counts()).last_7_days.actions, 0, 'work that waits is not an action');
+  const sent = await call(key, 'send_message', { target: { space_id: room }, content: 'Done' });
+  assert.doesNotMatch(sent, /"isError":true/, sent);
+  assert.equal((await counts()).last_7_days.actions, 1);
+  assert.equal((await counts()).today.actions, 1);
+  // Of a member's own agent an admin and the owner see today's count only.
+  const own = await connect(member);
+  for (const who of [owner, admin]) {
+    const row = ((await web(who, 'GET', '/usage')).body.agents as any[]).find((each) => each.id === own.id)!;
+    assert.deepEqual([row.personal, row.last_7_days, row.last_30_days], [true, null, null]);
+  }
+  assert.equal((await web(member, 'GET', '/usage')).status, 403);
+  await freeAgents(member);
+});
+
+test('undoing an import keeps a task with hours or one a project update names, and deletes the rest', options, async () => {
+  const form = (digest?: string) => {
+    const body = new FormData();
+    body.set('file', new File(['Title\nWorked on\nNamed\nNamed once\nLeft alone\n'], 'tasks.csv', { type: 'text/csv' }));
+    body.set('options', JSON.stringify({ project_id: ws.projectId }));
+    if (digest) body.set('digest', digest);
+    return body;
+  };
+  const send = async (path: string, body: FormData) => (await app.request(`/web/imports${path}`, { method: 'POST', body, headers: { 'x-user': member, 'Idempotency-Key': randomUUID() } })).json() as Promise<any>;
+  const { import: made } = await send('', form((await send('/check', form())).digest));
+  const tasks = Object.fromEntries((await rows(sql`SELECT id, title FROM tasks WHERE org_id = ${ws.orgId} AND is_deleted = false`)).map((row) => [row.title, row.id]));
+  assert.equal((await logHours(member, tasks['Worked on'], 30)).status, 201);
+  const chip = `<p><span data-deft-ref-kind="task" data-deft-ref-id="${tasks.Named}">@Task</span> is late</p>`;
+  assert.equal((await say(owner, ws.projectId, chip)).status, 201);
+  const once = await say(owner, ws.projectId, `<p>[[deft:task:${tasks['Named once']}]]</p>`);
+  assert.equal((await web(owner, 'DELETE', `/projects/${ws.projectId}/updates/${once.body.update.id}`)).status, 200);
+  const undone = await web(member, 'POST', `/imports/${made.id}/undo`);
+  assert.deepEqual([undone.status, undone.body.import?.undone], [200, { removed: 2, kept: 2 }], JSON.stringify(undone.body));
+  const names = (await rows(sql`SELECT title FROM tasks WHERE id = ANY(${sql.param(Object.values(tasks))}::text[]) AND is_deleted = false`)).map((row) => row.title);
+  assert.deepEqual(names.filter((name) => name !== 'Pick a name').sort(), ['Named', 'Worked on']);
+});
+
 // ─── At the same moment ───────────────────────────────────────────────────
 
 const ROUNDS = 20;
@@ -307,5 +475,28 @@ for (const what of ['its person is removed', 'its person becomes a guest', 'its 
         : what === 'its person leaves the room' ? () => web(person, 'DELETE', `/spaces/${room}/members/me`)
           : what === 'its agent is deleted' ? () => web(owner, 'DELETE', `/agents/${agent.id}`) : () => web(owner, 'POST', `/agents/${agent.id}/pause`);
     return { first: run, second: change };
+  }));
+}
+
+for (const what of ['posts a project update', 'corrects a project update', 'writes down hours', 'sorts a channel into a section', 'signs out everywhere else'] as const) {
+  test(`somebody ${what} and is removed at once`, options, () => together(what, async () => {
+    const person = await ws.person('Uma', 'admin');
+    const task = shopTask, room = await ws.room('private', [person, owner]);
+    await ws.run(sql`UPDATE projects SET lead_id = ${person} WHERE id = ${ws.projectId}`);
+    const session = await signIn(person);
+    await signIn(person);
+    const earlier = what === 'corrects a project update' ? (await say(person, ws.projectId, '<p>One</p>')).body.update.id : null;
+    const work: Work = what === 'posts a project update' ? () => say(person, ws.projectId, '<p>Late</p>')
+      : what === 'corrects a project update' ? () => web(person, 'PATCH', `/projects/${ws.projectId}/updates/${earlier}`, { health: 'off_track', note: '<p>Two</p>' })
+        : what === 'writes down hours' ? () => logHours(person, task, 15)
+          : what === 'sorts a channel into a section' ? () => web(person, 'POST', '/sections', { name: 'Mine', space_id: room })
+            : async () => ({ status: await endOtherSignIns({ id: person, org_id: ws.orgId, sid: session }, null) === 'signed_out' ? 401 : 200, body: null });
+    return {
+      first: work, second: () => web(owner, 'DELETE', `/members/${person}`, { replacement_user_id: owner }), allowed: [200, 201, 401, 403, 404],
+      undo: async () => {
+        assert.equal(await live(person), 0);
+        assert.equal((await rows(sql`SELECT 1 FROM space_section_channels WHERE user_id = ${person}`)).length, 0);
+      },
+    };
   }));
 }

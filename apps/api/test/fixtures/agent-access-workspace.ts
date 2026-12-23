@@ -88,7 +88,7 @@ export async function createAgentAccessWorkspace(label: string) {
     for (const table of [
       'attention_events', 'attention_deliveries', 'attention_items', 'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections',
       'agent_channel_tokens', 'agent_mcp_call_audit', 'action_receipts', 'agent_cooperative_log', 'agent_action_approvers', 'document_suggestions', 'agent_actions', 'agent_channel_events',
-      'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents', 'drive_members', 'drives', 'task_activity', 'task_comments', 'tasks', 'projects', 'messages',
+      'message_attachments', 'files', 'document_comment_replies', 'document_comments', 'documents', 'drive_members', 'drives', 'task_activity', 'task_comments', 'task_time_entries', 'task_imports', 'project_updates', 'tasks', 'projects', 'messages',
       'team_members', 'teams', 'mcp_tokens', 'api_keys', 'audit_log', 'job_queue', 'agent_schedules',
     ]) {
       const present = await run(sql`SELECT 1 FROM information_schema.columns WHERE table_name = ${table} AND column_name = 'org_id'`);

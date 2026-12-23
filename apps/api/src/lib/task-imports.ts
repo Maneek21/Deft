@@ -581,6 +581,7 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT ref->>'resource_id' FROM native_reference_states n CROSS JOIN LATERAL jsonb_array_elements(n.current_refs) ref
         JOIN mine ON mine.id = ref->>'resource_id'
         WHERE n.org_id = ${org} AND n.is_deleted = false AND n.current_refs <> '[]'::jsonb AND ref->>'resource_type' = 'task'
+      UNION SELECT mine.id FROM project_updates u JOIN mine ON strpos(u.note, mine.id) > 0 WHERE u.org_id = ${org} AND u.deleted_at IS NULL AND strpos(u.note, 'deft') > 0
       UNION SELECT child.parent_task_id FROM tasks child JOIN mine ON mine.id = child.parent_task_id LEFT JOIN made ON made.id = child.id
         WHERE child.org_id = ${org} AND child.is_deleted = false AND made.id IS NULL
     )

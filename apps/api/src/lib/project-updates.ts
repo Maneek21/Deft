@@ -58,6 +58,11 @@ type Access = { name: string; archived: boolean; /** May post here, were it not 
 
 /** What `actor` may do with the updates of a project they can open, or null when they can't open it. */
 async function accessTo(tx: Reader, actor: Actor, projectId: string, lock = false): Promise<Access | null> {
+  if (lock) {
+    // The person before the project, as removing somebody does (lib/membership-guard.ts), so the two never wait on each other.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
+    await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId))).for('share');
+  }
   const query = tx.select({ name: projects.name, archived: projects.is_archived, lead: projects.lead_id, role: orgMembers.role, kind: users.kind,
     employee: sql<boolean>`EXISTS (SELECT 1 FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${users.id} AND ${agentEmployees.org_id} = ${actor.orgId})` })
     .from(projects)
