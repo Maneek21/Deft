@@ -37,7 +37,7 @@ function failed(c: Context, error: unknown, what: string) {
   if (error instanceof NativeCreateError || error instanceof OrgMembershipError || error instanceof TaskFileError) {
     return c.json({ error: error.message, code: error.code }, error.status as 400);
   }
-  console.error(`Failed to ${what}`);
+  console.error('Failed to handle a task import');
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
 }
 

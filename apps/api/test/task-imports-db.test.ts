@@ -12,6 +12,8 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { closeDb } from '../src/lib/db.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { auditRoutes } from '../src/routes/audit.js';
+import { registerUploadLimits } from '../src/middleware/rate-limit.js';
+import { OWN_EXPORT_HEADERS } from '../src/lib/task-csv.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { setupSocket } from '../src/socket.js';
@@ -209,6 +211,71 @@ test('people: active members the importer can see, never an agent', async () => 
   await q(`UPDATE users SET name = 'Zoë Second' WHERE id = $1`, [P.second]);
 });
 
+test('a name that is nobody here, or more than one person, is told with its line until someone answers it', async () => {
+  await q(`UPDATE users SET name = 'Ada Admin' WHERE id = $1`, [P.second]);
+  try {
+    const csv = 'Title,Assignee,Other assignees\nA,Sam Lee,"Mo Member, Kim Poe"\nB,Ada Admin,\nC,Mo Member,\nD,,Rob Agent';
+    const open = await check(P.member, csv);
+    assert.deepEqual(open.body.problems, [
+      { line: 2, title: 'A', left_out: false, messages: ['“Sam Lee” isn’t someone you can assign here. The task comes in without them.', '“Kim Poe” isn’t someone you can assign here. The task comes in without them.'] },
+      { line: 3, title: 'B', left_out: false, messages: ['More than one person here is called “Ada Admin”. The task comes in without them.'] },
+      { line: 5, title: 'D', left_out: false, messages: ['“Rob Agent” isn’t someone you can assign here. The task comes in without them.'] },
+    ]);
+    const answered = await check(P.member, csv, { project_id: project, people: [{ value: 'Sam Lee', to: null }, { value: 'Kim Poe', to: P.owner }, { value: 'Ada Admin', to: P.admin }] });
+    assert.deepEqual(answered.body.problems.map((p: any) => p.line), [5]);
+    // Deft's own export goes to the check at once.
+    const own = await check(P.member, `${OWN_EXPORT_HEADERS.join(',')}\nX-1,Old,,Done,P1,Sam Lee,,,,,,,,,,`);
+    assert.deepEqual([own.body.own_export, own.body.missing, own.body.problems.map((p: any) => p.line)], [true, [], [2]]);
+    assert.match(own.body.problems[0].messages[0], /“Sam Lee”/);
+  } finally {
+    await q(`UPDATE users SET name = 'Zoë Second' WHERE id = $1`, [P.second]);
+  }
+});
+
+test('a task takes 20 labels and 20 other people, and the rest are named', async () => {
+  const crowd = Array.from({ length: 23 }, (_, i) => ({ id: id(), name: `Crowd ${String.fromCharCode(65 + i)}` }));
+  for (const one of crowd) {
+    await q(`INSERT INTO users (id, email, name) VALUES ($1, $2, $3)`, [one.id, `${one.id}@test.local`, one.name]);
+    await q(`INSERT INTO org_members (id, org_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, 'member')`, [org, one.id]);
+  }
+  try {
+    const csv = `Title,Labels,Assignee,Other assignees\nMany,"${Array.from({ length: 22 }, (_, i) => `L${i + 1}`).join(',')}",Mo Member,"${crowd.map((one) => one.name).join(',')}"\nFew,L1,,`;
+    const { body } = await check(P.member, csv);
+    assert.deepEqual(body.problems.map((p: any) => [p.line, p.messages]), [[2, ['A task takes up to 20 other assignees. Left out: Crowd U, Crowd V, Crowd W.', 'A task takes up to 20 labels. Left out: L21, L22.']]]);
+    assert.equal(body.counts.new_labels, 20);
+    assert.equal((await bring(P.member, csv)).status, 201);
+    const [many] = await live();
+    assert.equal((await q(`SELECT count(*)::int n FROM task_labels WHERE task_id = $1`, [many.id]))[0].n, 20);
+    assert.equal((await q(`SELECT count(*)::int n FROM task_assignees WHERE task_id = $1`, [many.id]))[0].n, 20);
+    assert.equal((await q(`SELECT count(*)::int n FROM notifications WHERE org_id = $1`, [org]))[0].n, 20);
+  } finally {
+    await clear();
+    const ids = [crowd.map((one) => one.id)];
+    await q(`DELETE FROM org_members WHERE user_id = ANY($1::text[])`, ids);
+    await q(`DELETE FROM users WHERE id = ANY($1::text[])`, ids);
+  }
+});
+
+test('who may add tasks is asked before the file is read, for a check and for an import', async () => {
+  const broken = 'Title\n"never closed';
+  for (const options of [{ project_id: project }, { new_project: { name: 'Mine', prefix: 'GUE' } }]) {
+    const status = 'project_id' in options ? 404 : 403;
+    assert.equal((await check(P.guest, broken, options)).status, status);
+    assert.equal((await send(P.guest, broken, options, 'a'.repeat(64))).status, status);
+  }
+  assert.equal((await send(P.member, broken, { project_id: project }, 'a'.repeat(64))).body.code, 'FILE_UNREADABLE');
+});
+
+test('checks and imports share the upload limit; the list and an undo do not count', async () => {
+  const app = new Hono();
+  registerUploadLimits(app);
+  app.all('*', (ctx) => ctx.text('ok'));
+  const call = async (path: string, method = 'POST') => (await app.fetch(new Request(`http://test${path}`, { method }), { incoming: { socket: { remoteAddress: '192.0.2.77' } } }));
+  const limited = async (path: string, method?: string) => (await call(path, method)).headers.has('ratelimit');
+  assert.deepEqual([await limited('/api/task-imports'), await limited('/api/task-imports/check')], [true, true]);
+  assert.deepEqual([await limited('/api/task-imports', 'GET'), await limited('/api/task-imports/x/undo')], [false, false]);
+});
+
 test('an unknown status has to be chosen, and an unclear date asked for', async () => {
   const csv = 'Title,Status,Due date\nA,Waiting,03/04/2026\nB,,\nC,Done,';
   const open = await check(P.member, csv);
@@ -316,6 +383,38 @@ test('a new project is made with the import, and its prefix has to be free', asy
   await q(`DELETE FROM task_imports WHERE org_id = $1`, [org]);
   await clear();
   await q(`DELETE FROM projects WHERE prefix = 'FRE' AND org_id = $1`, [org]);
+});
+
+test('the name of a new project is trimmed and at most 120 characters, its prefix two to six letters or digits', async () => {
+  const made = (name: string, prefix: string) => check(P.member, 'Title\nA', { new_project: { name, prefix } });
+  for (const [name, prefix] of [['   ', 'ABC'], ['x'.repeat(121), 'ABC'], ['A', 'A'], ['A', 'A-B'], ['A', 'ABCDEFG'], ['A', ' A '], ['A', 'ДОМ']] as const) {
+    const refused = await made(name, prefix);
+    assert.deepEqual([refused.status, refused.body.code], [400, 'VALIDATION_ERROR'], `${name.slice(0, 5)} ${prefix}`);
+  }
+  assert.equal((await made(` ${'x'.repeat(120)} `, ' q4 ')).status, 200);
+  const done = await bring(P.member, 'Title\nA', { new_project: { name: '  Trimmed  ', prefix: ' tr1 ' } });
+  assert.deepEqual([done.body.import.project.name, done.body.import.project.prefix], ['Trimmed', 'TR1']);
+  await clear();
+  await q(`DELETE FROM projects WHERE prefix = 'TR1' AND org_id = $1`, [org]);
+});
+
+test('no notice for an import that did not happen, and the same answer again sends none', async () => {
+  const csv = 'Title,Assignee\nA,Zoë Second';
+  await q(`CREATE OR REPLACE FUNCTION imports_test_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action = 'tasks_imported' THEN RAISE EXCEPTION 'stop'; END IF; RETURN NEW; END $$`);
+  await q(`CREATE TRIGGER imports_test_stop BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION imports_test_stop()`);
+  try { assert.equal((await bring(P.member, csv)).status, 500); } finally {
+    await q(`DROP TRIGGER imports_test_stop ON audit_log`);
+    await q(`DROP FUNCTION imports_test_stop()`);
+  }
+  assert.equal((await q(`SELECT count(*)::int n FROM notifications WHERE org_id = $1`, [org]))[0].n, 0);
+  // Notices that cannot be written leave the import as it is.
+  await q(`CREATE OR REPLACE FUNCTION imports_test_quiet() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.metadata ? 'import_id' THEN RAISE EXCEPTION 'quiet'; END IF; RETURN NEW; END $$`);
+  await q(`CREATE TRIGGER imports_test_quiet BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION imports_test_quiet()`);
+  try { assert.equal((await bring(P.member, csv)).status, 201); } finally {
+    await q(`DROP TRIGGER imports_test_quiet ON notifications`);
+    await q(`DROP FUNCTION imports_test_quiet()`);
+  }
+  assert.equal((await live()).length, 1);
 });
 
 test('one notice for each person, none for the importer, and no work for rules, agents or jobs', async () => {

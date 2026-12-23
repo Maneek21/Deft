@@ -364,6 +364,9 @@ export function registerUploadLimits(app: Hono) {
   app.use('/api/documents/:id/export', uploadLimiter);
   // Hono's wildcard also matches the bare upload path. A second mount charges it twice.
   app.use('/api/drive-files/*', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
+  // Not the list of imports, nor an undo: neither sends a file.
+  app.post('/api/task-imports', uploadLimiter);
+  app.post('/api/task-imports/check', uploadLimiter);
 }
 
 // Per-user for asking for access to a document. The answer never says whether

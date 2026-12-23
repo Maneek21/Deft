@@ -24,9 +24,9 @@ import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
 import { NativeCreateError, nativeCreateRequestHash, nativeCreateWithExecutor } from './native-create.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
-import { createNotificationIfAllowed } from './notification-policy.js';
+import { createNotificationsIfAllowed } from './notification-policy.js';
 import { activeOrgMembershipWhere, OrgMembershipError, type OrgRole } from './org-membership.js';
-import { noticeSenderName, peopleViewer, personVisibleSql, visibleEmailSql } from './people-visibility.js';
+import { isGuestRole, noticeSenderName, peopleViewer, personVisibleSql, visibleEmailSql } from './people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from './project-create.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { taskAddRefusal } from './resolve-project-target.js';
@@ -42,6 +42,8 @@ export const UNDO_HOURS = 24;
 const PREVIEW_ROWS = 20;
 /** More than this is a column of other text matched with Labels by mistake. */
 const MAX_NEW_LABELS = 500;
+const MAX_TASK_LABELS = 20;
+const MAX_OTHER_ASSIGNEES = 20;
 
 type Actor = { orgId: string; userId: string };
 type Reader = Pick<CoreDatabaseTransaction, 'select' | 'execute'>;
@@ -90,18 +92,22 @@ async function importerRole(reader: Reader, actor: Actor): Promise<OrgRole> {
   return member.role as OrgRole;
 }
 
-/** The project the tasks go to, for someone who may add tasks to it or make it. A project not made yet has no id. */
-async function importTarget(reader: Reader, actor: Actor, options: TaskImportOptions) {
+/**
+ * The project the tasks go to, for someone who may add tasks to it or make it.
+ * A project not made yet has no id, and its prefix has to be free unless
+ * `anyPrefix`: an import sent again finds the project it made itself.
+ */
+async function importTarget(reader: Reader, actor: Actor, options: TaskImportOptions, anyPrefix = false) {
   await importerRole(reader, actor);
   if (options.new_project) {
     if ((await peopleViewer(actor.orgId, actor.userId, reader)).guest) {
       throw new NativeCreateError(GUEST_PROJECT_CREATE_REFUSAL.error, GUEST_PROJECT_CREATE_REFUSAL.code, 403);
     }
-    const prefix = options.new_project.prefix.toUpperCase();
-    const [taken] = await reader.select({ id: projects.id }).from(projects)
+    const { name, prefix } = options.new_project;
+    const [taken] = anyPrefix ? [] : await reader.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.org_id, actor.orgId), eq(projects.prefix, prefix))).limit(1);
     if (taken) throw new NativeCreateError(PROJECT_PREFIX_TAKEN.error, PROJECT_PREFIX_TAKEN.code, 409);
-    return { id: null, name: options.new_project.name, prefix };
+    return { id: null, name, prefix };
   }
   const [project] = await reader.select({ id: projects.id, name: projects.name, prefix: projects.prefix, deleted: projects.is_deleted }).from(projects)
     .where(and(eq(projects.id, options.project_id!), eq(projects.org_id, actor.orgId), visibleProjectSql(actor.userId))).limit(1);
@@ -166,6 +172,9 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
   const peopleValues = counted(file.rows.flatMap((row) => [...new Set([...assigneeNames(row), ...namesOf(row, 'other_assignees')])]))
     .map(({ value, count }) => ({ value, count, to: chosenPeople.has(value) ? chosenPeople.get(value)! : personOf(value) }));
   const personFor = new Map(peopleValues.map(({ value, to }) => [value, to]));
+  /** Why a name of the file is nobody, unless someone chose that. */
+  const unmatched = (name: string) => (personFor.get(name) || chosenPeople.has(name) ? null
+    : `${idByName.has(samePerson(name)) ? `More than one person here is called “${name}”` : `“${name}” isn’t someone you can assign here`}. The task comes in without them.`);
 
   const chosenStatuses = new Map(options.statuses?.map((choice) => [choice.value, choice.to]));
   const statuses = at('status').length === 0 ? [] : counted(file.rows.map((row) => collapse(cell(row, 'status'))))
@@ -186,7 +195,7 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
   ];
 
   // Only the titles this person can read: the answer never says that a hidden task exists.
-  const existingTitles = new Set(!project.id ? [] : (await reader.select({ title: tasks.title }).from(tasks)
+  const existingTitles = new Set(!project.id || at('title').length === 0 ? [] : (await reader.select({ title: tasks.title }).from(tasks)
     .where(and(eq(tasks.org_id, actor.orgId), eq(tasks.project_id, project.id), eq(tasks.is_deleted, false), visibleTaskSql(actor.userId))))
     .map((task) => sameName(task.title)));
 
@@ -217,9 +226,16 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
       if (!value) problem(index, title, `${label} “${text.slice(0, 60)}” is not a date. It is left empty.`);
       return value;
     };
-    const assignees = assigneeNames(row).flatMap((name) => personFor.get(name) ?? []);
-    const others = namesOf(row, 'other_assignees').flatMap((name) => personFor.get(name) ?? []);
-    const assignee = assignees[0] ?? null;
+    const names = [...new Set([...assigneeNames(row), ...namesOf(row, 'other_assignees')])];
+    for (const name of names) { const why = unmatched(name); if (why) problem(index, title, why); }
+    const assignee = assigneeNames(row).flatMap((name) => personFor.get(name) ?? [])[0] ?? null;
+    /** The first of a list, and a problem that names the rest. */
+    const upTo = <T,>(list: T[], most: number, what: string, nameOf: (one: T) => string) => {
+      if (list.length > most) problem(index, title, `A task takes up to ${most} ${what}. Left out: ${list.slice(most).map(nameOf).join(', ')}.`);
+      return list.slice(0, most);
+    };
+    const rowLabels = [...new Map(namesOf(row, 'labels').map((label) => withoutMentionTokens(trello ? withoutTrelloColour(label) : label)).map((label) => [sameName(label), label])).values()];
+    const others = [...new Set(names.flatMap((name) => personFor.get(name) ?? []))].filter((id) => id !== assignee);
     placeOf.set(index, planned.length);
     planned.push({
       line: row.line, title,
@@ -227,11 +243,11 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
       status: at('status').length === 0 ? 'backlog' : statusFor.get(collapse(cell(row, 'status'))) ?? 'backlog',
       priority: priorityFor.get(collapse(cell(row, 'priority'))) ?? 'p2',
       assignee_id: assignee,
-      other_assignee_ids: [...new Set([...assignees, ...others])].filter((id) => id !== assignee),
+      other_assignee_ids: upTo(others, MAX_OTHER_ASSIGNEES, 'other assignees', (id) => known.get(id)!),
       start_date: dateIn('start_date', 'Start date'),
       due_date: dateIn('due_date', 'Due date'),
       estimation: collapse(cell(row, 'estimate')) || null,
-      labels: [...new Map(namesOf(row, 'labels').map((label) => withoutMentionTokens(trello ? withoutTrelloColour(label) : label)).map((label) => [sameName(label), label])).values()],
+      labels: upTo(rowLabels, MAX_TASK_LABELS, 'labels', (label) => label),
       parent: null,
     });
   });
@@ -397,33 +413,42 @@ async function writeTaskImport(tx: CoreDatabaseTransaction, actor: Actor, plan: 
   return row!;
 }
 
-/** One notice for each person the import gave tasks to, however many. */
-async function noticesInTx(tx: CoreDatabaseTransaction, actor: Actor, plan: Plan, row: TaskImportRow) {
+/**
+ * One notice for each person the import gave tasks to, however many. Sent once
+ * the import is there: it holds up nobody who works in the project, and there
+ * is never a notice for an import that did not happen.
+ */
+async function sendNotices(actor: Actor, plan: Plan, row: TaskImportRow, project: { name: string; prefix: string }) {
   const given = new Map<string, number[]>();
   plan.planned.forEach((task, at) => {
     for (const id of [task.assignee_id, ...task.other_assignee_ids]) {
       if (id && id !== actor.userId) given.set(id, [...(given.get(id) ?? []), at]);
     }
   });
-  if (given.size === 0) return [];
-  const [importer] = await tx.select({ name: users.name }).from(users).where(eq(users.id, actor.userId)).limit(1);
-  const [project] = await tx.select({ name: projects.name, prefix: projects.prefix }).from(projects).where(eq(projects.id, row.project_id)).limit(1);
-  const [first] = await tx.select({ number: tasks.number }).from(tasks).where(eq(tasks.id, row.made[0]!.id)).limit(1);
-  const sent = [];
+  if (given.size === 0) return;
+  const [importer] = await db.select({ name: users.name }).from(users).where(eq(users.id, actor.userId)).limit(1);
+  const [first] = await db.select({ number: tasks.number }).from(tasks).where(and(eq(tasks.id, row.made[0]!.id), eq(tasks.org_id, actor.orgId))).limit(1);
+  const roles = await db.select({ id: orgMembers.user_id, role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, actor.orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, [...given.keys()])));
+  const guests = new Set(roles.filter(({ role }) => isGuestRole(role)).map(({ id }) => id));
+  const notices = [];
   for (const [userId, places] of given) {
-    const sender = await noticeSenderName(actor.orgId, { id: actor.userId, name: importer?.name }, userId, tx);
-    const key = `${project!.prefix}-${first!.number + places[0]!}`;
+    // Only a guest may not know who the importer is.
+    const sender = guests.has(userId) ? await noticeSenderName(actor.orgId, { id: actor.userId, name: importer?.name }, userId) : importer?.name.trim() || 'Someone';
+    const key = `${project.prefix}-${first!.number + places[0]!}`;
     const one = places.length === 1;
-    const notice = await createNotificationIfAllowed({
-      org_id: actor.orgId, user_id: userId, type: 'task_assigned',
+    notices.push({
+      org_id: actor.orgId, user_id: userId, type: 'task_assigned' as const,
       title: `${sender} assigned you ${one ? key : `${places.length} tasks`}`,
-      body: one ? plan.planned[places[0]!]!.title : `Imported into ${project!.name}`,
+      body: one ? plan.planned[places[0]!]!.title : `Imported into ${project.name}`,
       link: one ? `/tasks?task=${key}` : '/tasks?view=my',
       metadata: { import_id: row.id, ...(one ? { task_id: row.made[places[0]!]!.id } : { task_ids: places.map((at) => row.made[at]!.id), grouped: true, kind: 'task_import' }) },
-    }, { channel: 'tasks' }, tx);
-    if (notice) sent.push(notice);
+    });
   }
-  return sent;
+  const sent = await createNotificationsIfAllowed(notices, { channel: 'tasks' });
+  // Now rather than when the queue comes to it, so an undo finds every Inbox item it has to resolve.
+  await syncNotificationsToAttention(sent);
+  await emitVisibleNotifications(sent);
 }
 
 /**
@@ -432,8 +457,10 @@ async function noticesInTx(tx: CoreDatabaseTransaction, actor: Actor, plan: Plan
  * made. `key` names this one import: sent again, it answers with what was made.
  */
 export async function runTaskImport(actor: Actor, bytes: Uint8Array, fileName: string, options: TaskImportOptions, digest: string, key: string) {
+  // Refused before the file is read, and again with the rest of the plan.
+  await importTarget(db, actor, options, true);
   const file = readTaskFile(bytes);
-  let after: { notices: Awaited<ReturnType<typeof noticesInTx>> } | null = null;
+  let imported: Plan | null = null;
   const { row, project, replayed } = await db.transaction(async (tx) => {
     const reading = tx as CoreDatabaseTransaction;
     await importerRole(reading, actor);
@@ -453,7 +480,7 @@ export async function runTaskImport(actor: Actor, bytes: Uint8Array, fileName: s
         if (plan.digest !== digest) throw new NativeCreateError('Something changed since you checked this file. Look at it again before you import.', 'IMPORT_CHANGED', 409);
         if (plan.planned.length === 0) throw new NativeCreateError('There is nothing to import from this file', 'NOTHING_TO_IMPORT', 400);
         const made = await writeTaskImport(reading, actor, plan, fileName);
-        after = { notices: await noticesInTx(reading, actor, plan, made) };
+        imported = plan;
         return made;
       },
     });
@@ -467,12 +494,11 @@ export async function runTaskImport(actor: Actor, bytes: Uint8Array, fileName: s
     throw error;
   });
 
-  const told = after as { notices: Awaited<ReturnType<typeof noticesInTx>> } | null;
-  if (told) {
+  const plan = imported as Plan | null;
+  if (plan) {
     emitOrgTaskEvent(actor.orgId, 'task:created', { task_ids: row.made.map((task) => task.id), project_id: row.project_id });
     try {
-      await syncNotificationsToAttention(told.notices);
-      await emitVisibleNotifications(told.notices);
+      await sendNotices(actor, plan, row, project);
     } catch {
       console.error('Failed to deliver the notices of a task import');
     }
