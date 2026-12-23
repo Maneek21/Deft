@@ -66,6 +66,7 @@ import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
 import { driveFileRoutes, mcpDriveUploadRoutes } from './routes/drive-files.js';
+import { createPublicFileLinkRoutes, driveFileLinkRoutes, fileLinkAdminRoutes } from './routes/drive-file-links.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { linkedDocumentRoutes } from './routes/linked-documents.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
@@ -303,6 +304,13 @@ app.route('/api/ics', icsPublicRoutes);
 app.use('/api/invites/*', inviteLimiter);
 app.route('/api/invites', inviteRoutes);
 
+// Download links for files in drives: whoever has the token opens the link and
+// downloads its file with no session. The token travels in the POST body, never
+// in a URL. Exactly these two POSTs are open (request-gate.ts), with their own
+// limits per client address and per link; the routes to manage links are
+// mounted after authMiddleware below.
+app.route('/api/file-links', createPublicFileLinkRoutes());
+
 // Browser errors, reported by the web app to its own cell, signed in or not.
 // Hosted cells scrub and forward them; every other install keeps nothing.
 // Its own limits per session and per client address (routes/telemetry.ts).
@@ -409,7 +417,9 @@ app.route('/api/manager', managerRoutes);
 app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
 app.route('/api/drives', driveRoutes);
+app.route('/api/drive-files', driveFileLinkRoutes);
 app.route('/api/drive-files', driveFileRoutes);
+app.route('/api/file-links', fileLinkAdminRoutes);
 app.route('/api/doc-folders', docFolderRoutes);
 // Sheets off switch: fail-closed 404 on any spreadsheet ID across all /api/documents/:id* routes when disabled.
 app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);

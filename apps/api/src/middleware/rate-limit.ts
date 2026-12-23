@@ -570,6 +570,41 @@ export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}
 
 export const icsFeedLimiter = createIcsFeedRateLimiter();
 
+export interface FileLinkRateLimits {
+  /** Every request to the open file-link routes, per client address. */
+  address: MiddlewareHandler;
+  /** Counts a download of one link; a 429 when it has had too many this minute. */
+  takeDownload: (c: Context, linkId: string) => Response | null;
+}
+
+// Download links for files in drives (routes/drive-file-links.ts), open to
+// anyone. Addresses are kept in memory only, for the window.
+export function createFileLinkRateLimits(options: {
+  addressLimit?: number; linkLimit?: number; windowMs?: number; maxBuckets?: number; now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+} = {}): FileLinkRateLimits {
+  const addressLimit = resolvePositiveOption(options.addressLimit, positiveIntFromEnv('DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE', isProduction ? 60 : 600));
+  const linkLimit = resolvePositiveOption(options.linkLimit, positiveIntFromEnv('DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE', isProduction ? 30 : 300));
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 10_000);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? ipKey;
+  const byAddress = new Map<string, FixedWindowBucket>();
+  const byLink = new Map<string, FixedWindowBucket>();
+  const take = (c: Context, store: Map<string, FixedWindowBucket>, key: string, limit: number): Response | null => {
+    if (shouldBypassRateLimitForAudit(c)) return null;
+    const at = now();
+    const bucket = incrementFixedWindowBucket(store, key, at, windowMs, maxBuckets);
+    if (bucket.count <= limit) return null;
+    c.header('Retry-After', String(Math.max(1, Math.ceil((bucket.windowStart + windowMs - at) / 1000))));
+    return c.json({ error: 'Too many requests. Try again in a minute.', code: 'RATE_LIMITED' }, 429);
+  };
+  return {
+    address: async (c, next) => take(c, byAddress, await resolveIp(c), addressLimit) ?? next(),
+    takeDownload: (c, linkId) => take(c, byLink, linkId, linkLimit),
+  };
+}
+
 export interface AuthRefreshRateLimits {
   sessionPerMinute: number;
   ipPerMinute: number;

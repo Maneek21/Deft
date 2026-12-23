@@ -199,6 +199,17 @@ const nextConfig: NextConfig = {
         source,
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       })),
+      {
+        // A file shared outside the workspace (app/f/link): anyone can open
+        // it. The token is after `#`, so it is never sent; the page is kept
+        // out of caches and search all the same.
+        source: '/f/link',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'private, no-store' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      },
     ];
   },
 };
