@@ -157,7 +157,7 @@ test('invite and reset pages send no Referer', async () => {
     }
     return policy;
   };
-  for (const source of ['/invite', '/invite/:path*', '/reset-password']) {
+  for (const source of ['/invite', '/invite/:path*', '/reset-password', '/confirm-email']) {
     assert.equal(policyFor(source), 'no-referrer', source);
   }
   assert.equal(policyFor('/login'), 'strict-origin-when-cross-origin');

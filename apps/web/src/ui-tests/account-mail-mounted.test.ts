@@ -1,0 +1,177 @@
+/**
+ * A hosted workspace's emails, in Chromium with the API answered by page.route: the pages the emails link to do
+ * nothing until their one button is pressed, and what Deft shows a person about their own email.
+ */
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+const src = (relative: string) => JSON.stringify(path.join(web, 'src', relative));
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'const router = { push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }; export const usePathname = () => window.location.pathname; export const useRouter = () => router; export const useSearchParams = () => new URLSearchParams(window.location.search);',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+};
+const claims = (value: object) => `header.${Buffer.from(JSON.stringify(value)).toString('base64url')}.signature`;
+const SESSION = claims({ id: 'user-a', org_id: 'org', sid: 's', jti: 'j' });
+const TOKEN = [{ alg: 'HS256' }, { link: 'one' }].map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.') + '.c2lnbmVk';
+const MAILED = TOKEN.split('.').map((part) => Buffer.from(part, 'base64url').toString('hex')).join('.');
+
+let browser: any;
+let script = '';
+before(async () => {
+  const result = await build({
+    stdin: {
+      contents: `import { createElement as h } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthProvider } from ${src('lib/auth-context.tsx')};
+import { LinkTokenBoundary } from ${src('lib/use-link-token.tsx')};
+import ConfirmPage from ${src('app/confirm-email/page.tsx')};
+import { EmailAddressField, ConfirmEmailLine } from ${src('components/confirm-email.tsx')};
+const PAGES = {
+  '/confirm-email': ConfirmPage,
+  '/profile': EmailAddressField,
+  '/settings': ConfirmEmailLine,
+  '/home': () => h(ConfirmEmailLine, { closable: true }),
+};
+createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(LinkTokenBoundary, null, h(PAGES[window.location.pathname]))));`,
+      resolveDir: web, loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    plugins: [{ name: 'next-stubs', setup(b: any) {
+      b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+    } }],
+  });
+  script = result.outputFiles[0].text;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+type Reply = { status?: number; body?: unknown } | 'refuse';
+async function open(t: any, address: string, options: { mail?: () => unknown; answer?: (path: string) => Reply; signedIn?: boolean } = {}) {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  const seen: Array<{ method: string; path: string; body: any }> = [];
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const target = new URL(request.url());
+    if (!target.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (target.pathname === '/api/auth/me') {
+      const mail = options.mail?.();
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({
+        user: { id: 'user-a', name: 'Ada', email: 'ada@example.test', timezone: 'UTC', role: 'guest' }, org: { id: 'org', name: 'Org', slug: 'org' }, ...(mail ? { mail } : {}),
+      }) });
+    }
+    seen.push({ method: request.method(), path: target.pathname, body: request.postDataJSON() });
+    const reply = options.answer?.(target.pathname) ?? { body: {} };
+    if (reply === 'refuse') return route.abort();
+    return route.fulfill({ status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.body ?? {}) });
+  });
+  await tab.addInitScript((session: string | null) => {
+    if (!session) return;
+    localStorage.setItem('deft-access-token', session);
+    localStorage.setItem('deft-refresh-token', session);
+  }, options.signedIn === false ? null : SESSION);
+  await tab.goto(`http://127.0.0.1${address}`);
+  await tab.addScriptTag({ content: script });
+  return { tab, seen };
+}
+
+const LINK_PAGES = [
+  { path: '/confirm-email', endpoint: '/api/auth/email/confirm', button: 'Confirm my email', done: 'Email confirmed' },
+];
+
+for (const page of LINK_PAGES) {
+  test(`${page.path}: opening it does nothing; the button does it once, signed in or not`, async (t) => {
+    for (const [fragment, signedIn] of [[`#mail=${MAILED}`, false], [`#token=${TOKEN}`, true]] as const) {
+      const { tab, seen } = await open(t, `${page.path}${fragment}`, { signedIn });
+      const button = tab.getByRole('button', { name: page.button });
+      await button.waitFor();
+      assert.equal(await tab.getByRole('button').count(), 1, 'one button');
+      await tab.waitForTimeout(200);
+      assert.deepEqual(seen, [], 'nothing was asked');
+      assert.equal(new URL(tab.url()).hash, '', 'the token left the address');
+      await button.click();
+      await tab.getByRole('heading', { name: page.done }).waitFor();
+      assert.deepEqual(seen, [{ method: 'POST', path: page.endpoint, body: { token: TOKEN } }]);
+      assert.equal(await tab.getByRole('button').count(), 0);
+      assert.equal(await tab.getByRole('link', { name: 'Open Deft' }).count(), 1);
+    }
+  });
+
+  test(`${page.path}: a dead link, no link, too many tries and no connection each say so`, async (t) => {
+    const dead = await open(t, `${page.path}#token=${TOKEN}`, { answer: () => ({ status: 400, body: { code: 'LINK_INVALID' } }) });
+    await dead.tab.getByRole('button', { name: page.button }).click();
+    await dead.tab.getByText('This link no longer works', { exact: false }).waitFor();
+    assert.equal(await dead.tab.getByRole('button').count(), 0);
+
+    const none = await open(t, page.path);
+    await none.tab.getByText('This link no longer works', { exact: false }).waitFor();
+    assert.deepEqual(none.seen, []);
+
+    let reply: Reply = { status: 429 };
+    const again = await open(t, `${page.path}#token=${TOKEN}`, { answer: () => reply });
+    await again.tab.getByRole('button', { name: page.button }).click();
+    await again.tab.getByRole('alert').filter({ hasText: 'Too many attempts' }).waitFor();
+    reply = 'refuse';
+    await again.tab.getByRole('button', { name: page.button }).click();
+    await again.tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+    reply = {};
+    await again.tab.getByRole('button', { name: page.button }).click();
+    await again.tab.getByRole('heading', { name: page.done }).waitFor();
+  });
+}
+
+test('Profile: confirm your email, then Confirmed once the link was opened in another tab', async (t) => {
+  let confirmed = false;
+  const { tab, seen } = await open(t, '/profile', { mail: () => ({ confirmed, missed_messages: true }), answer: () => ({ status: 202, body: { status: 'queued' } }) });
+  await tab.getByText('ada@example.test').waitFor();
+  await tab.getByRole('button', { name: 'Confirm your email' }).click();
+  await tab.getByText('Email sent.', { exact: false }).waitFor();
+  assert.deepEqual(seen.map((call) => call.path), ['/api/auth/email/confirm-request']);
+  await tab.getByRole('button', { name: 'Send again' }).waitFor();
+  confirmed = true;
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await tab.getByText('Confirmed', { exact: true }).waitFor();
+  assert.equal(await tab.getByRole('button').count(), 0);
+});
+
+test('Profile: a refusal says why', async (t) => {
+  const { tab } = await open(t, '/profile', { mail: () => ({ confirmed: false, missed_messages: true }), answer: () => ({ status: 429, body: { error: 'You can ask for three emails an hour. Try again later.', code: 'RATE_LIMITED' } }) });
+  await tab.getByRole('button', { name: 'Confirm your email' }).click();
+  await tab.getByRole('alert').filter({ hasText: 'three emails an hour' }).waitFor();
+});
+
+test('Settings has one line, Home one that stays closed; confirmed or self-hosted there is none, and no address in Profile either', async (t) => {
+  const mail = () => ({ confirmed: false, missed_messages: true });
+  const settings = await open(t, '/settings', { mail });
+  await settings.tab.getByText('Your email is not confirmed.', { exact: false }).waitFor();
+  assert.equal(await settings.tab.getByRole('button').count(), 0, 'it cannot be closed in Settings');
+
+  const home = await open(t, '/home', { mail });
+  await home.tab.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await home.tab.getByTestId('confirm-email-line').count(), 0);
+  await home.tab.goto('http://127.0.0.1/home');
+  await home.tab.addScriptTag({ content: script });
+  await home.tab.waitForTimeout(400);
+  assert.equal(await home.tab.getByTestId('confirm-email-line').count(), 0, 'closed for good');
+
+  for (const [address, state] of [['/settings', () => ({ confirmed: true, missed_messages: true })], ['/home', undefined], ['/settings', undefined], ['/profile', undefined]] as const) {
+    const { tab } = await open(t, address, { mail: state });
+    await tab.waitForTimeout(400);
+    assert.equal(await tab.locator('#root').innerText(), '', `${address} shows nothing`);
+  }
+});

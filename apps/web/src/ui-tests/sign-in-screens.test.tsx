@@ -25,7 +25,7 @@ const PAGES = [
   'app/reset-password/page.tsx', 'app/two-step-setup/page.tsx', 'app/setup-ai/page.tsx', 'app/welcome/page.tsx',
   'app/oauth/authorize/page.tsx', 'app/license/page.tsx', 'app/not-found.tsx',
 ];
-const FILES = [...PAGES, 'components/auth-screen.tsx', 'components/two-step-enrolment.tsx', 'components/two-step-settings.tsx'];
+const FILES = [...PAGES, 'components/mail-link-action.tsx', 'components/auth-screen.tsx', 'components/two-step-enrolment.tsx', 'components/two-step-settings.tsx'];
 
 test('every page is drawn in the shared frame', () => {
   for (const file of PAGES) assert.match(source(file), /<AuthScreen\b/, file);

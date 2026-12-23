@@ -84,6 +84,7 @@ function home({ role = 'member', data = core() as ReturnType<typeof core> | null
     '@/lib/auth-context': { useAuth: () => ({ user: state.widgetContext.user }) },
     // The Chat badge's own per-space counts (the layout's), here those of the dashboard's list.
     '@/lib/chat-context': { useChatContext: () => ({ openDmWith: () => {}, unreadCountsLoaded: unreadLoaded, unreadCounts: chatCounts ?? new Map(((data as { unread_spaces?: { space_id: string; unread_count: number }[] } | null)?.unread_spaces ?? []).map((u) => [u.space_id, u.unread_count])) }) },
+    '@/components/confirm-email': { ConfirmEmailLine: marker('confirm-email') },
     '@/components/ai-provider-banner': { AIProviderBanner: marker('ai-banner') },
     '@/components/confirm-dialog': { __esModule: true, default: marker('confirm') },
     '@/lib/sanitize': { sanitizeHtml: (value: string) => value },

@@ -33,6 +33,8 @@ import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsCha
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { SecondStepRequiredError } from '../lib/two-step-policy.js';
 import { pausedNotice } from '../lib/paused-start.js';
+import { ownMailSettings } from '../lib/account-mail.js';
+import { mailTarget } from '../lib/hosted-mail.js';
 import { isInstallPingOn, sendInstallPing } from '../lib/telemetry/install-ping.js';
 
 export const authRoutes = new Hono();
@@ -415,10 +417,13 @@ authRoutes.get('/me', async (c) => {
 
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
+    // Hosted only: the person's own email settings. Left out when they cannot be read.
+    const mail = mailTarget() ? await ownMailSettings(user.id).catch(() => undefined) : undefined;
     return c.json({
       user: { ...user, role: membership.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
+      ...(mail ? { mail } : {}),
     });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);

@@ -16,6 +16,7 @@ import { firstReadsFor } from './first-reads';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
+import { parseMailSettings, type MailSettings } from './mail-settings';
 import { oauthMarkerQuery } from './oauth-popup-marker';
 
 type NotificationPreferences = {
@@ -73,6 +74,8 @@ type AuthContextType = {
   org: Org | null;
   /** Set while the workspace is paused (read-only), from GET /api/auth/me. */
   paused: PausedNotice | null;
+  /** The person's own email settings; null where Deft sends no email (self-hosted). */
+  mail?: MailSettings | null;
   loading: boolean;
   sessionCacheScope: string | null;
   /** Resolves with a challenge when the account still needs its code. */
@@ -204,6 +207,7 @@ const AUTH_PAGE_PATHS = new Set([
   '/signup',
   '/forgot-password',
   '/reset-password',
+  '/confirm-email',
 ]);
 
 export function safePostLoginDestination(value: unknown): string | null {
@@ -234,6 +238,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [org, setOrg] = useState<Org | null>(null);
   const [paused, setPaused] = useState<PausedNotice | null>(null);
+  /** Kept with whose they are, so they are never shown for the next person in this tab. */
+  const [mailOf, setMailOf] = useState<{ userId: string; settings: MailSettings | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
   /** Set while a rate-limited identity check waits to retry: the delay before it does. */
@@ -248,7 +254,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/invite' || pathname?.startsWith('/invite/');
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/invite' || pathname?.startsWith('/invite/');
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);
@@ -316,6 +322,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
+        setMailOf({ userId: data.user.id, settings: parseMailSettings(data.mail) });
         setConnectionInterrupted(false);
         setQuietRetryMs(null);
         // Use browser timezone if DB has default 'UTC' (means not yet auto-detected)
@@ -590,7 +597,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, org, paused, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, sessionTicket, adoptSession }}>
+    <AuthContext.Provider value={{ user, org, paused, mail: user && mailOf?.userId === user.id ? mailOf.settings : null, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, sessionTicket, adoptSession }}>
       {connectionInterrupted && !credentialPage ? <main className="min-h-dvh flex items-center justify-center bg-[var(--background)] p-6 text-[var(--on-surface)]">
         <div className="max-w-sm space-y-4 text-center" role="status">
           <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>

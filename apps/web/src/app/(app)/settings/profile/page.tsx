@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth-context';
 import { CheckCircle2, Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
+import { EmailAddressField } from '@/components/confirm-email';
 import { TwoStepSettings } from '@/components/two-step-settings';
 
 const COMMON_TIMEZONES = [
@@ -282,6 +283,7 @@ export default function ProfileSettingsPage() {
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Title</span>
                   <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Founder, Head Grower, Ops Lead..." className="deft-input w-full" />
                 </label>
+                <EmailAddressField />
                 <div className="min-w-0 space-y-2 md:col-span-2">
                   <div className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Avatar</div>
                   <div className="-mx-1 flex w-full max-w-full gap-2 overflow-x-auto px-1 pb-2">
