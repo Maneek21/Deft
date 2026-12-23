@@ -248,8 +248,14 @@ jobs:
         name: Verify the CI and Security path classifiers stay in step
         run: node --test scripts/ci-path-classifiers.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the Shared UI parts together run every test once
+        run: node --test scripts/ui-test-parts.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
         name: Verify container process supervision
         run: node --test scripts/docker-entrypoint.test.mjs
+      - if: needs.changes.outputs.docs_only != 'true'
+        name: Verify the image's compiled API sources are used and never stale
+        run: node --test scripts/api-compile-cache.test.mjs
       - if: needs.changes.outputs.docs_only != 'true'
         name: Verify public URL and page policy injection
         run: pnpm test:public-env
@@ -358,10 +364,16 @@ jobs:
         name: Type check Web
         run: pnpm --filter @deft/web typecheck
 
+  # Two parts side by side. Type Check reads this job's one result, which is
+  # success only when every part succeeded.
   typecheck-ui:
-    name: Shared UI
+    name: Shared UI (part ${{ matrix.part }}/2)
     runs-on: ubuntu-24.04
     needs: [release-scope, check-app-boundary, changes]
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - name: No code changed
         if: needs.changes.outputs.docs_only == 'true'
@@ -384,7 +396,7 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - if: needs.changes.outputs.docs_only != 'true'
         name: Test the shared look
-        run: pnpm --filter @deft/web exec tsx --test "src/ui-tests/**/*.test.{ts,tsx}"
+        run: node scripts/run-ui-tests.mjs ${{ matrix.part }}/2
 
   typecheck-web:
     name: Web lint and interactions
@@ -1645,6 +1657,18 @@ jobs:
             test "$(cat apps/api/uploads/clips/newer-upload)" = new
             test -w apps/web/.next/cache
             pnpm --version
+          '
+      - name: Verify the API started from the sources the image holds compiled
+        # tsx's folder: links are files from the image, plain files are ones
+        # this start had to compile. A few plain files may come from packages.
+        # Every file the image holds must have its link.
+        run: |
+          docker exec deft-browser-app sh -c '
+            kept="$(find /app/apps/api/dist/compile-cache -type f | wc -l)"
+            linked="$(find /tmp/tsx-1000 -type l | wc -l)"
+            compiled="$(find /tmp/tsx-1000 -type f | wc -l)"
+            echo "held by the image: $kept, linked: $linked, compiled at start: $compiled"
+            test "$kept" -gt 0 && test "$linked" -eq "$kept" && test "$compiled" -lt 20
           '
       - name: Import a document inside the image through the prebuilt worker entry
         # Fails unless the API server chose the prebuilt entry at start (its

@@ -134,6 +134,10 @@ COPY --from=builder /app/LICENSE ./
 COPY --from=builder /app/NOTICE ./
 COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
 
+# Compile the API's sources once, here and not at every start. This runs in the
+# last stage because tsx keeps results per file path and per TypeScript settings.
+RUN node scripts/build-api-compile-cache.mjs
+
 # The only folders the servers write to. docker-entrypoint.sh starts as root,
 # hands existing uploads to node, then runs the web and API servers as node.
 # The root group can write too: a container with every capability dropped stays
