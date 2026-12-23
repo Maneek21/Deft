@@ -529,6 +529,56 @@ test('undo keeps every task that somebody changed, however they did, and counts 
   assert.deepEqual(undone.body.import.undone, { removed: 3, kept: 11 });
 });
 
+test('undo keeps a task that somebody watches, links, tags, records on or names, and only inside the workspace', async () => {
+  const names = ['Watched', 'Linked to', 'Linked from', 'Tagged', 'Clip', 'Related to', 'Related from', 'Named', 'Cited', 'Elsewhere', 'Alone'];
+  const done = (await bring(P.member, `Title\n${names.join('\n')}`)).body.import;
+  const T = Object.fromEntries((await live()).map((t) => [t.title, t.id]));
+  assert.ok((await as(P.second).request(`/api/tasks/${T.Watched}/watch`, { method: 'POST' })).ok);
+  const edge = (where: string, from: [string, string], to: [string, string]) => q(`INSERT INTO cross_references (id, org_id, source_type, source_id, target_type, target_id, created_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)`, [id(), where, ...from, ...to, P.owner]);
+  await edge(org, ['message', id()], ['task', T['Linked to']]);
+  await edge(org, ['task', T['Linked from']], ['decision', id()]);
+  await edge(otherOrg, ['message', id()], ['task', T.Elsewhere]);
+  const tagId = id();
+  await q(`INSERT INTO tags (id, org_id, name) VALUES ($1, $2, 'later')`, [tagId, org]);
+  await q(`INSERT INTO entity_tags (id, org_id, tag_id, entity_type, entity_id) VALUES ($1, $2, $3, 'task', $4)`, [id(), org, tagId, T.Tagged]);
+  await q(`INSERT INTO clips (id, org_id, context_type, context_id, created_by, file_key) VALUES ($1, $2, 'task', $3, $4, 'k')`, [id(), org, T.Clip, P.owner]);
+  const relation = async (source: string, target: string) => {
+    const set = id();
+    await q(`INSERT INTO resource_relation_sets (id, org_id, source_provider_kind, source_provider_instance_id, source_resource_type, source_resource_id, relation_key, updated_by_actor_type, updated_by_actor_id)
+      VALUES ($1, $2, 'core', 'tasks', 'task', $3, 'about', 'human', $4)`, [set, org, source, P.owner]);
+    await q(`INSERT INTO resource_relation_edges (id, org_id, relation_set_id, target_provider_kind, target_provider_instance_id, target_resource_type, target_resource_id, position, created_by_actor_type, created_by_actor_id)
+      VALUES ($1, $2, $3, 'core', 'tasks', 'task', $4, 0, 'human', $5)`, [id(), org, set, target, P.owner]);
+  };
+  await relation(T['Related from'], T['Related to']);
+  await q(`INSERT INTO native_reference_states (id, org_id, source_kind, source_id, content_hash, current_refs) VALUES ($1, $2, 'message', $3, 'h', $4)`,
+    [id(), org, id(), JSON.stringify([{ schema_version: '1', resource_type: 'task', resource_id: T.Named, provider: { kind: 'core', provider_instance_id: 'tasks' } }])]);
+  const page = id();
+  await q(`INSERT INTO wiki_pages (id, org_id, title, slug, content, type) VALUES ($1, $2, 'Page', $3, '', 'concept')`, [page, org, `p-${tag}`]);
+  await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, $2, $3, 'task', $4)`, [id(), org, page, T.Cited]);
+  try {
+    assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 9 });
+    assert.deepEqual((await live()).map((t) => t.title), names.slice(0, 9));
+  } finally {
+    for (const table of ['resource_relation_edges', 'resource_relation_sets', 'native_reference_states', 'entity_tags', 'tags', 'clips', 'cross_references', 'wiki_citations', 'wiki_pages']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
+    await q(`DELETE FROM task_watchers WHERE task_id = ANY($1::text[])`, [Object.values(T)]);
+  }
+});
+
+test('an undo that keeps some tasks clears the notices of the removed ones, and leaves those of the kept ones', async () => {
+  const done = (await bring(P.member, 'Title,Assignee\nA,Zoë Second\nB,Olive Owner\nC,Ada Admin\nD,Ada Admin')).body.import;
+  const T = Object.fromEntries((await live()).map((t) => [t.title, t.id]));
+  const other = id();
+  await q(`INSERT INTO notifications (id, org_id, user_id, type, title, metadata) VALUES ($1, $2, $3, 'task_updated', 'Moved', $4)`, [other, org, P.guest, JSON.stringify({ task_id: T.A })]);
+  for (const title of ['B', 'C']) assert.ok((await as(P.second).request(`/api/tasks/${T[title]}/comments`, { method: 'POST', body: JSON.stringify({ content: 'mine' }) })).ok);
+  await q(`DELETE FROM notifications WHERE org_id = $1 AND metadata->>'import_id' IS NULL AND id <> $2`, [org, other]);
+  assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 2 });
+  const read = Object.fromEntries((await q(`SELECT user_id, is_read FROM notifications WHERE org_id = $1`, [org])).map((n) => [n.user_id, n.is_read]));
+  assert.deepEqual(read, { [P.second]: true, [P.owner]: false, [P.admin]: false, [P.guest]: true });
+  const items = Object.fromEntries((await q(`SELECT i.user_id, i.state FROM attention_items i WHERE i.org_id = $1 AND i.kind = 'task_assigned'`, [org])).map((i) => [i.user_id, i.state]));
+  assert.deepEqual(items, { [P.second]: 'resolved', [P.owner]: 'open_unseen', [P.admin]: 'open_unseen' });
+});
+
 test('a thousand rows, and the limits of a file', async () => {
   const csv = `Key,Title,Description,Labels,Assignee,Parent key\n${Array.from({ length: 1000 }, (_, i) => `K-${i},Task ${i},"${'text '.repeat(40)}","L${i % 30},M",Zoë Second,${i % 10 ? `K-${i - (i % 10)}` : ''}`).join('\n')}`;
   const started = Date.now();

@@ -12,7 +12,7 @@
 //   assignee gets one notice for all of them.
 // - The text of the file is stored as text: escaped, and never a mention.
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentEmployees, auditLog, labels, notifications, orgMembers, projects, taskActivity, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { taskImports, type ImportedTask, type TaskImportRow } from '@deft/db/task-imports';
@@ -523,37 +523,67 @@ export async function undoableTaskImports(actor: Actor) {
 }
 
 /**
- * Which tasks of an import an undo deletes: those still as it made them. A task
- * deleted since is neither removed nor kept. Changed is: anything
- * on the task itself, its history, labels or people, and anything added to it
- * (a comment, a reaction, a file, a link, a subtask from elsewhere).
+ * Which tasks of an import an undo deletes: those still as it made them, that
+ * nobody has used. A task deleted since is neither removed nor kept. Used is:
+ * anything changed on the task itself, its history, labels or people; anything
+ * added to it (a comment, a reaction, a file, a watcher, a tag, a clip, a
+ * subtask from elsewhere); and anything that points at it or it points at (a
+ * task, a document, a page, an app's record, a mention). Notices, nudges and
+ * marks of possible duplicates are made by Deft itself and keep nothing.
+ * The used tasks are worked out once, for all of them: the tasks are held
+ * meanwhile. Tables without an org_id are read through `mine`, which has it.
  */
 async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Promise<{ removed: string[]; kept: number }> {
+  const org = sql`${row.org_id}::text`;
   const result = await tx.execute(sql`
-    WITH made AS (
+    WITH made AS MATERIALIZED (
       SELECT entry->>'id' AS id, entry->'label_ids' AS label_ids, entry->'assignee_ids' AS assignee_ids
       FROM jsonb_array_elements(${JSON.stringify(row.made)}::jsonb) entry
+    ), mine AS MATERIALIZED (
+      SELECT t.id, t.parent_task_id, t.updated_at = i.imported_at AS same, made.label_ids, made.assignee_ids
+      FROM made
+      JOIN task_imports i ON i.id = ${row.id} AND i.org_id = ${org}
+      JOIN tasks t ON t.id = made.id AND t.org_id = ${org} AND t.is_deleted = false
+    ), labels_then AS (
+      SELECT mine.id, label_id FROM mine, jsonb_array_elements_text(mine.label_ids) label_id
+    ), labels_now AS (
+      SELECT mine.id, l.label_id FROM task_labels l JOIN mine ON mine.id = l.task_id
+    ), people_then AS (
+      SELECT mine.id, user_id FROM mine, jsonb_array_elements_text(mine.assignee_ids) user_id
+    ), people_now AS (
+      SELECT mine.id, p.user_id FROM task_assignees p JOIN mine ON mine.id = p.task_id
+    ), used AS (
+      SELECT id FROM mine WHERE NOT same
+      UNION SELECT mine.id FROM mine LEFT JOIN task_activity a ON a.task_id = mine.id AND a.org_id = ${org} GROUP BY mine.id HAVING count(a.id) <> 1
+      UNION SELECT id FROM (SELECT * FROM labels_then EXCEPT SELECT * FROM labels_now) gone
+      UNION SELECT id FROM (SELECT * FROM labels_now EXCEPT SELECT * FROM labels_then) added
+      UNION SELECT id FROM (SELECT * FROM people_then EXCEPT SELECT * FROM people_now) gone
+      UNION SELECT id FROM (SELECT * FROM people_now EXCEPT SELECT * FROM people_then) added
+      UNION SELECT w.task_id FROM task_watchers w JOIN mine ON mine.id = w.task_id
+      UNION SELECT l.source_task_id FROM task_relationships l JOIN mine ON mine.id = l.source_task_id
+      UNION SELECT l.target_task_id FROM task_relationships l JOIN mine ON mine.id = l.target_task_id
+      UNION SELECT c.task_id FROM task_comments c JOIN mine ON mine.id = c.task_id WHERE c.org_id = ${org}
+      UNION SELECT r.task_id FROM task_reactions r JOIN mine ON mine.id = r.task_id WHERE r.org_id = ${org}
+      UNION SELECT f.task_id FROM task_attachments f JOIN mine ON mine.id = f.task_id WHERE f.org_id = ${org}
+      UNION SELECT f.task_id FROM files f JOIN mine ON mine.id = f.task_id WHERE f.org_id = ${org}
+      UNION SELECT d.task_id FROM task_document_links d JOIN mine ON mine.id = d.task_id WHERE d.org_id = ${org}
+      UNION SELECT w.source_id FROM wiki_citations w JOIN mine ON mine.id = w.source_id WHERE w.org_id = ${org} AND w.source_type = 'task'
+      UNION SELECT x.source_id FROM cross_references x JOIN mine ON mine.id = x.source_id WHERE x.org_id = ${org} AND x.source_type = 'task'
+      UNION SELECT x.target_id FROM cross_references x JOIN mine ON mine.id = x.target_id WHERE x.org_id = ${org} AND x.target_type = 'task'
+      UNION SELECT e.entity_id FROM entity_tags e JOIN mine ON mine.id = e.entity_id WHERE e.org_id = ${org} AND e.entity_type = 'task'
+      UNION SELECT c.context_id FROM clips c JOIN mine ON mine.id = c.context_id WHERE c.org_id = ${org} AND c.context_type = 'task' AND c.is_deleted = false
+      UNION SELECT e.target_resource_id FROM resource_relation_edges e JOIN mine ON mine.id = e.target_resource_id
+        WHERE e.org_id = ${org} AND e.target_provider_kind = 'core' AND e.target_resource_type = 'task' AND e.is_deleted = false
+      UNION SELECT s.source_resource_id FROM resource_relation_sets s JOIN mine ON mine.id = s.source_resource_id
+        JOIN resource_relation_edges e ON e.relation_set_id = s.id AND e.org_id = ${org} AND e.is_deleted = false
+        WHERE s.org_id = ${org} AND s.source_provider_kind = 'core' AND s.source_resource_type = 'task'
+      UNION SELECT ref->>'resource_id' FROM native_reference_states n CROSS JOIN LATERAL jsonb_array_elements(n.current_refs) ref
+        JOIN mine ON mine.id = ref->>'resource_id'
+        WHERE n.org_id = ${org} AND n.is_deleted = false AND n.current_refs <> '[]'::jsonb AND ref->>'resource_type' = 'task'
+      UNION SELECT child.parent_task_id FROM tasks child JOIN mine ON mine.id = child.parent_task_id LEFT JOIN made ON made.id = child.id
+        WHERE child.org_id = ${org} AND child.is_deleted = false AND made.id IS NULL
     )
-    SELECT t.id, t.parent_task_id, (
-      t.updated_at = i.imported_at
-      AND (SELECT count(*) FROM task_activity a WHERE a.task_id = t.id) = 1
-      AND NOT EXISTS (SELECT 1 FROM task_comments c WHERE c.task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM task_reactions r WHERE r.task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM task_attachments f WHERE f.task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM files f WHERE f.task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM task_document_links d WHERE d.task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM task_relationships l WHERE l.source_task_id = t.id OR l.target_task_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM wiki_citations w WHERE w.source_type = 'task' AND w.source_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM cross_references x WHERE x.org_id = t.org_id AND x.source_type = 'module_record' AND x.target_type = 'task' AND x.target_id = t.id)
-      AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id = t.id AND child.is_deleted = false AND child.id NOT IN (SELECT id FROM made))
-      AND (SELECT COALESCE(jsonb_agg(l.label_id ORDER BY l.label_id), '[]'::jsonb) FROM task_labels l WHERE l.task_id = t.id)
-        = (SELECT COALESCE(jsonb_agg(v ORDER BY v), '[]'::jsonb) FROM jsonb_array_elements_text(made.label_ids) v)
-      AND (SELECT COALESCE(jsonb_agg(p.user_id ORDER BY p.user_id), '[]'::jsonb) FROM task_assignees p WHERE p.task_id = t.id)
-        = (SELECT COALESCE(jsonb_agg(v ORDER BY v), '[]'::jsonb) FROM jsonb_array_elements_text(made.assignee_ids) v)
-    ) AS untouched
-    FROM made
-    JOIN task_imports i ON i.id = ${row.id} AND i.org_id = ${row.org_id}
-    JOIN tasks t ON t.id = made.id AND t.org_id = ${row.org_id} AND t.is_deleted = false`);
+    SELECT mine.id, mine.parent_task_id, used.id IS NULL AS untouched FROM mine LEFT JOIN used ON used.id = mine.id`);
   const found = (result as unknown as { rows: Array<{ id: string; parent_task_id: string | null; untouched: boolean }> }).rows;
   // A task that stays keeps its parent.
   const needed = new Set(found.filter((task) => !task.untouched).map((task) => task.parent_task_id));
@@ -596,11 +626,16 @@ export async function undoTaskImport(actor: Actor, importId: string) {
   });
 
   if (removed.length > 0) emitOrgTaskEvent(actor.orgId, 'task:deleted', { task_ids: removed, project_id: row.project_id });
-  if (removed.length > 0 && row.kept_count === 0) {
-    // Nothing is left of what these notices told.
+  if (removed.length > 0) {
+    // What told of the removed tasks is done with. A notice of several tasks stays while one of them does.
     try {
-      const read = await db.update(notifications).set({ is_read: true })
-        .where(and(eq(notifications.org_id, actor.orgId), sql`${notifications.metadata}->>'import_id' = ${row.id}`)).returning({ id: notifications.id });
+      const over = and(eq(notifications.org_id, actor.orgId), or(
+        inArray(sql`${notifications.metadata}->>'task_id'`, removed),
+        and(sql`${notifications.metadata}->>'import_id' = ${row.id}`, sql`${notifications.metadata} ? 'task_ids'`, notExists(db.select({ id: tasks.id }).from(tasks)
+          .where(and(eq(tasks.org_id, actor.orgId), eq(tasks.is_deleted, false), sql`${notifications.metadata}->'task_ids' ? ${tasks.id}`,
+            inArray(tasks.id, row.made.map((task) => task.id)))))),
+      ));
+      const read = await db.update(notifications).set({ is_read: true }).where(over).returning({ id: notifications.id });
       await resolveAttentionBySources({ orgId: actor.orgId, sourceType: 'task', sourceIds: [...read.map(({ id }) => id), ...removed], resolution: 'task_import_undone', actorUserId: actor.userId });
     } catch {
       console.error('Failed to clear the notices of an undone task import');
