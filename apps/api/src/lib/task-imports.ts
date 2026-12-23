@@ -147,7 +147,7 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
   }
   const at = (field: TaskFileField) => columns.flatMap((own, index) => (own === field ? [index] : []));
   const cell = (row: TaskFile['rows'][number], field: TaskFileField) => { const index = columns.indexOf(field); return index < 0 ? '' : row.cells[index]!.trim(); };
-  const namesOf = (row: TaskFile['rows'][number], field: TaskFileField) => at(field).flatMap((index) => namesIn(row.cells[index]!));
+  const namesOf = (row: TaskFile['rows'][number], field: TaskFileField) => at(field).flatMap((index) => namesIn(row.cells[index]!, file.ownExport));
 
   // Who each name of the file is.
   const people = await assignablePeople(reader, actor);

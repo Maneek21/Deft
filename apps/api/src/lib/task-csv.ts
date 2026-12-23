@@ -152,7 +152,8 @@ export function readTaskFile(bytes: Uint8Array): TaskFile {
       cut: cells.slice(named.length).some((cell) => cell.trim()),
       cells: named.map((_, at) => {
         const cell = cells[at] ?? '';
-        return ownExport ? cell.replace(/^'(?=[=+\-@])/, '') : cell;
+        // The apostrophe the export puts before what a spreadsheet would run (neutralizeCsvCell).
+        return ownExport ? cell.replace(/^'(?=\s*[=+\-@\t\r])/, '') : cell;
       }),
     }));
   if (rows.length === 0) throw new TaskFileError('FILE_EMPTY', 'This file has no tasks below its header.');
@@ -251,8 +252,12 @@ export function dateOrderOf(values: Iterable<string>): { order: DateOrder | null
   return example ? { order: null, example } : { order: 'dmy', example: null };
 }
 
-/** The names in one cell: "Ana, Bo", "Ana; Bo" or ClickUp's "[Ana,Bo]". */
-export function namesIn(cell: string): string[] {
+/**
+ * The names in one cell: "Ana, Bo", "Ana; Bo" or ClickUp's "[Ana,Bo]". Deft's own export parts them with a
+ * semicolon only, so a comma there belongs to a name.
+ */
+export function namesIn(cell: string, ownExport = false): string[] {
+  if (ownExport) return [...new Set(cell.split(';').map((name) => name.replace(/\s+/g, ' ').trim()).filter(Boolean))];
   const text = cell.trim().replace(/^\[([\s\S]*)\]$/, '$1');
   return [...new Set(text.split(/[,;\n]/).map((name) => name.replace(/\s+/g, ' ').trim()).filter(Boolean))];
 }

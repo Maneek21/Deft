@@ -56,10 +56,11 @@ function refuse(c: Context, error: unknown): Response {
  */
 async function change(orgId: string, userId: string, work: (tx: Tx, before: Workspace) => Promise<Workspace>): Promise<{ before: Workspace; after: Workspace }> {
   const done = await db.transaction(async (tx) => {
-    const [before] = await tx.select(columns).from(orgs).where(eq(orgs.id, orgId)).limit(1).for('no key update');
-    if (!before) throw new Error('Org not found');
+    // The membership, then the workspace: the order in which an agent is connected or renamed (lib/personal-agents.ts, lib/agent-names.ts).
     const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(activeOrgMembershipWhere(orgId, userId)).for('share');
     if (member?.role !== 'owner' && member?.role !== 'admin') throw new OrgMembershipError('Owner or admin role required', 'FORBIDDEN', 403);
+    const [before] = await tx.select(columns).from(orgs).where(eq(orgs.id, orgId)).limit(1).for('no key update');
+    if (!before) throw new Error('Org not found');
     return { before, after: await work(tx, before) };
   });
   if (done.before.name !== done.after.name || done.before.logo_url !== done.after.logo_url) await tellWorkspaceUpdated(orgId);

@@ -150,13 +150,13 @@ test('a role taken away while a change waits stops the change, and its new logo 
   await watcher.connect();
   t.after(() => watcher.end());
   for (const [what, act] of changes) {
-    // The change has passed its first look at the role and waits for the workspace row.
+    // The change has passed its first look at the role and waits for the membership, which it holds before the workspace row.
     await client.query('BEGIN');
     let answer: Promise<Response>;
     try {
-      await client.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [org]);
+      await client.query('SELECT id FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE', [org, admin]);
       answer = act();
-      const waiting = async () => (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%orgs%'`)).rows[0].n;
+      const waiting = async () => (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%org_members%'`)).rows[0].n;
       for (let tries = 0; tries < 100 && await waiting() === 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
       assert.equal(await waiting(), 1, what);
       await client.query(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [admin]);

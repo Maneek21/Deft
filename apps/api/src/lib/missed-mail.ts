@@ -188,10 +188,12 @@ export async function sendMissedMail(signal?: AbortSignal): Promise<void> {
       kind: 'unread', personId: userId, to: claimed.email, counts: claimed.counts, expiresAt: new Date(exp * 1000),
       token: jwt.sign({ purpose: PURPOSE, id: userId, org_id: orgId, to: addressMark(claimed.email), iat, exp }, env.JWT_SECRET, { algorithm: 'HS256' }),
       signal,
-      // Back meanwhile, or switched off: not a second time.
+      // Back meanwhile, switched off, or no longer in the workspace: not a second time.
       linkStands: async () => {
         const [row] = await db.select({ still: sql<boolean>`${addressConfirmedSql} AND ${userMail.missed_off_at} IS NULL AND ${lastUsed} < now() - interval '4 hours'` })
-          .from(users).innerJoin(userMail, eq(userMail.user_id, users.id)).where(eq(users.id, userId)).limit(1);
+          .from(users).innerJoin(userMail, eq(userMail.user_id, users.id))
+          .innerJoin(orgMembers, and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, users.id), eq(orgMembers.is_active, true)))
+          .where(eq(users.id, userId)).limit(1);
         return row?.still ?? false;
       },
     });

@@ -2021,11 +2021,13 @@ memberRoutes.patch('/:id', async (c) => {
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
     await tellSchedulesStopped(changed.stoppedSchedules);
     if (changed.role !== changed.previousRole) {
-      await evictActiveHuddleParticipants({
+      // One that fails holds up none of the notices below.
+      const huddlesEnded = await afterCommitStep(() => evictActiveHuddleParticipants({
         orgId: currentUser.org_id,
         userId: memberId,
         reason: 'org_role_changed',
-      });
+      }));
+      if (!huddlesEnded) console.error('[members] ending huddles after a role change failed');
     }
     await finishLostRoomCancellations(currentUser.org_id, closedOnRoleChange);
     const stopped = stoppedWork as StoppedAgentWork | null;

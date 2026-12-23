@@ -124,6 +124,7 @@ export async function sendMailLink(kind: LinkKind, link: MadeLink): Promise<Mail
     linkStands: async () => {
       const [row] = await db.select({ id: userMailLinks.id }).from(userMailLinks)
         .innerJoin(users, and(eq(users.id, userMailLinks.user_id), eq(users.email, userMailLinks.email)))
+        .innerJoin(orgMembers, and(eq(orgMembers.org_id, userMailLinks.org_id), eq(orgMembers.user_id, users.id), eq(orgMembers.is_active, true)))
         .where(and(eq(userMailLinks.id, link.id), isNull(userMailLinks.used_at))).limit(1);
       return Boolean(row);
     },
