@@ -55,17 +55,20 @@ export function readChatDraft(key: string | null): JSONContent | null {
 let owner: string | null = null;
 
 /** Whether this draft belongs to the person whose session is confirmed now. */
-export function mayWriteChatDraft(key: string): boolean {
+function mayWriteChatDraft(key: string): boolean {
   return Boolean(owner && key.startsWith(owner));
 }
 
-/** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
-export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): void {
+/** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. Answers whether `doc` is kept. */
+export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): boolean {
   const store = tabStorage();
-  if (!key || !store || (doc && !mayWriteChatDraft(key))) return;
+  if (!key || !store || (doc && !mayWriteChatDraft(key))) return false;
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
-    if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) return store.removeItem(key);
+    if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) {
+      store.removeItem(key);
+      return false;
+    }
     const others = draftKeys(store).filter((k) => k !== key);
     others.slice(0, Math.max(0, others.length - (CHAT_DRAFT_MAX_COUNT - 1))).forEach((k) => store.removeItem(k));
     try {
@@ -75,7 +78,8 @@ export function writeChatDraft(key: string | null, doc: JSONContent | null, maxB
       others.slice(0, Math.ceil(others.length / 2)).forEach((k) => store.removeItem(k));
       store.setItem(key, raw);
     }
-  } catch { /* nothing kept; typing and sending are unaffected */ }
+    return true;
+  } catch { return false; /* typing and sending are unaffected */ }
 }
 
 /** A session confirmed for `who` (auth /me): only their drafts may be written from now on; anyone else's go. */

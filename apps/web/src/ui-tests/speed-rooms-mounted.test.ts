@@ -53,10 +53,10 @@ w.__deftApiOverride = (method, bare, full) => {
   const post = /^\\/api\\/messages\\/(s\\d)$/.exec(bare);
   if (post && method === 'POST') {
     const body = w.__deftLastPost;
-    return new Promise((resolve) => w.__posts.push({ room: post[1], body, key: w.__lastKey, answer: resolve }));
+    return new Promise((resolve) => w.__posts.push({ room: post[1], body, key: w.__deftLastPostKey, answer: resolve }));
   }
   if (bare === '/api/upload' && method === 'POST') {
-    const answer = { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 } };
+    const answer = { status: 201, body: { id: w.__nextFile, url: '/api/files/' + w.__nextFile, name: w.__nextFile === 'f1' ? 'plan.txt' : w.__nextFile + '.txt', type: 'text/plain', size: 12 } };
     return w.__holdUpload ? new Promise((resolve) => { w.__heldUpload = () => resolve(answer); }) : answer;
   }
   if (bare === '/api/documents/recent') return { body: { documents: [{ id: 'd1', title: 'Launch spec', icon: null }] } };
@@ -66,13 +66,12 @@ w.__deftApiOverride = (method, bare, full) => {
   if (part) return { body: part[2] === 'documents' ? { linked_drive: null, can_link: false, shared: [], next_cursor: null } : [] };
   return undefined;
 };
-w.__posts = []; w.__sources = []; w.__signOut = clearSessionLocalData;
-keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
+w.__posts = []; w.__sources = []; w.__nextFile = 'f1'; w.__signOut = clearSessionLocalData;
+w.__signIn = () => keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
+if (!location.search.includes('nodrafts')) w.__signIn();
 // The list of names, and the key a message is sent again with, belong to a session that can be told apart.
 const token = 'x.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' })) + '.x';
 api.getAccessToken = () => token;
-const plainPost = api.post;
-api.post = (path, body, options) => { w.__lastKey = options && options.headers && options.headers['Idempotency-Key']; return plainPost(path, body, options); };
 w.__saved = (at, id, extra = {}) => w.__message(id, w.__posts[at].room, { content: w.__posts[at].body.content, user_id: 'u-priya', user_name: 'Priya Shah', ...extra });
 // A live event the page has drawn when this returns, so what the test does next cannot overtake it.
 w.__drawn = (event, data) => flushSync(() => w.__deftDeliver(event, data));
@@ -675,8 +674,8 @@ test('back in a room whose message is still being sent: its box is free, and has
   await allBack(page);
 });
 
-test('not sent while another room is open: that room gets none of it, its own has everything and the reason on return', async (t) => {
-  const page = await open(t);
+for (const [name, at] of [['', '/chat?space=s1'], [', without kept drafts', '/chat?space=s1&nodrafts']]) test(`not sent while another room is open: that room gets none of it, its own has everything and the reason on return${name}`, async (t) => {
+  const page = await open(t, at);
   await sendFull(page);
   await leaveAndChange(page);
   await fail(page, 0);
@@ -957,19 +956,231 @@ test('not sent, with another waiting in the same box: both leave the list and co
   assert.match(await boxQuote(page).innerText(), /Text a1/);
 });
 
-test('a waiting message kept as a draft, as one with a file still beside the box, is not in the list any more', async (t) => {
+/** Attaches a file that the server names `id`. */
+const attachNamed = async (page: any, id: string) => {
+  await page.evaluate((next: string) => { (window as any).__nextFile = next; }, id);
+  await attachFile(page);
+  await page.getByText(`${id}.txt`).waitFor();
+};
+/** The files beside the box, in order. */
+const boxFiles = (page: any): Promise<string[]> => page.getByRole('button', { name: /^Remove .*\.txt/ }).evaluateAll((all: Element[]) => all.map((el) => /Remove (?:file |attachment )?(\w+)\.txt/.exec(el.getAttribute('aria-label') ?? '')?.[1]));
+const postedWith = (page: any) => page.evaluate(() => (window as any).__posts.map((post: any) => [post.body.content.replace(/<[^>]*>/g, ''), post.body.file_ids, post.body.document_ids ?? []]));
+const failure = (page: any, words = 'Too many requests') => page.getByRole('alert').filter({ hasText: words }).waitFor();
+
+test('a waiting message has what was beside the box when Send was pressed: what is added after it is the next one\'s', async (t) => {
+  const page = await open(t);
+  await press(page, 'One');
+  await attachNamed(page, 'f2');
+  await press(page, 'Two');
+  assert.deepEqual(await boxFiles(page), [], 'it left the box at once');
+  assert.equal(await sending(page).nth(1).getByText('f2.txt').count(), 1, 'and is in the row that waits');
+  await attachNamed(page, 'f3');
+  await attachDocument(page);
+  await quoteRow(page, 'a1');
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  assert.deepEqual((await postedWith(page))[1], ['Two', ['f2'], []]);
+  assert.deepEqual(await boxFiles(page), ['f3']);
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+  assert.equal(await page.getByText('Launch spec').count(), 1);
+});
+
+test('a quote sent with a waiting message is out of the box, also after the room was left and opened again', async (t) => {
+  const page = await open(t);
+  await press(page, 'One');
+  await quoteRow(page, 'a1');
+  await press(page, 'Two');
+  await backAgain(page);
+  await sending(page).nth(1).waitFor();
+  await emptyBox(page);
+  await quoteRow(page, 'a2');
+  await page.getByRole('button', { name: 'Remove quote' }).click();
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  const content = await page.evaluate(() => (window as any).__posts[1].body.content);
+  assert.match(content, /Text a1/);
+  assert.doesNotMatch(content, /Text a2/);
+});
+
+test('not sent: what went with it and with those that waited is back in the order it was sent, before what is newer', async (t) => {
+  const page = await open(t);
+  await quoteRow(page, 'a1');
+  await attachNamed(page, 'f2');
+  await press(page, 'One');
+  await quoteRow(page, 'a2');
+  await attachNamed(page, 'f3');
+  await press(page, 'Two');
+  await attachNamed(page, 'f4');
+  await box(page).click();
+  await page.keyboard.type('Newer');
+  await fail(page, 0);
+  await failure(page);
+  await quiet(page);
+  assert.deepEqual([await lines(page), await boxFiles(page), await ids(page)], [['One', 'Two', 'Newer'], ['f2', 'f3', 'f4'], ['a1', 'a2']]);
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+});
+
+test('a waiting message goes to its room with its own file after the room was left, and a file added later stays in the box', async (t) => {
   const page = await open(t);
   await send(page, 'One');
+  await attachNamed(page, 'f2');
   await press(page, 'Two');
-  await attachFile(page);
-  await page.getByText('plan.txt').waitFor();
-  await sending(page).nth(1).waitFor();
-  await backAgain(page);
-  await sending(page).waitFor();
-  assert.deepEqual([await texts(page), await lines(page)], [['Text a1', 'Text a2', 'One'], ['Two']]);
+  await attachNamed(page, 'f3');
+  await leaveAndChange(page);
   await accept(page, 0, 'm10');
+  await posts(page, 2);
+  assert.deepEqual([await posted(page), (await postedWith(page))[1]], [['s1 One', 's1 Two'], ['Two', ['f2'], []]]);
+  assert.deepEqual([await ids(page), await boxFiles(page)], [['b1'], []]);
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  assert.deepEqual([await lines(page), await boxFiles(page)], [[''], ['f3']]);
+});
+
+for (const [name, words, refuse] of [['over the limit of a kept draft', 'x'.repeat(40_000), false], ['with a storage that refuses', '', true]] as const) test(`not sent while its box was closed, ${name}: the text and the kept draft are both there, on every visit`, async (t) => {
+  const page = await open(t);
+  if (refuse) await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  const write = (text: string) => box(page).evaluate((el: any, all: string) => { el.editor.commands.insertContent(all); }, text + words);
+  await write('One');
+  await box(page).press('Enter');
+  await posts(page, 1);
+  await write('Newer');
+  await leaveAndChange(page);
+  await fail(page, 0);
+  await quiet(page);
+  for (const visit of [1, 2]) {
+    await select(page, 's1');
+    await row(page, 'a1').waitFor();
+    if (visit === 1) await failure(page);
+    assert.deepEqual((await lines(page)).map((line: string) => [line.replace(/x+$/, ''), line.length]), [['One', 3 + words.length], ['Newer', 5 + words.length]]);
+    await leaveAndChange(page);
+  }
+  await page.evaluate(() => (window as any).__signOut());
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  assert.deepEqual(await lines(page), [''], 'for the session only');
+});
+
+for (const how of ['cleared', 'written over', 'sent again', 'left in a closed box'] as const) test(`one that failed was ${how}, and then the next fails: it stands before what is newer`, async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await fail(page, 0);
+  await failure(page);
+  await posts(page, 2);
+  if (how !== 'left in a closed box') {
+    await box(page).click();
+    if (how !== 'sent again') await page.keyboard.press('Control+A');
+    if (how === 'cleared') await page.keyboard.press('Delete');
+    if (how === 'sent again') await page.keyboard.press('Enter');
+    await page.keyboard.type('Newer');
+  } else {
+    await box(page).click();
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.press('Shift+Enter');
+    await box(page).evaluate((el: any) => { el.editor.commands.insertContentAt(el.editor.state.doc.content.size, '<p>Newer</p>'); });
+    await leaveAndChange(page);
+  }
+  await fail(page, 1, { status: 413, body: { error: 'Message is too long', code: 'X' } });
+  await quiet(page);
+  if (how === 'left in a closed box') await select(page, 's1');
+  await failure(page, 'Message is too long');
+  assert.deepEqual(await lines(page), how === 'sent again' ? ['Two', 'One', 'Newer'] : how === 'left in a closed box' ? ['One', 'Two', 'Newer'] : ['Two', 'Newer']);
+});
+
+test('two failed: each sent again unchanged keeps its own key', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await fail(page, 0, 'network-error');
+  await posts(page, 2);
+  await fail(page, 1, 'network-error');
+  await page.waitForFunction(() => document.querySelectorAll('[data-sending]').length === 0);
+  await box(page).click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('One');
+  await page.keyboard.press('Enter');
+  await posts(page, 3);
+  await accept(page, 2, 'm10');
+  await row(page, 'm10').waitFor();
+  await send(page, 'Two', 4);
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two', 's1 One', 's1 Two']);
+  const keys = await page.evaluate(() => (window as any).__posts.map((post: any) => post.key));
+  assert.deepEqual(keys.slice(2), keys.slice(0, 2));
+  assert.notEqual(keys[0], keys[1]);
+});
+
+test('a message that fails in the moment its room is left: its text and the reason are there on return', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await page.keyboard.type('Newer');
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__posts[0].answer({ status: 429, body: { error: 'Too many requests', code: 'X' } });
+    w.__select('s2');
+  });
+  await row(page, 'b1').waitFor();
+  await quiet(page);
+  await emptyBox(page);
+  await select(page, 's1');
+  await failure(page);
+  assert.deepEqual(await lines(page), ['One', 'Newer']);
+});
+
+for (const answered of [true, false]) test(`the same words sent twice, and the room left before the first was saved: it is not shown as the second (${answered ? 'answered meanwhile' : 'seen before its answer'})`, async (t) => {
+  const page = await open(t);
+  await send(page, 'Ok');
+  await press(page, 'Ok');
+  await leaveAndChange(page);
+  await page.evaluate(() => { const w = window as any; w.__rooms.s1.push(w.__saved(0, 'm10', { created_at: new Date().toISOString() })); });
+  if (answered) { await accept(page, 0, 'm10'); await posts(page, 2); }
+  await select(page, 's1');
+  await settled(page);
+  if (!answered) { await accept(page, 0, 'm10'); await posts(page, 2); }
+  await row(page, 'm10').waitFor();
+  assert.deepEqual([await texts(page), await sending(page).count()], [['Text a1', 'Text a2', 'Ok', 'Ok'], 1]);
+  assert.equal(await row(page, 'm10').locator('[data-sending]').count(), 0);
+  assert.equal((await ids(page))[2], 'm10');
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+});
+
+test('a post that is never answered ends after a minute: its text is back, the room goes on, and sent again it keeps its key', async (t) => {
+  const page = await open(t);
+  await page.clock.install();
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await page.clock.fastForward(55_000);
   await quiet(page);
   assert.deepEqual(await posted(page), ['s1 One']);
+  await page.clock.fastForward(6_000);
+  await failure(page, 'The server did not answer.');
+  await posts(page, 2);
+  assert.deepEqual([await lines(page), await posted(page)], [['One'], ['s1 One', 's1 Two']]);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  await box(page).press('Enter');
+  await posts(page, 3);
+  assert.equal(await page.evaluate(() => (window as any).__posts[2].key === (window as any).__posts[0].key), true);
+});
+
+for (const leave of [true, false]) test(`the same person signed in again: what the last session was sending puts nothing in the box (${leave ? 'opened since' : 'open all along'})`, async (t) => {
+  const page = await open(t);
+  await attachNamed(page, 'f2');
+  await send(page, 'One');
+  if (leave) await leaveAndChange(page);
+  await page.evaluate(() => { (window as any).__signOut(); (window as any).__signIn(); });
+  if (leave) await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  await fail(page, 0);
+  await quiet(page);
+  await emptyBox(page);
+  assert.deepEqual(await boxFiles(page), []);
+  await backAgain(page);
+  await emptyBox(page);
 });
 
 test('the first is not sent: its text comes back before anything newer, with the reason, and the second still goes', async (t) => {
@@ -1002,6 +1213,7 @@ for (const open2 of [true, false]) test(`neither is sent: both come back in the 
   if (!open2) await select(page, 's1');
   await page.getByRole('alert').filter({ hasText: 'Message is too long' }).waitFor();
   assert.deepEqual(await lines(page), ['One', 'Two', 'Newer']);
+  await page.waitForTimeout(350); // long enough to be seen
   await page.keyboard.press('Escape');
   await backAgain(page);
   assert.equal(await page.getByRole('alert').count(), 0, 'the reason is said once');

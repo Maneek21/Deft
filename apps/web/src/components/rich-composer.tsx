@@ -4,8 +4,7 @@ import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type 
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { mayWriteChatDraft, readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
-import { addAtStart, giveBack, joinTexts, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
+import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -108,10 +107,12 @@ type PendingFile = { id: string; url: string; name: string; type: string; size: 
 
 type Props = {
   placeholder: string;
-  /** Posts once `turn.come()` resolves: a message sent there earlier, from a box that was closed since, may still be on its way. */
+  /**
+   * Called when Send is pressed: takes what goes with the message out of the box then, and puts it back if this fails.
+   * Posts once `turn.come()` resolves: messages sent there earlier may still be on their way. It is refused when the
+   * message does not go any more.
+   */
   onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
-  /** The messages that wait in this box (`by`) for the one before them, each time they change. */
-  onWaiting?: (by: object, waiting: ReadonlyArray<{ at: number; html: string }>) => void;
   onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
   pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
@@ -147,18 +148,16 @@ export type SendTurn = { at: number; come: () => Promise<void> };
 type Outgoing = {
   key: string | null;
   doc: JSONContent;
-  html: string;
-  text: string;
-  /** Set for a scheduled message. */
-  isoTime?: string;
+  /** It acts on the page, so it does not run after its box is closed. */
+  command: boolean;
   /** People tagged in it who won't be told: their note comes back with the text. */
   untold: string[];
-  /** Its place among the messages of its room; a scheduled message or a command has none. */
-  place: Place | null;
+  /** A scheduled message or a command waits only for what was sent from its own box. */
+  place: Place;
   /** Nothing holds it any more: until then it is part of the kept draft. */
   left: boolean;
-  /** Its text was kept when the page closed: it does not come back again. */
-  kept?: boolean;
+  /** Resolves once it was answered, or came back. */
+  done: Promise<void>;
 };
 
 /** "/command args…" or a bare "/mute" that this box runs instead of posting it. */
@@ -168,6 +167,9 @@ function commandIn(text: string, only?: readonly string[]): { name: string; args
   const bare = text.trim().match(/^\/(\w+)$/);
   return bare && interceptsBare(bare[1]!.toLowerCase(), only) ? { name: bare[1]!.toLowerCase(), args: '' } : null;
 }
+
+/** A room left sooner than this after a message failed says why when it is opened again. */
+const REASON_SEEN_MS = 300;
 
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
 export const SCHEDULE_WITH_DOCUMENTS = 'Scheduling doesn’t support attached documents yet';
@@ -182,17 +184,9 @@ function isImageType(type: string) {
   return type.startsWith('image/');
 }
 
-/** From a box that is closed, and in order: their texts go back to where they were written, and they do not go. */
-function giveUp(messages: Outgoing[], why = '') {
-  if (messages.length === 0) return;
-  giveBack(messages[0]!.key, messages.map((message) => message.doc), why);
-  for (const message of messages) message.place?.leave();
-}
-
 export function RichComposer({
   placeholder,
   onSend,
-  onWaiting,
   onScheduleSend,
   pendingFiles,
   onRemovePendingFile,
@@ -217,19 +211,16 @@ export function RichComposer({
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
   // (switching channel or thread), pagehide and a send that clears the box.
-  // Each pending save carries the key it was typed under; chat-drafts refuses it
-  // once that person is signed out or someone else's session is confirmed.
+  // Each pending save carries the key it was typed under; composer-text refuses it
+  // once the session this box was opened in has ended.
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
+  const draftOfRef = useRef(draftSession());
   const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // One message is on its way at a time; those sent meanwhile wait here, in order. `current` is cleared
-  // only once the answer is on the page, so that the next one doesn't take the files of the last.
-  const outboxRef = useRef<{ current: Outgoing | null; answered: boolean; waiting: Outgoing[] }>({ current: null, answered: false, waiting: [] });
-  /** What is not sent yet, in order. */
-  const unsent = () => [...(outboxRef.current.current && !outboxRef.current.current.left ? [outboxRef.current.current] : []), ...outboxRef.current.waiting];
-  const unsentRef = useRef(unsent);
-  unsentRef.current = unsent;
+  // What this box sent that is not answered yet, in order. One is on its way at a time; the others wait.
+  const lineRef = useRef<Outgoing[]>([]);
+  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left), []);
   // Where the text at the start of the box ends that came back, and is older than what is on its way.
   const olderEndRef = useRef(0);
   const flushDraft = useCallback(() => {
@@ -237,7 +228,7 @@ export function RichComposer({
     draftTimerRef.current = null;
     const pending = pendingDraftRef.current;
     pendingDraftRef.current = null;
-    if (pending) writeChatDraft(pending.key, pending.doc);
+    if (pending) keepDraft(pending.key, pending.doc, draftOfRef.current);
   }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -399,7 +390,7 @@ export function RichComposer({
           if (!text.trim() && onEditLastMessageRef.current) {
             event.preventDefault();
             // The last message is still on its way: the one shown last is an older one.
-            if (outboxRef.current.current) return true;
+            if (lineRef.current.length > 0) return true;
             onEditLastMessageRef.current();
             return true;
           }
@@ -438,11 +429,11 @@ export function RichComposer({
     },
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
-    onTransaction: ({ transaction }) => { olderEndRef.current = transaction.mapping.map(olderEndRef.current, -1); },
+    onTransaction: ({ transaction }) => { olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping); },
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
       if (draftKeyRef.current) {
-        pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...unsentRef.current().map((m) => m.doc), editor.getJSON()]) };
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...unsent().map((m) => m.doc), editor.getJSON()]) };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
       }
@@ -492,9 +483,11 @@ export function RichComposer({
   }, [disabled, editor]);
 
   // Restore only the draft kept under exactly this key, then save on the way out.
-  useEffect(() => {
+  // In the layout phase, as below: a box taken off the screen lets go of its draft in the same moment.
+  useLayoutEffect(() => {
     if (!editor || !draftKey) return;
-    const kept = readChatDraft(draftKey);
+    draftOfRef.current = draftSession();
+    const kept = keptDraft(draftKey);
     if (editor.isEmpty) {
       if (kept) {
         editor.commands.setContent(kept, { emitUpdate: false });
@@ -516,142 +509,118 @@ export function RichComposer({
   // Sending takes the text out of the box and out of the kept draft at once, so a switch back or a reload never offers
   // it to send twice, and the box is free for the next message. Refused: the text comes back before anything newer.
   const mountedRef = useRef(true);
-  const [answers, setAnswers] = useState(0);
+  /** Why a message was not sent, until that was on the screen long enough to be seen. */
+  const unsaidRef = useRef<{ why: string } | null>(null);
   /** Keeps what has not left yet: the messages that wait, then the box. */
-  const keepUnsent = useCallback((waiting: Outgoing[] = unsentRef.current()) => {
+  const keepUnsent = useCallback((waiting: Outgoing[] = unsent()) => {
     if (!editor || !draftKeyRef.current) return;
     pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...waiting.map((m) => m.doc), editor.getJSON()]) };
     flushDraft();
-  }, [editor, flushDraft]);
-  const putBack = useCallback((messages: Outgoing[]) => {
-    const doc = joinTexts(messages.map((m) => m.doc));
-    if (editor && doc) olderEndRef.current = addAtStart(editor, doc, olderEndRef.current);
+  }, [editor, flushDraft, unsent]);
+  const receive = useCallback((doc: JSONContent | null, why: string, at: number) => {
+    if (editor && doc) {
+      const end = addAtStart(editor, doc, olderEndRef.current);
+      if (!olderOnItsWay(draftKeyRef.current, at)) olderEndRef.current = end;
+    }
     keepUnsent();
-    for (const message of messages) message.place?.leave();
-    for (const id of messages.flatMap((m) => m.untold)) personTaggedRef.current(id);
+    if (!why) return;
+    const unsaid = { why };
+    unsaidRef.current = unsaid;
+    setTimeout(() => { if (unsaidRef.current === unsaid) unsaidRef.current = null; }, REASON_SEEN_MS);
+    setSendError(why);
   }, [editor, keepUnsent]);
+  /** It does not go, nor do those sent after it from this box: they were written to follow it. Their texts come back, in order. */
+  const takeBack = useCallback((message: Outgoing, why = '') => {
+    const { key, place } = message;
+    const back = lineRef.current.splice(lineRef.current.indexOf(message));
+    const docs = back.map((one) => one.doc);
+    if (place.over) { /* What a session left running puts nothing in the box of the next. */ }
+    else if (!mountedRef.current) giveBack(key, docs, why, place.at);
+    else {
+      receive(joinTexts(docs), why, place.at);
+      for (const id of back.flatMap((one) => one.untold)) personTaggedRef.current(id);
+    }
+    // Only now, so that what is sent after it comes back after it.
+    for (const one of back) one.place.leave();
+  }, [receive]);
 
-  // Read when a message leaves, so that one that waited goes with the files and the room of that moment.
-  const deliver = async (message: Outgoing) => {
-    if (message.isoTime) return onScheduleSend?.(message.isoTime, message.html, message.text);
-    const command = onSlashCommand && commandIn(message.text, slashCommandsOnly);
-    if (command) return onSlashCommand(command.name, command.args);
-    return onSend(message.html, message.text, {
-      at: message.place?.at ?? 0,
-      come: async () => {
-        await message.place?.turn;
-        if (message.left) return;
-        message.left = true;
-        if (mountedRef.current) keepUnsent();
-      },
-    });
-  };
-  const attached = pendingFiles.length + pendingDocumentCount;
-  const latestRef = useRef({ deliver, attached, disabled, onSlashCommand, onWaiting });
-  latestRef.current = { deliver, attached, disabled, onSlashCommand, onWaiting };
-  const tellWaiting = useCallback(() => {
-    // `outboxRef`: the one name by which the page knows this box.
-    latestRef.current.onWaiting?.(outboxRef, outboxRef.current.waiting.flatMap(({ place, html }) => (place ? [{ at: place.at, html }] : [])));
-  }, []);
-
-  const start = useCallback(async (message: Outgoing) => {
-    const outbox = outboxRef.current;
-    outbox.current = message;
-    outbox.answered = false;
-    message.left = message.place?.first ?? true;
-    if (mountedRef.current) keepUnsent();
+  const latestRef = useRef({ disabled, onSend, onScheduleSend, onSlashCommand });
+  latestRef.current = { disabled, onSend, onScheduleSend, onSlashCommand };
+  const send = (isoTime?: string) => {
+    if (!editor) return;
+    const line = lineRef.current;
+    const html = editor.getHTML();
+    const text = editor.getText();
+    const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
+    const place = takePlace(isoTime || command ? null : draftKey, line.at(-1)?.done);
+    const message: Outgoing = {
+      key: draftKey, command: Boolean(command), place, left: place.first, done: Promise.resolve(),
+      untold: mentionReachState.notes.map((note) => note.id), doc: takeText(editor),
+    };
+    line.push(message);
+    keepUnsent();
     setSending(true);
     setSendError('');
-    let failure: string | null = null;
-    try {
-      const delivery = latestRef.current.deliver(message);
-      tellWaiting();
-      await delivery;
-    } catch (error) {
-      const command = latestRef.current.onSlashCommand && commandIn(message.text, slashOnlyRef.current);
-      failure = error instanceof Error ? error.message
-        : message.isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message';
-    }
-    outbox.answered = true;
-    message.left = true;
-    // Those that waited come back too: they were written to follow this one.
-    const back = failure === null ? [] : [...(message.kept ? [] : [message]), ...outbox.waiting.splice(0)];
-    if (back.length > 0) tellWaiting();
-    if (!mountedRef.current) {
-      giveUp(back, failure ?? '');
-      message.place?.leave();
-      sendNextRef.current();
-      return;
-    }
-    if (back.length > 0) putBack(back);
-    // Only now, so that what is sent after it comes back after it.
-    message.place?.leave();
-    if (failure !== null) {
-      setSendError(failure);
-    } else if (message.isoTime) {
+    unsaidRef.current = null;
+    const come = async () => {
+      await place.turn;
+      if (message.left) return;
+      if (latestRef.current.disabled) {
+        takeBack(message);
+        throw new Error('Failed to send message');
+      }
+      message.left = true;
+      if (mountedRef.current) keepUnsent();
+    };
+    const deliver = async () => {
+      const page = latestRef.current;
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text);
+      if (!command) return page.onSend(html, text, { at: place.at, come });
+      await come();
+      return latestRef.current.onSlashCommand?.(command.name, command.args);
+    };
+    const finish = (failure: string | null) => {
+      const index = line.indexOf(message);
+      // Not there: it came back already.
+      if (index >= 0 && failure === null) line.splice(index, 1);
+      else if (index >= 0) takeBack(message, failure!);
+      place.leave();
+      setSending(line.length > 0);
+      if (failure !== null || !isoTime || !mountedRef.current) return;
       setCustomScheduleTime('');
       setScheduleOpen(false);
       // Back to the text, unless the person has gone on to something else meanwhile.
       const at = document.activeElement;
-      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor?.commands.focus();
-    }
-    setSending(false);
-    setAnswers((count) => count + 1);
-  }, [editor, keepUnsent, putBack, tellWaiting]);
-
-  const sendNext = () => {
-    const outbox = outboxRef.current;
-    outbox.current = null;
-    if (outbox.waiting.length === 0) return;
-    const mounted = mountedRef.current;
-    if (mounted && latestRef.current.disabled) putBack(outbox.waiting.splice(0));
-    else if (!mounted && !maySendAfterClosing(outbox.waiting[0]!)) giveUp(outbox.waiting.splice(0));
-    else return void start(outbox.waiting.shift()!);
-    tellWaiting();
+      if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
+    };
+    message.done = deliver().then(() => finish(null), (error: unknown) => finish(
+      error instanceof Error && error.name === 'TimeoutError' ? 'The server did not answer.'
+        : error instanceof Error ? error.message
+          : isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message',
+    ));
   };
-  const sendNextRef = useRef(sendNext);
-  sendNextRef.current = sendNext;
-  // After the page has taken the answer in, such as files that are no longer waiting.
-  useEffect(() => { if (answers > 0) sendNextRef.current(); }, [answers]);
 
-  // The room is left while messages wait: they still go to it, from what its page last knew. Commands act on the page,
-  // and files may be those of the message before, so then the text is kept as the room's draft instead.
-  const maySendAfterClosing = (message: Outgoing) => latestRef.current.attached === 0 && !latestRef.current.disabled
-    && (!message.key || mayWriteChatDraft(message.key))
-    && !(latestRef.current.onSlashCommand && commandIn(message.text, slashOnlyRef.current));
-  const maySendAfterClosingRef = useRef(maySendAfterClosing);
-  maySendAfterClosingRef.current = maySendAfterClosing;
   useLayoutEffect(() => {
     mountedRef.current = true;
-    const outbox = outboxRef.current;
     return () => {
+      // The messages that wait still go to their room. A command does not, nor what was written to follow it.
+      const command = unsent().find((message) => message.command);
+      if (command) takeBack(command);
       mountedRef.current = false;
-      if (unsentRef.current().length === 0) return;
-      const stay = outbox.waiting.every((message) => maySendAfterClosingRef.current(message)) ? [] : outbox.waiting.splice(0);
-      keepUnsent(stay);
-      for (const message of stay) message.place?.leave();
-      tellWaiting();
-      if (unsentRef.current().length === 0) return;
+      if (unsent().length === 0) return;
+      keepUnsent([]);
       // The page closes before they could go: kept.
       window.addEventListener('pagehide', () => {
-        const kept = unsentRef.current();
-        outbox.waiting = [];
-        for (const message of kept) message.kept = true;
-        giveUp(kept);
-        tellWaiting();
+        const [first] = unsent();
+        if (first) takeBack(first);
       }, { once: true });
-      if (outbox.answered) sendNextRef.current();
     };
-  }, [keepUnsent, tellWaiting]);
+  }, [keepUnsent, takeBack, unsent]);
 
   // This room's box was closed with a message on its way that then failed, and is open again.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor || !draftKey) return;
-    const stop = onGivenBack(draftKey, (doc, message) => {
-      if (doc) olderEndRef.current = addAtStart(editor, doc, olderEndRef.current);
-      keepUnsent();
-      if (message) setSendError(message);
-    });
+    const stop = onGivenBack(draftKey, receive);
     // It failed while no box was open here: its text is in the kept draft, shown above.
     const back = takeCameBack(draftKey);
     if (back) {
@@ -660,36 +629,28 @@ export function RichComposer({
       for (let block = 0; block < Math.min(back.blocks, doc.childCount); block += 1) olderEndRef.current += doc.child(block).nodeSize;
       if (back.message) setSendError(back.message);
     }
-    return stop;
-  }, [draftKey, editor, keepUnsent]);
+    return () => {
+      stop();
+      let blocks = 0;
+      editor.state.doc.forEach((node, from) => { if (from + node.nodeSize <= olderEndRef.current) blocks += 1; });
+      leaveCameBack(draftKey, { message: unsaidRef.current?.why ?? '', blocks }, draftOfRef.current);
+    };
+  }, [draftKey, editor, receive]);
 
-  const takeMessage = (isoTime?: string): Outgoing => {
-    const html = editor!.getHTML();
-    const text = editor!.getText();
-    const untold = mentionReachState.notes.map((note) => note.id);
-    const place = isoTime || (onSlashCommand && commandIn(text, slashCommandsOnly)) ? null : takePlace(draftKeyRef.current);
-    return { key: draftKeyRef.current, html, text, isoTime, untold, place, left: false, doc: takeText(editor!) };
-  };
-
+  const attached = pendingFiles.length + pendingDocumentCount;
   const handleSend = () => {
-    if (!editor || disabled) return;
-    const outbox = outboxRef.current;
-    // Files alone are not sent again while the message they belong to may be the one on its way.
-    if (!editor.getText().trim() && (outbox.current || attached === 0)) return;
-    if (!outbox.current) return void start(takeMessage());
-    outbox.waiting.push(takeMessage());
-    keepUnsent();
-    tellWaiting();
+    if (!editor || disabled || (!editor.getText().trim() && attached === 0)) return;
+    send();
   };
 
   const handleScheduleSend = (isoTime: string) => {
-    if (!editor || !onScheduleSend || outboxRef.current.current || disabled) return;
+    if (!editor || !onScheduleSend || lineRef.current.length > 0 || disabled) return;
     if (pendingDocumentCount > 0) {
       setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
       return;
     }
     if (!editor.getText().trim() && pendingFiles.length === 0) return;
-    void start(takeMessage(isoTime));
+    send(isoTime);
   };
 
   // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
@@ -760,9 +721,8 @@ export function RichComposer({
   if (linkDialogOpen) linkReturnRef.current = editor.view.dom;
 
   const hasText = editor.getText().trim().length > 0;
-  const hasContent = hasText || pendingFiles.length > 0 || pendingDocumentCount > 0;
-  // Files alone go once: they may be those of the message on its way.
-  const canSend = !disabled && (sending ? hasText : hasContent);
+  const hasContent = hasText || attached > 0;
+  const canSend = !disabled && hasContent;
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
     void Promise.resolve().then(action).catch((error) => {

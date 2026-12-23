@@ -1,10 +1,10 @@
 /**
- * What a person is sending to each room, and what else is in that room's message box: the quote, files and documents
- * beside its text (the text is the box's own, lib/composer-text.ts). It is kept here, not in the chat, so that it stays
+ * What a person is sending to each room or thread, and what else is in its message box: the quote, files and documents
+ * beside the text (the text is the box's own, lib/composer-text.ts). It is kept here, not in the chat, so that it stays
  * with its room when the person goes to another one or to another page and back. In memory only, for one session: what a
  * session left running changes nothing after its end.
  */
-import { beginSend, endSend, type BeforeSend, type PendingSend } from './pending-sends';
+import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
 import { onSessionEnd } from './session-local-data';
 
 export type OutboxRow = Parameters<typeof beginSend>[0];
@@ -15,9 +15,9 @@ export type BoxDocument = { id: string; title: string };
 
 /** What goes with a message's text. */
 type Attached = { quote: BoxQuote | null; files: readonly BoxFile[]; documents: readonly BoxDocument[] };
-/** `at`: its place among the messages sent, which grows with each Send. */
-type RoomSend<T extends Row> = PendingSend<T> & { attached: Attached; body: string; at: number; by?: object };
-type Tried = BeforeSend & { body: string; key?: string };
+/** `at`: its place among the messages sent (lib/composer-text.ts). */
+type RoomSend<T extends Row> = PendingSend<T> & { attached: Attached; body: string; at: number };
+type Tried = BeforeSend & { body: string; key: string };
 
 export type RoomOutboxState<T extends Row> = {
   sends: readonly RoomSend<T>[];
@@ -26,23 +26,38 @@ export type RoomOutboxState<T extends Row> = {
   files: readonly BoxFile[];
   documents: readonly BoxDocument[];
   /**
-   * The sends that failed since the last Send. The server may have saved them: the same message sent again is that one,
-   * under the same `key` (its Idempotency-Key).
+   * The sends that failed since a new message was sent. The server may have saved them: the same message sent again is
+   * that one, under the same `key` (its Idempotency-Key).
    */
   tried: readonly Tried[];
 };
 
 const EMPTY: RoomOutboxState<never> = { sends: [], quotes: [], files: [], documents: [], tried: [] };
 
+/** A message post without an answer after this long failed: those that wait for it go on. */
+export const MESSAGE_POST_TIMEOUT_MS = 60_000;
+
 type Listener = { room: string; changed: () => void; sent: (message: unknown, documentIds: string[]) => void };
 
 const rooms = new Map<string, RoomOutboxState<Row>>();
 const listeners = new Set<Listener>();
 let session = 0;
+/** Every key posted under in this session. */
+const posted = new Set<string>();
+/** For what came back beside a box: the place of the message it went with. */
+const wentWith = new WeakMap<object, number>();
+
+/** Puts what went with the message of place `at` in the box again: after what older messages brought back, before the rest. */
+function putBack<I extends object>(list: readonly I[], items: readonly I[], at: number): I[] {
+  const newer = list.findIndex((item) => (wentWith.get(item) ?? Infinity) > at);
+  for (const item of items) wentWith.set(item, at);
+  return newer < 0 ? [...list, ...items] : [...list.slice(0, newer), ...items, ...list.slice(newer)];
+}
 
 onSessionEnd(() => {
   session += 1;
   rooms.clear();
+  posted.clear();
   for (const listener of [...listeners]) listener.changed();
 });
 
@@ -50,21 +65,20 @@ export type RoomOutbox<T extends Row> = {
   read(): RoomOutboxState<T>;
   change(next: (state: RoomOutboxState<T>) => Partial<RoomOutboxState<T>>): void;
   /**
-   * Shows the messages that wait in the message box `by` for the one before them, in place of those it had waiting. What
-   * goes with them is taken when they leave (`begin`, under the same `at`).
-   */
-  wait(by: object, waiting: ReadonlyArray<{ at: number; message: T }>): void;
-  /**
-   * Shows `message` as being sent, and takes what goes with it out of the box. `body`: what is posted. Those sent before
-   * it (`at`) may begin after it, from a box that was closed meanwhile: they stand above it. Answers the key to post it
-   * under, when it was tried before.
+   * Send was pressed: shows `message` as being sent, and takes what goes with it out of the box. `body`: what is posted.
+   * Answers the key to post it under, when it was tried before.
    */
   begin(message: T, body: string, attached: Attached, shown: readonly T[], at: number): string | undefined;
+  /**
+   * Its turn came, with `shown` on screen: from now on a saved message can be it. Answers the key to post it under:
+   * `key` from `begin`, or the stored one (`keyFor`, which outlives a reload), unless that is another message's.
+   */
+  leave(id: string, shown: readonly T[], key: string | undefined, keyFor: () => Promise<string>): Promise<string>;
   /** The server saved it as `saved`. */
   accept(id: string, saved: T): void;
   /**
-   * It was not sent, as far as is known: what went with it is in the box again. `key`: what it was posted under.
-   * `savedId`: the saved message that stood for it, if one did, so that it stands for no other.
+   * It was not sent, as far as is known: what went with it is in the box again. `key`: what it was posted under, now or
+   * before. `savedId`: the saved message that stood for it, if one did, so that it stands for no other.
    */
   fail(id: string, key?: string, savedId?: string): void;
   /** Hears of changes, and of each message the server accepted with the documents posted in it. */
@@ -82,31 +96,34 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     rooms.set(room, { ...state, ...next(state) } as unknown as RoomOutboxState<Row>);
     for (const listener of [...listeners]) if (listener.room === room) listener.changed();
   };
-  /** In the order they were sent. */
-  const inOrder = (sends: readonly RoomSend<T>[]) => [...sends].sort((a, b) => a.at - b.at);
   return {
     read,
     change,
-    wait(by, waiting) {
-      if (waiting.length === 0 && !read().sends.some((send) => send.by === by)) return;
-      change((state) => ({ sends: inOrder([
-        ...state.sends.filter((send) => send.by !== by && !waiting.some((one) => one.at === send.at)),
-        ...waiting.map(({ at, message }): RoomSend<T> => ({ ...beginSend(message, []), attached: { quote: null, files: [], documents: [] }, body: '', at, by, waits: true })),
-      ]) }));
-    },
     begin(message, body, attached, shown, at) {
       const again = read().tried.find((send) => send.body === body);
       change((state) => {
-        const send = { ...beginSend(message, shown, again), attached, body, at };
+        const quotes = attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes;
+        // What stays beside the box is newer than this message.
+        for (const quote of quotes) wentWith.delete(quote);
         return {
-          sends: inOrder([...state.sends.filter((other) => !(other.waits && other.at === at)), send]),
-          quotes: attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes,
+          sends: [...state.sends, { ...beginSend(message, shown, again), attached, body, at, waits: again ? undefined : true }],
+          quotes,
           files: state.files.filter((file) => !attached.files.some((sent) => sent.id === file.id)),
           documents: state.documents.filter((doc) => !attached.documents.some((sent) => sent.id === doc.id)),
-          tried: [],
+          tried: again ? state.tried.filter((send) => send !== again) : [],
         };
       });
       return again?.key;
+    },
+    async leave(id, shown, key, keyFor) {
+      change((state) => ({ sends: state.sends.map((send) => (send.message.id !== id ? send : {
+        ...send, waits: undefined, known: key ? send.known : new Set([...send.known, ...ownIds(shown, send.message.user_id)]),
+      })) }));
+      // One that failed meanwhile keeps the stored key: it may be sent again unchanged, also after a reload.
+      let own = key ?? (read().tried.length > 0 ? crypto.randomUUID() : await keyFor());
+      if (!key && posted.has(own)) own = crypto.randomUUID();
+      posted.add(own);
+      return own;
     },
     accept(id, saved) {
       const send = read().sends.find((one) => one.message.id === id);
@@ -123,10 +140,11 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       const { quote, files, documents } = send.attached;
       change((state) => ({
         sends: endSend<T, RoomSend<T>>(state.sends, id, savedId),
-        quotes: quote ? [quote, ...state.quotes] : state.quotes,
-        files: [...files, ...state.files],
-        documents: [...documents, ...state.documents.filter((doc) => !documents.some((back) => back.id === doc.id))],
-        tried: [...state.tried, { body: send.body, known: send.known, since: send.since, key }],
+        quotes: putBack(state.quotes, quote ? [quote] : [], send.at),
+        files: putBack(state.files, files, send.at),
+        documents: putBack(state.documents.filter((doc) => !documents.some((back) => back.id === doc.id)), documents, send.at),
+        // Without a key it was never posted.
+        tried: key ? [...state.tried, { body: send.body, known: send.known, since: send.since, key }] : state.tried,
       }));
     },
     listen(changed, sent) {

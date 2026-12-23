@@ -115,7 +115,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import type { BoxQuote } from '@/lib/room-outbox';
+import { MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -1481,25 +1481,30 @@ export function SpaceChat({
     // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
     if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
-    const pendingFilesToSend = [...pendingFiles];
+    const { files } = outbox.read();
     let content = serializeMentions(html);
     // Embed file references as markers in the content
-    if (pendingFilesToSend.length > 0) {
-      const fileLines = pendingFilesToSend.map(
+    if (files.length > 0) {
+      const fileLines = files.map(
         (f) => `[[file:${f.id}:${f.name}:${f.type}:${f.size}:${f.url}]]`
       );
       content = content + '\n' + fileLines.join('\n');
     }
-    const response = await api.post('/api/scheduled-messages', {
-      space_id: requestSpaceId,
-      content: content || '(attached files)',
-      scheduled_for: scheduledFor,
-    });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
+    // They leave the box with the text, and come back with it.
+    outbox.change(() => ({ files: [] }));
+    try {
+      const response = await api.post('/api/scheduled-messages', {
+        space_id: requestSpaceId,
+        content: content || '(attached files)',
+        scheduled_for: scheduledFor,
+      });
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
+      }
+    } catch (error) {
+      outbox.change(({ files: newer }) => ({ files: [...files, ...newer] }));
+      throw error;
     }
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    outbox.change(({ files }) => ({ files: files.filter((file) => !sentFileIds.has(file.id)) }));
   };
 
   // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
@@ -1516,62 +1521,41 @@ export function SpaceChat({
     setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
   }), [outbox]);
 
-  /** The row of a message of the person's own that is on its way. */
-  const rowOnItsWay = (at: number, content: string, attached: { files: readonly FileAttachment[]; documents: ReadonlyArray<{ id: string }> }) => normalizeLiveMessage({
-    id: `sending:${at}`, space_id: spaceId, parent_id: null, content,
-    user_id: user!.id, user_name: user!.name, user_avatar: user!.avatar_url ?? null, user_kind: 'human',
-    is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
-    file_ids: attached.files.map((file) => file.id), files: [...attached.files],
-    metadata: attached.documents.length > 0 ? { documents: attached.documents.map((doc) => ({ id: doc.id })) } : null,
-  });
-  const inOutbox = (at: number) => outbox.read().sends.some((send) => send.at === at);
-
-  // Sent while another is on its way: in the list at once, and posted when its turn comes.
-  const handleWaiting = (by: object, waiting: ReadonlyArray<{ at: number; html: string }>) => {
-    if (!user) return;
-    const added = waiting.filter(({ at }) => !inOutbox(at));
-    outbox.wait(by, waiting.map(({ at, html }) => ({ at, message: rowOnItsWay(at, serializeMentions(html), { files: [], documents: [] }) })));
-    if (added.length === 0 || activeSpaceIdRef.current !== spaceId) return;
-    for (const { at } of added) noteArrival(`sending:${at}`);
-    setTimeout(scrollToBottom, 50);
-  };
-
-  // From the box of the room as it was drawn last. A message that waited in it can leave after another room took the
+  // From the box of the room as it was drawn last, when Send is pressed. It can be posted after another room took the
   // screen: then what is on screen, its rows and its scrolling are not this message's.
   const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
     if (!user) throw new Error('Failed to send message');
     const requestSpaceId = spaceId;
     const onScreen = () => activeSpaceIdRef.current === requestSpaceId;
-    const shown = (onScreen() ? messagesRef.current : messages).filter((message) => !message.space_id || message.space_id === requestSpaceId);
-    const attached = { quote: quotedMessage, files: pendingFiles, documents: pendingDocuments };
-    let content = serializeMentions(html);
+    const shown = () => (onScreen() ? messagesRef.current.filter((message) => !message.space_id || message.space_id === requestSpaceId) : []);
+    const { quotes: [quote = null], files, documents } = outbox.read();
     // Prepend quoted message if present
-    if (attached.quote) {
-      const quoteHtml = serializeQuotedMessage(attached.quote);
-      content = quoteHtml + content;
-    }
+    const content = (quote ? serializeQuotedMessage(quote) : '') + serializeMentions(html);
     const body = {
       content: content || '(attached files)',
-      file_ids: attached.files.map((file) => file.id),
-      ...(attached.documents.length > 0 ? { document_ids: attached.documents.map((doc) => doc.id) } : {}),
+      file_ids: files.map((file) => file.id),
+      ...(documents.length > 0 ? { document_ids: documents.map((doc) => doc.id) } : {}),
     };
     const intent = messageIntents.current.get(requestSpaceId) ?? createNativeCreateIntent(`message:${requestSpaceId}`);
     messageIntents.current.set(requestSpaceId, intent);
-    const row = rowOnItsWay(turn.at, body.content, attached);
-    const sentAs = row.id;
-    // One that waited in the list is there already.
-    const arrives = onScreen() && !inOutbox(turn.at);
-    if (arrives) noteArrival(sentAs);
-    let intentKey = outbox.begin(row, JSON.stringify(body), attached, shown, turn.at);
-    if (arrives) setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
+    const sentAs = `sending:${turn.at}`;
+    const row = normalizeLiveMessage({
+      id: sentAs, space_id: spaceId, parent_id: null, content: body.content,
+      user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
+      is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
+      file_ids: body.file_ids, files: [...files],
+      metadata: documents.length > 0 ? { documents: documents.map((doc) => ({ id: doc.id })) } : null,
+    });
+    noteArrival(sentAs);
+    let intentKey = outbox.begin(row, JSON.stringify(body), { quote, files, documents }, shown(), turn.at);
+    setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
     let createdMessage: Message;
     try {
       // One post per room at a time, in the order they were sent.
       await turn.come();
-      // One that failed meanwhile keeps the room's stored key, also over a reload: it may be sent again unchanged.
-      intentKey ??= outbox.read().tried.length > 0 ? crypto.randomUUID() : await intent.keyFor(body);
+      intentKey = await outbox.leave(sentAs, shown(), intentKey, () => intent.keyFor(body));
       const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-        headers: { 'Idempotency-Key': intentKey },
+        headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
       });
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send message'));
@@ -2081,7 +2065,6 @@ export function SpaceChat({
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
-          onWaiting={handleWaiting}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}

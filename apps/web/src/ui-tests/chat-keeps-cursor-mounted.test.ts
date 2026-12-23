@@ -50,15 +50,18 @@ async function open(t: any) {
     window.__deftApiOverride = (method, bare) => {
       if (method === 'POST' && /^\\/api\\/messages\\/space-[ab]$/.test(bare)) {
         const body = window.__deftLastPost;
-        window.posts.push({ room: bare.split('/')[3], parent: body.parent_id, text: body.content.replace(/<[^>]*>/g, '') });
+        window.posts.push({ room: bare.split('/')[3], parent: body.parent_id, text: body.content.replace(/<[^>]*>/g, ''), files: body.file_ids, key: window.__deftLastPostKey });
         return new Promise((resolve) => window.answers.push((problem) => resolve(problem || { status: 201, body: { ...root, id: 'sent-' + window.posts.length, content: body.content, user_id: 'u-priya' } })));
       }
+      if (bare === '/api/upload') { const id = window.nextFile; return { status: 201, body: { id, url: '/api/files/' + id, name: id + '.txt', type: 'text/plain', size: 9 } }; }
       if (bare === '/api/messages/space-a') return { body: { messages: [root] } };
       if (bare === '/api/messages/space-b') return { body: { messages: [] } };
       if (bare === '/api/messages/root-1/thread') return { body: { parent: root, replies: [] } };
       return server(method, bare);
     }; }`);
   await page.addScriptTag({ content: js });
+  // A session that can be told apart: the key of a message is then stored for it, as in the app.
+  await page.evaluate(() => localStorage.setItem('deft-access-token', `x.${btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' }))}.x`));
   const box = (label: RegExp) => page.locator('.deft-composer-editor').and(page.getByLabel(label));
   return {
     page, box,
@@ -147,4 +150,90 @@ test('a reply from a thread that was closed and opened again waits for the one b
   await posted(2);
   await answer();
   assert.deepEqual((await posts()).map((post: any) => [post.parent, post.text]), [['root-1', 'one'], ['root-1', 'two']]);
+});
+
+/** A thread's box: opened, closed, written in, and its files. */
+const threadOf = ({ page, box }: any) => {
+  const input = box(/^Reply/);
+  return {
+    input,
+    open: async () => { await page.getByRole('button', { name: /1 thread reply/ }).click(); await input.waitFor(); },
+    close: async () => { await page.keyboard.press('Escape'); await input.waitFor({ state: 'detached' }); },
+    reply: async (words: string) => { await input.click(); await page.keyboard.type(words); await page.keyboard.press('Enter'); },
+    attach: async (id: string) => {
+      await page.evaluate((next: string) => { (window as any).nextFile = next; }, id);
+      await page.locator('input[type=file]').last().setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan') });
+      await page.getByText(`${id}.txt`).waitFor();
+    },
+    lines: async () => (await input.innerText()).trim().split(/\n+/),
+    files: async () => (await page.getByText(/^f\d\.txt$/).allInnerTexts()).map((name: string) => name.slice(0, 2)),
+  };
+};
+
+test('thread: a waiting reply has the files that were in the box when Send was pressed, and they come back with it, also to a thread opened again', async (t) => {
+  const b = await open(t);
+  const thread = threadOf(b);
+  await b.box(/^Message #general/).waitFor();
+  await thread.open();
+  await thread.reply('one');
+  await thread.attach('f1');
+  await thread.reply('two');
+  assert.deepEqual(await thread.files(), [], 'it left the box at once');
+  await thread.attach('f2');
+  await b.answer();
+  await b.posted(2);
+  assert.deepEqual((await b.posts())[1].files, ['f1']);
+  assert.deepEqual(await thread.files(), ['f2']);
+  await thread.reply('three');
+  await thread.attach('f3');
+  await thread.close();
+  await b.answer({ status: 403, body: { error: 'You cannot post here', code: 'FORBIDDEN' } });
+  await thread.open();
+  await b.page.getByRole('alert').filter({ hasText: 'You cannot post here' }).waitFor();
+  assert.deepEqual([await thread.lines(), await thread.files()], [['two', 'three'], ['f1', 'f2', 'f3']]);
+});
+
+test('thread: the same reply sent twice is two replies when the first answer is lost, and one sent again after a failure keeps its key', async (t) => {
+  const b = await open(t);
+  const thread = threadOf(b);
+  await b.box(/^Message #general/).waitFor();
+  await thread.open();
+  await thread.reply('Ok');
+  await b.posted(1);
+  await thread.close();
+  await thread.open();
+  await thread.reply('Ok');
+  await b.answer('network-error');
+  await b.posted(2);
+  await b.answer();
+  assert.deepEqual(await thread.lines(), ['Ok'], 'the first is back');
+  await thread.close();
+  await thread.open();
+  await thread.input.press('Enter');
+  await b.posted(3);
+  await b.answer();
+  await thread.close();
+  await thread.open();
+  await thread.reply('Ok');
+  await b.posted(4);
+  const keys = (await b.posts()).map((post: any) => post.key);
+  assert.equal(keys[2], keys[0], 'sent again');
+  assert.equal(new Set(keys).size, 3, 'the others are new replies');
+});
+
+test('thread: a reply that is never answered ends after a minute, and is back with its key', async (t) => {
+  const b = await open(t);
+  const thread = threadOf(b);
+  await b.box(/^Message #general/).waitFor();
+  await thread.open();
+  await b.page.clock.install();
+  await thread.reply('one');
+  await b.posted(1);
+  await b.page.clock.fastForward(61_000);
+  await b.page.getByRole('alert').filter({ hasText: 'The server did not answer.' }).waitFor();
+  assert.deepEqual(await thread.lines(), ['one']);
+  await thread.input.press('Enter');
+  await b.posted(2);
+  const [first, again] = await b.posts();
+  assert.equal(again.key, first.key);
 });

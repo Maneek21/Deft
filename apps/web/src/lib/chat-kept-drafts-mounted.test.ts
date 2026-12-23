@@ -43,7 +43,8 @@ function Probe() {
     createElement('p', { 'data-showing': k }, k),
     createElement(RichComposer, {
       key: k, draftKey: keys[k], placeholder: 'Message ' + k, spaceId: 'space-a',
-      onSend: async (html, text) => {
+      onSend: async (html, text, turn) => {
+        await turn.come();
         // __hold keeps the send in flight until the test calls __release(accepted).
         if (window.__hold) await new Promise((resolve, reject) => { window.__release = (ok) => (ok ? resolve() : reject(new Error('Could not send'))); });
         if (window.__fail) throw new Error('Could not send');

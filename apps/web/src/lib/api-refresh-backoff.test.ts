@@ -217,6 +217,23 @@ test('every network request gets its own timeout, so a long wait for refresh can
   assert.equal(meSignals[1]!.aborted, false);
 });
 
+test('a post with a limit gives up when the server does not answer, and is not sent again by itself', async (t) => {
+  installBrowserGlobals(t, '/chat');
+  const originalFetch = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = ((_input, init) => new Promise((_, refuse) => {
+    posts += 1;
+    init?.signal?.addEventListener('abort', () => refuse(init.signal!.reason), { once: true });
+  })) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-p1'), token('refresh-p1'));
+  // Keeps the process up: the timer of a signal does not.
+  const up = setTimeout(() => {}, 5_000);
+  t.after(() => clearTimeout(up));
+  await assert.rejects(api.post('/api/messages/s1', { content: 'x' }, { requestTimeoutMs: 20 }), { name: 'TimeoutError' });
+  assert.equal(posts, 1);
+});
+
 test('the back-off is shared with other tabs through storage', async (t) => {
   const browser = installBrowserGlobals(t, '/tasks');
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });

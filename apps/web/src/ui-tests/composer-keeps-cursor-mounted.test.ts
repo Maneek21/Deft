@@ -49,13 +49,17 @@ function Room({ room }) {
   const [off, setOff] = useState(false);
   window.attach = (id) => flushSync(() => setFiles((all) => [...all, { id, name: id + '.pdf', url: '/' + id, type: 'application/pdf', size: 10 }]));
   window.turnOff = (value) => flushSync(() => setOff(value));
-  const deliver = async (text, extra) => {
+  const deliver = async (text, extra, come) => {
     const ids = files.map((file) => file.id);
-    await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...extra });
-    setFiles((all) => all.filter((file) => !ids.includes(file.id)));
+    // As the chat does: they leave the box at the press, and come back if the message is not sent.
+    setFiles([]);
+    try {
+      await come?.();
+      await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...extra });
+    } catch (error) { setFiles((all) => [...files, ...all]); throw error; }
   };
   return <RichComposer draftKey={chatDraftKey(who, room.split('/')[0], room.split('/')[1])} placeholder={'Message ' + room} spaceId="a" disabled={off}
-    onSend={(html, text) => { window.htmls.push(html); return deliver(text); }} onScheduleSend={(at, html, text) => deliver(text, { scheduled: true })}
+    onSend={(html, text, turn) => deliver(text, {}, async () => { await turn.come(); window.htmls.push(html); })} onScheduleSend={(at, html, text) => deliver(text, { scheduled: true })}
     onSlashCommand={async (name, args) => { await answer({ room, command: name, args }); }}
     onEditLastMessage={() => window.commands.push('edit last')}
     pendingFiles={files} onRemovePendingFile={() => {}} onFileSelect={() => {}} onPaste={() => {}} uploading={false} uploadProgress={0} />;
@@ -319,19 +323,41 @@ test('a message refused after the room was left is kept in its own room, before 
   }
 });
 
-test('with a file still attached to the first message, a waiting one is kept as a draft when the room is left', async (t) => {
+test('left with a command waiting: what was sent before it goes, and the command and what followed it are back, in order', async (t) => {
   const b = await open(t);
   await b.set({ hold: true });
-  await b.page.evaluate(() => (window as any).attach('plan'));
-  await b.write('one');
-  await b.page.keyboard.press('Enter');
-  await b.page.keyboard.type('two');
-  await b.page.keyboard.press('Enter');
-  await b.show('b');
-  await b.settle();
+  for (const no of [undefined, 'No access']) {
+    await b.set({ calls: [] });
+    for (const [at, words] of ['one', 'two', '/remind 5m tea', 'three'].entries()) {
+      await b.write(words);
+      if (at === 3) await b.page.evaluate(() => (window as any).attach('plan'));
+      await b.page.keyboard.press('Enter');
+    }
+    await b.page.keyboard.type('half');
+    await b.show('b');
+    await b.settle();
+    await b.calls(2);
+    await b.settle(no);
+    assert.deepEqual((await b.w('calls')).map((entry: any) => entry.text), ['one', 'two']);
+    await b.show('a');
+    assert.equal(await b.text(), `${no ? 'two|' : ''}/remind 5m tea|three|half`);
+    await b.box.click();
+    await b.page.keyboard.press('Control+A');
+    await b.page.keyboard.press('Delete');
+  }
+});
+
+test('commands and messages of one box run in the order they were sent, and a refused command brings back what followed it', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  for (const words of ['/remind 5m tea', 'two', '/remind 9m cake', 'four']) { await b.write(words); await b.page.keyboard.press('Enter'); }
   assert.equal((await b.w('calls')).length, 1);
-  await b.show('a');
-  assert.equal(await b.text(), 'two');
+  for (const count of [2, 3]) { await b.settle(); await b.calls(count); }
+  assert.deepEqual((await b.w('calls')).map((entry: any) => entry.text ?? entry.args), ['5m tea', 'two', '9m cake']);
+  await b.settle('Failed to set reminder');
+  await b.page.getByRole('alert').filter({ hasText: 'Failed to set reminder' }).waitFor();
+  assert.equal(await b.text(), '/remind 9m cake|four');
+  assert.equal((await b.w('calls')).length, 3);
 });
 
 test('a waiting message is not sent once the person has signed out', async (t) => {

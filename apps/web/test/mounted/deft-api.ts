@@ -65,9 +65,15 @@ async function call(method: string, path: string): Promise<Response> {
 export const api = {
   fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
   get: async (path: string) => call('GET', path),
-  post: async (path: string, body?: unknown, _options?: { headers?: HeadersInit }) => {
+  post: async (path: string, body?: unknown, options?: { headers?: Record<string, string>; requestTimeoutMs?: number }) => {
     window.__deftLastPost = body;
-    return call('POST', path);
+    window.__deftLastPostKey = options?.headers?.['Idempotency-Key'];
+    const answer = call('POST', path);
+    const limit = options?.requestTimeoutMs;
+    // As the browser gives up on a request that has a limit.
+    return limit ? Promise.race([answer, new Promise<never>((_, refuse) => {
+      setTimeout(() => refuse(new DOMException('signal timed out', 'TimeoutError')), limit);
+    })]) : answer;
   },
   patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
@@ -85,6 +91,8 @@ declare global {
     __deftLastPatch?: unknown;
     /** What the last POST sent. */
     __deftLastPost?: unknown;
+    /** The Idempotency-Key it was sent under. */
+    __deftLastPostKey?: string;
     __deftApiOverride?: (method: string, path: string, fullPath: string) =>
       Route | 'network-error' | undefined | Promise<Route | 'network-error' | undefined>;
   }

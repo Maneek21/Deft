@@ -66,27 +66,55 @@ test('two on their way: the one that failed is still known after the other was s
   assert.deepEqual([...a.read().sends[0]!.known], ['saved']);
 });
 
-test('a message sent earlier that begins later stands above', () => {
+test('two that failed: the first sent again leaves the key of the second, and only a new message clears them', async () => {
   const a = room('a');
-  for (const at of [1, 3, 2]) a.begin(message(`p${at}`), `${at}`, nothing, [], at);
-  assert.deepEqual(a.read().sends.map((send) => send.message.id), ['p1', 'p2', 'p3']);
+  a.begin(message('p1'), 'one', nothing, [], 1);
+  a.begin(message('p2'), 'two', nothing, [], 2);
+  a.fail('p1', 'key-1');
+  a.fail('p2', 'key-2');
+  assert.equal(a.begin(message('p3'), 'one', nothing, [], 3), 'key-1');
+  assert.equal(await a.leave('p3', [], 'key-1', async () => 'stored'), 'key-1');
+  a.fail('p3', 'key-1');
+  assert.equal(a.begin(message('p4'), 'one', nothing, [], 4), 'key-1');
+  a.accept('p4', message('saved'));
+  assert.equal(a.begin(message('p5'), 'two', nothing, [], 5), 'key-2');
+  a.fail('p5', 'key-2');
+  a.begin(message('p6'), 'new', nothing, [], 6);
+  assert.equal(a.begin(message('p7'), 'two', nothing, [], 7), undefined);
 });
 
-test('waiting messages stand among those on their way until they leave, and no saved message is taken for one', () => {
+test('the stored key is not used while the message it belongs to may be sent again, nor by a second message', async () => {
   const a = room('a');
-  const [box1, box2] = [{}, {}];
-  const drawn = () => a.read().sends.map((send) => `${send.message.id}${send.waits ? ' waits' : ''}`);
-  a.begin(message('p1'), '1', nothing, [], 1);
-  a.wait(box1, [{ at: 2, message: message('p2', 'Same') }, { at: 3, message: message('p3', 'Same') }]);
-  a.begin(message('p5'), '5', nothing, [], 5);
-  a.wait(box2, [{ at: 6, message: message('p6') }]);
-  assert.deepEqual(drawn(), ['p1', 'p2 waits', 'p3 waits', 'p5', 'p6 waits']);
-  a.begin(message('p2', 'Same'), '2', nothing, [], 2);
-  const saved = { ...message('saved', 'Same'), created_at: '2026-10-22T11:00:01.000Z' };
-  const later = { ...message('later', 'Same'), created_at: '2026-10-22T11:00:02.000Z' };
-  assert.deepEqual([...savedForSends([saved, later], a.read().sends)].map(([id, send]) => [id, send.message.id]), [['saved', 'p2']]);
-  a.wait(box1, []);
-  assert.deepEqual(drawn(), ['p1', 'p2', 'p5', 'p6 waits']);
+  const stored = async () => 'stored';
+  for (const at of [1, 2, 3]) a.begin(message(`p${at}`), 'Ok', nothing, [], at);
+  assert.equal(await a.leave('p1', [], undefined, stored), 'stored');
+  a.fail('p1', 'stored');
+  assert.notEqual(await a.leave('p2', [], undefined, stored), 'stored');
+  a.begin(message('p4'), 'new', nothing, [], 4);
+  assert.notEqual(await a.leave('p3', [], undefined, stored), 'stored', 'also after a new message');
+});
+
+test('what comes back stands in the order it was sent, before what is newer, whichever comes first', () => {
+  const a = room('a');
+  for (const at of [1, 2]) {
+    a.change(() => ({ quotes: [quote(`${at}`)], files: [file(`f${at}`)], documents: [{ id: `d${at}`, title: '' }] }));
+    const { quotes, files, documents } = a.read();
+    a.begin(message(`p${at}`), `${at}`, { quote: quotes[0]!, files, documents }, [], at);
+  }
+  a.change(() => ({ quotes: [quote('new')], files: [file('new')], documents: [{ id: 'new', title: '' }] }));
+  a.fail('p2');
+  a.fail('p1');
+  assert.deepEqual(box('a'), { quotes: ['1', '2', 'new'], files: ['f1', 'f2', 'new'], documents: ['d1', 'd2', 'new'] });
+});
+
+test('no saved message is taken for one whose turn has not come', async () => {
+  const a = room('a');
+  for (const at of [1, 2, 3]) a.begin(message(`p${at}`, at === 1 ? 'Hello' : 'Same'), `${at}`, nothing, [], at);
+  const saved = (id: string, second: number) => ({ ...message(id, 'Same'), created_at: `2026-10-22T11:00:0${second}.000Z` });
+  const taken = (...rows: Message[]) => [...savedForSends(rows, a.read().sends)].map(([id, send]) => [id, send.message.id]);
+  assert.deepEqual(taken(saved('tab', 1)), []);
+  await a.leave('p2', [saved('tab', 1)], undefined, async () => 'key');
+  assert.deepEqual(taken(saved('tab', 1), saved('mine', 2), saved('later', 3)), [['mine', 'p2']]);
 });
 
 test('another session finds nothing, and what the last one left running puts nothing back', () => {

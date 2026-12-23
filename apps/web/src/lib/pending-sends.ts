@@ -29,11 +29,14 @@ const CLOCK_SLACK_MS = 60_000;
 
 const timeOf = (row: { created_at: string }) => Date.parse(row.created_at) || 0;
 
+/** The person's own among the messages shown. */
+export const ownIds = (shown: readonly Row[], userId: string) => new Set(shown.filter((row) => row.user_id === userId).map((row) => row.id));
+
 /** `before`: from the first try, when this one repeats it (the same Idempotency-Key), so what that try saved is found. */
 export function beginSend<T extends Row>(message: T, shown: readonly T[], before?: BeforeSend): PendingSend<T> {
   const now = timeOf(message);
   const newest = shown.reduce((latest, row) => Math.max(latest, timeOf(row)), 0);
-  const own = new Set(shown.filter((row) => row.user_id === message.user_id).map((row) => row.id));
+  const own = ownIds(shown, message.user_id);
   return {
     // Never above, or a day before, what it is sent after.
     message: newest > now ? { ...message, created_at: new Date(newest).toISOString() } : message,
