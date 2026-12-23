@@ -88,19 +88,24 @@ const offboardingPayloadSchema = z.object({
  * and the person second, and the two would deadlock.
  */
 async function joinDefaultSpaces(orgId: string, userId: string): Promise<string[]> {
-  const defaultSpaces = await db.select({ id: spaces.id })
-    .from(spaces)
-    .innerJoin(orgMembers, and(
-      eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'),
-    ))
-    .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true)));
-  if (defaultSpaces.length === 0) return [];
-  // In id order: two joins wait for each other instead of deadlocking.
-  const joined = await db.insert(spaceMembers)
-    .values(defaultSpaces.map((space) => space.id).sort().map((spaceId) => ({ space_id: spaceId, user_id: userId })))
-    .onConflictDoNothing()
-    .returning({ spaceId: spaceMembers.space_id });
-  return joined.map((row) => row.spaceId);
+  return db.transaction(async (tx) => {
+    // The person's room-access lock (lib/room-access-lock.ts): a removal or a
+    // demotion to guest is either finished, and seen here, or waits for this.
+    await lockRoomAccessChange(tx, orgId, userId);
+    const defaultSpaces = await tx.select({ id: spaces.id })
+      .from(spaces)
+      .innerJoin(orgMembers, and(
+        eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'),
+      ))
+      .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true)));
+    if (defaultSpaces.length === 0) return [];
+    // In id order: two joins wait for each other instead of deadlocking.
+    const joined = await tx.insert(spaceMembers)
+      .values(defaultSpaces.map((space) => space.id).sort().map((spaceId) => ({ space_id: spaceId, user_id: userId })))
+      .onConflictDoNothing()
+      .returning({ spaceId: spaceMembers.space_id });
+    return joined.map((row) => row.spaceId);
+  });
 }
 
 function buildInviteUrl(token: string): string {

@@ -29,6 +29,7 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
   const { inviteRoutes } = await import('../src/routes/invites.js');
   const { memberRoutes } = await import('../src/routes/members.js');
   const { authMiddleware } = await import('../src/middleware/auth.js');
+  const { lockRoomAccessChange } = await import('../src/lib/room-access-lock.js');
 
   t.after(async () => {
     if (hostedBefore === undefined) delete process.env.DEFT_HOSTED; else process.env.DEFT_HOSTED = hostedBefore;
@@ -107,6 +108,24 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
     });
     assert.equal((await change!).status, 200);
     assert.deepEqual(await roomsOf(id), [general, news].sort());
+  });
+
+  await t.test('someone removed again before they join the default spaces stays out of them', async () => {
+    const email = `leaving-${run}@test.local`;
+    const id = (await invite(email, 'member')).json.user_id as string;
+    assert.equal((await request('DELETE', `/api/members/${id}`, {}, owner)).status, 200);
+    const isActive = async () => (await db.select({ active: orgMembers.is_active }).from(orgMembers).where(eq(orgMembers.user_id, id)))[0]!.active;
+    let again: ReturnType<typeof request> | undefined;
+    await db.transaction(async (tx) => {
+      // A removal takes this lock first and holds it until it is done.
+      await lockRoomAccessChange(tx, orgId, id);
+      again = invite(email, 'member');
+      for (let i = 0; i < 100 && !(await isActive()); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await tx.update(orgMembers).set({ is_active: false }).where(eq(orgMembers.user_id, id));
+    });
+    assert.equal((await again!).status, 201);
+    assert.deepEqual(await roomsOf(id), []);
   });
 
   await t.test('sign-in ignores letter case in the email, in both directions', async () => {
