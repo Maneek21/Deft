@@ -24,10 +24,12 @@ import {
   openDeftyDm,
 } from '@/lib/quick-actions';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
+import { paletteFiles, type PaletteFile } from '@/lib/palette-files';
 import { isQuickFindShortcut, SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus } from '@/hooks/use-own-status';
 import { printCurrentDocument } from '@/lib/document-export';
 import { parseReminderTime } from './slash-command-autocomplete';
+import { DriveFileIcon } from './drive/drive-file-icon';
 
 const OPEN_COMMAND_PALETTE_EVENT = 'deft:open-command-palette';
 
@@ -57,6 +59,11 @@ type SearchResults = {
   wiki: WikiResult[];
   documents: PaletteDocument[];
   decisions: DecisionResult[];
+  files: PaletteFile[];
+};
+
+const NO_RESULTS: SearchResults = {
+  spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [], files: [],
 };
 
 type Command = {
@@ -96,7 +103,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<SearchResults>({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
+  const [results, setResults] = useState<SearchResults>(NO_RESULTS);
   const [selectedIndex, setSelectedIndex] = useState(0);
   // When set, the palette is in "args prompt" sub-mode for the picked command.
   const [activePrompt, setActivePrompt] = useState<{ label: string; placeholder: string; submit: (args: string) => Promise<void> | void } | null>(null);
@@ -119,7 +126,7 @@ export function CommandPalette() {
     searchRequestRef.current += 1;
     setOpen(false);
     setQuery('');
-    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
+    setResults(NO_RESULTS);
     setMessagesCursor(null);
     setLoadingMoreMessages(false);
     setMoreMessagesError(null);
@@ -270,11 +277,11 @@ export function CommandPalette() {
     selectAfterLoadRef.current = null;
     if (!query || query.startsWith('/') || activePrompt) {
       setSearching(false);
-      setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
+      setResults(NO_RESULTS);
       return;
     }
     setSearching(true);
-    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
+    setResults(NO_RESULTS);
     const timer = setTimeout(async () => {
       try {
         const res = await api.get(`/api/search?q=${encodeURIComponent(query)}`);
@@ -293,6 +300,7 @@ export function CommandPalette() {
             wiki: data.wiki ?? [],
             documents: paletteDocuments(data),
             decisions: data.decisions ?? [],
+            files: paletteFiles(data),
           });
           setMessagesCursor(typeof data.messages_next_cursor === 'string' ? data.messages_next_cursor : null);
         }
@@ -351,6 +359,7 @@ export function CommandPalette() {
     (results.wiki ?? []).forEach((w) => items.push({ type: 'wiki', item: w, index: idx++ }));
     results.documents.forEach((d) => items.push({ type: 'document', item: d, index: idx++ }));
     (results.decisions ?? []).forEach((d) => items.push({ type: 'decision', item: d, index: idx++ }));
+    results.files.forEach((f) => items.push({ type: 'file', item: f, index: idx++ }));
     return items;
   }, [mode, query, results, messagesCursor, COMMANDS]);
 
@@ -459,6 +468,9 @@ export function CommandPalette() {
           close();
         } else if (selected.type === 'document') {
           router.push((selected.item as PaletteDocument).href);
+          close();
+        } else if (selected.type === 'file') {
+          router.push((selected.item as PaletteFile).href);
           close();
         }
       }
@@ -877,6 +889,30 @@ export function CommandPalette() {
                   >
                     <Scale size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.title}</span>
+                  </button>
+                )}
+              />
+              {/* Files in drives */}
+              <ResultGroup
+                title="Files"
+                icon={FileText}
+                items={results.files}
+                startIndex={flatItems.length - results.files.length}
+                selectedIndex={selectedIndex}
+                setSelectedIndex={setSelectedIndex}
+                renderItem={(item: PaletteFile, isSelected: boolean) => (
+                  <button
+                    className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
+                    style={{
+                      background: isSelected ? 'var(--bg-hover)' : 'transparent',
+                      color: 'var(--on-surface)',
+                      transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    }}
+                    onClick={() => { router.push(item.href); close(); }}
+                  >
+                    <span className="flex-shrink-0" style={{ color: 'var(--outline)' }}><DriveFileIcon name={item.name} mimeType={item.mimeType} size={14} /></span>
+                    <span className="text-[13px] flex-1 truncate">{item.name}</span>
+                    <span className="max-w-[45%] truncate text-[11px]" style={{ color: 'var(--outline)' }}>{item.place}</span>
                   </button>
                 )}
               />
