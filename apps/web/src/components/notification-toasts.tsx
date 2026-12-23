@@ -519,12 +519,13 @@ export function NoticeSlot({ listRef }: { listRef: RefObject<HTMLElement | null>
     const content = (into: HTMLElement) => (into.firstElementChild ?? into).getBoundingClientRect().top;
     const record = () => { if (list) { boxAt = list.getBoundingClientRect().top; contentAt = content(list); } };
     // Room at the end, only as much as scrolling to `at` needs: none once the list is long enough by itself. Never more
-    // than `most`. The browser scrolls to whole pixels, so what the list holds is rounded here as well, and a part of a
+    // than `most`. The browser scrolls to whole pixels, so what the list holds is rounded here as well, and less than a
     // pixel is no missing room: a row half a pixel high (a file card) and a card a little over whole pixels ask for none.
     const room = (into: HTMLElement, at: number, most = Infinity) => {
       const top = into.getBoundingClientRect().top;
       const end = Math.max(0, ...[...into.children].map((child) => child.getBoundingClientRect().bottom - top)) + into.scrollTop;
-      const need = Math.min(most, Math.max(0, Math.floor(at + into.clientHeight - Math.round(end + base))));
+      const missing = at + into.clientHeight - Math.round(end + base);
+      const need = missing < 1 ? 0 : Math.min(most, Math.ceil(missing));
       if (need === extra) return;
       extra = need;
       into.style.paddingBottom = extra ? `${base + extra}px` : '';
