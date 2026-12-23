@@ -32,7 +32,7 @@ const DOLLAR_PLACES: Record<string, CurrencyCode> = {
 function currencyOf(section: string): CurrencyCode | undefined {
   // [$€-407]: a sign and the place it is written for, which tells the yen from the yuan and one dollar from another.
   const tagged = /\[\$([^\]-]+)(?:-([^\]]*))?\]/.exec(section);
-  const place = (tagged?.[2] ?? '').toLowerCase().split(',')[0]!;
+  const place = (tagged?.[2] ?? '').toLowerCase().split(',')[0]!.replace(/^0+(?=.)/, '');
   const text = tagged ? tagged[1]! : section.replace(/\[[^\]]*\]/g, '').replace(/["\\]/g, '');
   const code = /[A-Z]{3}/.exec(text)?.[0];
   if (code && CODES.has(code)) return code as CurrencyCode;
@@ -45,14 +45,22 @@ function currencyOf(section: string): CurrencyCode | undefined {
   return undefined;
 }
 
+/** A date or time: nothing but parts of one, and no place for a digit except the fraction of a second. */
+function isDatePattern(pattern: string): boolean {
+  const rest = pattern.replace(/s\.0+/gi, 's').replace(/AM\/PM|A\/P/gi, '')
+    // The years and eras of other calendars (ggge, bbbb, B2yyyy).
+    .replace(/\b(?:g{0,3}e{1,4}|g{1,3}|b{2,4}|b[12](?=[ymd]))/gi, '');
+  return /[ymdhs]/i.test(rest) && !/[#?0]/.test(rest) && !/[^\W\dymdhs_]/i.test(rest);
+}
+
 export function numberFormat(id: number, code?: string): NumberFormat {
   const section = (code ?? BUILT_IN[id] ?? 'General').split(';')[0]!;
   if (/^general$/i.test(section.trim())) return {};
-  const duration = /\[(?:h+|m+|s+)\]/i.test(section);
   // What is left is the pattern itself: no quoted or escaped text, padding, colours or conditions.
-  const pattern = section.replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/[_*]./g, '').replace(/\[[^\]]*\]/g, '');
-  if (duration) return { date: 'duration' };
-  if (/[ymdhs]/i.test(pattern)) {
+  const unquoted = section.replace(/"[^"]*"|\\.|[_*]./g, '');
+  if (/\[(?:h+|m+|s+)\]/i.test(unquoted)) return { date: 'duration' };
+  const pattern = unquoted.replace(/\[[^\]]*\]/g, '');
+  if (isDatePattern(pattern)) {
     const time = /[hs]/i.test(pattern);
     const day = /[yd]/i.test(pattern) || !time;
     if (!day) return { date: 'time' };
