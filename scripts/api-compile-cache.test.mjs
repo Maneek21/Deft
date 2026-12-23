@@ -44,7 +44,7 @@ async function createFixture(t, { build = true } = {}) {
     root,
     api,
     runBuild,
-    runBuildWithOpenFiles: (limit) => spawnSync('sh', ['-c', `ulimit -n ${limit} && exec "$0" scripts/build-api-compile-cache.mjs`, process.execPath], { cwd: root, env: environment(), encoding: 'utf8' }),
+    runBuildWithOpenFiles: (limit) => spawnSync('sh', ['-c', `ulimit -n ${limit} && exec "$TEST_NODE" scripts/build-api-compile-cache.mjs`], { cwd: root, env: environment({ TEST_NODE: process.execPath }), encoding: 'utf8' }),
     start: (before = [], env = {}) => node([...before, '--import', path.join(root, 'scripts', 'use-api-compile-cache.mjs'), '--import', 'tsx', 'src/server.ts'], api, env),
     // What tsx found compiled (links) and what it compiled itself (files).
     async cache() {
