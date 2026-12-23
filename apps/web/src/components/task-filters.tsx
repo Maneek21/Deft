@@ -52,6 +52,8 @@ type Props = {
   viewMenu?: ReactNode;
   /** Controls beside Views. */
   tools?: ReactNode;
+  /** Exports what the filters leave: beside `tools`, and on a phone at the end of the row. */
+  exportButton?: ReactNode;
 };
 
 type Member = { id: string; name: string; email: string | null; avatar_url: string | null; kind?: string | null };
@@ -178,7 +180,7 @@ const MenuSearch = ({ value, onChange, label }: { value: string; onChange: (valu
 );
 const Line = () => <div role="separator" className="my-1.5 h-px bg-[var(--outline-variant)]" />;
 
-export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig, viewSwitcher, viewMenu, tools }: Props) {
+export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig, viewSwitcher, viewMenu, exportButton, tools }: Props) {
   const { user, org } = useAuth();
   // Sharing a saved view is for owners and admins (the API refuses anyone else).
   const canShareViews = user?.role === 'owner' || user?.role === 'admin';
@@ -578,6 +580,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
         {viewMenu}
         {filterMenus}
         {viewsMenu}
+        {exportButton}
         {clear}
       </div>
     );
@@ -588,6 +591,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
       <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pb-3">
         <div className="min-w-0 max-w-full">{viewSwitcher}</div>
         <div className="flex items-center gap-1.5">
+          {exportButton}
           {tools}
           {viewsMenu}
         </div>

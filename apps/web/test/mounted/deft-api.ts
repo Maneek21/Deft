@@ -47,10 +47,10 @@ function route(path: string, method: string): Route {
   return { body: {} };
 }
 
-const calls: Array<{ method: string; path: string }> = [];
+const calls: Array<{ method: string; path: string; once?: boolean }> = [];
 
-async function call(method: string, path: string): Promise<Response> {
-  calls.push({ method, path });
+async function call(method: string, path: string, once?: boolean): Promise<Response> {
+  calls.push({ method, path, ...(once && { once }) });
   const bare = path.split('?')[0]!;
   // Tests can replace one route at a time (a failed read, or new server data
   // after a reconnect). The override sees the full path (with query) as its
@@ -58,12 +58,14 @@ async function call(method: string, path: string): Promise<Response> {
   // and release it later. 'network-error' models a failed fetch.
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
   if (override === 'network-error') throw new TypeError('Failed to fetch');
+  // A whole answer, for a test that reads its headers or its bytes.
+  if ((override as unknown) instanceof Response) return override as unknown as Response;
   const found = override ?? route(bare, method);
   return jsonResponse(found.body, found.status ?? 200);
 }
 
 export const api = {
-  fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
+  fetch: async (path: string, options: RequestInit & { once?: boolean } = {}) => call((options.method ?? 'GET').toUpperCase(), path, options.once),
   get: async (path: string) => call('GET', path),
   post: async (path: string, body?: unknown, options?: { headers?: Record<string, string>; requestTimeoutMs?: number }) => {
     window.__deftLastPost = body;

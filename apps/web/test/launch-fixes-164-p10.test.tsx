@@ -85,8 +85,16 @@ test('021: a calendar date in the URL is that local day, not UTC midnight', asyn
   assert.match(page, /Couldn.t load the calendar/);
 });
 
-test('021: My Tasks asks for "today" in the browser timezone', () => {
-  assert.match(source('app/(app)/tasks/page.tsx'), /params\.set\('tz',/);
+test('021: My Tasks asks for "today" in the browser timezone', async () => {
+  const { taskTableParams } = await import('../src/lib/task-table-query');
+  const { getUserTimezone } = await import('../src/lib/time');
+  const filters = { assigneeIds: [], priorities: [], status: [], labels: [], dueDate: 'today' as const, dateFrom: null, dateTo: null, projectId: null };
+  const params = taskTableParams({ mine: true, projectId: null, filters, layout: { sort: [], groupBy: null } });
+  assert.equal(params.get('due'), 'today');
+  assert.equal(params.get('tz'), getUserTimezone());
+  const page = source('app/(app)/tasks/page.tsx');
+  assert.match(page, /const params = taskTableParams\(/, 'the table asks with it');
+  assert.match(page, /\/api\/tasks\/table\?\$\{params\}/);
 });
 
 test('022: /setup sends people to the dashboard instead of a wizard with a dead invite button', () => {

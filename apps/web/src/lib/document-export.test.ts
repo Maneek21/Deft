@@ -24,6 +24,8 @@ test('parseExportFilename prefers RFC 5987 filename*, falls back to quoted filen
   // Fallback when header is missing or malformed
   assert.equal(parseExportFilename(null, 'Roadmap: Q4 / 2026', 'docx'), 'Roadmap Q4 2026.docx');
   assert.equal(parseExportFilename(null, '', 'markdown'), 'Untitled.md');
+  assert.equal(parseExportFilename(null, 'tasks', 'csv'), 'tasks.csv');
+  assert.equal(parseExportFilename('attachment', 'tasks', 'csv'), 'tasks.csv');
 });
 
 test('globals.css defines a print stylesheet that switches to light palette, un-clips shells, and hides UI chrome', async () => {

@@ -16,6 +16,8 @@ import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
+import { TaskExportButton } from '@/components/task-export-button';
+import { taskTableParams } from '@/lib/task-table-query';
 import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
@@ -62,7 +64,6 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
-import { getUserTimezone } from '@/lib/time';
 import { taskCountNote } from '@/lib/task-count-note';
 
 type Task = {
@@ -496,24 +497,8 @@ export default function TasksPage() {
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
     if (view === 'table') {
-      const params = new URLSearchParams();
-      if (isMyTasksView) params.set('mine', 'true');
-      const projectId = isMyTasksView ? filters.projectId : board;
-      if (projectId) params.set('project_id', projectId);
-      if (filters.assigneeIds.length) params.set('assignee', filters.assigneeIds.join(','));
-      if (filters.priorities.length) params.set('priority', filters.priorities.join(','));
-      if (filters.status.length) params.set('status', filters.status.join(','));
-      if (filters.labels.length) params.set('labels', filters.labels.join(','));
-      if (filters.dueDate) params.set('due', filters.dueDate);
-      if (filters.dateFrom) params.set('date_from', filters.dateFrom);
-      if (filters.dateTo) params.set('date_to', filters.dateTo);
-      if (layoutConfig.sort.length) {
-        params.set('sort', layoutConfig.sort.slice(0, 3).map((sort) => `${sort.field}:${sort.direction}:${sort.nulls}`).join(','));
-      }
-      if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
+      const params = taskTableParams({ mine: isMyTasksView, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
-      // Overdue / Today / Next 7 days are the viewer's days.
-      params.set('tz', getUserTimezone());
       params.set('page_size', isMobile ? '50' : '200');
       params.set('without', 'description');
 
@@ -991,10 +976,6 @@ export default function TasksPage() {
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
       if (task.is_deleted) return false;
-      if (isMyTasksView) {
-        // In My Tasks view, only show tasks assigned to the current user
-        if (task.assignee_id !== user?.id) return false;
-      }
       if (filters.assigneeIds.length > 0 && !filters.assigneeIds.includes(task.assignee_id || '')) return false;
       if (filters.priorities.length > 0 && !filters.priorities.includes(task.priority)) return false;
       if (filters.status.length > 0 && !filters.status.includes(task.status)) return false;
@@ -1020,7 +1001,7 @@ export default function TasksPage() {
         additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
       };
     });
-  }, [tasks, filters, user?.id, isMyTasksView, orgMembers, deftyUserId]);
+  }, [tasks, filters, orgMembers, deftyUserId]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -1528,6 +1509,15 @@ export default function TasksPage() {
               />
             </>
           }
+          exportButton={(isMyTasksView || (view === 'table' && selectedProject && !docsView)) && (
+            <TaskExportButton params={() => taskTableParams({
+              mine: isMyTasksView,
+              projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
+              filters,
+              // My Tasks is shown by project and has no sort of its own, and so is its file.
+              layout: isMyTasksView ? { sort: [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
+            })} />
+          )}
           tools={
             <button type="button" onClick={() => setSelectionMode(!selectionMode)} aria-pressed={selectionMode} className="deft-pill" data-active={selectionMode ? 'true' : undefined}>
               <MousePointerSquareDashed size={13} aria-hidden="true" />

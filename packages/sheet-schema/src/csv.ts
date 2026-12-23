@@ -314,7 +314,8 @@ export function neutralizeCsvCell(value: string): string {
   return value;
 }
 
-function escapeCsvField(field: string): string {
+/** Quotes a CSV field where RFC 4180 asks for it. */
+export function escapeCsvField(field: string): string {
   if (/[",\r\n]/.test(field)) {
     return `"${field.replace(/"/g, '""')}"`;
   }
