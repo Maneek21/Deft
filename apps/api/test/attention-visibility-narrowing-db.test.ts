@@ -68,8 +68,9 @@ import {
   type AttentionSourceScope,
 } from '../src/lib/attention.js';
 import {
-  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as referenceVisibleAttentionCondition,
+  nativeNotificationAccessSql as referenceNotificationAccessSql, visibleAttentionCondition as release170AttentionCondition,
 } from './fixtures/attention-rule-170-reference.js';
+import { visibleAttentionCondition as referenceVisibleAttentionCondition } from './fixtures/attention-rule-with-calendar-reference.js';
 import { planningGrowth as statementPlanningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -634,11 +635,15 @@ test('the notice rule other statements use is release 170\'s, character for char
   for (const [name, build] of shapes) {
     assert.deepEqual(dialect.sqlToQuery(build(nativeNotificationAccessSql)), dialect.sqlToQuery(build(referenceNotificationAccessSql)), name);
   }
-  // A scope that asks none of the checks the rule now shares plans exactly the reference's statement.
+  // A scope that asks none of the checks the rule now shares plans exactly release 170's statement, but for the name
+  // of the one type that has got a rule since.
+  const named = "NOT IN ('task', 'agent_channel_event', 'calendar', ";
   for (const scope of [[], ['message'], ['space'], ['agent_action'], ['task'], ['agent_channel_event'],
     { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }] as AttentionSourceScope[]) {
-    assert.deepEqual(dialect.sqlToQuery(visibleAttentionCondition(people.member, scope)),
-      dialect.sqlToQuery(referenceVisibleAttentionCondition(people.member, scope)), JSON.stringify(scope));
+    const now = dialect.sqlToQuery(visibleAttentionCondition(people.member, scope));
+    assert.equal(now.sql.split(named).length, 2, 'calendar is named once');
+    assert.deepEqual({ ...now, sql: now.sql.replace(named, named.replace("'calendar', ", '')) },
+      dialect.sqlToQuery(release170AttentionCondition(people.member, scope)), JSON.stringify(scope));
   }
 });
 
