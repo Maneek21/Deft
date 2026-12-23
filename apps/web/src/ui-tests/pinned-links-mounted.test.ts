@@ -42,7 +42,7 @@ const LONG = 'https://docs.example.test/a/very/long/path/to/one/page';
 const FIVE = `<p>Read <a href="https://a.test/1">the plan</a>, <a href="${LONG}">${LONG}</a> <a href="https://c.test/3">three</a> <a href="https://d.test/4">four</a> <a href="https://e.test/5">five</a></p>`;
 
 /** 60 messages, m1 oldest; the first read has the last 30. `pinned` gives the content of each pinned one, newest pin first. */
-async function open(pinned: Record<string, string>, { width = 1440, phone = false }: { width?: number; phone?: boolean } = {}) {
+async function open(pinned: Record<string, string>, { width = 1440, phone = false, at = '/chat?space=s1' }: { width?: number; phone?: boolean; at?: string } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width, height: 844 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -53,10 +53,10 @@ async function open(pinned: Record<string, string>, { width = 1440, phone = fals
   await context.route('**/api/native-mentions/resolve', (route: any) => {
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-    return route.fulfill({ headers, json: { items: route.request().postDataJSON().refs.map((ref: any) => (ref.resource_id === 'open'
-      ? { ref, state: 'available', label: 'Launch brief' } : { ref, state: 'unavailable' })) } });
+    return route.fulfill({ headers, json: { items: route.request().postDataJSON().refs.map((ref: any) => (ref.resource_id !== 'closed'
+      ? { ref, state: 'available', label: ref.resource_id === 'open' ? 'Launch brief' : 'A' } : { ref, state: 'unavailable' })) } });
   });
-  await page.goto('http://127.0.0.1/chat?space=s1');
+  await page.goto(`http://127.0.0.1${at}`);
   await page.evaluate((pinned: Record<string, string>) => {
     const all = Array.from({ length: 60 }, (_, index) => ({
       id: `m${index + 1}`, space_id: 's1', content: pinned[`m${index + 1}`] ?? `<p>Message ${index + 1}</p>`, user_id: 'u-lee', user_name: 'Lee Moreau', user_kind: 'human',
@@ -68,6 +68,7 @@ async function open(pinned: Record<string, string>, { width = 1440, phone = fals
     (window as any).__deftApiOverride = (method: string, url: string, full: string) => {
       if (method === 'GET' && url === '/api/messages/s1') return full.includes('cursor=') || full.includes('before=')
         ? { body: { messages: all.slice(0, 30), next_cursor: null } } : { body: { messages: all.slice(30), next_cursor: `${all[30]!.created_at}|m31` } };
+      if (method === 'GET' && url === '/api/messages/m40/thread') return { body: { parent: all[39], replies: [{ ...all[39], id: 'reply', parent_id: 'm40', content: pinned.reply }] } };
       if (method === 'GET' && url === '/api/spaces/s1/pins') return { body: (window as any).__pins };
       return undefined;
     };
@@ -145,11 +146,44 @@ test('the rest of the row goes to the message, from the bar and from the list, a
   } finally { await close(); }
 });
 
-test('a pinned reply opens in its thread', async () => {
-  const { page, bar, close } = await open({ reply: '<p>In the thread</p>' });
+/** How often the channel's messages were asked for. */
+const historyReads = (page: any) => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && /^\/api\/messages\/s1(\?|$)/.test(call.path)).length);
+
+for (const [from, at] of [['the channel', '/chat?space=s1'], ['a link to one message', '/chat?space=s1&message=m45']] as const) {
+  test(`from ${from}, a pinned reply opens in its thread and the channel behind it stays as it is`, async () => {
+    const { page, bar, errors, close } = await open({ reply: '<p>In the thread</p>' }, { at });
+    try {
+      if (at.includes('m45')) await inView(page, 'm45');
+      const reads = await historyReads(page);
+      await page.evaluate(() => {
+        (window as any).__row = document.querySelector('[data-message-id="m60"]');
+        (window as any).__address = [];
+        const push = history.pushState.bind(history);
+        history.pushState = (state, title, url) => { (window as any).__address.push(new URL(String(url), location.href).search); push(state, title, url); };
+      });
+      await bar.getByText('In the thread').click();
+      const thread = page.locator('[data-message-id="reply"], [data-thread-reply-id="reply"]').or(page.locator('.message-content').filter({ hasText: 'In the thread' })).first();
+      await thread.waitFor();
+      assert.deepEqual(await page.evaluate(() => (window as any).__address), ['?space=s1&message=reply&thread=m40']);
+      await page.getByRole('button', { name: 'Close thread' }).click();
+      await thread.waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.equal(await historyReads(page), reads);
+      assert.equal(await page.evaluate(() => (window as any).__row.isConnected), true, 'the same rows');
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
+test('a link to a message still goes there after a thread was open over the channel', async () => {
+  const { page, bar, close } = await open({ reply: '<p>In the thread</p>' }, { at: '/chat?space=s1&message=m45' });
   try {
+    await inView(page, 'm45');
     await bar.getByText('In the thread').click();
-    await page.waitForFunction(() => location.search === '?space=s1&message=reply&thread=m40');
+    await page.getByRole('button', { name: 'Close thread' }).click();
+    await page.waitForFunction(() => location.search === '?space=s1' && !document.querySelector('.message-highlight'));
+    await page.evaluate(() => (window as any).__deftRouter.push('/chat?space=s1&message=m45'));
+    await inView(page, 'm45');
   } finally { await close(); }
 });
 
@@ -186,6 +220,63 @@ test('a doc somebody may not open has no name and no link; one they may has both
   } finally { await close(); }
 });
 
+test('a doc named inside a link is named by the same answer, never by its stored text', async () => {
+  const closed = '<span data-deft-ref-kind="document" data-deft-ref-id="closed">@Secret name</span>';
+  const { bar, list, all, errors, close } = await open({
+    m50: `<p>Start <a href="https://out.test/1">notes on ${closed} today</a> and <a href="/tasks?project=1">${closed}</a></p>`,
+  });
+  try {
+    await all.click();
+    await list.getByText('Unavailable reference').nth(1).waitFor();
+    for (const scope of [bar, list]) {
+      assert.doesNotMatch(await scope.evaluate((el: HTMLElement) => el.outerHTML), /Secret/);
+      assert.match(await scope.innerText(), /notes on/);
+    }
+    assert.deepEqual((await linksOf(list)).map((link: string[]) => link.slice(0, 2)), [['notes on', 'https://out.test/1'], ['today', 'https://out.test/1'], ['/tasks?project=1', '/tasks?project=1']]);
+    assert.equal((await list.locator('p').innerText()).replace(/\s+/g, ' '), 'Start notes on Unavailable reference today and Unavailable reference /tasks?project=1');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a link whose words name another site says where it goes, also when its words are too long for the bar', async () => {
+  const { bar, list, all, errors, close } = await open({ m50: `<p><a href="https://evil.test/x">docs.company.com/${'a'.repeat(60)}</a></p>` });
+  try {
+    await all.click();
+    const site = bar.getByText('(evil.test)');
+    const [link, box] = [await bar.locator('[data-pinned-links] a').boundingBox(), await site.boundingBox()];
+    assert.ok(box.width > 40 && box.x + box.width <= link.x + link.width + 0.5, 'the site is not cut off');
+    assert.match(await list.innerText(), /a \(evil\.test\)/);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const [how, leave] of [
+  ['unpinned in the list', async ({ list }: any) => { await list.getByRole('button', { name: 'Unpin' }).click(); }],
+  ['deleted', async ({ deliver }: any) => { await deliver('message:deleted', { id: 'm50', space_id: 's1' }); }],
+] as const) {
+  test(`the last pin ${how} closes the list: Escape is free again and the next pin does not open it`, async () => {
+    const opened = await open({ m50: FIVE });
+    const { page, bar, list, all, errors, deliver, close } = opened;
+    try {
+      await all.click();
+      await list.waitFor();
+      await leave(opened);
+      await bar.waitFor({ state: 'detached' });
+      // Nothing under it is held back: an Escape that a closed list took would be marked as used.
+      assert.equal(await page.evaluate(() => {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      }), false);
+      await deliver('pins:updated', { space_id: 's1' });
+      await bar.waitFor();
+      assert.equal(await list.count(), 0);
+      assert.equal(await all.getAttribute('aria-expanded'), 'false');
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
 test('by keyboard: the message, its links, "+2 more", then the list; Escape gives the focus back', async () => {
   const { page, bar, list, all, errors, close } = await open({ m50: FIVE });
   try {
@@ -197,8 +288,15 @@ test('by keyboard: the message, its links, "+2 more", then the list; Escape give
     await page.keyboard.press('Enter');
     await list.waitFor();
     assert.equal(await all.getAttribute('aria-expanded'), 'true');
-    await page.keyboard.press('Escape');
-    await list.waitFor({ state: 'detached' });
+    // From inside the list, Escape gives the focus to the button it was opened with.
+    const header = page.locator('button[aria-expanded]').filter({ has: page.locator('.lucide-pin') }).first();
+    for (const [name, opener] of [['the arrow', all], ['+2 more', bar.getByRole('button', { name: '+2 more', exact: true })], ['the count in the header', header]] as const) {
+      if (await list.count() === 0) { await opener.focus(); await page.keyboard.press('Enter'); await list.waitFor(); }
+      await list.locator('a').first().focus();
+      await page.keyboard.press('Escape');
+      await list.waitFor({ state: 'detached' });
+      assert.equal(await opener.evaluate((el: Element) => document.activeElement === el), true, name);
+    }
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
@@ -229,6 +327,30 @@ test('on a phone every link takes a finger, and the bar is at most two lines abo
     await page.evaluate(() => (window as any).__deftDeliver('pins:updated', { space_id: 's1' }));
     await bar.getByText('No links here').waitFor();
     assert.ok((await bar.boundingBox()).height <= 45, 'without links it stays one line');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('on a phone a doc takes a finger as the links beside it do', async () => {
+  const ref = '<span data-deft-ref-kind="document" data-deft-ref-id="short">@Doc</span>';
+  const { bar, list, all, errors, close } = await open({ m50: `<p>See ${ref} and <a href="https://a.test/1">the plan</a> for it</p>` }, { width: 390, phone: true });
+  try {
+    const inBar = bar.locator('a[href="/d/short"]');
+    await inBar.waitFor();
+    const size = await inBar.boundingBox();
+    assert.ok(size.width >= 43.5 && size.height >= 43.5, JSON.stringify(size));
+    await all.tap();
+    /** How far up and down from its middle a tap still reaches the link. */
+    const reach = (link: any) => link.evaluate((a: HTMLElement) => {
+      const box = a.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      let height = 0;
+      for (let d = -40; d <= 40; d++) if (a.contains(document.elementFromPoint(x, y + d))) height++;
+      return height;
+    });
+    const doc = await reach(list.locator('a[href="/d/short"]')), link = await reach(list.locator('a[href="https://a.test/1"]'));
+    assert.ok(link >= 40 && Math.abs(doc - link) <= 2, `${doc} and ${link}`);
+    const line = await list.locator('p').boundingBox(); assert.ok(line.height <= 30, `its line is not taller: ${line.height}`);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

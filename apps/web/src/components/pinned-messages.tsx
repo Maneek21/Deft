@@ -4,7 +4,7 @@ import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 import { formatShortDate } from '@/lib/time';
 import { Pin, ChevronDown } from 'lucide-react';
-import { barContent, listContent, pinnedParts, type PinnedLink } from '@/lib/pinned-content';
+import { barContent, linkWords, listContent, pinnedParts, type PinnedLink } from '@/lib/pinned-content';
 import type { PinnedMessage } from '@/hooks/use-pins';
 import { NativeReferenceChip, NativeReferenceName } from './native-reference-chip';
 import { useOverlayDismiss } from './overlay-primitives';
@@ -25,6 +25,9 @@ type Props = {
 /** Covers the row it is in, so a press anywhere on the row that is not on a link or a button is a press on this. */
 const WHOLE_ROW = "after:absolute after:inset-0 after:content-['']";
 
+/** The same height for a finger as the links beside it have, without a taller line. */
+const REF_REACH = "[&_a]:relative [&_a]:after:absolute [&_a]:after:inset-x-0 [&_a]:after:-inset-y-1.5 [&_a]:after:content-[''] md:not-pointer-coarse:[&_a]:after:hidden";
+
 const LINK_LOOK = { color: 'var(--primary)' };
 
 /** A link as chat draws it. Its real address shows on hover and is part of its name. */
@@ -35,7 +38,7 @@ function MessageLink({ link, className, children, onFollow }: { link: PinnedLink
       href={link.href}
       {...(link.newTab ? { target: '_blank', rel: 'noopener noreferrer' } : { onClick: onFollow })}
       title={web ? link.href : undefined}
-      aria-label={web ? `${link.label}, ${link.href}` : undefined}
+      aria-label={web ? `${linkWords(link)}, ${link.href}` : undefined}
       className={className}
       style={LINK_LOOK}
     >
@@ -49,8 +52,11 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  /** The button of the bar the list was opened with; none when it was the one in the header. */
+  const openedWith = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => { setUnpinFailed(false); }, [spaceId, expanded]);
+  useEffect(() => { if (!expanded) openedWith.current = null; }, [expanded]);
 
   useLayoutEffect(() => {
     if (expanded && barRef.current) {
@@ -63,8 +69,11 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
   useOverlayDismiss({
     open: expanded,
     onClose: () => {
-      // The focus goes back to the bar when it was in the list.
-      if (dropdownRef.current?.contains(document.activeElement)) barRef.current?.querySelector('button')?.focus();
+      // The focus goes back to the button that opened the list when it was in there; to the arrow when that button is gone.
+      if (dropdownRef.current?.contains(document.activeElement)) {
+        const opener = openedWith.current ?? toggleRef.current;
+        (opener?.isConnected ? opener : barRef.current?.querySelector<HTMLElement>('button[aria-expanded]'))?.focus();
+      }
       onExpandedChange(false);
     },
     refs: [barRef, dropdownRef, toggleRef],
@@ -115,14 +124,15 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
             {bar.links.map((link, index) => (link.kind === 'link' ? (
               <MessageLink key={index} link={link} onFollow={close} className="relative inline-flex min-h-9 min-w-0 max-w-[16rem] items-center max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11">
                 <span className="truncate underline">{link.label}</span>
+                {link.site && <span className="flex-shrink-0 pl-1">({link.site})</span>}
               </MessageLink>
             ) : (
-              <span key={index} className="relative min-w-0 max-w-[16rem] truncate max-md:[&_a]:min-h-11 pointer-coarse:[&_a]:min-h-11">
+              <span key={index} className="relative min-w-0 max-w-[16rem] truncate max-md:[&_a]:min-h-11 max-md:[&_a]:min-w-11 pointer-coarse:[&_a]:min-h-11 pointer-coarse:[&_a]:min-w-11">
                 <NativeReferenceChip kind={link.refKind} id={link.id} />
               </span>
             )))}
             {bar.more > 0 && (
-              <button type="button" onClick={() => onExpandedChange(true)} className="deft-control relative min-h-9 flex-shrink-0 px-1" style={{ color: 'var(--on-surface-variant)' }}>
+              <button type="button" onClick={(event) => { openedWith.current = event.currentTarget; onExpandedChange(true); }} className="deft-control relative min-h-9 flex-shrink-0 px-1" style={{ color: 'var(--on-surface-variant)' }}>
                 +{bar.more} more
               </button>
             )}
@@ -130,7 +140,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
         )}
         <button
           type="button"
-          onClick={() => onExpandedChange(!expanded)}
+          onClick={(event) => { openedWith.current = event.currentTarget; onExpandedChange(!expanded); }}
           aria-expanded={expanded}
           aria-label={pins.length > 1 ? `All pinned messages, +${pins.length - 1}` : 'All pinned messages'}
           className="deft-control relative -mr-2 ml-auto flex min-h-9 flex-shrink-0 items-center justify-center gap-2 px-2"
@@ -189,9 +199,9 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
                     {parts.map((part, index) => {
                       if (part.kind === 'text') return part.text;
                       if (part.kind === 'person') return <NativeReferenceName key={index} kind="person" id={part.id} />;
-                      if (part.kind === 'ref') return <span key={index} className="relative"><NativeReferenceChip kind={part.refKind} id={part.id} /></span>;
+                      if (part.kind === 'ref') return <span key={index} className={`relative ${REF_REACH}`}><NativeReferenceChip kind={part.refKind} id={part.id} /></span>;
                       // The space above and below is for a finger; it moves no line, and the taller lines keep one link off the next.
-                      return <MessageLink key={index} link={part} onFollow={close} className="relative underline max-md:py-3 pointer-coarse:py-3">{part.label}</MessageLink>;
+                      return <MessageLink key={index} link={part} onFollow={close} className="relative underline max-md:py-3 pointer-coarse:py-3">{linkWords(part)}</MessageLink>;
                     })}
                   </p>
                 </div>

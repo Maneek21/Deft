@@ -9,7 +9,7 @@ import { sanitizeHtml } from './sanitize';
  * from chat's own sanitized output, less every scheme but http and https. A reference to something in Deft has its id only:
  * its name is asked for by whoever looks at it (components/native-reference-chip.tsx).
  */
-export type PinnedLink = { kind: 'link'; href: string; label: string; /** Written as an address, without words of its own. */ bare: boolean; newTab: boolean };
+export type PinnedLink = { kind: 'link'; href: string; label: string; /** Where it goes, when its words name another site or a file. */ site?: string; /** Written as an address, without words of its own. */ bare: boolean; newTab: boolean };
 export type PinnedRef = { kind: 'ref'; refKind: Exclude<NativeMentionKind, 'person'>; id: string };
 export type PinnedText = { kind: 'text'; text: string } | { kind: 'person'; id: string };
 export type PinnedPart = PinnedText | PinnedLink | PinnedRef;
@@ -22,6 +22,9 @@ const ADDRESS_LENGTH = 32;
 const BLOCKS = new Set(['p', 'div', 'br', 'hr', 'li', 'ul', 'ol', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'td', 'th', 'table']);
 
 /** An address without its scheme, its "www." and its end, so it starts with its site. */
+/** The words a link is shown with. */
+export const linkWords = (link: PinnedLink) => (link.site ? `${link.label} (${link.site})` : link.label);
+
 export function shortAddress(href: string): string {
   let short: string;
   try {
@@ -31,14 +34,30 @@ export function shortAddress(href: string): string {
   return short.length > ADDRESS_LENGTH ? `${short.slice(0, ADDRESS_LENGTH - 1)}…` : short;
 }
 
+const SAYS = /[\p{L}\p{N}\p{S}]/u;
 const withoutScheme = (value: string) => value.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase();
+
+const SITES = /(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+\p{L}{2,}|\d{1,3}(?:\.\d{1,3}){3}/gu;
+const siteOf = (address: string) => { try { return new URL(address).hostname.replace(/^www\./, ''); } catch { return null; } };
+
+/** The site a link goes to, when its words hold a name with a dot that is not that site; its end is what counts, so that is kept. */
+function otherSite(href: string, plain: string): string | undefined {
+  const own = siteOf(href);
+  if (!own || !(plain.match(SITES) ?? []).some((name) => siteOf(`http://${name}`) !== own)) return undefined;
+  const site = new URL(href).host.replace(/^www\./, '');
+  return site.length > ADDRESS_LENGTH ? `…${site.slice(1 - ADDRESS_LENGTH)}` : site;
+}
 
 function linkPart(href: string, words: string, newTab: boolean): PinnedPart {
   const label = words.replace(/\s+/g, ' ').trim();
   if (!isSafeChatHref(href) || /^mailto:/i.test(href)) return { kind: 'text', text: words };
-  // Words that look like an address are written from the real one, so they never name another site.
-  const bare = !href.startsWith('/') && (/^(?:https?:\/\/|www\.)\S+$/i.test(label) || withoutScheme(label) === withoutScheme(href));
-  return { kind: 'link', href, label: bare ? shortAddress(href) : label, bare, newTab };
+  // Read as a browser reads an address: full-width signs are plain ones, and signs without a shape are not there.
+  const plain = label.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.');
+  const web = !href.startsWith('/');
+  // Words that hold an address are written from the real one, so they never name another site.
+  const bare = /\/\/|www\./i.test(plain) || (web && withoutScheme(label) === withoutScheme(href));
+  const site = web && !bare ? otherSite(href, plain) : undefined;
+  return { kind: 'link', href, label: bare ? shortAddress(href) : label, ...(site ? { site } : {}), bare, newTab };
 }
 
 function refPart(kind: unknown, id: unknown): PinnedPart | null {
@@ -73,7 +92,20 @@ function fromHtml(content: string): PinnedPart[] {
   const native = content.includes('data-deft-ref-kind') || content.includes('[[deft:');
   const inert = document.implementation.createHTMLDocument('');
   inert.body.innerHTML = sanitizeHtml(native ? nativeMentionTokensToHtml(content) : decorateSpaceChatHtml(content, false));
-  const parts: PinnedPart[] = [];
+  let parts: PinnedPart[] = [];
+  // The words of a link are a link. A reference among them stands by itself: its stored text is not read, and it is named by its own answer.
+  const anchorParts = (anchor: HTMLElement, href: string): PinnedPart[] => {
+    const newTab = anchor.getAttribute('target') === '_blank';
+    if (!anchor.querySelector('span[data-deft-ref-kind]')) return [linkPart(href, anchor.textContent ?? '', newTab)];
+    const outside = parts;
+    parts = [];
+    anchor.childNodes.forEach(walk);
+    const inside = tidy(parts).flatMap((part): PinnedPart[] => (part.kind === 'text' && SAYS.test(part.text)
+      ? [{ kind: 'text', text: ' ' }, linkPart(href, part.text, newTab), { kind: 'text', text: ' ' }] : [part]));
+    parts = outside;
+    // Without words of its own it is named by its address.
+    return inside.some((part) => part.kind === 'link') ? inside : [...inside, { kind: 'text', text: ' ' }, linkPart(href, '', newTab)];
+  };
   const walk = (node: Node) => {
     if (node.nodeType === 3) { parts.push({ kind: 'text', text: node.nodeValue ?? '' }); return; }
     if (node.nodeType !== 1) return;
@@ -82,7 +114,7 @@ function fromHtml(content: string): PinnedPart[] {
       ? refPart(element.dataset.deftRefKind, element.dataset.deftRefId) : null;
     if (reference) { parts.push(reference); return; }
     const href = element.localName === 'a' ? element.getAttribute('href') : null;
-    if (href !== null) { parts.push(linkPart(href, element.textContent ?? '', element.getAttribute('target') === '_blank')); return; }
+    if (href !== null) { parts.push(...anchorParts(element, href)); return; }
     const block = BLOCKS.has(element.localName);
     if (block) parts.push({ kind: 'text', text: ' ' });
     element.childNodes.forEach(walk);
@@ -140,7 +172,7 @@ function cut(parts: readonly PinnedPart[], limit: number, keepLinks: boolean): P
 /** For the bar's one line: the words, the first links to stand after them, and how many more there are. */
 export function barContent(parts: readonly PinnedPart[]): { text: PinnedText[]; links: Array<PinnedLink | PinnedRef>; more: number } {
   const links = parts.filter((part) => part.kind === 'link' || part.kind === 'ref');
-  const says = (part: PinnedPart) => part.kind === 'person' || (part.kind === 'text' && /[\p{L}\p{N}\p{S}]/u.test(part.text));
+  const says = (part: PinnedPart) => part.kind === 'person' || (part.kind === 'text' && SAYS.test(part.text));
   const first = parts.findIndex((part) => part.kind === 'link' || part.kind === 'ref');
   // Links that end the message, all of them shown, follow its words as they are: "Read" and then the link.
   const ends = first >= 0 && links.length <= BAR_LINKS && !parts.slice(first).some(says);
@@ -149,7 +181,7 @@ export function barContent(parts: readonly PinnedPart[]): { text: PinnedText[]; 
   if (said.some(says)) {
     said.forEach((part, index) => {
       if (part.kind === 'text' || part.kind === 'person') words.push(part);
-      else if (part.kind === 'link' && !part.bare) words.push({ kind: 'text', text: part.label });
+      else if (part.kind === 'link' && !part.bare) words.push({ kind: 'text', text: linkWords(part) });
       // An address stands with the links: its place in a sentence is marked, its place at the end is not.
       else if (said.slice(index + 1).some((next) => says(next) || (next.kind === 'link' && !next.bare))) words.push({ kind: 'text', text: '…' });
     });
