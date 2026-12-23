@@ -1290,7 +1290,7 @@ function onlyAskedForProject(result: { text: string; executedActions: Array<{ ac
     );
   });
   return asksForProject && result.executedActions.every((action) =>
-    /^(?:(?:list|get|read|search|find)_\w+|recall|wiki_(?:read|search))$/.test(String(action.action)));
+    /^(?:(?:list|get|read|search|find)_\w+|recall|ask_in_direct_message|wiki_(?:read|search))$/.test(String(action.action)));
 }
 
 /**
