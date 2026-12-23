@@ -1,6 +1,6 @@
 // The photos: every page and every icon-heavy menu, on a desktop in light and dark and on a phone.
 import { launch, open, photo, readSeed, clean, seen, Report, settle, slug } from './browser.mjs';
-import { option } from './lib.mjs';
+import { option, until } from './lib.mjs';
 
 const out = option('out');
 const only = option('only', '');
@@ -49,7 +49,15 @@ const SHOTS = [
   { name: 'Menu, emoji', at: room, text: 'Clear. I will take the posters.', desktop: true, act: (p) => p.getByRole('button', { name: /^(Insert emoji|Emoji)$/ }).filter({ visible: true }).first().click() },
   { name: 'Menu, slash in chat', at: room, text: 'Clear. I will take the posters.', act: async (p) => { await composer(p).click(); await p.keyboard.type('/'); }, undo: async (p) => { await p.keyboard.press('Escape'); await p.keyboard.press('Backspace'); } },
   { name: 'Menu, slash in a document', at: `/d/${seed.draftId}`, text: 'Thank you all for coming.', document: true, desktop: true, act: async (p) => {
-    await p.getByText('Thank you all for coming.').click(); await p.keyboard.press('End'); await p.keyboard.press('Enter'); await p.keyboard.type('/');
+    // While a document connects, its text is set once more and the cursor goes back to the start: wait until it stays.
+    const line = 'Thank you all for coming.';
+    const atEnd = () => p.evaluate((text) => { const at = getSelection(); return at?.anchorNode?.textContent === text && at.anchorOffset === text.length; }, line);
+    await until(async () => {
+      await p.getByText(line).click(); await p.keyboard.press('End');
+      await p.waitForTimeout(500);
+      return atEnd();
+    }, 'the cursor stays at the end of the line');
+    await p.keyboard.press('Enter'); await p.keyboard.type('/');
   }, undo: async (p) => { await p.keyboard.press('Escape'); await p.keyboard.press('Backspace'); await p.keyboard.press('Backspace'); } },
   { name: 'Panel, members', at: room, text: 'Clear. I will take the posters.', desktop: true, act: (p) => p.getByTitle('View members').click() },
   { name: 'Panel, room knowledge', at: room, text: 'Clear. I will take the posters.', desktop: true, act: (p) => button(p, 'Open knowledge panel').click() },
