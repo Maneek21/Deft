@@ -9,9 +9,10 @@
 
 import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { CheckCircle2, Copy, FileUp, Upload } from 'lucide-react';
 import { api } from '@/lib/api';
+import { driveTreeKey } from '@/lib/drive-actions';
 import { driveLabel, type DriveListItem } from '@/lib/drive-tree';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -196,6 +197,7 @@ export function DocumentImportDialog({
   onImported: (firstDocumentId: string) => void | Promise<void>;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { mutate } = useSWRConfig();
   const [selectedDriveId, setSelectedDriveId] = useState(defaultDriveId);
   const [selectedFolderId, setSelectedFolderId] = useState<string>(ROOT_FOLDER);
   const [file, setFile] = useState<File | null>(null);
@@ -290,6 +292,9 @@ export function DocumentImportDialog({
       const outcome = await submitDocumentImport(file, selectedDriveId, folderId, again);
       if (outcome.ok) {
         setReport(outcome.report);
+        // The drive's page and the sidebar show the new documents now, whichever way this window is left.
+        void mutate(driveTreeKey(selectedDriveId));
+        void mutate(driveTreeListKey(scope, selectedDriveId));
       } else if (outcome.alreadyImported) {
         setAlreadyImported(outcome.message);
       } else {

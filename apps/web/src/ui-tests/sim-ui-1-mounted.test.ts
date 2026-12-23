@@ -731,3 +731,32 @@ test('importing a zip: an answer without the lists of an older server still show
     await tab.close();
   }
 });
+
+test('importing a zip: the drive behind the window shows the new documents as soon as they are in', async () => {
+  // Beside the window, the drive's tree as the sidebar and the drive page read it.
+  const sidebar = JSON.stringify(path.join(web, 'src/components/drive/drive-sidebar.tsx'));
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(() => {
+    const tree = require(${sidebar}).useDriveTree('drive-1');
+    return createElement('div', null,
+      createElement('p', { id: 'tree' }, (tree.data?.folders ?? []).map((folder) => folder.name).join()),
+      createElement(Page.DocumentImportDialog, { open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {} }));
+  })`);
+  let imported = false;
+  const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+    if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+    if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: imported ? [{ id: 'folder', name: 'Handbook', parent_folder_id: null }] : [], documents: [] } };
+    if (method !== 'POST' || p !== '/api/documents/import') return undefined;
+    imported = true;
+    return { status: 201, body: { import: {
+      format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: 'folder', folders_created: 1, images_imported: 0, skipped_csvs: [], skipped_other_files: [],
+      documents: [{ id: 'doc-1', title: 'Doc 1', drive_id: 'drive-1', folder_id: 'folder', parent_document_id: null, version_id: 'v' }],
+      skipped: [], notes: [], dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+    } } };
+  });
+  await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await tab.getByRole('button', { name: 'Import', exact: true }).click();
+  await tab.getByText('1 doc imported.', { exact: true }).waitFor();
+  await tab.locator('#tree').getByText('Handbook', { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
