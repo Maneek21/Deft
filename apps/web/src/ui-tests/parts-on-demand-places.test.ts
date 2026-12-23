@@ -299,16 +299,18 @@ async function typeTask(page: any, title: string) {
 }
 const drafts = (page: any) => page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => /draft/i.test(key)).map(([, kept]) => kept).join());
 
-test('/task: the title stays in the box until its form is there, and the person sees that it is on its way', async (t) => {
+test('/task: the person sees that the form is on its way, the box is free meanwhile, and the form has the title', async (t) => {
   const { page, net, errors } = await open(t, 'chat', FORM, { first: 'wait' });
   const { box, form, waiting } = await typeTask(page, 'Order the crates');
   await waiting.waitFor();
-  assert.equal(await box.textContent(), '/task Order the crates');
+  assert.equal(await box.textContent(), '');
+  await box.click();
+  await page.keyboard.type('And the labels');
   net.release();
   await form.waitFor();
   assert.equal(await form.getByRole('textbox', { name: 'Task title' }).inputValue(), 'Order the crates');
   assert.equal(await waiting.count(), 0);
-  assert.equal(await box.textContent(), '');
+  assert.equal(await box.textContent(), 'And the labels');
   assert.deepEqual(errors, []);
 });
 
