@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { ChevronDown, Filter } from 'lucide-react';
 import {
   cellKey,
@@ -78,6 +78,12 @@ function removeCopied(model: SheetModel, held: HeldCells) {
   }
 }
 
+/** The rows or columns to draw: those near the visible part, and always the selected cell's own. */
+const withIndex = (index: number | undefined) => (range: Range) => {
+  const drawn = defaultRangeExtractor(range);
+  return index === undefined || drawn.includes(index) ? drawn : [...drawn, index].sort((a, b) => a - b);
+};
+
 type FormulaPickDrag = {
   startRowId: string;
   startColId: string;
@@ -120,6 +126,8 @@ export function SheetGrid({
   const formulaPickRef = useRef<FormulaPickDrag | null>(null);
   const formulaPickCleanupRef = useRef<(() => void) | null>(null);
   const focusPendingRef = useRef(false);
+  // On while this component moves the focus itself, or the window was left: such a focus does not scroll the sheet.
+  const quietFocusRef = useRef(false);
   const draftRef = useRef('');
   const cellBarRef = useRef<HTMLDivElement>(null);
   const rowMenuAnchor = useRef<HTMLElement | null>(null);
@@ -254,7 +262,14 @@ export function SheetGrid({
     return { frozenColStarts: starts, frozenColsWidth: acc };
   }, [frozenColCount, colWidthOf]);
 
+  // The selected cell stays drawn wherever the sheet is scrolled to, so it keeps the focus and an open editor its text.
+  const anchorRow = effectiveSelection?.anchorRow;
+  const anchorCol = effectiveSelection?.anchorCol;
+  const rowRangeExtractor = useMemo(() => withIndex(anchorRow), [anchorRow]);
+  const colRangeExtractor = useMemo(() => withIndex(anchorCol), [anchorCol]);
+
   const rowVirtualizer = useVirtualizer({
+    rangeExtractor: rowRangeExtractor,
     count: visibleRowIndices.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
@@ -266,6 +281,7 @@ export function SheetGrid({
 
   const colVirtualizer = useVirtualizer({
     horizontal: true,
+    rangeExtractor: colRangeExtractor,
     count: snapshot.cols.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: colWidthOf,
@@ -280,31 +296,41 @@ export function SheetGrid({
     colVirtualizer.measure();
   }, [snapshot.colMeta, colVirtualizer]);
 
+  const scrollToCell = useCallback((row: number, col: number) => {
+    if (row >= frozenRowCount) rowVirtualizer.scrollToIndex(row, { align: 'auto' });
+    if (col >= frozenColCount) colVirtualizer.scrollToIndex(col, { align: 'auto' });
+  }, [frozenRowCount, frozenColCount, rowVirtualizer, colVirtualizer]);
+
   // Keep keyboard-selected cells scrolled into view across both axes (spec §10.2)
   useEffect(() => {
     if (!scrollRef.current || !effectiveSelection) return;
-    if (effectiveSelection.focusRow >= frozenRowCount) {
-      rowVirtualizer.scrollToIndex(effectiveSelection.focusRow, { align: 'auto' });
-    }
-    if (effectiveSelection.focusCol >= frozenColCount) {
-      colVirtualizer.scrollToIndex(effectiveSelection.focusCol, { align: 'auto' });
-    }
-  }, [effectiveSelection, frozenRowCount, frozenColCount, rowVirtualizer, colVirtualizer]);
+    scrollToCell(effectiveSelection.focusRow, effectiveSelection.focusCol);
+  }, [effectiveSelection, scrollToCell]);
+
+  const showActiveCell = useCallback(() => {
+    if (anchorRow !== undefined && anchorCol !== undefined) scrollToCell(anchorRow, anchorCol);
+  }, [anchorRow, anchorCol, scrollToCell]);
+
+  const focusQuietly = useCallback((el: HTMLElement | null) => {
+    quietFocusRef.current = true;
+    el?.focus({ preventScroll: true });
+    quietFocusRef.current = false;
+  }, []);
 
   const focusActiveCell = useCallback(() => {
     if (activeCellDomId) {
       const el = document.getElementById(activeCellDomId);
       if (el) {
-        el.focus({ preventScroll: true });
+        focusQuietly(el);
         focusPendingRef.current = false;
         return;
       }
     }
-    gridRef.current?.focus({ preventScroll: true });
-  }, [activeCellDomId]);
+    focusQuietly(gridRef.current);
+  }, [activeCellDomId, focusQuietly]);
 
-  // Moving across a frozen band or outside the virtual window unmounts even a keyed
-  // cell. Remember grid focus before the browser drops it on the document body.
+  // Moving across a frozen band unmounts even a keyed cell. Remember grid focus
+  // before the browser drops it on the document body.
   const trackActiveCell = useCallback((cell: HTMLDivElement | null) => {
     if (!cell) return;
     return () => {
@@ -326,8 +352,9 @@ export function SheetGrid({
       };
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
+      if (source === 'inline') showActiveCell();
     },
-    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, snapshot.cells],
+    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, snapshot.cells, showActiveCell],
   );
 
   const commitEdit = useCallback(
@@ -389,7 +416,7 @@ export function SheetGrid({
     requestAnimationFrame(() => {
       const el = activeFormulaInput();
       if (el) {
-        el.focus();
+        el.focus({ preventScroll: true });
         el.setSelectionRange(insertEnd, insertEnd);
       }
     });
@@ -422,7 +449,7 @@ export function SheetGrid({
     requestAnimationFrame(() => {
       const el = activeFormulaInput();
       if (el) {
-        el.focus();
+        el.focus({ preventScroll: true });
         el.setSelectionRange(insertEnd, insertEnd);
       }
     });
@@ -782,7 +809,7 @@ export function SheetGrid({
   );
 
   // Track whether the active gridcell is currently mounted so `role="grid"` can act as
-  // the single fallback tab stop whenever manual scrolling unmounts the active cell.
+  // the single fallback tab stop while there is none (an empty view, or a grid without a size yet).
   const activeCellMounted = effectiveSelection !== null
     && (effectiveSelection.anchorRow < frozenRowCount
       || nonFrozenVirtualRows.some((r) => r.index === effectiveSelection.anchorRow))
@@ -803,13 +830,23 @@ export function SheetGrid({
     const target = document.getElementById(activeCellDomId);
     if (target) {
       if (document.activeElement !== target) {
-        target.focus({ preventScroll: true });
+        focusQuietly(target);
       }
       focusPendingRef.current = false;
     } else if (document.activeElement !== gridRef.current) {
-      gridRef.current?.focus({ preventScroll: true });
+      focusQuietly(gridRef.current);
     }
-  }, [editing, activeCellDomId, activeRowId, activeColId, virtualRows, virtualCols]);
+  }, [editing, activeCellDomId, activeRowId, activeColId, virtualRows, virtualCols, focusQuietly]);
+
+  // Typing into an editor that was scrolled away brings it back. A column still partly in sight is left to the
+  // browser, which follows the caret: a wide one may not fit whole.
+  const showEditor = (input: HTMLElement) => {
+    if (!effectiveSelection || !scrollRef.current) return;
+    const box = input.getBoundingClientRect();
+    const port = scrollRef.current.getBoundingClientRect();
+    const colInSight = box.right > port.left + GUTTER_WIDTH + frozenColsWidth && box.left < port.right;
+    scrollToCell(effectiveSelection.anchorRow, colInSight ? -1 : effectiveSelection.anchorCol);
+  };
 
   const openColIdx = openColMenuId ? (model.colIndexMap.get(openColMenuId) ?? -1) : -1;
   const openColMeta = openColMenuId ? snapshot.colMeta[openColMenuId] : undefined;
@@ -945,7 +982,10 @@ export function SheetGrid({
               value={draft}
               onMouseDown={(e) => e.stopPropagation()}
               onFocus={() => { editSourceRef.current = 'inline'; }}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                showEditor(e.currentTarget);
+              }}
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (e.key === 'Enter') { e.preventDefault(); commitEdit(true); }
@@ -1152,15 +1192,14 @@ export function SheetGrid({
           aria-rowcount={visibleRowIndices.length + 1}
           aria-colcount={snapshot.cols.length}
           onFocus={(e) => {
-            if (e.target === gridRef.current && !activeCellMounted && effectiveSelection) {
-              focusPendingRef.current = true;
-              if (effectiveSelection.anchorRow >= frozenRowCount) {
-                rowVirtualizer.scrollToIndex(effectiveSelection.anchorRow, { align: 'auto' });
-              }
-              if (effectiveSelection.anchorCol >= frozenColCount) {
-                colVirtualizer.scrollToIndex(effectiveSelection.anchorCol, { align: 'auto' });
-              }
-            }
+            // Tabbing in shows the selected cell.
+            const quiet = quietFocusRef.current;
+            quietFocusRef.current = false;
+            if (!quiet && e.target.id === activeCellDomId && !e.currentTarget.contains(e.relatedTarget)) showActiveCell();
+          }}
+          onBlur={(e) => {
+            // Leaving the window keeps the focused element, and coming back focuses it again.
+            quietFocusRef.current = e.target.ownerDocument.activeElement === e.target;
           }}
           onKeyDown={onGridKeyDown}
           onCopy={handleCopy}
