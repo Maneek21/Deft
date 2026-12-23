@@ -4,14 +4,19 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { parseCsvMatrix } from '@deft/sheet-schema';
+import { auditRoutes } from '../src/routes/audit.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { ordinaryPoolUsage } from '../src/lib/db.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
+import { _setPausedStartForTest } from '../src/lib/paused-start.js';
 
 const HEADERS = ['Key', 'Title', 'Description', 'Status', 'Priority', 'Assignee', 'Other assignees', 'Start date', 'Due date',
   'Estimate', 'Labels', 'Project', 'Parent key', 'Created', 'Updated', 'Completed'];
@@ -35,6 +40,7 @@ let agentKey = '';
 const app = new Hono();
 app.use('/api/*', authMiddleware);
 app.route('/api/tasks', taskRoutes);
+app.route('/api/audit', auditRoutes);
 
 const get = (who: string, query: string, signal?: AbortSignal) => app.request(`/api/tasks/table/export?${query}`, {
   headers: { Authorization: `Bearer ${tokens[who] ?? who}` }, signal,
@@ -50,6 +56,39 @@ async function rowsOf(res: Response): Promise<Row[]> {
 }
 const exported = async (who: string, query: string) => rowsOf(await get(who, query));
 const keys = (rows: Row[]) => rows.map((row) => row.Key);
+const newProject = async (name: string, prefix: string) => {
+  const projectId = randomUUID();
+  await c.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, null)`, [projectId, org, name, prefix]);
+  return projectId;
+};
+const newTask = async (projectId: string, number: number, title: string, more: { description?: string; parent?: string } = {}) => {
+  const taskId = randomUUID();
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, description, parent_task_id, status, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, 'todo', $8)`,
+    [taskId, org, projectId, number, title, more.description ?? null, more.parent ?? null, owner]);
+  return taskId;
+};
+/** Every export that reads labels waits while `run` runs, or until it calls `letGo`. */
+async function holdingLabels(run: (hold: { waiting: (count: number) => Promise<void>; letGo: () => Promise<void> }) => Promise<void>) {
+  const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  let held = true;
+  const letGo = async () => { if (held) { held = false; await other.query('COMMIT'); } };
+  try {
+    await other.query('BEGIN');
+    await other.query('LOCK TABLE task_labels IN ACCESS EXCLUSIVE MODE');
+    await run({ letGo, waiting: async (count) => {
+      for (let i = 0; ; i += 1) {
+        const { rowCount } = await c.query(`SELECT 1 FROM pg_locks WHERE relation = 'task_labels'::regclass AND NOT granted`);
+        if (rowCount === count) return;
+        assert.ok(i < 200, `${count} exports reach the labels`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    } });
+  } finally {
+    await letGo();
+    await other.end();
+  }
+}
 const audits = async (user: string) => (await c.query(`SELECT * FROM audit_log WHERE org_id = $1 AND actor_id = $2 AND action = 'tasks.exported' ORDER BY created_at`, [org, user])).rows;
 
 before(async () => {
@@ -225,6 +264,126 @@ test('one export at a time for each person, holding no database connection while
   assert.equal((await exported('owner', query)).length, 7, 'and after a finished one');
 });
 
+test('the audit log that owners and admins read has the number of rows, and nothing more of other entries', async () => {
+  await (await get('admin', `project_id=${project}`)).text();
+  await (await get('admin', 'mine=true')).text();
+  const more = { rows: 3, list: 'project', name: 'Hidden name' };
+  await c.query(`INSERT INTO audit_log (id, org_id, actor_type, actor_id, action, entity_type, entity_id, before_state, metadata) VALUES
+    (gen_random_uuid()::text, $1, 'user', $2, 'project.updated', 'project', $3, $4, $4), (gen_random_uuid()::text, $1, 'user', $2, 'user.updated', 'user', $2, $4, $4),
+    (gen_random_uuid()::text, $1, 'user', $2, 'tasks.exported', 'document', $3, $4, $4), (gen_random_uuid()::text, $1, 'user', $2, 'tasks.exported', 'project', $5, $4, $4)`,
+  [org, admin, project, JSON.stringify(more), closedProject]);
+  const read = async (who: string) => app.request(`/api/audit?actor_id=${admin}`, { headers: { Authorization: `Bearer ${tokens[who]}` } });
+  const entries = await (await read('owner')).json() as Array<Record<string, any>>;
+  const shown = (entity: string, action = 'tasks.exported', kind = 'project') => {
+    const { metadata, before_state, content_omitted } = entries.find((entry) => entry.entity_id === entity && entry.action === action && entry.entity_type === kind)!;
+    return { metadata, before_state, content_omitted };
+  };
+  assert.deepEqual(shown(project), { metadata: { rows: 5, list: 'project' }, before_state: null, content_omitted: undefined });
+  assert.deepEqual(shown(admin, 'tasks.exported', 'user'), { metadata: { rows: 3, list: 'my_tasks' }, before_state: null, content_omitted: undefined });
+  assert.deepEqual(shown(closedProject), { metadata: { rows: 3, list: 'project' }, before_state: null, content_omitted: undefined }, 'only these two details');
+  const nothing = { metadata: null, before_state: null, content_omitted: true };
+  assert.deepEqual(shown(project, 'project.updated'), nothing);
+  assert.deepEqual(shown(admin, 'user.updated', 'user'), nothing);
+  assert.deepEqual(shown(project, 'tasks.exported', 'document'), nothing);
+  for (const who of ['member', 'guest']) assert.equal((await read(who)).status, 403, who);
+});
+
+test('a plain description stays as it was written, and a rich one becomes text', async () => {
+  const texts = await newProject('Texts', 'TXT');
+  const plain = ['Sanitize <script> tags before saving', 'Close the <div> first', 'Write &amp; for an ampersand', 'One\n\n\n  two'];
+  for (const [i, description] of plain.entries()) await newTask(texts, i + 1, 'Plain', { description });
+  await newTask(texts, 5, 'Rich', { description: '<h2>Plan</h2><p>Salt &amp; <strong>pepper</strong></p><ul><li>one</li></ul>' });
+  const rows = await exported('owner', `project_id=${texts}&sort=number:asc:last`);
+  assert.deepEqual(rows.map((row) => row.Description), [...plain, 'Plan\nSalt & pepper\none']);
+});
+
+test('a deleted project is not found and not named; an archived one still works', async () => {
+  const going = await newProject('Going away', 'GON'), staying = await newProject('Staying', 'STA');
+  const parent = await newTask(going, 1, 'Parent');
+  const above = await newTask(staying, 1, 'Above');
+  await newTask(staying, 2, 'Below the deleted', { parent });
+  await newTask(going, 2, 'In the deleted', { parent: above });
+  const table = (projectId: string) => app.request(`/api/tasks/table?project_id=${projectId}`, { headers: { Authorization: `Bearer ${tokens.owner}` } });
+  await c.query(`UPDATE projects SET is_archived = true WHERE id = ANY($1)`, [[going, staying]]);
+  assert.deepEqual(keys(await exported('owner', `project_id=${going}&sort=number:asc:last`)), ['GON-1', 'STA-2', 'GON-2']);
+  assert.equal((await table(going)).status, 200);
+  await c.query(`UPDATE projects SET is_deleted = true WHERE id = $1`, [going]);
+  for (const res of [await get('owner', `project_id=${going}`), await get('owner', `project_id=${going}&mine=true`), await table(going)]) {
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get('Content-Disposition'), null);
+    assert.equal((await res.json() as { code: string }).code, 'NOT_FOUND');
+  }
+  const rows = await exported('owner', `project_id=${staying}&sort=number:asc:last`);
+  assert.deepEqual(rows.map((row) => [row.Key, row['Parent key']]), [['STA-1', ''], ['STA-2', '']]);
+});
+
+test('My Tasks lists the same tasks as its file', async () => {
+  const mine = await newProject('Shared work', 'SHA');
+  const [first, second] = [await newTask(mine, 1, 'First'), await newTask(mine, 2, 'Second')];
+  await newTask(mine, 3, 'Of nobody');
+  await c.query(`UPDATE tasks SET assignee_id = $1 WHERE id = $2`, [owner, first]);
+  await c.query(`UPDATE tasks SET assignee_id = $1 WHERE id = $2`, [member, second]);
+  await c.query(`INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [second, owner]);
+  const listed = await (await app.request('/api/tasks/my', { headers: { Authorization: `Bearer ${tokens.owner}` } })).json() as Array<{ project_prefix: string; number: number }>;
+  const file = await exported('owner', 'mine=true');
+  assert.deepEqual(listed.map((task) => `${task.project_prefix}-${task.number}`).sort(), file.filter((row) => !row['Parent key']).map((row) => row.Key).sort());
+  assert.ok(listed.some((task) => task.project_prefix === 'SHA' && task.number === 2));
+});
+
+test('a paused install exports, and writes no entry', async () => {
+  const before = (await audits(admin)).length;
+  _setPausedStartForTest(true);
+  try {
+    assert.equal((await exported('admin', `project_id=${project}`)).length, 5);
+  } finally {
+    _setPausedStartForTest(false);
+  }
+  assert.equal((await audits(admin)).length, before);
+});
+
+test('where an open file cannot be deleted, it is deleted once it is closed', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'csv-export-test-'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const temporary = process.env.TMPDIR;
+  process.env.TMPDIR = folder;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  try {
+    const res = await get('owner', `project_id=${project}`);
+    assert.equal((await readdir(folder)).length, 1, 'still there while it is open');
+    assert.equal((await rowsOf(res)).length, 7);
+    assert.deepEqual(await readdir(folder), [], 'gone after the download');
+    await (await get('owner', `project_id=${project}`)).body!.cancel();
+    assert.deepEqual(await readdir(folder), [], 'gone after a cancelled download');
+    assert.equal((await get('owner', `project_id=${project}&status=cancelled`)).status, 422);
+    assert.deepEqual(await readdir(folder), [], 'gone after a refusal');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    if (temporary === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = temporary;
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test('two exports are made at a time; a third waits without a connection and is then asked to come back', async () => {
+  const query = `project_id=${project}`;
+  await holdingLabels(async ({ waiting, letGo }) => {
+    const running = [get('owner', query), get('admin', query)];
+    await waiting(2);
+    const third = get('member', query);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const pool = ordinaryPoolUsage();
+    assert.deepEqual([pool.total - pool.idle, pool.waiting], [2, 0], 'only the two that run hold a connection');
+    const res = await Promise.race([third, new Promise<null>((resolve) => { setTimeout(resolve, 10_000, null).unref(); })]);
+    assert.ok(res, 'the third is answered while the two still run');
+    assert.equal(res.status, 503);
+    assert.match(res.headers.get('Retry-After') ?? '', /^[1-9]\d*$/);
+    assert.deepEqual(await res.json(), { error: 'Other exports are running. Wait a moment, then try again.', code: 'EXPORT_BUSY' });
+    const next = get('member', query);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await letGo();
+    for (const one of [...running, next]) assert.ok((await rowsOf(await one)).length > 0, 'one that waits goes on when there is room');
+  });
+});
+
 test('the file is one moment in time, over several pages', async () => {
   await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by)
     SELECT gen_random_uuid()::text, $1, $2, n, 'Before', 'todo', $3 FROM generate_series(1, 700) n`, [org, bigProject, owner]);
@@ -252,7 +411,39 @@ test('the file is one moment in time, over several pages', async () => {
   }
 });
 
-test('10,000 rows are exported whole; one more is refused with advice', async () => {
+test('an export that nobody waits for any more stops: no error, no entry', async (t) => {
+  const errors = t.mock.method(console, 'error', () => undefined);
+  const before = (await audits(owner)).length;
+  // One page only: it stops before the entry. Several pages: it stops between them. In the queue: it leaves.
+  for (const query of [`project_id=${project}`, `project_id=${bigProject}`]) {
+    await holdingLabels(async ({ waiting, letGo }) => {
+      const closed = new AbortController();
+      const running = get('owner', query, closed.signal);
+      await waiting(1);
+      closed.abort();
+      await letGo();
+      assert.notEqual((await running).status, 200);
+    });
+  }
+  await holdingLabels(async ({ waiting, letGo }) => {
+    const running = [get('admin', `project_id=${project}`), get('member', `project_id=${project}`)];
+    await waiting(2);
+    const closed = new AbortController();
+    const queued = get('owner', `project_id=${project}`, closed.signal);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    closed.abort();
+    const began = Date.now();
+    assert.notEqual((await queued).status, 200);
+    assert.ok(Date.now() - began < 1_000, 'at once');
+    await letGo();
+    for (const one of running) await (await one).text();
+  });
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), []);
+  assert.equal((await audits(owner)).length, before);
+  assert.equal((await exported('owner', `project_id=${project}`)).length, 7, 'the next one runs');
+});
+
+test('10,000 rows are exported whole; one more is refused with advice', async (t) => {
   await c.query(`DELETE FROM tasks WHERE project_id = $1`, [bigProject]);
   await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, description, status, created_by)
     SELECT gen_random_uuid()::text, $1, $2, n, 'Task ' || n, '<p>' || repeat('words ', 10) || '</p>', 'todo', $3 FROM generate_series(1, 9999) n`, [org, bigProject, owner]);
@@ -260,7 +451,15 @@ test('10,000 rows are exported whole; one more is refused with advice', async ()
     SELECT gen_random_uuid()::text, $1, $2, $3, 'Sub', 'done', $4, id FROM tasks WHERE project_id = $2 AND number = 1`, [org, bigProject, number, owner]);
   await child(10000);
   // More than the spreadsheet parser reads, and these descriptions hold no line break.
+  const query = pg.Client.prototype.query as (...args: any[]) => any;
+  let most = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    most = Math.max(most, (Array.isArray(args[1]) ? args[1] : args[0]?.values ?? []).length);
+    return query.apply(this, args);
+  });
   const lines = (await (await get('owner', `project_id=${bigProject}&status=todo`)).text()).trimEnd().split('\r\n').slice(1);
+  t.mock.restoreAll();
+  assert.ok(most > 0 && most < 1_000, `a query has ${most} parameters at most`);
   assert.equal(lines.length, 10_000);
   assert.equal(new Set(lines.map((line) => line.split(',')[0])).size, 10_000);
   await child(10001);

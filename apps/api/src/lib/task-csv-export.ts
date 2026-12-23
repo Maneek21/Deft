@@ -10,10 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { labels, projects, taskActivity, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
-import { htmlToText } from '@deft/shared/rich-text';
+import { taskDescriptionText } from '@deft/shared/rich-text';
 import { escapeCsvField, neutralizeCsvCell } from '@deft/sheet-schema';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { isPausedStart } from './paused-start.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { ENGINEERING_STATUSES } from './task-status-machine.js';
 import { shownTaskConditions, tableDays, tableFilterConditions, tableOrderBy, tableOrderKeys, type TaskTableQuery } from './task-table-sql.js';
@@ -26,9 +27,14 @@ const PAGE_ROWS = 250;
 const CHUNK_BYTES = 64 * 1024;
 /** A download nobody reads from for this long is closed, so that it does not hold up the person's next export. */
 const STALLED_MS = 60_000;
+/** Each one being made holds a database connection, and a small server has four. */
+const MADE_AT_ONCE = 2;
+const WAIT_FOR_TURN_MS = 3_000;
+/** What someone is told to wait when there was no room (`Retry-After`). */
+export const TASK_EXPORT_RETRY_SECONDS = 5;
 
 export class TaskExportError extends Error {
-  constructor(readonly status: 404 | 409 | 422, readonly code: string, message: string) {
+  constructor(readonly status: 404 | 409 | 422 | 503, readonly code: string, message: string) {
     super(message);
     this.name = 'TaskExportError';
   }
@@ -41,16 +47,56 @@ export type TaskCsvFile = { name: string; size: number; body: ReadableStream<Uin
 /** People with an export being written or downloaded (one API process serves a workspace). */
 const exporting = new Set<string>();
 
+let beingMade = 0;
+/** Those waiting for room, the first one first. */
+const queue: Array<() => void> = [];
+
+/** Waits a moment for room to make an export. The answer gives the room back. */
+async function takeTurn(signal?: AbortSignal): Promise<() => void> {
+  signal?.throwIfAborted();
+  if (beingMade < MADE_AT_ONCE) beingMade += 1;
+  else {
+    await new Promise<void>((resolve, reject) => {
+      const stop = (reason: unknown) => {
+        leave();
+        reject(reason);
+      };
+      const onAbort = () => stop(signal!.reason);
+      const timer = setTimeout(() => stop(new TaskExportError(503, 'EXPORT_BUSY', 'Other exports are running. Wait a moment, then try again.')), WAIT_FOR_TURN_MS);
+      const go = () => {
+        leave();
+        resolve();
+      };
+      const leave = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        const place = queue.indexOf(go);
+        if (place >= 0) queue.splice(place, 1);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      queue.push(go);
+    });
+  }
+  return () => {
+    // The next one takes over this place, so nobody gets in between.
+    const next = queue.shift();
+    if (next) next();
+    else beingMade -= 1;
+  };
+}
+
 export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, requestedTz: string | undefined, signal?: AbortSignal): Promise<TaskCsvFile> {
   if (exporting.has(user.id)) {
     throw new TaskExportError(409, 'EXPORT_RUNNING', 'You already have an export running. Wait for it to finish, then try again.');
   }
   exporting.add(user.id);
-  let file: FileHandle | null = null;
+  let file: TemporaryFile | null = null;
+  let giveBack: (() => void) | undefined;
   try {
+    giveBack = await takeTurn(signal);
     const days = await tableDays(requestedTz, user);
     file = await openTemporaryFile();
-    const out = file;
+    const out = file.handle;
     const { rows, projectName } = await db.transaction(async (tx) => {
       const projectName = query.projectId ? await projectNameFor(tx, query.projectId, user) : null;
       const ids = await exportOrder(tx, query, user, days);
@@ -64,9 +110,11 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       return { rows: ids.length, projectName };
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 
-    // With an executor a failed entry throws: no file leaves without its entry.
+    // Nobody waits for the file any more: it is not sent, so there is no entry.
+    signal?.throwIfAborted();
+    // With an executor a failed entry throws: no file leaves without its entry. A paused install is only read, so it writes none.
     const inProject = query.projectId !== null && !query.mine;
-    await logAuditEvent({
+    if (!isPausedStart()) await logAuditEvent({
       orgId: user.org_id,
       actorType: 'user',
       actorId: user.id,
@@ -80,29 +128,38 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
     return {
       name: `${query.mine ? 'my-tasks' : fileNamePart(projectName ?? '')}-tasks-${days.today}`,
       size,
-      body: readAndClose(out, size, () => exporting.delete(user.id)),
+      body: readAndClose(file, size, () => exporting.delete(user.id)),
     };
   } catch (error) {
     exporting.delete(user.id);
-    await file?.close().catch(() => undefined);
+    await file?.close();
     throw error;
+  } finally {
+    giveBack?.();
   }
 }
 
+type TemporaryFile = { handle: FileHandle; close: () => Promise<void> };
+
 /** A file only this handle can reach: its name is gone at once, and its bytes when the handle closes. */
-async function openTemporaryFile(): Promise<FileHandle> {
+async function openTemporaryFile(): Promise<TemporaryFile> {
   const path = join(tmpdir(), `deft-tasks-${randomUUID()}.csv`);
-  const file = await open(path, 'wx+', 0o600);
+  const handle = await open(path, 'wx+', 0o600);
+  const closeHandle = () => handle.close().catch(() => undefined);
+  // Windows does not delete an open file: there it goes once it is closed.
+  if (process.platform === 'win32') {
+    return { handle, close: async () => { await closeHandle(); await unlink(path).catch(() => undefined); } };
+  }
   try {
     await unlink(path);
   } catch (error) {
-    await file.close().catch(() => undefined);
+    await closeHandle();
     throw error;
   }
-  return file;
+  return { handle, close: closeHandle };
 }
 
-function readAndClose(file: FileHandle, size: number, onClosed: () => void): ReadableStream<Uint8Array> {
+function readAndClose(file: TemporaryFile, size: number, onClosed: () => void): ReadableStream<Uint8Array> {
   let position = 0;
   let closed = false;
   let stalled: NodeJS.Timeout | undefined;
@@ -111,7 +168,7 @@ function readAndClose(file: FileHandle, size: number, onClosed: () => void): Rea
     closed = true;
     clearTimeout(stalled);
     onClosed();
-    await file.close().catch(() => undefined);
+    await file.close();
   };
   const watch = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     clearTimeout(stalled);
@@ -126,7 +183,7 @@ function readAndClose(file: FileHandle, size: number, onClosed: () => void): Rea
     async pull(controller) {
       watch(controller);
       try {
-        const { bytesRead, buffer } = await file.read(new Uint8Array(CHUNK_BYTES), 0, CHUNK_BYTES, position);
+        const { bytesRead, buffer } = await file.handle.read(new Uint8Array(CHUNK_BYTES), 0, CHUNK_BYTES, position);
         if (closed) return;
         // Never end early as if the file were whole.
         if (bytesRead === 0) throw new Error('The export file is shorter than it was written');
@@ -148,7 +205,7 @@ function readAndClose(file: FileHandle, size: number, onClosed: () => void): Rea
 
 async function projectNameFor(tx: Tx, projectId: string, user: Viewer): Promise<string> {
   const [project] = await tx.select({ name: projects.name }).from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), visibleProjectSql(user.id))).limit(1);
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id))).limit(1);
   if (!project) throw new TaskExportError(404, 'NOT_FOUND', 'Project not found');
   return project.name;
 }
@@ -181,9 +238,10 @@ async function exportOrder(tx: Tx, query: TaskTableQuery, user: Viewer, days: Aw
   while (parents.length > 0) {
     const found = await read(and(
       ...shownTaskConditions(user),
-      inArray(tasks.parent_task_id, parents),
+      // One array, not a parameter for each of up to 10,000 parents.
+      sql`${tasks.parent_task_id} = ANY(${sql.param(parents)}::text[])`,
       // A subtask can be in another project, which can be deleted.
-      query.projectId ? or(eq(tasks.project_id, query.projectId), eq(projects.is_deleted, false)) : eq(projects.is_deleted, false),
+      eq(projects.is_deleted, false),
     ), TASK_EXPORT_MAX_ROWS + 1);
     for (const { id, parent } of found) {
       const siblings = children.get(parent!);
@@ -257,12 +315,12 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
     ))
     .orderBy(asc(taskActivity.task_id), desc(taskActivity.created_at));
 
-  // A parent this person may not see is not named.
+  // A parent this person may not see, or in a deleted project, is not named.
   const parentIds = [...new Set(rows.map((row) => row.parent_task_id).filter((id): id is string => id !== null))];
   const parentRows = parentIds.length === 0 ? [] : await tx.select({ id: tasks.id, number: tasks.number, prefix: projects.prefix })
     .from(tasks)
     .innerJoin(projects, eq(tasks.project_id, projects.id))
-    .where(and(...shownTaskConditions(user), inArray(tasks.id, parentIds)));
+    .where(and(...shownTaskConditions(user), eq(projects.is_deleted, false), inArray(tasks.id, parentIds)));
 
   const labelsOf = namesByTask(labelRows);
   const othersOf = namesByTask(otherRows);
@@ -276,7 +334,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
     return csvLine([
       `${row.project_prefix}-${row.number}`,
       row.title,
-      descriptionText(row.description),
+      taskDescriptionText(row.description),
       ENGINEERING_STATUSES.find((status) => status.id === row.status)?.label ?? row.status,
       row.priority.toUpperCase(),
       row.assignee_name,
@@ -302,11 +360,6 @@ function namesByTask(rows: ReadonlyArray<{ task_id: string; name: string }>): Ma
   const names = new Map<string, string[]>();
   for (const row of rows) names.set(row.task_id, [...(names.get(row.task_id) ?? []), row.name]);
   return names;
-}
-
-function descriptionText(html: string | null): string {
-  if (!html) return '';
-  return htmlToText(html, { blockSeparator: '\n', keepTypeArguments: true }).replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** A start or due date is a calendar date, stored at midnight UTC: the same date in every timezone (lib/task-dates.ts). */

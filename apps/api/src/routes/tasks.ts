@@ -60,7 +60,7 @@ import {
   parseTaskTableQuery,
 } from '../lib/task-table-query.js';
 import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, tableOrderKeys, type TableDays, type TableOrderKey } from '../lib/task-table-sql.js';
-import { exportTasksCsv, TaskExportError } from '../lib/task-csv-export.js';
+import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../lib/task-csv-export.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
@@ -635,6 +635,7 @@ taskRoutes.get('/table', async (c) => {
       const [project] = await db.select({ id: projects.id }).from(projects).where(and(
         eq(projects.id, query.projectId),
         eq(projects.org_id, user.org_id),
+        eq(projects.is_deleted, false),
         // A guest sees only connected projects (lib/project-visibility.ts).
         visibleProjectSql(user.id),
       )).limit(1);
@@ -765,7 +766,13 @@ taskRoutes.get('/table/export', async (c) => {
       },
     });
   } catch (err) {
-    if (err instanceof TaskExportError) return c.json({ error: err.message, code: err.code }, err.status);
+    if (err instanceof TaskExportError) {
+      if (err.status === 503) c.header('Retry-After', String(TASK_EXPORT_RETRY_SECONDS));
+      return c.json({ error: err.message, code: err.code }, err.status);
+    }
+    // The tab was closed or the request was stopped: no failure, and nobody reads this.
+    const { signal } = c.req.raw;
+    if (signal.aborted && err === signal.reason) return new Response(null, { status: 499 });
     console.error('Failed to export tasks:');
     return c.json({ error: 'The export did not finish. Try again.', code: 'INTERNAL_ERROR' }, 500);
   }
