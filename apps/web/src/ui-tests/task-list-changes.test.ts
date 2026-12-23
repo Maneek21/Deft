@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTaskListChanges, createTaskMarks, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '../lib/task-list-changes';
+import { createTaskListChanges, createTaskMarks, TASK_CHANGES_FIRST_MS, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '../lib/task-list-changes';
 import type { RefetchClock } from '../lib/task-view-refresh';
 
 type Row = { id: string; updated_at: string; sort_order: number; title?: string };
@@ -56,53 +56,115 @@ function setup(answer: () => Promise<boolean> | boolean = () => true, windowMs?:
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const reads: string[] = [];
+  /** When each read began. */
+  const times: number[] = [];
   const changes = createTaskListChanges({
-    readChanged: async (ids) => { reads.push(ids.join(',')); return answer(); },
-    readAll: async () => { reads.push('all'); },
+    readChanged: async (ids) => { reads.push(ids.join(',')); times.push(now); return answer(); },
+    readAll: async () => { reads.push('all'); times.push(now); },
   }, windowMs, clock);
   const pass = async (ms: number) => {
     now += ms;
     for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.run(); }
     await settle();
   };
-  return { changes, reads, pass };
+  /** The time the clock shows goes back; what waits still waits as long. */
+  const setBack = (ms: number) => {
+    now -= ms;
+    for (const timer of timers.values()) timer.at -= ms;
+  };
+  return { changes, reads, times, pass, setBack };
 }
 
-test('changes within a second are one read of those tasks, and the first one never waits longer than that', async () => {
+test('a single change is read after a tenth of a second, and again after a quiet time', async () => {
   const { changes, reads, pass } = setup();
   changes.changed(['a']);
-  await pass(TASK_CHANGES_WINDOW_MS - 1);
+  await pass(TASK_CHANGES_FIRST_MS - 1);
   changes.changed(['b', 'a']);
   assert.deepEqual(reads, []);
   await pass(1);
-  assert.deepEqual(reads, ['a,b']);
-  changes.changed(['c']);
+  assert.deepEqual(reads, ['a,b'], 'what came with the first change does not put it off');
   await pass(TASK_CHANGES_WINDOW_MS);
+  changes.changed(['c']);
+  await pass(TASK_CHANGES_FIRST_MS);
   assert.deepEqual(reads, ['a,b', 'c']);
 });
 
-test('the table reads its page at most every two seconds', async () => {
-  const { changes, reads, pass } = setup(() => true, TASK_TABLE_WINDOW_MS);
-  for (let n = 0; n < 8; n += 1) { changes.everything(); await pass(500); }
-  assert.equal(reads.length, 2, 'in four seconds of changes');
+test('while changes keep coming, reads begin one window apart and each has everything that came meanwhile', async () => {
+  const { changes, reads, pass, times } = setup();
+  for (let n = 0; n < 40; n += 1) { changes.changed([`t${n}`]); await pass(100); }
+  assert.deepEqual(times, [100, 1100, 2100, 3100]);
+  await pass(TASK_CHANGES_WINDOW_MS);
+  assert.deepEqual(reads.join(',').split(','), Array.from({ length: 40 }, (_, n) => `t${n}`), 'every change once');
+  assert.equal(times.length, 5);
+});
+
+test('the table reads its page at once and then at most every two seconds', async () => {
+  const { changes, times, pass } = setup(() => true, TASK_TABLE_WINDOW_MS);
+  for (let n = 0; n < 40; n += 1) { changes.everything(); await pass(100); }
+  assert.deepEqual(times, [100, 2100]);
+});
+
+test('a change during a read is read after it, never beside it, and not sooner than a window after its start', async () => {
+  const answers: ((read: boolean) => void)[] = [];
+  const { changes, reads, times, pass } = setup(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
+  changes.changed(['a']);
+  await pass(TASK_CHANGES_FIRST_MS);
+  changes.changed(['b']);
+  await pass(300);
+  answers[0](true);
+  await pass(0);
+  await pass(TASK_CHANGES_WINDOW_MS - 301);
+  assert.deepEqual(reads, ['a']);
+  await pass(1);
+  assert.deepEqual(reads, ['a', 'b']);
+  // This read takes longer than a window.
+  changes.changed(['c']);
+  await pass(TASK_CHANGES_WINDOW_MS * 3);
+  changes.changed(['d']);
+  assert.deepEqual(reads, ['a', 'b'], 'one read at a time');
+  answers[1](true);
+  await pass(0);
+  await pass(TASK_CHANGES_FIRST_MS);
+  answers[2](true);
+  await pass(TASK_CHANGES_WINDOW_MS * 3);
+  assert.deepEqual([reads, times], [['a', 'b', 'c,d'], [100, 1100, 4200]], 'and nothing is left over');
+});
+
+test('a clock that was set back holds a change no longer than a window', async () => {
+  const { changes, reads, pass, setBack } = setup();
+  changes.changed(['a']);
+  await pass(TASK_CHANGES_FIRST_MS);
+  setBack(3_600_000);
+  changes.changed(['b']);
+  await pass(TASK_CHANGES_WINDOW_MS);
+  assert.deepEqual(reads, ['a', 'b']);
 });
 
 test('the whole list is read when asked, for more tasks than one answer holds, and after a read that failed', async () => {
   const { changes, reads, pass } = setup();
   changes.changed(['a']);
   changes.everything();
-  await pass(TASK_CHANGES_WINDOW_MS);
+  await pass(TASK_CHANGES_FIRST_MS);
   changes.changed(Array.from({ length: TASK_CHANGES_MAX + 1 }, (_, index) => `t${index}`));
   await pass(TASK_CHANGES_WINDOW_MS);
   assert.deepEqual(reads, ['all', 'all']);
   const failing = setup(() => false);
   failing.changes.changed(['a']);
-  await failing.pass(TASK_CHANGES_WINDOW_MS);
+  await failing.pass(TASK_CHANGES_FIRST_MS);
   assert.deepEqual(failing.reads, ['a', 'all']);
   const left = setup(() => { left.changes.cancel(); return false; });
   left.changes.changed(['a']);
-  await left.pass(TASK_CHANGES_WINDOW_MS);
+  await left.pass(TASK_CHANGES_FIRST_MS);
   assert.deepEqual(left.reads, ['a'], 'nothing more once the list is closed');
+});
+
+test('a read that broke off does not stop the ones after it', async () => {
+  const { changes, reads, pass } = setup(() => { throw new Error('offline'); });
+  changes.changed(['a']);
+  await pass(TASK_CHANGES_FIRST_MS);
+  changes.changed(['b']);
+  await pass(TASK_CHANGES_WINDOW_MS);
+  assert.deepEqual(reads, ['a', 'b']);
 });
 
 test('a deleted task is not read; after cancel nothing is read', async () => {
@@ -114,18 +176,17 @@ test('a deleted task is not read; after cancel nothing is read', async () => {
   assert.deepEqual(reads, []);
   changes.changed(['b']);
   await pass(TASK_CHANGES_WINDOW_MS);
-  changes.deleted(['b']);
-  // A change during a read waits for it, then for its own window.
-  changes.changed(['c']);
-  await pass(TASK_CHANGES_WINDOW_MS);
   assert.deepEqual(reads, ['b']);
+  // Closed during a read, with a change waiting for it.
+  changes.changed(['c']);
+  changes.cancel();
   answer(true);
   await pass(0);
   await pass(TASK_CHANGES_WINDOW_MS);
-  assert.deepEqual(reads, ['b', 'c']);
-  changes.changed(['d']);
-  changes.cancel();
-  answer(true);
-  await pass(TASK_CHANGES_WINDOW_MS);
-  assert.deepEqual(reads, ['b', 'c']);
+  assert.deepEqual(reads, ['b']);
+  const waiting = setup();
+  waiting.changes.changed(['d']);
+  waiting.changes.cancel();
+  await waiting.pass(TASK_CHANGES_WINDOW_MS);
+  assert.deepEqual(waiting.reads, []);
 });

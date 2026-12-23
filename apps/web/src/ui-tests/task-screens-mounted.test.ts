@@ -1116,7 +1116,7 @@ test('a board read in one session is neither shown nor kept in the next', async 
   assert.equal(await page.evaluate(() => (window as any).__deftKept('p1').length), 3);
 });
 
-test('the table reads its page for its own project only, and at most every two seconds', async (t) => {
+test('the table reads its page for its own project only, soon after one change and then at most every two seconds', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=table', projects: [PROJECT, BEACON] });
   await page.getByText('Saddle stitch and trim').first().waitFor();
   await page.waitForTimeout(300);
@@ -1127,10 +1127,14 @@ test('the table reads its page for its own project only, and at most every two s
   await say({ id: 't4', project_id: 'p1', changed_fields: ['sort_order'] });
   await page.waitForTimeout(2300);
   assert.equal(await sent(page, 'GET', '/api/tasks/table'), before);
-  for (let n = 0; n < 9; n += 1) { await say({ id: 't4', project_id: 'p1', changed_fields: ['title'] }); await page.waitForTimeout(400); }
-  assert.equal(await sent(page, 'GET', '/api/tasks/table'), before + 1);
-  await page.waitForTimeout(1000);
+  for (let n = 0; n < 8; n += 1) {
+    await say({ id: 't4', project_id: 'p1', changed_fields: ['title'] });
+    await page.waitForTimeout(400);
+    if (n === 0) assert.equal(await sent(page, 'GET', '/api/tasks/table'), before + 1, 'the first change is read at once');
+  }
   assert.equal(await sent(page, 'GET', '/api/tasks/table'), before + 2);
+  await page.waitForTimeout(1300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/table'), before + 3);
 });
 
 test('My Tasks reads a task it does not show only when it changed hands or parent, or is new', async (t) => {

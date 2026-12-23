@@ -1,10 +1,12 @@
-import { createSingleFlightRefetch, type RefetchClock } from './task-view-refresh';
+import { realClock, type RefetchClock } from './task-view-refresh';
 
 // How an open task list follows the changes of its tasks. An event names tasks and carries nothing of them, so only
 // those rows are read again, through the list's own audience-checked read. The whole list is read when that is not
 // enough: many tasks at once, a task that moved to another parent, or a connection that was lost for a while.
 
-/** Changes within this time are read together. */
+/** A change after a quiet time is read this soon; what comes with it is read with it. */
+export const TASK_CHANGES_FIRST_MS = 100;
+/** While changes keep coming, reads begin at least this far apart, and what came between them is read together. */
 export const TASK_CHANGES_WINDOW_MS = 1000;
 /** The table reads its whole page for every change, so it waits longer. */
 export const TASK_TABLE_WINDOW_MS = 2000;
@@ -85,8 +87,47 @@ export function createTaskMarks() {
 }
 
 /**
- * Collects changed tasks for a window and then reads them together, one read at a time. `readChanged` answers false
- * when it could not read them; the whole list is read then.
+ * Runs `run` soon after the first `schedule()`, and then at most once per window, counted from the start of the last
+ * run. Never two runs at once: a schedule during a run is followed by one more after it. A failed run is ignored.
+ */
+function createPacedRuns(run: () => Promise<unknown>, windowMs: number, clock: RefetchClock) {
+  let timer: unknown = null;
+  let lastBegan = -Infinity;
+  let running = false;
+  let again = false;
+  let cancelled = false;
+
+  const begin = async () => {
+    timer = null;
+    running = true;
+    lastBegan = clock.now();
+    await run().catch(() => undefined);
+    running = false;
+    if (again) schedule();
+  };
+
+  function schedule() {
+    if (cancelled || timer !== null) return;
+    again = running;
+    if (running) return;
+    // Never longer than a window, also when the clock of this computer was set back.
+    const wait = Math.min(windowMs, Math.max(TASK_CHANGES_FIRST_MS, lastBegan + windowMs - clock.now()));
+    timer = clock.set(() => void begin(), wait);
+  }
+
+  return {
+    schedule,
+    cancel() {
+      cancelled = true;
+      if (timer !== null) clock.clear(timer);
+      timer = null;
+    },
+  };
+}
+
+/**
+ * Collects changed tasks and reads them together: the first one soon, more of them once per window, one read at a
+ * time. `readChanged` answers false when it could not read them; the whole list is read then.
  */
 export function createTaskListChanges(
   { readChanged, readAll }: {
@@ -94,12 +135,12 @@ export function createTaskListChanges(
     readAll: () => Promise<unknown>;
   },
   windowMs = TASK_CHANGES_WINDOW_MS,
-  clock?: RefetchClock,
+  clock: RefetchClock = realClock,
 ) {
   let changed = new Set<string>();
   let everything = false;
   let cancelled = false;
-  const reads = createSingleFlightRefetch(async () => {
+  const reads = createPacedRuns(async () => {
     const ids = [...changed];
     const whole = everything || ids.length > TASK_CHANGES_MAX;
     changed = new Set();
@@ -107,7 +148,7 @@ export function createTaskListChanges(
     if (!whole && ids.length === 0) return;
     if (!whole && await readChanged(ids)) return;
     if (!cancelled) await readAll();
-  }, windowMs, clock, windowMs);
+  }, windowMs, clock);
   return {
     changed(ids: readonly string[]) {
       for (const id of ids) changed.add(id);
