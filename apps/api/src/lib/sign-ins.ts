@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 import { orgMembers, orgs, users, webPushSubscriptions, webSessions } from '@deft/db/schema';
 import { db } from './db.js';
 import { logAuditEvent } from './audit.js';
@@ -20,23 +20,24 @@ const live = (userId: string) => and(
   eq(webSessions.user_id, userId), isNull(webSessions.revoked_at), gt(webSessions.expires_at, new Date()),
 );
 
-function liveSignIns(reader: Pick<Tx, 'select'>, userId: string) {
-  return reader.select({
+/** One whose membership has ended opens nothing, and its workspace is not named any more. */
+const inTheWorkspace = activeOrgMembershipWhere(webSessions.org_id, webSessions.user_id);
+
+export async function listSignIns(caller: Caller) {
+  const rows = await db.select({
     sid: webSessions.id, org_id: webSessions.org_id, workspace: orgs.name,
     created_at: webSessions.created_at, expires_at: webSessions.expires_at,
   }).from(webSessions)
     .innerJoin(orgs, eq(orgs.id, webSessions.org_id))
-    // One whose membership has ended opens nothing, and its workspace is not named any more.
-    .innerJoin(orgMembers, activeOrgMembershipWhere(webSessions.org_id, webSessions.user_id))
-    .where(live(userId))
+    .innerJoin(orgMembers, inTheWorkspace)
+    .where(live(caller.id))
     .orderBy(desc(webSessions.created_at), desc(webSessions.id));
-}
-
-export async function listSignIns(caller: Caller) {
-  return (await liveSignIns(db, caller.id)).map((row) => ({
+  const now = Date.now();
+  return rows.map((row) => ({
     id: publicId(row.sid),
     signed_in_at: row.created_at.toISOString(),
-    expires_at: row.expires_at.toISOString(),
+    /** How long it still lasts, not until when: the clock of the person's device may be wrong. */
+    expires_in_ms: Math.max(0, row.expires_at.getTime() - now),
     current: row.sid === caller.sid,
     /** Named only when it is another workspace than the one being used. */
     workspace: row.org_id === caller.org_id ? null : row.workspace,
@@ -67,7 +68,8 @@ async function writeAudit(tx: Tx, caller: Caller, orgIds: string[], everywhereEl
 export async function endSignIn(caller: Caller, id: string): Promise<'ended' | 'current' | 'not_found' | 'signed_out'> {
   const result = await db.transaction(async (tx) => {
     if (!await lockAsCaller(tx, caller)) return 'signed_out';
-    const chosen = (await liveSignIns(tx, caller.id)).find((row) => publicId(row.sid) === id);
+    const own = await tx.select({ sid: webSessions.id }).from(webSessions).innerJoin(orgMembers, inTheWorkspace).where(live(caller.id));
+    const chosen = own.find((row) => publicId(row.sid) === id);
     if (!chosen) return 'not_found';
     if (chosen.sid === caller.sid) return 'current';
     const ended = await tx.update(webSessions).set({ revoked_at: new Date() })
@@ -85,24 +87,30 @@ export async function endSignIn(caller: Caller, id: string): Promise<'ended' | '
  * Ends every sign-in but the caller's. A notification subscription does not
  * say which sign-in made it, but all except this browser's belong elsewhere:
  * those go too. `thisBrowserPush` is the hash of this browser's own, null when
- * it has none, undefined when it could not tell (then all stay).
+ * it has none, undefined when it could not tell (then all stay). Sign-ins to a
+ * workspace the person is no longer active in end as well, but the list never
+ * showed them: they are not counted, and that workspace gets no audit entry.
  */
 export async function endOtherSignIns(caller: Caller, thisBrowserPush: string | null | undefined): Promise<{ ended: number } | 'signed_out'> {
   const ended = await db.transaction(async (tx) => {
     if (!await lockAsCaller(tx, caller)) return null;
+    const memberships = await tx.select({ org_id: orgMembers.org_id, is_active: orgMembers.is_active }).from(orgMembers).where(eq(orgMembers.user_id, caller.id));
+    const active = new Set(memberships.filter((row) => row.is_active).map((row) => row.org_id));
     const rows = await tx.update(webSessions).set({ revoked_at: new Date() })
       .where(and(live(caller.id), ne(webSessions.id, caller.sid)))
       .returning({ sid: webSessions.id, org_id: webSessions.org_id });
     if (thisBrowserPush !== undefined) {
       await tx.delete(webPushSubscriptions).where(and(
+        inArray(webPushSubscriptions.org_id, memberships.map((row) => row.org_id)),
         eq(webPushSubscriptions.user_id, caller.id),
         thisBrowserPush === null ? undefined : ne(webPushSubscriptions.endpoint_hash, thisBrowserPush),
       ));
     }
-    await writeAudit(tx, caller, rows.map((row) => row.org_id), true);
-    return rows;
+    const shown = rows.map((row) => row.org_id).filter((orgId) => active.has(orgId));
+    await writeAudit(tx, caller, shown, true);
+    return { sids: rows.map((row) => row.sid), count: shown.length };
   });
   if (!ended) return 'signed_out';
-  emitWebSessionRevocations(ended.map((row) => row.sid));
-  return { ended: ended.length };
+  emitWebSessionRevocations(ended.sids);
+  return { ended: ended.count };
 }
