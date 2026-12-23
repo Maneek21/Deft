@@ -538,6 +538,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
   }, []);
 
+  // The server accepted a reply to this thread, also one sent before the thread was closed and opened again.
+  useEffect(() => outbox.listen(() => {}, (created) => applyLive({ type: 'new', message: created as Message })), [outbox, applyLive]);
+
   // Socket listeners
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
@@ -674,6 +677,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     if (!user) throw new Error('Failed to send reply');
     const requestMessageId = messageId;
     const { files } = outbox.read();
+    // Send pressed twice before the box was drawn again: the first press took everything.
+    if (!text.trim() && files.length === 0) return;
     const body = {
       content: html || '(attached files)',
       parent_id: requestMessageId,

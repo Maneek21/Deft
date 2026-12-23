@@ -144,10 +144,11 @@ test('a definition keeps the scan running only within its validity window, and i
   const valid = async (from: number, until: number) => {
     await replica(`DELETE FROM app_automation_definitions WHERE id = $1`, [id]);
     const ref = JSON.stringify({ schema_version: 'deft.resource_ref.v1', provider: { kind: 'module' } });
+    const opens = iso(from); // read once: the table wants both dates to be the same
     await withoutForeignKeys((client) => insertBareRow(client, 'app_automation_definitions', { id, org_id: 'none', state: 'active',
       provider_kind: 'mcp', placement_resource_ref: ref, selected_resource_ref: ref, schedule_kind: 'daily_local_time', local_time: '09:00',
       timezone: 'UTC', misfire_policy: 'catch_up_within_15m', policy_version: '1',
-      valid_from: iso(from), approved_at: iso(from), valid_until: iso(until) }));
+      valid_from: opens, approved_at: opens, valid_until: iso(until) }));
   };
   try {
     await valid(-120_000, -60_000);

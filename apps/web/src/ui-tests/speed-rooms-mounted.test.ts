@@ -863,7 +863,7 @@ const press = async (page: any, words: string) => {
   await page.keyboard.type(words);
   await page.keyboard.press('Enter');
 };
-const posted = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__posts.map((post: any) => `${post.room} ${post.body.content.replace(/<[^>]*>/g, '')}`));
+const posted = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__posts.map((post: any) => `${post.room} ${new DOMParser().parseFromString(post.body.content, 'text/html').body.textContent}`));
 const posts = (page: any, count: number) => page.waitForFunction((n: number) => (window as any).__posts.length >= n, count);
 /** Longer than a post that did not wait would take. */
 const quiet = (page: any) => page.waitForTimeout(150);
@@ -964,7 +964,7 @@ const attachNamed = async (page: any, id: string) => {
 };
 /** The files beside the box, in order. */
 const boxFiles = (page: any): Promise<string[]> => page.getByRole('button', { name: /^Remove .*\.txt/ }).evaluateAll((all: Element[]) => all.map((el) => /Remove (?:file |attachment )?(\w+)\.txt/.exec(el.getAttribute('aria-label') ?? '')?.[1]));
-const postedWith = (page: any) => page.evaluate(() => (window as any).__posts.map((post: any) => [post.body.content.replace(/<[^>]*>/g, ''), post.body.file_ids, post.body.document_ids ?? []]));
+const postedWith = (page: any) => page.evaluate(() => (window as any).__posts.map((post: any) => [new DOMParser().parseFromString(post.body.content, 'text/html').body.textContent, post.body.file_ids, post.body.document_ids ?? []]));
 const failure = (page: any, words = 'Too many requests') => page.getByRole('alert').filter({ hasText: words }).waitFor();
 
 test('a waiting message has what was beside the box when Send was pressed: what is added after it is the next one\'s', async (t) => {
@@ -1473,4 +1473,23 @@ test('another session finds no room and no message box of the last one', async (
   await page.evaluate(() => { (window as any).__deftSessionScope = 'another-session'; });
   assert.deepEqual(await keptOf(page, 's1'), []);
   assert.equal(await page.getByText('plan.txt').count(), 0);
+});
+
+for (const how of ['refused', 'never answered'] as const) test(`a scheduled message ${how}, with one sent after it: both are back with their files, in the order of sending`, async (t) => {
+  const page = await open(t);
+  await attachNamed(page, 'f4');
+  await box(page).click();
+  await page.keyboard.type('For later');
+  if (how === 'never answered') await page.clock.install();
+  await page.getByTitle('Schedule send').click();
+  await page.getByRole('button', { name: 'In 1 hour' }).click();
+  await page.waitForFunction(() => (window as any).__scheduled);
+  await page.keyboard.press('Escape');
+  await attachNamed(page, 'f5');
+  await press(page, 'Now');
+  assert.deepEqual(await boxFiles(page), []);
+  if (how === 'refused') await page.evaluate(() => (window as any).__scheduled({ status: 429, body: { error: 'Too many requests', code: 'X' } }));
+  else await page.clock.fastForward(61_000);
+  await failure(page, how === 'refused' ? 'Too many requests' : 'The server did not answer.');
+  assert.deepEqual([await lines(page), await boxFiles(page), await posted(page)], [['For later', 'Now'], ['f4', 'f5'], []]);
 });

@@ -108,11 +108,12 @@ export function firstReadableWikiVersionSql(pageId: string | SQLWrapper): SQL<nu
  */
 export function sinceWikiReadersChangedSql(orgId: string, writtenAt: SQLWrapper, pageIds: SQLWrapper[], slugs: SQLWrapper[]): SQL {
   const named = [...pageIds.map((id) => sql`moved.id = ${id}`), ...slugs.map((slug) => sql`moved.slug = ${slug}`)];
-  return sql`NOT EXISTS (
+  // One question per named page: with all of them in one, every entry is compared with every change of readers.
+  return sql`(${sql.join(named.map((name) => sql`NOT EXISTS (
     SELECT 1 FROM wiki_ops_log audience JOIN wiki_pages moved ON moved.id = audience.page_id
     WHERE audience.org_id = ${orgId} AND moved.org_id = ${orgId} AND ${readersChanged}
-      AND audience.created_at > ${writtenAt} AND (${sql.join(named, sql` OR `)})
-  )`;
+      AND audience.created_at > ${writtenAt} AND ${name}
+  )`), sql` AND `)})`;
 }
 
 /** A space page is changed or linked only by a current member of its space, its author included; one with no space stays with its author. */

@@ -116,7 +116,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
+import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -1478,7 +1478,7 @@ export function SpaceChat({
     '<@$2|$1>'
   );
 
-  const handleScheduleSend = async (scheduledFor: string, html: string, text: string) => {
+  const handleScheduleSend = async (scheduledFor: string, html: string, text: string, at: number) => {
     // Scheduled messages don't carry documents yet (the composer also turns scheduling off while any are attached).
     if (pendingDocuments.length > 0) throw new Error(SCHEDULE_WITH_DOCUMENTS);
     const requestSpaceId = spaceId;
@@ -1498,12 +1498,12 @@ export function SpaceChat({
         space_id: requestSpaceId,
         content: content || '(attached files)',
         scheduled_for: scheduledFor,
-      });
+      }, { requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
       }
     } catch (error) {
-      outbox.change(({ files: newer }) => ({ files: [...files, ...newer] }));
+      outbox.change(filesBack(files, at));
       throw error;
     }
   };
@@ -1530,6 +1530,8 @@ export function SpaceChat({
     const onScreen = () => activeSpaceIdRef.current === requestSpaceId;
     const shown = () => (onScreen() ? messagesRef.current.filter((message) => !message.space_id || message.space_id === requestSpaceId) : []);
     const { quotes: [quote = null], files, documents } = outbox.read();
+    // Send pressed twice before the box was drawn again: the first press took everything.
+    if (!text.trim() && files.length === 0 && documents.length === 0) return;
     // Prepend quoted message if present
     const content = (quote ? serializeQuotedMessage(quote) : '') + serializeMentions(html);
     const body = {

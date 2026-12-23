@@ -175,7 +175,8 @@ async function lintOrg(orgId: string): Promise<{
         wp1.id as page1_id, wp1.title as page1_title, wp1.slug as page1_slug,
         wp1.content as page1_content,
         wp2.id as page2_id, wp2.title as page2_title, wp2.slug as page2_slug,
-        wp2.content as page2_content
+        wp2.content as page2_content,
+        localtimestamp::text as read_at
       FROM wiki_links wl
       JOIN wiki_pages wp1 ON wl.source_page_id = wp1.id AND wp1.is_deleted = false
       JOIN wiki_pages wp2 ON wl.target_page_id = wp2.id AND wp2.is_deleted = false
@@ -231,6 +232,8 @@ Rules:
               description: c.description,
             },
             performed_by: 'system',
+            // It is about the pages as they were read, before the wait for the model.
+            created_at: sql`${pair.read_at}::timestamp`,
           });
         }
       }

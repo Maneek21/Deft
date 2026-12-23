@@ -71,10 +71,10 @@ let sent = 0;
 /** Taken when Send is pressed. `after`: also waits for this. Without a key there is no line to wait in. */
 export function takePlace(key: string | null, after?: Promise<unknown>): Place {
   const name = key ?? Symbol();
+  const of = session;
   const line = lines.get(name) ?? [];
   let go = () => {};
   let refuse: (why: Error) => void = () => {};
-  let over = false;
   const ahead = new Promise<void>((resolve) => { go = resolve; });
   const turn = new Promise<void>((resolve, reject) => {
     refuse = reject;
@@ -84,8 +84,8 @@ export function takePlace(key: string | null, after?: Promise<unknown>): Place {
   const place: Queued = {
     at: ++sent, turn, go,
     first: line.length === 0 && !after,
-    get over() { return over; },
-    end() { over = true; refuse(new Error(NOT_SENT)); },
+    get over() { return of !== session; },
+    end() { refuse(new Error(NOT_SENT)); },
     leave() {
       refuse(new Error(NOT_SENT));
       const index = line.indexOf(place);

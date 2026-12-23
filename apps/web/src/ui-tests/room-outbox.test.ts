@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { savedForSends } from '../lib/pending-sends';
-import { roomOutbox } from '../lib/room-outbox';
+import { filesBack, roomOutbox } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
 type Message = { id: string; user_id: string; created_at: string; content: string };
@@ -126,4 +126,15 @@ test('another session finds nothing, and what the last one left running puts not
   a.fail('p');
   a.change(() => ({ files: [file('plan')] }));
   assert.deepEqual(box('a'), NOTHING);
+});
+
+test('the files of a message that was not scheduled stand in the order of sending, whichever comes back first', () => {
+  for (const first of ['scheduled', 'sent']) {
+    const a = room(first);
+    a.begin(message('p'), 'body', { quote: null, files: [file('f2')], documents: [] }, [], 2);
+    a.change(() => ({ files: [file('new')] }));
+    const back = [() => a.change(filesBack([file('f1')], 1)), () => a.fail('p')];
+    for (const one of first === 'scheduled' ? back : back.reverse()) one();
+    assert.deepEqual(box(first).files, ['f1', 'f2', 'new'], first);
+  }
 });

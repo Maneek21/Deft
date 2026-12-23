@@ -742,6 +742,10 @@ const reservedQueueSlots = new Map<QueueName, number>();
  * already runs when the replies come may finish: it is short. */
 const MAX_PREVIEW_SLOTS = Math.max(1, Math.min(2, WORKER_BATCH_SIZE - 1));
 let previewSlots = 0;
+/** A last-slot claim that left previews out found nothing while none ran: the
+ * agent-jobs queue's next claim that may take a preview asks for one first, so
+ * the replies of one busy workspace cannot keep a waiting preview out forever. */
+let previewTurn = false;
 const processingInFlight = new Set<Promise<void>>();
 
 function releaseQueueSlots(queueName: QueueName, count: number): void {
@@ -798,11 +802,22 @@ async function pollQueueBatch(
       // The slot reserved above is the last free one: not for a preview, unless it is the only slot there is.
       const lastSlot = batchSize > 1 && (reservedQueueSlots.get(queueName) ?? 0) >= batchSize;
       const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS || lastSlot;
-      const job = await dequeueJob(queueName, {
-        leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS,
+      const leaseMs = opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS;
+      let job: DequeuedJob | null = null;
+      if (previewTurn && !previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS) {
+        previewTurn = false;
+        job = await dequeueJob(queueName, { leaseMs, jobName: PICTURE_PREVIEW_JOB });
+      }
+      job ??= await dequeueJob(queueName, {
+        leaseMs,
         ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
       });
-      if (!job) { releaseQueueSlots(queueName, 1); full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS; break; }
+      if (!job) {
+        releaseQueueSlots(queueName, 1);
+        full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS;
+        if (full && lastSlot && previewSlots === 0) previewTurn = true;
+        break;
+      }
       if (job.name === PICTURE_PREVIEW_JOB) previewSlots += 1;
       jobs.push(job);
     } catch (error) {
@@ -847,15 +862,21 @@ export async function _processDequeuedJobForTest(
 export async function _pollQueueBatchForTest(
   queueName: QueueName,
   overrides?: WorkerProcessOverrides,
+  opts?: { backgroundDispatch?: boolean },
 ): Promise<boolean> {
   let full = false;
   while (pollInFlight.has(queueName)) await pollInFlight.get(queueName);
-  const promise = pollQueueBatch(queueName, { claimWhenStopped: true, processOverrides: overrides })
+  const promise = pollQueueBatch(queueName, { ...opts, claimWhenStopped: true, processOverrides: overrides })
     .then((stopped) => { full = stopped; })
     .finally(() => { if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName); });
   pollInFlight.set(queueName, promise);
   await promise;
   return full;
+}
+
+/** Forgets that a preview is due the next free slot, so one test does not reach into the next. */
+export function _resetPreviewTurnForTest(): void {
+  previewTurn = false;
 }
 
 // ─── Lifecycle ───

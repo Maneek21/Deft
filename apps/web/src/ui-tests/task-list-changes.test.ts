@@ -190,3 +190,24 @@ test('a deleted task is not read; after cancel nothing is read', async () => {
   await waiting.pass(TASK_CHANGES_WINDOW_MS);
   assert.deepEqual(waiting.reads, []);
 });
+
+test('a wake with nothing left to read does not count: the next change is read soon', async () => {
+  for (const nothing of ['deleted', 'none named'] as const) {
+    const { changes, reads, times, pass } = setup();
+    changes.changed(nothing === 'deleted' ? ['a'] : []);
+    changes.deleted(['a']);
+    await pass(TASK_CHANGES_FIRST_MS);
+    changes.changed(['b']);
+    await pass(TASK_CHANGES_FIRST_MS);
+    assert.deepEqual([reads, times], [['b'], [200]], nothing);
+    // The read before it still counts.
+    changes.changed(['c']);
+    await pass(TASK_CHANGES_FIRST_MS);
+    changes.deleted(['c']);
+    changes.changed(['d']);
+    await pass(TASK_CHANGES_WINDOW_MS - TASK_CHANGES_FIRST_MS - 1);
+    assert.deepEqual(reads, ['b'], nothing);
+    await pass(1);
+    assert.deepEqual(reads, ['b', 'd'], nothing);
+  }
+});
