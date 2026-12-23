@@ -3,6 +3,7 @@ import { MarkdownManager } from '@tiptap/markdown';
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { BLOCK_ID_COMMENT, ensureBlockIds } from './blocks';
 import { emptyDocument, plainJson } from './convert';
+import { claimsEmbed, embedPlainLink } from './embeds';
 import { HEADING_LEVELS, documentSchemaExtensions, getDocumentSchema } from './extensions';
 import { htmlToJson, jsonToHtml, parseHtmlInWindowForImport, withLockedHtmlWindow } from './html';
 import type { Window as HappyWindow } from 'happy-dom';
@@ -18,7 +19,8 @@ import { Toggle } from './nodes/toggle';
  * the work headless (marked lexes; each extension parses and renders its
  * own syntax). The nodes Markdown has no syntax for are written as one-line
  * HTML blocks and read back through `htmlToJson`; a native mention is its
- * `[[deft:kind:id]]` token; an image of a Deft file is `![alt](deft-file:<id>)`.
+ * `[[deft:kind:id]]` token; an image of a Deft file is `![alt](deft-file:<id>)`;
+ * an embed is a plain link, and a link is never read back as an embed.
  */
 
 const FILE_SCHEME = 'deft-file:';
@@ -32,6 +34,8 @@ const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(
 // Markdown escapes below use one regex each, the backslash among its characters, so a
 // backslash in the input is always escaped along with the rest.
 const escapeImageText = (value: string) => value.replace(/[\\[\]]/g, '\\$&');
+/** The text of an embed's link: every character Markdown or HTML could read as markup is escaped. */
+const escapeLinkText = (value: string) => value.replace(/[\\`*_{}[\]<>&~|!#]/g, '\\$&');
 const escapeTitle = (value: string) => value.replace(/[\\"]/g, '\\$&');
 /** A link destination: inside `<…>` when it holds whitespace or an angle bracket, otherwise bare. */
 const escapeDestination = (url: string) =>
@@ -46,6 +50,8 @@ function calloutHtml(node: JSONContent): string {
 }
 
 function imageMarkdown(node: JSONContent): string {
+  const embed = embedPlainLink(node);
+  if (embed) return `[${escapeLinkText(embed.text)}](${escapeDestination(embed.href)})`;
   const attrs = node.attrs ?? {};
   const target = escapeDestination(attrs.fileId ? `${FILE_SCHEME}${attrs.fileId}` : String(attrs.src ?? ''));
   const title = attrs.title ? ` "${escapeTitle(String(attrs.title))}"` : '';
@@ -58,7 +64,8 @@ function imageFromToken(token: MarkdownToken): JSONContent {
   return {
     type: 'image',
     attrs: {
-      src: file ? null : href || null,
+      // Markdown holds an embed as a plain link, never as an image.
+      src: file || claimsEmbed(href) ? null : href || null,
       alt: token.text ? unescapeMarkdown(String(token.text)) : null,
       title: token.title || null,
       fileId: file || null,
