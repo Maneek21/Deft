@@ -105,6 +105,7 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (ofProject || bare === '/api/tasks/my') return { body: asked(ofProject ? data.tasks.filter((t) => t.project_id === ofProject[1]) : data.tasks, full) };
   if (bare === '/api/projects/p1/velocity') return { body: { average: 0 } };
   if (bare.endsWith('/dependencies')) return { body: { blocks: [], blocked_by: [], relates_to: [] } };
+  if (bare.endsWith('/sign-offs')) return { body: { requests: [], can_ask: true } };
   if (bare.endsWith('/references')) return { body: { references: [] } };
   if (bare.endsWith('/module-records')) return { body: { links: [], total: 0, limit: 25, offset: 0, next_offset: null } };
   if (bare.startsWith('/api/')) return { body: [] };
@@ -903,7 +904,8 @@ for (const retry of [false, true]) {
       await hold(page, 'POST /api/tasks/t4/comments');
       await (retry ? panel.getByRole('button', { name: 'Retry' }) : send).click();
       await panel.getByRole('button', { name: 'Sending...' }).waitFor();
-      await words.click();
+      // Not where the first click was: two clicks there this soon are a double click, which selects the word.
+      await words.click({ position: { x: 60, y: 12 } });
       for (const key of keys) await page.keyboard.press(key);
       // The browser tells the editor of a moved cursor a moment after the key, later than this can type.
       await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));

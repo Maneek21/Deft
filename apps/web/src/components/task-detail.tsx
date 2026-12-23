@@ -49,6 +49,8 @@ import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
+import { TaskSignOff } from './task-sign-off';
+import { signOffActivityText } from '@/lib/task-sign-offs';
 import {
   ArrowLeft,
   Calendar,
@@ -140,6 +142,8 @@ type Task = {
   recurrence: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
   // Task 4.11 — skill-defined custom field payload (deal_value, contact, etc).
   metadata?: Record<string, any> | null;
+  /** The version of the title and description this is (a sign-off names it). */
+  text_version?: string;
   created_at: string;
   updated_at: string;
 };
@@ -2086,6 +2090,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
             </div>
           )}
 
+          <TaskSignOff taskId={taskId} files={attachments} textVersion={task.text_version} onTextOutdated={() => void loadTask(true)} />
+
           {/* Mobile expand/collapse toggle */}
           {isMobile && (
             <div className="px-5 pb-2">
@@ -2804,7 +2810,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             </span>
                           </>
                         ) : (
-                          <>{taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
+                          <>{signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
                         )}
                         {!!a.field && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>

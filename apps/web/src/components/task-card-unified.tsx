@@ -41,6 +41,8 @@ import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
 import { TaskLabelChip } from '@/components/task-label-chip';
 import { TaskPeople } from '@/components/task-people';
+import { SignOffMark } from '@/components/sign-off-mark';
+import type { SignOffMark as SignOffState } from '@/lib/task-sign-offs';
 
 // Canonical engineering statuses; kept as a named export so older callers
 // still get auto-complete, but skill-driven configs (Sales pipeline etc.)
@@ -99,6 +101,7 @@ export type UnifiedTask = {
   // (by a caller that batched reactions into the task list) the board
   // variant renders the reaction bar without its own network fetch.
   reactions?: { emoji: string; count: number; mine: boolean }[];
+  sign_off?: SignOffState | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -382,6 +385,8 @@ function BoardVariant({
         </div>
       )}
 
+      <SignOffMark mark={task.sign_off} />
+
       {/* Bottom row: when it is due, and who is on it. */}
       {(due || hasPeople) && (
         <div className="flex min-h-[22px] items-center justify-between gap-2">
@@ -451,6 +456,7 @@ function ListVariant({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-4 text-[var(--outline)]">
             <StatusMark status={task.status} size={13} label />
             {due && <DueText due={due} />}
+            <SignOffMark mark={task.sign_off} />
             {task.assignee_name && (
               <span className="ml-auto flex min-w-0 items-center gap-1.5">
                 <span className="truncate" title={task.assignee_name}>{task.assignee_name}</span>
