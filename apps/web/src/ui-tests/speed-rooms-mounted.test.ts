@@ -16,6 +16,7 @@ const { build } = require('esbuild');
 
 const HARNESS = `
 import { useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
 import { ChatContext } from '@/lib/chat-context';
@@ -73,6 +74,8 @@ api.getAccessToken = () => token;
 const plainPost = api.post;
 api.post = (path, body, options) => { w.__lastKey = options && options.headers && options.headers['Idempotency-Key']; return plainPost(path, body, options); };
 w.__saved = (at, id, extra = {}) => w.__message(id, w.__posts[at].room, { content: w.__posts[at].body.content, user_id: 'u-priya', user_name: 'Priya Shah', ...extra });
+// A live event the page has drawn when this returns, so what the test does next cannot overtake it.
+w.__drawn = (event, data) => flushSync(() => w.__deftDeliver(event, data));
 // The server's answer to a join: at once, or when the test gives it.
 w.__holdJoins = false; w.__heldJoins = [];
 const emit = w.__deftSocket.emit;
@@ -400,10 +403,10 @@ const accept = (page: any, at: number, id: string, extra: object = {}) => page.e
   const w = window as any;
   w.__posts[i].answer({ status: 201, body: { ...w.__saved(i, mid), ...more } });
 }, [at, id, extra] as [number, string, object]);
-/** The live event for post `at`, saved as `id`. */
+/** The live event for post `at`, saved as `id`, on screen when this returns. */
 const echo = (page: any, at: number, id: string) => page.evaluate(([i, mid]: [number, string]) => {
   const w = window as any;
-  w.__deftDeliver('message:new', w.__saved(i, mid));
+  w.__drawn('message:new', w.__saved(i, mid));
 }, [at, id] as [number, string]);
 const texts = (page: any): Promise<string[]> => page.locator('[data-message-id] .message-content').evaluateAll((all: Element[]) => all.map((el) => el.textContent!.trim()));
 /** Every list the page showed while the test ran, so a copy or a jump that lasted one frame is seen. */
