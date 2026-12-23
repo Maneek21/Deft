@@ -30,15 +30,15 @@ async function firstLoad(entry: string): Promise<string[]> {
 test('the shell of every signed-in page holds no text editor, call connection, approval card or Apps check', async () => {
   const files = await firstLoad('app/(app)/layout.tsx');
   assert.ok(files.some((file) => file.endsWith('components/huddle-ring-toast.tsx')), 'a ringing call shows at once');
-  for (const part of ['/@tiptap/', '/prosemirror-', '/simple-peer/', 'components/huddle-overlay.tsx', 'components/notification-panel.tsx', 'components/agent-action-card.tsx', 'src/lib/apps.ts', 'packages/app-kit/']) {
+  for (const part of ['/@tiptap/', '/prosemirror-', '/simple-peer/', 'components/huddle-overlay.tsx', 'components/notification-panel.tsx', 'components/agent-action-card.tsx', 'components/apps/app-run-inspector.tsx', 'components/task-from-chat.tsx', 'src/lib/apps.ts', 'packages/app-kit/']) {
     assert.deepEqual(files.filter((file) => file.includes(part)), [], part);
   }
 });
 
-test('Chat holds no code colouring, drag and drop, Docs tab or Apps check', async () => {
+test('Chat holds no code colouring, drag and drop, Docs tab, task form, app run receipts or Apps check', async () => {
   const files = await firstLoad('app/(app)/chat/page.tsx');
   assert.ok(files.some((file) => file.endsWith('components/space-chat.tsx')));
-  for (const part of ['/lowlight/', '/highlight.js/', '/@dnd-kit/', 'documents/space-docs-tab.tsx', 'src/lib/apps.ts']) {
+  for (const part of ['/lowlight/', '/highlight.js/', '/@dnd-kit/', 'documents/space-docs-tab.tsx', 'components/task-from-chat.tsx', 'components/apps/app-run-inspector.tsx', 'src/lib/apps.ts']) {
     assert.deepEqual(files.filter((file) => file.includes(part)), [], part);
   }
 });
@@ -54,7 +54,7 @@ before(async () => {
       import { Editor } from '@tiptap/core';
       import StarterKit from '@tiptap/starter-kit';
       import { AuthContext } from './src/lib/auth-context';
-      import { Toasts } from './src/components/toast';
+      import { Toasts, useToast } from './src/components/toast';
       import { AppDialog } from './src/components/overlay-primitives';
       import { partOnDemand } from './src/lib/load-part';
       import { CodeBlock } from './src/lib/editor/blocks/code-block';
@@ -62,18 +62,21 @@ before(async () => {
       window.asked = 0;
       const fetchPart = () => { window.asked += 1; return new Promise((resolve, reject) => { window.arrive = () => resolve(Window); window.fail = () => reject(new Error('gone')); }); };
       const Dialog = partOnDemand(fetchPart);
-      const Tab = partOnDemand(() => Promise.reject(new Error('gone')), <p>Loading the tab</p>);
+      window.tab = () => Promise.reject(new Error('gone'));
+      const Tab = partOnDemand(() => window.tab(), <p>Loading the tab</p>);
+      window.loadDialog = Dialog.load;
       function Page() {
         const [open, setOpen] = useState(false);
         const [tab, setTab] = useState(false);
+        window.say = useToast();
         return <><button onClick={() => setOpen(true)}>Open</button><button onClick={() => setTab(true)}>Tab</button>
           {open && <Dialog onClose={() => setOpen(false)} />}{tab && <Tab />}<Toasts /></>;
       }
       createRoot(document.getElementById('root')).render(<AuthContext.Provider value={{ user: { id: 'nadia' } }}><Page /></AuthContext.Provider>);
-      window.edit = (content) => { window.editor = new Editor({ element: document.getElementById('editor'), extensions: [StarterKit.configure({ codeBlock: false }), CodeBlock], content }); };` },
+      window.edit = (content, editable = true) => { window.editor = new Editor({ element: document.getElementById('editor'), extensions: [StarterKit.configure({ codeBlock: false }), CodeBlock], content, editable }); };` },
   });
   files = new Map(result.outputFiles.map((file: any) => [path.basename(file.path), file.text]));
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(() => browser?.close());
 
@@ -159,6 +162,50 @@ test('a tab that cannot be fetched says so in its own place', async () => {
   await page.close();
 });
 
+test('"Try again" in a tab fetches it again in its place', async () => {
+  const { page } = await open();
+  await page.getByRole('button', { name: 'Tab', exact: true }).click();
+  const again = page.getByRole('alert').getByRole('button', { name: 'Try again' });
+  await again.click();
+  await page.getByText('Loading the tab').waitFor();
+  await again.waitFor();
+  await page.evaluate(() => { (window as any).tab = async () => () => 'The tab itself'; });
+  await again.click();
+  await page.getByText('The tab itself').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await page.close();
+});
+
+test('all who ask for a part at the same time share one fetch; after one that failed the next asks again', async () => {
+  const { page } = await open();
+  const ends = () => page.evaluate(() => { (window as any).ends = [1, 2].map(() => (window as any).loadDialog().then(() => 'there', () => 'failed')); return (window as any).asked; });
+  assert.equal(await ends(), 1);
+  await page.getByRole('button', { name: 'Open' }).click();
+  await page.waitForTimeout(50);
+  assert.equal(await page.evaluate(() => (window as any).asked), 1);
+  await page.evaluate(() => (window as any).fail());
+  await page.waitForFunction(() => (window as any).asked === 2);
+  await page.evaluate(() => (window as any).fail());
+  assert.deepEqual(await page.evaluate(() => Promise.all((window as any).ends)), ['failed', 'failed']);
+  assert.equal(await ends(), 3);
+  await page.evaluate(() => (window as any).arrive());
+  assert.deepEqual(await page.evaluate(() => Promise.all((window as any).ends)), ['there', 'there']);
+  assert.equal(await ends(), 3, 'what is there is not fetched again');
+  await page.close();
+});
+
+test('a message that takes the place of its earlier one pushes no other out', async () => {
+  const { page } = await open();
+  const shown = () => page.locator('[data-toast]').evaluateAll((cards: Element[]) => cards.map((card) => card.textContent));
+  await page.evaluate(() => { const { say } = window as any; say({ message: 'One' }); say({ message: 'Two', once: 'two' }); say({ message: 'Three' }); say({ message: 'Two again', once: 'two' }); });
+  await page.getByText('Two again').waitFor();
+  assert.deepEqual(await shown(), ['One', 'Three', 'Two again']);
+  await page.evaluate(() => (window as any).say({ message: 'Four' }));
+  await page.getByText('Four').waitFor();
+  assert.deepEqual(await shown(), ['Three', 'Two again', 'Four']);
+  await page.close();
+});
+
 const CODE = '<pre><code class="language-javascript">const name = "Nadia"; // who\nreturn 42;</code></pre>';
 
 test('code shows plain, and takes its colours at the same size once they arrive', async () => {
@@ -194,5 +241,30 @@ test('code stays plain and can be edited when the colours cannot be fetched', as
   assert.match(await page.locator('pre').innerText(), /return 42;!/);
   assert.equal(await page.locator('[class^=hljs]').count(), 0);
   assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('undo takes back what was typed, not the colours that came meanwhile', async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page } = await open(async () => { await held; return true; });
+  await page.evaluate((code: string) => (window as any).edit(code), CODE);
+  const undo = () => page.evaluate(() => { const { editor } = window as any; return { did: editor.commands.undo(), text: editor.getText() }; });
+  await page.evaluate(() => { const { editor } = window as any; editor.commands.insertContentAt(editor.state.doc.firstChild.nodeSize - 1, ' // typed'); });
+  release();
+  await page.locator('.hljs-keyword').first().waitFor();
+  const first = await undo();
+  assert.equal(first.did, true);
+  assert.doesNotMatch(first.text, /typed/);
+  assert.match(first.text, /return 42;/);
+  assert.equal((await undo()).did, false, 'the colours are no step of their own');
+  assert.ok(await page.locator('.hljs-keyword').count() > 0);
+  await page.close();
+});
+
+test('code in text that can only be read takes its colours too', async () => {
+  const { page } = await open();
+  await page.evaluate((code: string) => (window as any).edit(code, false), CODE);
+  await page.locator('[contenteditable=false] .hljs-keyword').first().waitFor();
   await page.close();
 });

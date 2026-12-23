@@ -663,6 +663,7 @@ export function AgentActionCard({
     <AppRunInspector
       runId={appRunReference.runId}
       onClose={() => setShowAppRunInspector(false)}
+      onReopen={() => setShowAppRunInspector(true)}
     />
   ) : null;
 

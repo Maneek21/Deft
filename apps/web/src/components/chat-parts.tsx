@@ -14,7 +14,13 @@ export const SpaceDocsTab = partOnDemand<ComponentProps<typeof SpaceDocsTabCompo
   <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2 md:px-4"><SkeletonRows /></div>,
 );
 
+/** Stands where the form says that it loads its projects (task-from-chat.tsx). */
+export const TaskFormOnItsWay = (
+  <div role="status" className="fixed inset-x-0 top-4 z-50 mx-auto w-fit rounded-lg bg-[var(--surface-container)] px-4 py-2 text-sm shadow-md">Opening the task form…</div>
+);
+
 /** The New task form over a chat. */
 export const TaskFromChat = partOnDemand<ComponentProps<typeof TaskFromChatComponent>>(
   () => import('./task-from-chat').then((part) => part.TaskFromChat),
+  TaskFormOnItsWay,
 );

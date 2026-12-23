@@ -15,7 +15,7 @@ import { moduleSessionRequestPath } from '@/lib/module-session-cache';
 import type { normalizeAppsResponse } from '@/lib/apps';
 import { APPS_ENABLED } from '@/lib/feature-flags';
 import { getInstalledExperienceNavigation, type AppNavigationResponseItem } from '@/lib/app-navigation';
-import { loadPart } from '@/lib/load-part';
+import { loadPartOnce } from '@/lib/load-part';
 
 // What the side menu needs of Apps on every page. The rest is in use-apps.ts,
 // with the code that checks a full Apps answer (lib/apps.ts). The menu fetches
@@ -32,6 +32,7 @@ export async function fetchAppsJson(path: string): Promise<unknown> {
 }
 
 let normalize: typeof normalizeAppsResponse | null = null;
+const loadCheck = loadPartOnce(async () => { normalize = (await import('@/lib/apps')).normalizeAppsResponse; });
 
 /** True for an answer that lists no app: there is nothing in it to check. */
 function listsNoApps(data: unknown): boolean {
@@ -49,15 +50,13 @@ function useInstalledApps(enabled: boolean) {
   const needsCheck = !listsNoApps(swr.data);
   useEffect(() => {
     if (!needsCheck || check === 'ready') return;
-    let gone = false;
-    loadPart(() => import('@/lib/apps')).then(
-      (apps) => { normalize = apps.normalizeAppsResponse; if (!gone) setCheck('ready'); },
-      () => { if (!gone) setCheck('failed'); },
-    );
-    return () => { gone = true; };
-    // Asked again with the next answer after it failed.
+    // After it failed it is asked for again once the next read has succeeded. That answer is often the same as the last
+    // one, which SWR keeps as the same object: only the end of the read tells.
+    if (check === 'failed' && (swr.isValidating || swr.error)) return;
+    loadCheck().then(() => setCheck('ready'), () => setCheck('failed'));
+    // Not when `check` turns to failed: that would ask again at once, without end.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsCheck, swr.data]);
+  }, [needsCheck, swr.data, swr.isValidating]);
   const normalized = useMemo(() => {
     if (!needsCheck) return { apps: [], error: null };
     if (check !== 'ready' || !normalize) return { apps: [], error: check === 'failed' ? new Error('Unable to load Apps.') : null };

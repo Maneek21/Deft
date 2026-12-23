@@ -46,5 +46,8 @@ function Harness() {
 
 if (typeof window !== 'undefined') {
   localStorage.setItem('deft-access-token', 'mounted-test-token');
-  createRoot(document.getElementById('root')!).render(<Harness />);
+  const root = createRoot(document.getElementById('root')!);
+  root.render(<Harness />);
+  // As going to another page of the app does.
+  (window as { __deftLeaveChat?: () => void }).__deftLeaveChat = () => root.unmount();
 }
