@@ -12,6 +12,7 @@ import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
+import { firstReadsFor } from './first-reads';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
@@ -244,6 +245,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
   const router = useRouter();
   const pathname = usePathname();
+  const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
   const credentialPage = pathname === '/reset-password' || pathname === '/invite' || pathname?.startsWith('/invite/');
@@ -362,6 +364,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (token) {
       fetchMe();
+      // The room this address names, asked for with the check. Shown only once the check has answered.
+      for (const path of firstReadsFor(firstPathname.current, window.location.search)) api.readAhead(path);
     } else {
       clearSessionCacheScope();
       setLoading(false);

@@ -1,7 +1,7 @@
 import { calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
-import { clearSessionLocalData } from './session-local-data';
+import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
@@ -257,6 +257,16 @@ export async function refreshAccessToken(): Promise<string | null> {
   }
 }
 
+// ── Reads started ahead ──────────────────────────────────────────────────────
+// Answers asked for with the sign-in check, before the screen that needs them
+// exists (lib/first-reads.ts). Nothing is shown from here: a screen gets one
+// only by asking for the same path (api.get), and screens wait for the check.
+type ReadAhead = { token: string; response: Promise<Response>; answeredAt: number | null };
+const readsAhead = new Map<string, ReadAhead>();
+/** An answer older than this when it is asked for is read again. */
+const READ_AHEAD_MAX_AGE_MS = 5_000;
+onSessionEnd(() => readsAhead.clear());
+
 class ApiClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
@@ -361,6 +371,17 @@ class ApiClient {
       if (currentAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, currentAccessToken)) {
         return response;
       }
+      // Another request already refreshed this session: use its token before
+      // asking for one more.
+      if (currentAccessToken && currentAccessToken !== requestAccessToken) {
+        headers.set('Authorization', `Bearer ${currentAccessToken}`);
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
+        const stillSignedIn = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
+        if (response.status !== 401 || !isSameWebSession(requestAccessToken, stillSignedIn)) {
+          noteApiResponse(method, path, response);
+          return calmPausedRefusal(response, method);
+        }
+      }
       const fresh = await refreshAccessToken();
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
@@ -385,7 +406,34 @@ class ApiClient {
     return calmPausedRefusal(response, method);
   }
 
+  /** Asks for `path` now, for the first `get` of it. */
+  readAhead(path: string): void {
+    const token = readStoredAccessToken() ?? localStorage.getItem('deft-refresh-token');
+    if (!token || !isSameWebSession(token, token)) return;
+    const read: ReadAhead = { token, answeredAt: null, response: this.fetch(path).then(async (response) => {
+      // The body too, handed over without another turn of the event loop: a
+      // chat's catch-up read, which starts moments later, replaces an opening
+      // read that is still being read out.
+      const body = await response.text();
+      read.answeredAt = Date.now();
+      const whole = new Response(body, { status: response.status, headers: response.headers });
+      whole.json = async () => JSON.parse(body);
+      return whole;
+    }) };
+    // A failure is not reported here: `get` asks again.
+    read.response.catch(() => {});
+    readsAhead.set(path, read);
+  }
+
   async get(path: string) {
+    const ahead = readsAhead.get(path);
+    if (!ahead) return this.fetch(path);
+    readsAhead.delete(path);
+    if (ahead.answeredAt === null || Date.now() - ahead.answeredAt <= READ_AHEAD_MAX_AGE_MS) {
+      const response = await ahead.response.catch(() => null);
+      // An answer, or a refusal of this path; anything else is asked again.
+      if (response && (response.ok || response.status === 403 || response.status === 404) && isSameWebSession(ahead.token, readStoredAccessToken())) return response;
+    }
     return this.fetch(path);
   }
 
