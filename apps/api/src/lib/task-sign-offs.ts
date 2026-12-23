@@ -7,12 +7,12 @@
 //   only who asked takes it back. An agent does neither and is never asked.
 // - What for: `version` is the id of the file, or else a hash of the title and
 //   description. A file never changes: a newer version is another file with the
-//   same name on the task. An answer is written under the task's row lock,
+//   same name on the task. A file that Deft refuses to open counts as not there. An answer is written under the task's row lock,
 //   which every change of its text and every new file waits for, and only when
 //   the version asked about is still the one that is there.
 // - It moves nothing: no field of the task changes.
 // - Every request stays. `changed` is worked out on every read, never stored.
-import { and, asc, desc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { files, notifications, orgMembers, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { taskSignOffs } from '@deft/db/task-sign-offs';
@@ -24,6 +24,9 @@ import { PROJECT_DELETED } from './deleted-project.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from './people-visibility.js';
+import {
+  changedSql, newerFileSql, onTaskSql, signOffMarkSql, textVersionOf, textVersionSql, type SignOffMark,
+} from './task-sign-off-sql.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 export type SignOffActor = Readonly<{ id: string; org_id: string }>;
@@ -38,30 +41,6 @@ const notFound = () => new SignOffError('Task not found', 'NOT_FOUND', 404);
 const requestNotFound = () => new SignOffError('Sign-off not found', 'NOT_FOUND', 404);
 const closed = () => new SignOffError('This request is already closed. Look at the task again.', 'SIGN_OFF_CLOSED', 409);
 const changedSince = () => new SignOffError('This changed after you were asked, so your answer was not saved. You need to be asked again.', 'SIGN_OFF_CHANGED', 409);
-
-/** The task and the sign-off a condition reads, by their names in the statement. */
-type TaskRef = Record<'id' | 'org_id' | 'title' | 'description', SQLWrapper>;
-type SignOffRef = Record<'file_id' | 'version', SQLWrapper>;
-const byAlias = <K extends string>(name: string, columns: readonly K[]) =>
-  Object.fromEntries(columns.map((column) => [column, sql.raw(`${name}.${column}`)])) as Record<K, SQL>;
-
-/** The title and description of a task as one value. */
-const textVersionOf = (task: TaskRef) => sql<string>`encode(sha256(convert_to(jsonb_build_array(${task.title}, coalesce(${task.description}, ''))::text, 'UTF8')), 'hex')`;
-export const textVersionSql = textVersionOf(tasks);
-
-const onTaskSql = (fileId: SQLWrapper, task: TaskRef = tasks) => sql`EXISTS (SELECT 1 FROM files held WHERE held.id = ${fileId} AND held.org_id = ${task.org_id}
-  AND (held.task_id = ${task.id} OR EXISTS (SELECT 1 FROM task_attachments link WHERE link.org_id = held.org_id AND link.task_id = ${task.id} AND link.file_id = held.id)))`;
-/** A later file on the task with the same name. */
-const newerFileSql = (fileId: SQLWrapper, task: TaskRef = tasks) => sql`EXISTS (SELECT 1 FROM task_attachments link
-  JOIN files newer ON newer.id = link.file_id AND newer.org_id = link.org_id
-  JOIN files asked ON asked.id = ${fileId} AND asked.org_id = link.org_id
-  WHERE link.org_id = ${task.org_id} AND link.task_id = ${task.id} AND lower(newer.filename) = lower(asked.filename)
-    AND (newer.created_at, newer.id) > (asked.created_at, asked.id))`;
-/** What is different now from what was asked about. */
-const changedSql = (signOff: SignOffRef, task: TaskRef) => sql<'text' | 'file_newer' | 'file_gone' | null>`CASE
-    WHEN ${signOff.file_id} IS NULL THEN CASE WHEN ${signOff.version} <> ${textVersionOf(task)} THEN 'text' END
-    WHEN NOT ${onTaskSql(signOff.file_id, task)} THEN 'file_gone'
-    WHEN ${newerFileSql(signOff.file_id, task)} THEN 'file_newer' END`;
 
 /** On org_members, users and tasks: a person of the workspace who can open the task now. */
 const canOpenSql = (orgId: string) => and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), eq(users.kind, 'human'), visibleTaskSql(users.id))!;
@@ -152,25 +131,8 @@ export async function listPeopleToAsk(actor: SignOffActor, taskId: string) {
   return peopleToAsk(db, actor, taskId);
 }
 
-export type SignOffMark = { state: 'waiting' | 'signed_off' | 'changes_wanted' | 'changed'; person_name: string };
-
 /** The latest request that was not taken back or replaced: what the task shows now. */
 const isCurrentSql = sql`${taskSignOffs.status} NOT IN ('taken_back', 'replaced')`;
-
-/**
- * Where the sign-off of a task stands, as a column of a list's own statement
- * over `tasks`, so a list asks nothing more. It reads a description only of a
- * task whose text somebody was asked about. The statement has checked that
- * the reader may see the task.
- */
-export const signOffMarkSql = sql<SignOffMark | null>`(SELECT jsonb_build_object(
-    'state', CASE WHEN ${changedSql(byAlias('mark', ['file_id', 'version']), byAlias('marked_task', ['id', 'org_id', 'title', 'description']))} IS NULL THEN mark.status ELSE 'changed' END,
-    'person_name', mark_person.name)
-  FROM task_sign_offs mark
-  JOIN tasks marked_task ON marked_task.id = mark.task_id AND marked_task.org_id = mark.org_id
-  JOIN users mark_person ON mark_person.id = mark.person_id
-  WHERE mark.org_id = ${tasks.org_id} AND mark.task_id = ${tasks.id} AND mark.status NOT IN ('taken_back', 'replaced')
-  ORDER BY mark.created_at DESC, mark.id DESC LIMIT 1)`;
 
 /** What an agent that can read the task sees of it: the state, never the note or the comment. */
 export async function signOffForAgent(orgId: string, taskId: string) {
@@ -205,9 +167,9 @@ function tell(tx: Tx, actor: SignOffActor, task: OpenTask, to: string, signOffId
 async function published(actor: SignOffActor, task: OpenTask, over: string | undefined, resolution: string, notice: Notice) {
   try {
     if (over) {
-      await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, actor.org_id), sql`${notifications.metadata}->>'sign_off_id' = ${over}`,
+      await db.update(notifications).set({ is_read: true }).where(and(eq(notifications.org_id, actor.org_id), eq(notifications.is_read, false), sql`${notifications.metadata}->>'sign_off_id' = ${over}`,
         sql`${notifications.user_id} IN (SELECT unnest(ARRAY[s.person_id, s.asked_by]) FROM task_sign_offs s WHERE s.id = ${over} AND s.org_id = ${actor.org_id})`, notice ? sql`${notifications.id} <> ${notice.id}` : undefined));
-      await resolveAttentionBySource({ orgId: actor.org_id, sourceType: 'notification', sourceId: over, resolution, actorUserId: actor.id });
+      await resolveAttentionBySource({ orgId: actor.org_id, sourceType: 'task_sign_off', sourceId: over, resolution, actorUserId: actor.id });
     }
     if (notice) {
       await syncNotificationToAttention(notice);
@@ -300,6 +262,20 @@ export async function takeBackSignOff(actor: SignOffActor, taskId: string, signO
     return open;
   });
   await published(actor, task, signOffId, 'sign_off_taken_back', null);
+}
+
+/**
+ * What a change of a task answers about its sign-off: the mark as it is now,
+ * and the version of exactly the title and description that are answered with
+ * it, whoever changed them since.
+ */
+export async function signOffAfterChange(orgId: string, changed: { id: string; title: string; description: string | null }): Promise<{ text_version: string; sign_off: SignOffMark | null } | undefined> {
+  const [now] = await db.select({
+    text_version: textVersionOf({ title: sql`${changed.title}::text`, description: sql`${changed.description}::text` }), sign_off: signOffMarkSql,
+  }).from(tasks)
+    .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
+    .where(and(eq(tasks.id, changed.id), eq(tasks.org_id, orgId))).limit(1);
+  return now;
 }
 
 /** A file came onto the task: where a sign-off is shown, open screens read it again. */

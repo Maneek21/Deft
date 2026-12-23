@@ -195,6 +195,7 @@ uploadRoutes.post(
       name: inserted!.filename,
       type: inserted!.mime_type,
       size: inserted!.size_bytes,
+      created_at: inserted!.created_at,
       url: `/api/files/${inserted!.id}`,
       detected_type: inserted!.detected_mime_type,
       kind: inserted!.attachment_kind,

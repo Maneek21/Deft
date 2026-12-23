@@ -69,7 +69,8 @@ import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
-import { signOffMarkSql, textVersionSql } from '../lib/task-sign-offs.js';
+import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
+import { signOffAfterChange } from '../lib/task-sign-offs.js';
 
 export const taskRoutes = new Hono();
 
@@ -2656,6 +2657,7 @@ taskRoutes.patch('/:id', async (c) => {
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
+      ...await signOffAfterChange(user.org_id, updatedTask),
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
@@ -3006,6 +3008,8 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      /** The safety check refused it: nobody can open it. */
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(taskAttachments)
       .innerJoin(files, and(
         eq(taskAttachments.file_id, files.id),
@@ -3026,6 +3030,7 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(files)
       .where(and(eq(files.task_id, taskId), eq(files.org_id, user.org_id)))
       .orderBy(desc(files.created_at));

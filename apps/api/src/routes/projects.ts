@@ -39,7 +39,7 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
-import { signOffMarkSql } from '../lib/task-sign-offs.js';
+import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
 
 export const projectRoutes = new Hono();
 

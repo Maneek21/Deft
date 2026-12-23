@@ -30,6 +30,9 @@ CREATE TABLE task_sign_offs (
 
 CREATE UNIQUE INDEX task_sign_offs_one_waiting_idx ON task_sign_offs (task_id) WHERE status = 'waiting';
 CREATE INDEX task_sign_offs_task_idx ON task_sign_offs (org_id, task_id, created_at DESC);
+-- A file can belong to a task by files.task_id alone. The newer versions of a
+-- file are looked up by it for every task of a list that has a sign-off.
+CREATE INDEX files_task_idx ON files (task_id) WHERE task_id IS NOT NULL;
 
 -- Both people and the file must be in the task's workspace. It runs only when
 -- those change.

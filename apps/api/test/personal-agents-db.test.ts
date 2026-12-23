@@ -23,6 +23,8 @@ import { messageRoutes } from '../src/routes/messages.js';
 import { orgRoutes } from '../src/routes/org.js';
 import { personalAgentRoutes } from '../src/routes/personal-agents.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
+import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
+import { authMiddleware } from '../src/middleware/auth.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
 type Workspace = Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
@@ -48,6 +50,8 @@ app.route('/web/spaces', spaceRoutes);
 app.route('/web/messages', messageRoutes);
 app.route('/web/members', memberRoutes);
 app.route('/web/org', orgRoutes);
+app.use('/api/tasks/*', authMiddleware);
+app.route('/api/tasks', taskSignOffRoutes);
 
 async function web(user: string, method: string, path: string, body?: unknown, orgId = ws.orgId): Promise<Reply> {
   const response = await app.request(`/web${path}`, {
@@ -789,4 +793,37 @@ test('Defty lists somebody’s own agent to its owner only', options, async () =
   const listed = async (user: string) => ((await executeToolCall('list_agent_employees', {}, ws.orgId, user)).result as { employees: { id: string }[] }).employees.map(({ id }) => id);
   assert.deepEqual([(await listed(mei)).includes(agent.id), (await listed(mei)).includes(shared.id)], [true, true]);
   for (const other of [bob, owner, admin]) assert.deepEqual([(await listed(other)).includes(agent.id), (await listed(other)).includes(shared.id)], [false, true]);
+});
+
+test('its keys neither ask for a sign-off nor answer one, and it reads where one stands as far as the room may', options, async () => {
+  const agent = await connect(mei);
+  const shared = await ws.task(owner), named = await ws.task(owner, { visibleTo: [mei, agent.userId] });
+  const request = randomUUID();
+  for (const [id, task] of [[request, shared], [randomUUID(), named]]) {
+    await ws.run(sql`INSERT INTO task_sign_offs (id, org_id, task_id, asked_by, person_id, version, note) VALUES (${id}, ${ws.orgId}, ${task}, ${owner}, ${mei}, 'v1', 'secret note')`);
+  }
+  const base = `/api/tasks/${shared}/sign-offs`;
+  for (const key of [agent.mcp, agent.channel]) {
+    for (const [method, path, body] of [
+      ['GET', base], ['GET', `${base}/people`], ['POST', base, { person_id: mei }],
+      ['POST', `${base}/${request}/answer`, { answer: 'signed_off', version: 'v1' }], ['POST', `${base}/${request}/take-back`, {}],
+    ] as const) {
+      const answer = await app.request(path, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      assert.equal(answer.status, 401, `${method} ${path}`);
+    }
+  }
+  assert.deepEqual((await rows(sql`SELECT DISTINCT status FROM task_sign_offs WHERE org_id = ${ws.orgId}`)), [{ status: 'waiting' }]);
+
+  const read = (task: string, event?: string) => tool(agent, 'task_detail', { task_identifier: task }, event);
+  for (const task of [shared, named]) {
+    const { error, text } = await read(task);
+    assert.ok(!error && text.includes('"sign_off"') && text.includes('Mei Lin') && !text.includes('secret note'), text);
+  }
+  assert.equal((await web(mei, 'POST', `/spaces/${general}/members`, { user_id: agent.userId })).status, 201);
+  const asked = await ask(agent, general, mei);
+  assert.ok((await read(shared, asked)).text.includes('"sign_off"'));
+  const hidden = await read(named, asked);
+  assert.ok(hidden.error && !hidden.text.includes('sign_off') && !hidden.text.includes('Mei Lin'), hidden.text);
+  await finish(agent);
+  await ws.run(sql`DELETE FROM task_sign_offs WHERE org_id = ${ws.orgId}`);
 });

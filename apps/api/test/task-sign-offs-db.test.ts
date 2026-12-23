@@ -10,8 +10,13 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { closeDb } from '../src/lib/db.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { getVisibleAttachment } from '../src/lib/attachment-access.js';
+import { executeTaskUpdate } from '../src/lib/mcp-tools/writes.js';
 import { authMiddleware } from '../src/middleware/auth.js';
+import { attentionItemStillVisible } from '../src/lib/attention.js';
+import { emitVisibleNotification } from '../src/lib/notification-delivery.js';
 import { attentionRoutes } from '../src/routes/attention.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
+import { notificationRoutes } from '../src/routes/notifications.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
 import { taskRoutes } from '../src/routes/tasks.js';
@@ -35,6 +40,8 @@ function appFor(userId: string, orgId: string) {
   app.route('/api/tasks', taskSignOffRoutes);
   app.route('/api/projects', projectRoutes);
   app.route('/api/attention', attentionRoutes);
+  app.route('/api/notifications', notificationRoutes);
+  app.route('/api/inbox', inboxRoutes);
   return app;
 }
 async function call(user: string, method: string, path: string, body?: unknown, orgId = org): Promise<Answer> {
@@ -57,11 +64,30 @@ async function newTask(where = project, fields: Record<string, unknown> = {}) {
     [made, org, where, ++count, P.owner, fields.metadata ?? null]);
   return made;
 }
-async function newFile(name = 'poster.pdf', of = task, uploadedBy = P.member) {
-  const made = id();
-  await q(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id, created_at) VALUES ($1, $2, $3, $4, 'application/pdf', 3, $1, $5, clock_timestamp())`, [made, org, uploadedBy, name, of]);
-  await q(`INSERT INTO task_attachments (org_id, task_id, file_id) VALUES ($1, $2, $3)`, [org, of, made]);
+async function newFile(name = 'poster.pdf', of = task, uploadedBy = P.member, over: { id?: string; at?: string; linked?: boolean } = {}) {
+  const made = over.id ?? id();
+  await q(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id, created_at) VALUES ($1, $2, $3, $4, 'application/pdf', 3, $1, $5, COALESCE($6::timestamp, clock_timestamp()))`, [made, org, uploadedBy, name, of, over.at ?? null]);
+  if (over.linked !== false) await q(`INSERT INTO task_attachments (org_id, task_id, file_id) VALUES ($1, $2, $3)`, [org, of, made]);
   return made;
+}
+const refuse = (file: string, status = 'blocked') => q(`UPDATE files SET processing_status = $2 WHERE id = $1`, [file, status]);
+
+/** Every place that tells a person of the notices they have: how many each of them shows. */
+async function told(user: string) {
+  const items = await inbox(user);
+  const all = (await call(user, 'GET', '/api/attention?state=open')).body.counts;
+  const badge = (await call(user, 'GET', '/api/attention?count_only=1')).body.counts;
+  const notices = (await call(user, 'GET', '/api/notifications')).body;
+  const summary = (await call(user, 'GET', '/api/inbox?kind=task_updated')).body;
+  const [stored] = await q(`SELECT id, org_id, user_id, version, source_type FROM attention_items WHERE org_id = $1 AND user_id = $2 AND state NOT IN ('resolved', 'expired')`, [org, user]);
+  const [notice] = await q(`SELECT id, org_id, user_id FROM notifications WHERE org_id = $1 AND user_id = $2 AND is_read = false`, [org, user]);
+  const seen = {
+    inbox: items.length, counts: all.needs_you.count + all.updates.count, badge: badge.needs_you.count + badge.updates.count,
+    list: notices.notifications.length, unread: notices.unread_count, summary: summary.items.length, summaryUnread: summary.unread_count,
+    push: stored ? Number(await attentionItemStillVisible(stored as any)) : 0, live: notice ? Number(await emitVisibleNotification(notice as any)) : 0,
+  };
+  assert.equal(new Set(Object.values(seen)).size, 1, `every place says the same: ${JSON.stringify(seen)}`);
+  return seen.inbox;
 }
 
 before(async () => {
@@ -338,4 +364,119 @@ test('other changes to the task leave the question in the inbox', async () => {
   await ask(P.member, { person_id: P.mei });
   await call(P.member, 'PATCH', `/api/tasks/${task}`, { due_date: '2027-01-02', assignee_id: P.owner });
   assert.equal((await inbox(P.mei)).length, 1);
+});
+
+const HIDE: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
+  ['limited to other people', () => q(`UPDATE tasks SET metadata = '{"visibility":"restricted","visible_user_ids":[]}' WHERE id = $1`, [task]), () => q(`UPDATE tasks SET metadata = NULL WHERE id = $1`, [task])],
+  ['in the trash', () => q(`UPDATE tasks SET is_deleted = true WHERE id = $1`, [task]), () => q(`UPDATE tasks SET is_deleted = false WHERE id = $1`, [task])],
+];
+for (const [role, who] of [['a member', P.mei], ['a guest', P.guest], ['an admin', P.admin]] as const) {
+  for (const [state, hide, restore] of HIDE) {
+    test(`${role} is told of a sign-off only while they may see the task: ${state}`, async () => {
+      const file = await newFile();
+      await ask(P.member, { person_id: who, file_id: file, note: 'Print tonight' });
+      assert.equal(await told(who), 1);
+      assert.equal((await inbox(who))[0].source_type, 'task_sign_off');
+      await hide();
+      assert.equal(await told(who), 0, 'the question');
+      await restore();
+      assert.equal(await told(who), 1, 'the question is back');
+
+      // The other way round: this person asks, and reads the comment of the answer.
+      await takeBack(P.member, await latest(who));
+      await q(`DELETE FROM notifications WHERE org_id = $1`, [org]);
+      await ask(who, { person_id: P.member, file_id: file });
+      await answer(P.member, await latest(), { answer: 'changes_wanted', comment: 'Wrong blue' });
+      assert.equal(await told(who), 1);
+      assert.match((await inbox(who))[0].body, /Wrong blue/);
+      await hide();
+      assert.equal(await told(who), 0, 'the answer');
+      await restore();
+      assert.equal(await told(who), 1, 'the answer is back');
+    });
+  }
+}
+
+test('a file that Deft refuses to open is no newer version, and counts as gone when it is the one asked about', async () => {
+  const good = await newFile(), bad = await newFile();
+  await refuse(bad);
+  const files = (await call(P.member, 'GET', `/api/tasks/${task}/attachments`)).body;
+  assert.deepEqual(files.map((file: any) => [file.id, file.refused]).sort(), [[good, false], [bad, true]].sort());
+  assert.deepEqual((await ask(P.member, { person_id: P.mei, file_id: bad })).body.code, 'FILE_UNAVAILABLE');
+  assert.equal((await ask(P.member, { person_id: P.mei, file_id: good })).status, 201);
+  const request = await latest(P.mei);
+  assert.deepEqual([request.changed, request.can_answer], [null, true]);
+  await refuse(good);
+  const now = await latest(P.mei);
+  assert.deepEqual([now.changed, now.can_answer, now.file], ['file_gone', false, { id: null, name: 'poster.pdf' }]);
+  assert.equal((await mark()).state, 'changed');
+  assert.equal((await answer(P.mei, request, { answer: 'signed_off' })).body.code, 'SIGN_OFF_CHANGED');
+  await refuse(good, 'ready');
+  assert.equal((await answer(P.mei, request, { answer: 'signed_off' })).status, 200);
+});
+
+test('files with one name: the later one by time, then by id, also when it is only named by files.task_id', async () => {
+  const at = '2026-01-01 10:00:00.500', first = await newFile('Plan.pdf', task, P.member, { id: `a-${id()}`, at: `${at}900` });
+  await ask(P.member, { person_id: P.mei, file_id: first });
+  // The API tells times in milliseconds: this one is no later for the page, and its id comes first.
+  await newFile('plan.pdf', task, P.member, { id: `0-${id()}`, at: `${at}999` });
+  assert.equal((await latest()).changed, null);
+  const last = await newFile('plan.pdf', task, P.member, { id: `b-${id()}`, at: `${at}100`, linked: false });
+  assert.equal((await latest()).changed, 'file_newer');
+  assert.ok((await call(P.member, 'GET', `/api/tasks/${task}/attachments`)).body.some((file: any) => file.id === last));
+  assert.equal((await ask(P.member, { person_id: P.mei, file_id: last })).status, 201);
+});
+
+test('a change of the task answers with the version of its text and the mark', async () => {
+  await ask(P.member, { person_id: P.mei });
+  await answer(P.mei, await latest(), { answer: 'signed_off' });
+  const { version } = await latest();
+  const other = (await call(P.member, 'PATCH', `/api/tasks/${task}`, { priority: 'p0' })).body;
+  assert.deepEqual([other.text_version, other.sign_off], [version, { state: 'signed_off', person_name: 'Mei Tan' }]);
+  const { body } = await call(P.member, 'PATCH', `/api/tasks/${task}`, { description: '<p>Red</p>' });
+  assert.deepEqual([body.text_version, body.sign_off], [(await call(P.member, 'GET', `/api/tasks/${task}`)).body.text_version, { state: 'changed', person_name: 'Mei Tan' }]);
+  assert.notEqual(body.text_version, version);
+});
+
+const newestFile = () => newFile();
+const agentTitle = async () => {
+  const employee = id();
+  await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, trust_level) VALUES ($1, $2, $3, 'Rob Agent', $1, 'custom', 'test', true, true, $4, 'autonomous')`, [employee, org, P.agent, P.owner]);
+  const done = await executeTaskUpdate({ task_id: task, patch: { title: 'Flyer' } }, { org_id: org, employee_id: employee, trust_level: 'autonomous' } as never, { skipReceipt: true });
+  assert.ok(!done.isError, JSON.stringify(done));
+  await q(`DELETE FROM agent_employees WHERE id = $1`, [employee]);
+};
+const CHANGES: Array<[string, 'text' | 'file', (file: string) => Promise<unknown>, ((file: string) => Promise<unknown>) | null]> = [
+  ['the title, on the page or in the list', 'text', () => call(P.member, 'PATCH', `/api/tasks/${task}`, { title: 'Flyer' }), () => call(P.member, 'PATCH', `/api/tasks/${task}`, { title: 'Poster' })],
+  ['the description', 'text', () => call(P.member, 'PATCH', `/api/tasks/${task}`, { description: '<p>Red</p>' }), () => call(P.member, 'PATCH', `/api/tasks/${task}`, { description: '<p>Blue</p>' })],
+  ['the title, by an agent', 'text', agentTitle, null],
+  ['a newer version of the file', 'file', newestFile, null],
+  ['the file is taken away', 'file', (file) => call(P.member, 'DELETE', `/api/tasks/${task}/attachments/${file}`), null],
+  ['the file is refused', 'file', (file) => refuse(file), (file) => refuse(file, 'ready')],
+  ['the task is taken away, as undoing an import does', 'text', () => q(`UPDATE tasks SET is_deleted = true WHERE id = $1`, [task]), null],
+];
+for (const [what, about, change, undo] of CHANGES) {
+  test(`the question leaves the Inbox when there is nothing to answer any more: ${what}`, async () => {
+    const file = await newFile();
+    await ask(P.member, { person_id: P.mei, ...(about === 'file' ? { file_id: file } : {}) });
+    assert.equal(await told(P.mei), 1);
+    await change(file);
+    assert.equal(await told(P.mei), 0);
+    assert.equal((await q(`SELECT count(*)::int n FROM notifications WHERE org_id = $1`, [org]))[0].n, 1, 'no second notice');
+    if (undo) {
+      await undo(file);
+      assert.equal(await told(P.mei), 1, 'it can be answered again');
+    }
+  });
+}
+
+test('a new round touches only unread notices, and the replaced question stays away', async () => {
+  await ask(P.member, { person_id: P.mei });
+  await q(`UPDATE notifications SET is_read = true WHERE org_id = $1`, [org]);
+  const row = async () => (await q(`SELECT id, xmin::text FROM notifications WHERE org_id = $1 ORDER BY created_at`, [org]))[0];
+  const before = await row();
+  await call(P.member, 'PATCH', `/api/tasks/${task}`, { title: 'Flyer' });
+  assert.equal((await ask(P.member, { person_id: P.mei })).status, 201);
+  assert.deepEqual(await row(), before);
+  assert.equal(await told(P.mei), 1);
 });

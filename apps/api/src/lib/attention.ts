@@ -24,6 +24,7 @@ import {
   EVERY_NOTICE, nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving, noticeShapeColumns, noticeShapeOf, type NoticeShape,
 } from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
+import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { visibleDocumentIdViewOrEditSql } from './document-access.js';
@@ -80,7 +81,7 @@ export type AttentionDraft = {
 export const ATTENTION_SOURCE_TYPES = [
   'agent', 'agent_action', 'agent_channel_event', 'app_integration_source', 'app_run', 'calendar',
   'cross_reference', 'document', 'document_access_request', 'message', 'native_mention', 'note', 'notification', 'space', 'task',
-  'wiki_page',
+  'task_sign_off', 'wiki_page',
 ] as const;
 
 export type AttentionSourceType = typeof ATTENTION_SOURCE_TYPES[number];
@@ -111,6 +112,9 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
   task: (userId) => sql`(${guestTaskChecksSql(userId, sql`${attentionItems.source_id}`)})`,
+  // A sign-off of a task (task-sign-offs.ts): the item names the task and its
+  // text, so only while the task is there and the reader may see it, in every role.
+  task_sign_off: (userId) => signOffNoticeVisibleSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   // An agent's request for help on a task (cooperative.ts) names the task in
   // its metadata and carries the agent's text about it: only while the reader
   // may see that task now, owners and admins included (W2-FIX-006). For a
@@ -620,7 +624,7 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       // A sign-off (lib/task-sign-offs.ts) is an item of its own: another change of the task does not close it.
       if (metadataString(metadata, 'sign_off_id')) {
         lane = metadata.action_required === true ? 'needs_you' : 'updates';
-        sourceType = 'notification';
+        sourceType = 'task_sign_off';
         sourceId = metadataString(metadata, 'sign_off_id')!;
       }
       break;
@@ -1237,7 +1241,8 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   const existingActions = new Set(knownActions.map((item) => item.id));
   // A switch that is off is not a lost grant: an item naming a spreadsheet stays stored as it is while Sheets is off.
   const switchedOff = await itemsNamingSwitchedOffSpreadsheets(hidden);
-  const inaccessible = hidden.filter((item) => !switchedOff.has(item.id)
+  // An item about a sign-off stays as well: it shows again when the task is restored or its text is as it was.
+  const inaccessible = hidden.filter((item) => !switchedOff.has(item.id) && item.source_type !== 'task_sign_off'
     && (item.source_type !== 'agent_action' || !existingActions.has(item.source_id)));
   for (const item of inaccessible) {
     await transitionAttentionItem({
