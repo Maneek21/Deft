@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
+import { savedForSends } from '../lib/pending-sends';
 import { roomOutbox } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
@@ -69,6 +70,23 @@ test('a message sent earlier that begins later stands above', () => {
   const a = room('a');
   for (const at of [1, 3, 2]) a.begin(message(`p${at}`), `${at}`, nothing, [], at);
   assert.deepEqual(a.read().sends.map((send) => send.message.id), ['p1', 'p2', 'p3']);
+});
+
+test('waiting messages stand among those on their way until they leave, and no saved message is taken for one', () => {
+  const a = room('a');
+  const [box1, box2] = [{}, {}];
+  const drawn = () => a.read().sends.map((send) => `${send.message.id}${send.waits ? ' waits' : ''}`);
+  a.begin(message('p1'), '1', nothing, [], 1);
+  a.wait(box1, [{ at: 2, message: message('p2', 'Same') }, { at: 3, message: message('p3', 'Same') }]);
+  a.begin(message('p5'), '5', nothing, [], 5);
+  a.wait(box2, [{ at: 6, message: message('p6') }]);
+  assert.deepEqual(drawn(), ['p1', 'p2 waits', 'p3 waits', 'p5', 'p6 waits']);
+  a.begin(message('p2', 'Same'), '2', nothing, [], 2);
+  const saved = { ...message('saved', 'Same'), created_at: '2026-10-22T11:00:01.000Z' };
+  const later = { ...message('later', 'Same'), created_at: '2026-10-22T11:00:02.000Z' };
+  assert.deepEqual([...savedForSends([saved, later], a.read().sends)].map(([id, send]) => [id, send.message.id]), [['saved', 'p2']]);
+  a.wait(box1, []);
+  assert.deepEqual(drawn(), ['p1', 'p2', 'p5', 'p6 waits']);
 });
 
 test('another session finds nothing, and what the last one left running puts nothing back', () => {

@@ -1516,6 +1516,26 @@ export function SpaceChat({
     setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
   }), [outbox]);
 
+  /** The row of a message of the person's own that is on its way. */
+  const rowOnItsWay = (at: number, content: string, attached: { files: readonly FileAttachment[]; documents: ReadonlyArray<{ id: string }> }) => normalizeLiveMessage({
+    id: `sending:${at}`, space_id: spaceId, parent_id: null, content,
+    user_id: user!.id, user_name: user!.name, user_avatar: user!.avatar_url ?? null, user_kind: 'human',
+    is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
+    file_ids: attached.files.map((file) => file.id), files: [...attached.files],
+    metadata: attached.documents.length > 0 ? { documents: attached.documents.map((doc) => ({ id: doc.id })) } : null,
+  });
+  const inOutbox = (at: number) => outbox.read().sends.some((send) => send.at === at);
+
+  // Sent while another is on its way: in the list at once, and posted when its turn comes.
+  const handleWaiting = (by: object, waiting: ReadonlyArray<{ at: number; html: string }>) => {
+    if (!user) return;
+    const added = waiting.filter(({ at }) => !inOutbox(at));
+    outbox.wait(by, waiting.map(({ at, html }) => ({ at, message: rowOnItsWay(at, serializeMentions(html), { files: [], documents: [] }) })));
+    if (added.length === 0 || activeSpaceIdRef.current !== spaceId) return;
+    for (const { at } of added) noteArrival(`sending:${at}`);
+    setTimeout(scrollToBottom, 50);
+  };
+
   // From the box of the room as it was drawn last. A message that waited in it can leave after another room took the
   // screen: then what is on screen, its rows and its scrolling are not this message's.
   const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
@@ -1537,16 +1557,13 @@ export function SpaceChat({
     };
     const intent = messageIntents.current.get(requestSpaceId) ?? createNativeCreateIntent(`message:${requestSpaceId}`);
     messageIntents.current.set(requestSpaceId, intent);
-    const sentAs = `sending:${crypto.randomUUID()}`;
-    if (onScreen()) noteArrival(sentAs);
-    let intentKey = outbox.begin(normalizeLiveMessage({
-      id: sentAs, space_id: requestSpaceId, parent_id: null, content: body.content,
-      user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
-      is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
-      file_ids: body.file_ids, files: [...attached.files],
-      metadata: attached.documents.length > 0 ? { documents: attached.documents.map((doc) => ({ id: doc.id })) } : null,
-    }), JSON.stringify(body), attached, shown, turn.at);
-    if (onScreen()) setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
+    const row = rowOnItsWay(turn.at, body.content, attached);
+    const sentAs = row.id;
+    // One that waited in the list is there already.
+    const arrives = onScreen() && !inOutbox(turn.at);
+    if (arrives) noteArrival(sentAs);
+    let intentKey = outbox.begin(row, JSON.stringify(body), attached, shown, turn.at);
+    if (arrives) setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
     let createdMessage: Message;
     try {
       // One post per room at a time, in the order they were sent.
@@ -2064,6 +2081,7 @@ export function SpaceChat({
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
+          onWaiting={handleWaiting}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}

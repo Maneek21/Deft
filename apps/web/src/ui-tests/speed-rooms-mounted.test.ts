@@ -883,11 +883,13 @@ test('two messages sent fast one after the other: both arrive once, in order, an
   await page.keyboard.type('Two');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Three');
-  assert.deepEqual([await texts(page), await posted(page)], [['Text a1', 'Text a2', 'One'], ['s1 One']]);
+  assert.deepEqual([await texts(page), await posted(page)], [['Text a1', 'Text a2', 'One', 'Two'], ['s1 One']]);
+  await sending(page).nth(1).evaluate((el: any) => { el.__same = true; });
   await echo(page, 0, 'm10');
   await accept(page, 0, 'm10');
   await posts(page, 2);
   await sending(page).waitFor();
+  assert.equal(await sending(page).evaluate((el: any) => el.__same), true, 'the row it waited in');
   await page.keyboard.type(' more');
   await accept(page, 1, 'm11');
   await echo(page, 1, 'm11');
@@ -922,10 +924,11 @@ test('one that waited in a box that was closed still goes before what the next b
   await send(page, 'One');
   await press(page, 'Two');
   await backAgain(page);
-  await sending(page).waitFor();
+  await sending(page).nth(1).waitFor();
   await press(page, 'Three');
   await quiet(page);
-  assert.deepEqual(await posted(page), ['s1 One']);
+  assert.deepEqual([await texts(page), await posted(page)], [['Text a1', 'Text a2', 'One', 'Two', 'Three'], ['s1 One']]);
+  await watchList(page);
   await accept(page, 0, 'm10');
   await posts(page, 2);
   await quiet(page);
@@ -937,6 +940,36 @@ test('one that waited in a box that was closed still goes before what the next b
   await row(page, 'm12').waitFor();
   assert.deepEqual(await posted(page), ['s1 One', 's1 Two', 's1 Three']);
   assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11', 'm12']);
+  assert.deepEqual(await lists(page), ['Text a1|Text a2|One|Two|Three'], 'nothing moved');
+});
+
+test('not sent, with another waiting in the same box: both leave the list and come back, in order, and neither goes', async (t) => {
+  const page = await open(t);
+  await press(page, 'One');
+  await quoteRow(page, 'a1');
+  await press(page, 'Two');
+  await page.keyboard.type('Newer');
+  await sending(page).nth(1).waitFor();
+  await fail(page, 0);
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  await quiet(page);
+  assert.deepEqual([await ids(page), await lines(page), await posted(page)], [['a1', 'a2'], ['One', 'Two', 'Newer'], ['s1 One']]);
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+});
+
+test('a waiting message kept as a draft, as one with a file still beside the box, is not in the list any more', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await press(page, 'Two');
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await sending(page).nth(1).waitFor();
+  await backAgain(page);
+  await sending(page).waitFor();
+  assert.deepEqual([await texts(page), await lines(page)], [['Text a1', 'Text a2', 'One'], ['Two']]);
+  await accept(page, 0, 'm10');
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One']);
 });
 
 test('the first is not sent: its text comes back before anything newer, with the reason, and the second still goes', async (t) => {
@@ -1075,7 +1108,7 @@ test('a message that waited leaves after its room was left: it goes there, and t
   await select(page, 's1');
   await sending(page).waitFor();
   assert.deepEqual((await texts(page)).at(-1), 'Two');
-  assert.doesNotMatch(await page.locator('body').innerText(), /2031|January/);
+  assert.doesNotMatch(await page.locator('body').innerText(), /Jan 1/);
   await accept(page, 1, 'm11');
   await row(page, 'm11').waitFor();
   assert.equal((await texts(page)).filter((text) => text === 'Two').length, 1);

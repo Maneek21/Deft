@@ -16,7 +16,7 @@ export type BoxDocument = { id: string; title: string };
 /** What goes with a message's text. */
 type Attached = { quote: BoxQuote | null; files: readonly BoxFile[]; documents: readonly BoxDocument[] };
 /** `at`: its place among the messages sent, which grows with each Send. */
-type RoomSend<T extends Row> = PendingSend<T> & { attached: Attached; body: string; at: number };
+type RoomSend<T extends Row> = PendingSend<T> & { attached: Attached; body: string; at: number; by?: object };
 type Tried = BeforeSend & { body: string; key?: string };
 
 export type RoomOutboxState<T extends Row> = {
@@ -50,6 +50,11 @@ export type RoomOutbox<T extends Row> = {
   read(): RoomOutboxState<T>;
   change(next: (state: RoomOutboxState<T>) => Partial<RoomOutboxState<T>>): void;
   /**
+   * Shows the messages that wait in the message box `by` for the one before them, in place of those it had waiting. What
+   * goes with them is taken when they leave (`begin`, under the same `at`).
+   */
+  wait(by: object, waiting: ReadonlyArray<{ at: number; message: T }>): void;
+  /**
    * Shows `message` as being sent, and takes what goes with it out of the box. `body`: what is posted. Those sent before
    * it (`at`) may begin after it, from a box that was closed meanwhile: they stand above it. Answers the key to post it
    * under, when it was tried before.
@@ -77,15 +82,24 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     rooms.set(room, { ...state, ...next(state) } as unknown as RoomOutboxState<Row>);
     for (const listener of [...listeners]) if (listener.room === room) listener.changed();
   };
+  /** In the order they were sent. */
+  const inOrder = (sends: readonly RoomSend<T>[]) => [...sends].sort((a, b) => a.at - b.at);
   return {
     read,
     change,
+    wait(by, waiting) {
+      if (waiting.length === 0 && !read().sends.some((send) => send.by === by)) return;
+      change((state) => ({ sends: inOrder([
+        ...state.sends.filter((send) => send.by !== by && !waiting.some((one) => one.at === send.at)),
+        ...waiting.map(({ at, message }): RoomSend<T> => ({ ...beginSend(message, []), attached: { quote: null, files: [], documents: [] }, body: '', at, by, waits: true })),
+      ]) }));
+    },
     begin(message, body, attached, shown, at) {
       const again = read().tried.find((send) => send.body === body);
       change((state) => {
         const send = { ...beginSend(message, shown, again), attached, body, at };
         return {
-          sends: [...state.sends.filter((other) => other.at <= at), send, ...state.sends.filter((other) => other.at > at)],
+          sends: inOrder([...state.sends.filter((other) => !(other.waits && other.at === at)), send]),
           quotes: attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes,
           files: state.files.filter((file) => !attached.files.some((sent) => sent.id === file.id)),
           documents: state.documents.filter((doc) => !attached.documents.some((sent) => sent.id === doc.id)),

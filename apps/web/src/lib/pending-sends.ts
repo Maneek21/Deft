@@ -20,6 +20,8 @@ export type PendingSend<T extends Row> = BeforeSend & {
   message: T;
   /** Own messages on screen when this try began: they stay as they are, also the one an earlier try left there. */
   shown: ReadonlySet<string>;
+  /** Not posted yet, so no saved message is this one. */
+  waits?: true;
 };
 
 // With nothing shown to compare with, the server's clock may be this far behind the browser's.
@@ -65,7 +67,7 @@ const attached = (row: Row) => JSON.stringify([
 /** Which saved message (by id) stands for which one being sent, as far as can be told before the answer. */
 export function savedForSends<T extends Row, S extends PendingSend<T>>(messages: readonly T[], sends: readonly S[]): Map<string, S> {
   const found = new Map<string, S>();
-  const waiting = [...sends];
+  const waiting = sends.filter((send) => !send.waits);
   for (const row of messages) {
     if (waiting.length === 0) break;
     const at = waiting.findIndex((send) => row.user_id === send.message.user_id && !send.known.has(row.id) && timeOf(row) >= send.since

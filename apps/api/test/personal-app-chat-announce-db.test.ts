@@ -22,7 +22,7 @@ mock.module(new URL('../src/lib/link-preview.ts', import.meta.url).href, { named
   ...linkPreview,
   fetchLinkPreview: async (url: string) => ({ url, title: 'Example page' }),
 } });
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 const { setupSocket } = await import('../src/socket.js');
 const { messageRoutes } = await import('../src/routes/messages.js');
 const { humanMessagePost, humanSendMessage } = await import('../src/lib/mcp-tools/human.js');
@@ -380,4 +380,34 @@ test('a message from an app that could not be saved leaves no notice behind, and
     await q(`DROP FUNCTION refuse_alerts_${org.replaceAll('-', '')}()`);
   }
   assert.deepEqual(await count(), before);
+});
+
+test('notices taken up while the message of an app is still being shown wait for it', { skip: unavailable }, async (t) => {
+  await settle();
+  const order: string[] = [];
+  const to = io.to.bind(io);
+  t.mock.method(io, 'to', (target: string) => {
+    const real = to(target);
+    const note = (event: string) => { if (event === 'message:new' || event === 'notification:new') order.push(event); };
+    return new Proxy(real, { get: (all, key) => (key === 'emit'
+      ? (event: string, data: unknown) => { note(event); return all.emit(event, data as never); }
+      : typeof Reflect.get(all, key) === 'function' ? Reflect.get(all, key).bind(all) : Reflect.get(all, key)) });
+  });
+  // The room is looked at once more before the message shows: that takes a while here.
+  const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+  let slow = 0;
+  t.mock.method(db, 'select', (...args: unknown[]) => {
+    if (Object.keys((args[0] as object) ?? {}).join() !== 'is_archived') return select(...args);
+    slow += 1;
+    return { from: () => ({ where: () => ({ limit: async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); return [{ is_archived: false }]; } }) }) };
+  });
+  const posting = ways.message_post!({ space: yard, content: 'The gate is open again' });
+  // Taken up as soon as they are queued, before the message shows.
+  const giveUp = Date.now() + 5_000;
+  let handled = 0;
+  while (handled === 0 && Date.now() < giveUp) handled = await settleMessageAlerts(org);
+  const { id } = await posting;
+  assert.equal(slow, 1);
+  assert.ok((await notices(id)).length > 0);
+  assert.equal(order[0], 'message:new');
 });

@@ -110,6 +110,8 @@ type Props = {
   placeholder: string;
   /** Posts once `turn.come()` resolves: a message sent there earlier, from a box that was closed since, may still be on its way. */
   onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** The messages that wait in this box (`by`) for the one before them, each time they change. */
+  onWaiting?: (by: object, waiting: ReadonlyArray<{ at: number; html: string }>) => void;
   onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
   pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
@@ -190,6 +192,7 @@ function giveUp(messages: Outgoing[], why = '') {
 export function RichComposer({
   placeholder,
   onSend,
+  onWaiting,
   onScheduleSend,
   pendingFiles,
   onRemovePendingFile,
@@ -544,8 +547,12 @@ export function RichComposer({
     });
   };
   const attached = pendingFiles.length + pendingDocumentCount;
-  const latestRef = useRef({ deliver, attached, disabled, onSlashCommand });
-  latestRef.current = { deliver, attached, disabled, onSlashCommand };
+  const latestRef = useRef({ deliver, attached, disabled, onSlashCommand, onWaiting });
+  latestRef.current = { deliver, attached, disabled, onSlashCommand, onWaiting };
+  const tellWaiting = useCallback(() => {
+    // `outboxRef`: the one name by which the page knows this box.
+    latestRef.current.onWaiting?.(outboxRef, outboxRef.current.waiting.flatMap(({ place, html }) => (place ? [{ at: place.at, html }] : [])));
+  }, []);
 
   const start = useCallback(async (message: Outgoing) => {
     const outbox = outboxRef.current;
@@ -557,7 +564,9 @@ export function RichComposer({
     setSendError('');
     let failure: string | null = null;
     try {
-      await latestRef.current.deliver(message);
+      const delivery = latestRef.current.deliver(message);
+      tellWaiting();
+      await delivery;
     } catch (error) {
       const command = latestRef.current.onSlashCommand && commandIn(message.text, slashOnlyRef.current);
       failure = error instanceof Error ? error.message
@@ -567,6 +576,7 @@ export function RichComposer({
     message.left = true;
     // Those that waited come back too: they were written to follow this one.
     const back = failure === null ? [] : [...(message.kept ? [] : [message]), ...outbox.waiting.splice(0)];
+    if (back.length > 0) tellWaiting();
     if (!mountedRef.current) {
       giveUp(back, failure ?? '');
       message.place?.leave();
@@ -587,7 +597,7 @@ export function RichComposer({
     }
     setSending(false);
     setAnswers((count) => count + 1);
-  }, [editor, keepUnsent, putBack]);
+  }, [editor, keepUnsent, putBack, tellWaiting]);
 
   const sendNext = () => {
     const outbox = outboxRef.current;
@@ -596,7 +606,8 @@ export function RichComposer({
     const mounted = mountedRef.current;
     if (mounted && latestRef.current.disabled) putBack(outbox.waiting.splice(0));
     else if (!mounted && !maySendAfterClosing(outbox.waiting[0]!)) giveUp(outbox.waiting.splice(0));
-    else void start(outbox.waiting.shift()!);
+    else return void start(outbox.waiting.shift()!);
+    tellWaiting();
   };
   const sendNextRef = useRef(sendNext);
   sendNextRef.current = sendNext;
@@ -619,6 +630,7 @@ export function RichComposer({
       const stay = outbox.waiting.every((message) => maySendAfterClosingRef.current(message)) ? [] : outbox.waiting.splice(0);
       keepUnsent(stay);
       for (const message of stay) message.place?.leave();
+      tellWaiting();
       if (unsentRef.current().length === 0) return;
       // The page closes before they could go: kept.
       window.addEventListener('pagehide', () => {
@@ -626,10 +638,11 @@ export function RichComposer({
         outbox.waiting = [];
         for (const message of kept) message.kept = true;
         giveUp(kept);
+        tellWaiting();
       }, { once: true });
       if (outbox.answered) sendNextRef.current();
     };
-  }, [keepUnsent]);
+  }, [keepUnsent, tellWaiting]);
 
   // This room's box was closed with a message on its way that then failed, and is open again.
   useEffect(() => {
@@ -666,6 +679,7 @@ export function RichComposer({
     if (!outbox.current) return void start(takeMessage());
     outbox.waiting.push(takeMessage());
     keepUnsent();
+    tellWaiting();
   };
 
   const handleScheduleSend = (isoTime: string) => {
