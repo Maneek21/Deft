@@ -9,6 +9,7 @@ import {
 } from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
+import { searchDriveFiles } from '../lib/drive-files.js';
 import { visibleDocumentKindCondition } from '../lib/sheets-flag.js';
 import { escapeSearchLike } from '../lib/search-like.js';
 import { messageSearchMatch } from '../lib/message-search-match.js';
@@ -279,7 +280,7 @@ searchRoutes.get('/', async (c) => {
     if (q.length < 1) {
       return c.json({
         spaces: [], tasks: [], people: [], messages: [], tags: [], documents: [], notes: [],
-        wiki: [], privateNotes: [], decisions: [], modules: [],
+        wiki: [], privateNotes: [], decisions: [], modules: [], files: [],
       });
     }
     // Postgres text can't hold NUL.
@@ -408,11 +409,14 @@ searchRoutes.get('/', async (c) => {
       { query: q, limit: 5 },
     ));
 
+    // Files in drives, by name (lib/drive-files.ts).
+    const filesRead = read(() => searchDriveFiles(user, q));
+
     // Every read is finished before the answer (or the error) goes out. A
     // failed group fails the request, the first in the order they used to
     // run, as before; the others are dropped.
     for (const outcome of await Promise.allSettled([
-      spacesRead, tasksRead, peopleRead, messagesRead, tagsRead, documentsRead, knowledgeRead, modulesRead, embeddingTurn,
+      spacesRead, tasksRead, peopleRead, messagesRead, tagsRead, documentsRead, knowledgeRead, modulesRead, filesRead, embeddingTurn,
     ])) {
       if (outcome.status === 'rejected') throw outcome.reason;
     }
@@ -485,6 +489,7 @@ searchRoutes.get('/', async (c) => {
       privateNotes: notesGroup,
       decisions: decisionsGroup,
       modules: moduleGroup,
+      files: await filesRead,
       search_diagnostics: {
         modules: moduleSearch.diagnostic ?? { source: 'modules', status: 'ready' },
       },

@@ -12,8 +12,9 @@
  * the live route at /api/search, on the same rows.
  *
  * For every kind of viewer (member, guest, agent, someone of another
- * workspace) and at several sizes of answer, the two answer in the same bytes,
- * and the live route asks no more of the database: statements, rows, time in
+ * workspace) and at several sizes of answer, the two answer in the same bytes
+ * (the live route's files group, one statement, came later and is counted on
+ * its own), and the live route asks no more of the database: statements, rows, time in
  * the database, time a connection is held, and connections held at once (at
  * most two, and never more than the route as it was). A query too short to
  * search holds one connection at a time on both and asks for no embedding.
@@ -127,14 +128,16 @@ const MARKER = 'obsidianquasar7741';
 // ─── What a request asks of the database ─────────────────────────────────────
 
 // Every statement of the app's connections, the rows each returns, and the time each takes. The fixture's own
-// connection is left out, and so is the setting a new connection is given.
-const counter = { on: false, statements: 0, rows: 0, ms: 0 };
+// connection is left out, and so is the setting a new connection is given. The files group's statement, which the
+// route as it was did not have, is counted on its own.
+const counter = { on: false, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0 };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
   if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
   const started = performance.now();
   const done = (result?: { rows?: unknown[] }) => {
+    if (text.includes('from "drive_files"')) { counter.files += 1; counter.filesMs += performance.now() - started; return; }
     counter.statements += 1;
     counter.rows += result?.rows?.length ?? 0;
     counter.ms += performance.now() - started;
@@ -2091,9 +2094,17 @@ after(async () => {
 
 // ─── One request, measured ───────────────────────────────────────────────────
 
+/** The live answer without its files group, which must be there and empty. */
+function withoutFiles(text: string): string {
+  const body = JSON.parse(text);
+  assert.deepEqual(body.files, [], 'the files group is there, and empty');
+  delete body.files;
+  return JSON.stringify(body);
+}
+
 type Measured = {
   bytes: Buffer; text: string; status: number;
-  statements: number; rows: number; ms: number; wall: number;
+  statements: number; rows: number; ms: number; wall: number; files: number;
   peak: number; held: number; acquisitions: number; embeddings: number;
 };
 
@@ -2116,7 +2127,7 @@ async function measured(userId: string, path: string): Promise<Measured> {
   ordinary.on('acquire', acquired);
   ordinary.on('release', released);
   const callsBefore = provider.calls;
-  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0 });
   const started = performance.now();
   let response: Response;
   let bytes: Buffer;
@@ -2133,8 +2144,8 @@ async function measured(userId: string, path: string): Promise<Measured> {
   assert.equal(busyConnections(), 0, 'no connection is held after a request');
   return {
     bytes, text: bytes.toString('utf8'), status: response.status,
-    statements: counter.statements, rows: counter.rows, ms: counter.ms, wall,
-    peak, held: holds.reduce((sum, one) => sum + one, 0), acquisitions, embeddings: provider.calls - callsBefore,
+    statements: counter.statements, rows: counter.rows, ms: counter.ms, wall, files: counter.files,
+    peak, held: holds.reduce((sum, one) => sum + one, 0) - counter.filesMs, acquisitions, embeddings: provider.calls - callsBefore,
   };
 }
 
@@ -2174,8 +2185,9 @@ async function pairedCase(c: Case) {
       const where = `${c.label}, round ${round}`;
       assert.equal(one.live.status, 200, `${where}: ${one.live.text}`);
       assert.equal(one.before.status, 200, `${where}: ${one.before.text}`);
-      assert.ok(one.live.bytes.equals(one.before.bytes), `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
+      assert.equal(withoutFiles(one.live.text), one.before.text, `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
       assert.ok(one.live.statements <= one.before.statements, `${where}: statements ${one.live.statements} <= ${one.before.statements}`);
+      assert.equal(one.live.files, 1, `${where}: one more, for the files group`);
       assert.ok(one.live.rows <= one.before.rows, `${where}: rows ${one.live.rows} <= ${one.before.rows}`);
       assert.ok(one.live.peak <= 2, `${where}: at most two connections at once (saw ${one.live.peak})`);
       assert.ok(one.live.peak <= one.before.peak, `${where}: never more at once than before (${one.live.peak} <= ${one.before.peak})`);
@@ -2291,7 +2303,7 @@ test('the embedding holds no connection during its round trip, and asks once wit
 async function contextPair(label: string, params: Parameters<typeof liveContext.retrieveContextWithDiagnostics>[0], hidesMarker: boolean) {
   const measure = async (call: () => Promise<unknown>) => {
     const callsBefore = provider.calls;
-    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, files: 0, filesMs: 0 });
     try {
       const value = await call();
       return { text: JSON.stringify(value), statements: counter.statements, rows: counter.rows, embeddings: provider.calls - callsBefore };
