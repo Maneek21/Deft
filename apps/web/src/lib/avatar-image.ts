@@ -36,7 +36,7 @@ export async function avatarDataUrl(file: File): Promise<string> {
     for (const type of ['image/webp', 'image/jpeg']) {
       if (type === 'image/jpeg') {
         context.globalCompositeOperation = 'destination-over';
-        context.fillStyle = '#fff';
+        context.fillStyle = 'white';
         context.fillRect(0, 0, SIDE, SIDE);
       }
       for (const quality of [0.85, 0.7, 0.5, 0.3]) {
