@@ -16,6 +16,7 @@ import pg from 'pg';
 import { Hono } from 'hono';
 import { platformContext, _clearPlatformContextCache } from '../src/lib/mcp-tools/context.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
+import { env } from '../src/lib/env.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 
 const DATABASE_URL =
@@ -411,6 +412,36 @@ describe('platformContext', () => {
       channel.retrieval_hint,
       'channel packet should include a retrieval hint for follow-up recall',
     );
+  });
+
+  test('3c. both wiki searches of one room request share one query embedding', async (t) => {
+    const trigger = { kind: 'message', triggering_message_id: triggeringMessageId, space_id: triggeringSpaceId };
+    const read = async (embeddings: () => Response) => {
+      _clearPlatformContextCache();
+      const asked: string[] = [];
+      const savedKey = env.OPENAI_API_KEY;
+      Object.assign(env, { OPENAI_API_KEY: 'test' });
+      const fetchMock = t.mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+        assert.ok(String(address).includes('/embeddings'));
+        asked.push(JSON.parse(String(init?.body)).input);
+        return embeddings();
+      });
+      try {
+        const result = await platformContext({ caller_employee_slug: 'mcp-ctx-test', trigger }, makeCtx());
+        assert.ok(!result.isError, result.content[0]?.text);
+        return { asked, snippets: JSON.parse(result.content[0]!.text).relevant_wiki_snippets };
+      } finally {
+        fetchMock.mock.restore();
+        Object.assign(env, { OPENAI_API_KEY: savedKey });
+        _clearPlatformContextCache();
+      }
+    };
+    const answered = await read(() => Response.json({ data: [{ embedding: Array(1536).fill(0.01) }] }));
+    assert.deepEqual(answered.asked, [QUERY_TERM], 'asked once for both searches');
+    assert.ok(answered.snippets.length > 0);
+    const failed = await read(() => new Response('unavailable', { status: 503 }));
+    assert.deepEqual(failed.asked, [QUERY_TERM], 'a failed request is not repeated');
+    assert.deepEqual(failed.snippets, answered.snippets, 'the word search finds the same pages');
   });
 
   test('4. without trigger message, fallback returns top-confidence snippets', async () => {
