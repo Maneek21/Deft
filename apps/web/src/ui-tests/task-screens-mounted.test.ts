@@ -3137,3 +3137,29 @@ test('a date typed into the due date filter stays as typed, and the list follows
   assert.ok(until.every((date: string) => date === '2027-01-15'), until.join(' '));
   assert.deepEqual(errors, []);
 });
+
+test('a person\'s list is named after them, asks for their tasks and holds what the number counted', async (t) => {
+  const { page, errors } = await open(t, {
+    at: '/tasks?view=my&person=u-mei&status=backlog,todo,in_progress,in_review&dateTo=2026-12-13',
+    answers: { 'GET /api/members': [{ id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }] },
+    tasks: [
+      { ...task(4, 'Saddle stitch and trim', 'todo'), due_date: '2026-12-13T00:00:00.000Z' }, { ...task(3, 'Print run on Press 2', 'backlog'), due_date: '2026-12-01T00:00:00.000Z' },
+      { ...task(5, 'Later', 'todo'), due_date: '2026-12-14T00:00:00.000Z' }, { ...task(6, 'Finished', 'done'), due_date: '2026-12-01T00:00:00.000Z' }, task(7, 'No date', 'todo'),
+    ],
+  });
+  await page.getByRole('heading', { level: 1, name: 'Mei Tan’s tasks' }).waitFor();
+  await page.getByText(/^2 tasks.*, filtered$/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Import CSV' }).count(), 0, 'an import is not into a person');
+  const asked = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.startsWith('/api/tasks/my')).map((call: any) => new URLSearchParams(call.path.split('?')[1]).get('person')));
+  assert.ok(asked.length > 0 && asked.every((person: string) => person === 'u-mei'), String(asked));
+  assert.deepEqual(errors, []);
+});
+
+test('a person\'s list that is not this reader\'s to open says so, and leads to their own', async (t) => {
+  const { page } = await open(t, { at: '/tasks?view=my&person=u-mei', refused: { 'GET /api/tasks/my': { status: 403, body: { error: 'No', code: 'FORBIDDEN' } } } });
+  await page.getByText('These tasks are not available to you').waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.refused = {}; });
+  await page.getByRole('button', { name: 'Open My Tasks' }).click();
+  await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
+  await page.getByText('Saddle stitch and trim').first().waitFor();
+});

@@ -40,6 +40,15 @@ Move the task to **In Progress** in Board. Switch to Table and confirm it has th
 
 In Table, **Export CSV** downloads every task that matches the current filters and sort, not only the page on the screen. Subtasks follow their parent, also when only the parent matches. The file holds the tasks you can see, with these columns: Key, Title, Description, Status, Priority, Assignee, Other assignees, Start date, Due date, Estimate, Labels, Project, Parent key, Created, Updated and Completed. **My Tasks** has the same button for the tasks you are assigned to. One export holds up to 10,000 tasks; above that, add a filter.
 
+### See who has overdue tasks
+
+Owners and admins have a **Team** card on Home. It shows how many tasks each person has **Overdue**, due **This week** and **Active**, with the most overdue first. Choose a number to open the list of exactly those tasks.
+
+- It counts tasks you can see. A task with two people counts for both. Subtasks and tasks in archived projects are left out, as on **My Tasks**.
+- **Overdue** is before today, and **This week** is today and the next 7 days, both in the workspace's time zone. Done and cancelled tasks never count.
+- **Active** is To Do, In Progress and In Review. **Overdue** and **This week** also count the backlog.
+- You, agents and people who were removed are not on the card.
+
 ### Bring tasks from another tool
 
 Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.
