@@ -73,9 +73,9 @@ async function request(actor: string, method: string, path: string, body?: objec
   return { status: res.status, body: await res.json() as Record<string, any> };
 }
 
-/** A person with a link to a file, a schedule of an agent of their own, and a direct message unread for five hours. */
+/** An admin with a link to a file, a schedule of a shared agent they made, and a direct message unread for five hours. */
 async function busyPerson(name: string) {
-  const id = await ws.person(name);
+  const id = await ws.person(name, 'admin');
   const { driveId } = await ws.commentedDocument(owner, [owner, id]);
   const stored = randomUUID(), fileId = randomUUID();
   await ws.run(sql`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, detected_mime_type, attachment_kind, processing_status)
@@ -86,7 +86,6 @@ async function busyPerson(name: string) {
   });
   const made = await createFileLink({ id, org_id: ws.orgId }, fileId, { days: 7, version: 1 });
   const agent = await ws.agent('Helper', id, { preset: 'private' });
-  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${agent.id}`);
   const room = await ws.room('private', [id, owner, agent.userId]);
   const schedule = await createSchedule({ userId: id, orgId: ws.orgId }, agent.id, {
     space_id: room, prompt: 'List what is late', repeats: 'daily', weekdays: null, month_day: null, time_of_day: '09:00', timezone: 'Europe/Berlin',
@@ -104,7 +103,7 @@ const state = async (person: Busy) => {
   const [seat] = await db.select().from(orgMembers).where(eq(orgMembers.user_id, person.id));
   return { opens: await openFileLink(person.token) !== null, link: link!.turned_off_at === null ? 'on' : 'off', schedule: schedule!.status, reason: schedule!.stop_reason, role: seat!.role, active: seat!.is_active };
 };
-const BUSY = { opens: true, link: 'on', schedule: 'active', reason: null, role: 'member', active: true };
+const BUSY = { opens: true, link: 'on', schedule: 'active', reason: null, role: 'admin', active: true };
 const remove = (person: Busy) => request(owner, 'DELETE', `/members/${person.id}`, {});
 const mailed = () => service.personMails.map((mail) => mail.person_id);
 
@@ -123,7 +122,7 @@ test('removing someone turns off their links, stops their schedules and leaves o
   assert.deepEqual(await state(gone), BUSY);
   const removed = await remove(gone);
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
-  assert.deepEqual(await state(gone), { opens: false, link: 'off', schedule: 'stopped', reason: 'owner_left', role: 'member', active: false });
+  assert.deepEqual(await state(gone), { opens: false, link: 'off', schedule: 'stopped', reason: 'owner_left', role: 'admin', active: false });
   assert.deepEqual(await state(stays), BUSY);
   await sendMissedMail();
   assert.deepEqual(mailed(), [stays.id], 'only the person who is still here');

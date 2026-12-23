@@ -17,13 +17,13 @@ before(async () => {
     stdin: {
       contents: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AgentSchedules, OwnAgentSchedules } from ${JSON.stringify(path.join(web, 'src/components/agent-schedules.tsx'))};
+import { AgentSchedules } from ${JSON.stringify(path.join(web, 'src/components/agent-schedules.tsx'))};
 import { SentBySchedule } from ${JSON.stringify(path.join(web, 'src/components/sent-by-schedule.tsx'))};
 import { decorateSpaceChatHtml } from ${JSON.stringify(path.join(web, 'src/lib/chat-links.ts'))};
 import { sanitizeHtml } from ${JSON.stringify(path.join(web, 'src/lib/sanitize.ts'))};
 import { ThreadMessageContent } from ${JSON.stringify(path.join(web, 'src/components/thread-panel.tsx'))};
 const Room = ({ content }) => createElement('div', { dangerouslySetInnerHTML: { __html: sanitizeHtml(decorateSpaceChatHtml(content)) } });
-const views = { room: [Room, { content: window.__metadata }], thread: [ThreadMessageContent, { content: window.__metadata }], agent: [AgentSchedules, { agentId: 'e1' }], own: [OwnAgentSchedules, {}], mark: [SentBySchedule, { metadata: window.__metadata }] };
+const views = { room: [Room, { content: window.__metadata }], thread: [ThreadMessageContent, { content: window.__metadata }], agent: [AgentSchedules, { agentId: 'e1' }], mark: [SentBySchedule, { metadata: window.__metadata }] };
 createRoot(document.getElementById('root')).render(createElement(...views[window.__view]));`,
       resolveDir: web, loader: 'tsx',
     },
@@ -47,7 +47,7 @@ const schedule = (over: object = {}) => ({
   ends_at: '2030-03-04T08:00:00Z', ends_soon: false, webhook: null, last_run: null, ...over,
 });
 const listOf = (schedules: object[], over: object = {}) => ({
-  agent: { id: 'e1', name: 'Casey', own_program: true, can_add: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
+  agent: { id: 'e1', name: 'Casey', can_add: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
 });
 
 async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown, hash = '') {
@@ -71,12 +71,11 @@ async function mount(view: string, api: (method: string, url: URL, body: any) =>
 }
 const names = (tab: any) => tab.getByRole('listitem').getByRole('button').allTextContents();
 
-test('a schedule says when it runs, and that a run waits for the closed window', async () => {
+test('a schedule says when it runs, and that a run waits for an agent that is off', async () => {
   const run = { at: '2026-12-20T08:00:00Z', message_id: 'm1', space_id: 'r1', waiting: true, waiting_state: 'off' };
   const { tab } = await mount('agent', () => ({ body: listOf([schedule({ last_run: run })]) }));
   await tab.getByText('Every Monday and Friday at 9:00 AM (Europe/Berlin)').waitFor();
-  await tab.getByText(/answer only while their window is open/).waitFor();
-  await tab.getByText(/Open its window on your computer to get the answer\. The next run is skipped until it is answered\./).waitFor();
+  await tab.getByText(/The last run waits for Casey, which isn't running now\. The next run is skipped until it is answered\./).waitFor();
   assert.equal(await tab.getByRole('link', { name: 'Open the thread: List what is late' }).getAttribute('href'), '/chat?space=r1&thread=m1');
   assert.deepEqual(await names(tab), ['Run now', 'Pause', 'Edit', 'Delete']);
   await tab.close();
@@ -97,10 +96,12 @@ test('each state offers what can be done in it, and another person\'s schedule o
   }
 });
 
-test('nothing is shown to a person who may not manage the agent; a failure can be tried again', async () => {
-  const refused = await mount('agent', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }));
-  await refused.tab.waitForFunction(() => document.getElementById('root')!.childElementCount === 0);
-  await refused.tab.close();
+test('nothing is shown to a person who may not manage the agent, or for an agent that has none; a failure can be tried again', async () => {
+  for (const [status, code] of [[403, 'FORBIDDEN'], [404, 'NOT_FOUND']] as const) {
+    const refused = await mount('agent', () => ({ status, body: { error: 'No', code } }));
+    await refused.tab.waitForFunction(() => document.getElementById('root')!.childElementCount === 0);
+    await refused.tab.close();
+  }
   let down = true;
   const { tab } = await mount('agent', () => down ? { status: 500, body: {} } : { body: listOf([]) });
   await tab.getByRole('alert').waitFor();
@@ -155,15 +156,12 @@ test('Run now says why it could not run, and Delete asks first', async () => {
   await tab.close();
 });
 
-test('Personal AI connections names each own agent, and nothing without one', async () => {
-  const own = (agents: object[]) => mount('own', (_method, url) => ({ body: url.pathname.endsWith('/agents') ? { agents } : listOf([]) }));
-  const { tab } = await own([{ id: 'e1', name: 'Casey' }]);
-  await tab.getByRole('region', { name: 'Schedules for Casey' }).waitFor();
-  await tab.close();
-  const none = await own([]);
-  await none.tab.waitForTimeout(300);
-  assert.equal(await none.tab.locator('#root').textContent(), '');
-  await none.tab.close();
+test('no page of a person\'s own agent has the section', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = (file: string) => readFileSync(path.join(web, 'src', file), 'utf8');
+  assert.doesNotMatch(source('app/(app)/settings/mcp-access/page.tsx') + source('components/personal-agents-card.tsx'), /AgentSchedules|[Ss]chedule/);
+  // The Developer page of an agent that runs on Claude Code or Codex, for its owner too.
+  assert.match(source('app/(app)/settings/agent-employees/[id]/developer/page.tsx'), /!needsOwner && !ownAgent && <div className="mb-6"><AgentSchedules/);
 });
 
 test('a run that was skipped is said in the list, and the last day in plain words', async () => {
@@ -185,33 +183,20 @@ test('a run that was skipped is said in the list, and the last day in plain word
   await tab.close();
 });
 
-test('each of two agents has a section of its own, and the page asks as often as for one', async () => {
-  const asks = async (agents: object[]) => {
-    let asked = 0;
-    const { tab } = await mount('own', (_method, url) => {
-      if (url.pathname.endsWith('/agents')) return { body: { agents } };
-      asked += 1;
-      return { body: listOf([]) };
-    }, null, '#schedules-e2');
-    await tab.getByText('No schedules yet.').nth(agents.length - 1).waitFor();
-    const ids = await tab.locator('section').evaluateAll((all: Element[]) => all.map((each) => each.id));
-    asked = 0;
-    await tab.clock.runFor(4 * 60_000);
-    await tab.waitForTimeout(200);
-    await tab.close();
-    return { asked, ids };
-  };
-  const one = await asks([{ id: 'e1', name: 'Casey' }]);
-  const two = await asks([{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }]);
-  assert.deepEqual(two.ids, ['schedules-e1', 'schedules-e2']);
-  assert.deepEqual([one.asked, two.asked], [8, 8]);
-});
-
-test('a notice\'s link opens the section of its agent', async () => {
-  const { tab } = await mount('own', (_method, url) => url.pathname.endsWith('/agents') ? { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } }
-    : { body: listOf(url.searchParams.get('agent_employee_id') === 'e1' ? Array.from({ length: 12 }, (_, i) => schedule({ id: `s${i}` })) : [schedule()]) }, null, '#schedules-e2');
-  await tab.waitForFunction(() => { const top = document.getElementById('schedules-e2')?.getBoundingClientRect().top; return window.scrollY > 0 && top !== undefined && top < window.innerHeight; });
+test('the list is asked for again every half minute, and a notice\'s link opens the section', async () => {
+  let asked = 0;
+  const { tab } = await mount('agent', () => { asked += 1; return { body: listOf(Array.from({ length: 12 }, (_, i) => schedule({ id: `s${i}` }))) }; }, null, '#schedules-e1');
+  await tab.getByRole('listitem').nth(11).waitFor();
+  assert.deepEqual(await tab.locator('section').evaluateAll((all: Element[]) => all.map((each) => each.id)), ['schedules-e1']);
+  asked = 0;
+  await tab.clock.runFor(4 * 60_000);
+  await tab.waitForTimeout(200);
+  assert.equal(asked, 8);
   await tab.close();
+
+  const below = await mount('agent', () => ({ body: listOf([schedule()]) }), null, '#schedules-e1');
+  await below.tab.waitForFunction(() => { const top = document.getElementById('schedules-e1')?.getBoundingClientRect().top; return top !== undefined && top < window.innerHeight; });
+  await below.tab.close();
 });
 
 test('a mention of an agent with signs in its name reads as the name, in the room and in the thread', async () => {
