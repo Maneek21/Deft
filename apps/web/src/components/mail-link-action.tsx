@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
+import { useAuth } from '@/lib/auth-context';
 import { useLinkToken } from '@/lib/use-link-token';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -22,6 +23,11 @@ export function MailLinkAction(props: { endpoint: string; words: Words }) {
 function MailLinkCard({ token, endpoint, words }: { token: string | null | undefined; endpoint: string; words: Words }) {
   const [state, setState] = useState<'ready' | 'busy' | 'done' | 'dead'>('ready');
   const [error, setError] = useState('');
+  const { user, refreshUser } = useAuth();
+  const done = state === 'done';
+  const signedInAs = user?.id;
+  // Someone signed in goes on with "Open Deft" and sees there what the button did.
+  useEffect(() => { if (done && signedInAs) void refreshUser(); }, [done, signedInAs, refreshUser]);
 
   // The token is read from the address after the first paint.
   if (token === undefined) return <div className="min-h-screen bg-[var(--surface-lowest)]" />;
@@ -48,7 +54,6 @@ function MailLinkCard({ token, endpoint, words }: { token: string | null | undef
   };
 
   const dead = !token || state === 'dead';
-  const done = state === 'done';
   return (
     <AuthScreen>
       <AuthCard>

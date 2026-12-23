@@ -31,7 +31,7 @@ before(async () => {
     stdin: {
       contents: `import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AuthProvider } from ${src('lib/auth-context.tsx')};
+import { AuthProvider, useAuth } from ${src('lib/auth-context.tsx')};
 import { LinkTokenBoundary } from ${src('lib/use-link-token.tsx')};
 import ConfirmPage from ${src('app/confirm-email/page.tsx')};
 import OffPage from ${src('app/email-off/page.tsx')};
@@ -40,6 +40,7 @@ import { useMailPresence } from ${src('hooks/use-mail-presence.ts')};
 import ForgotPage from ${src('app/forgot-password/page.tsx')};
 import ResetPage from ${src('app/reset-password/page.tsx')};
 import { EmailAddressField, ConfirmEmailLine } from ${src('components/confirm-email.tsx')};
+const MailState = () => h('output', { 'data-testid': 'mail-state', hidden: true }, JSON.stringify(useAuth().mail));
 const PAGES = {
   '/confirm-email': ConfirmPage,
   '/email-off': OffPage,
@@ -51,7 +52,7 @@ const PAGES = {
   '/settings': ConfirmEmailLine,
   '/home': () => h(ConfirmEmailLine, { closable: true }),
 };
-createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(LinkTokenBoundary, null, h(PAGES[window.location.pathname]))));`,
+createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(LinkTokenBoundary, null, h(PAGES[window.location.pathname]), h(MailState))));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent',
@@ -69,13 +70,13 @@ createRoot(document.getElementById('root')).render(h(AuthProvider, null, h(LinkT
 after(async () => { await browser?.close(); });
 
 type Reply = { status?: number; body?: unknown } | 'refuse';
-async function open(t: any, address: string, options: { mail?: () => unknown; answer?: (path: string) => Reply; signedIn?: boolean } = {}) {
+async function open(t: any, address: string, options: { mail?: () => unknown; answer?: (path: string) => Reply; signedIn?: boolean; wait?: () => Promise<void> } = {}) {
   const context = await browser.newContext();
   t.after(() => context.close());
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
   const seen: Array<{ method: string; path: string; body: any }> = [];
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const target = new URL(request.url());
     if (!target.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
@@ -86,6 +87,7 @@ async function open(t: any, address: string, options: { mail?: () => unknown; an
       }) });
     }
     seen.push({ method: request.method(), path: target.pathname, body: request.postDataJSON() });
+    await options.wait?.();
     const reply = options.answer?.(target.pathname) ?? { body: {} };
     if (reply === 'refuse') return route.abort();
     return route.fulfill({ status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.body ?? {}) });
@@ -145,6 +147,32 @@ for (const page of LINK_PAGES) {
     await again.tab.getByRole('heading', { name: page.done }).waitFor();
   });
 }
+
+test('after the button, someone signed in sees the new state without loading the page again', async (t) => {
+  for (const page of LINK_PAGES) {
+    let done = false;
+    let reads = 0;
+    const { tab } = await open(t, `${page.path}#token=${TOKEN}`, {
+      mail: () => { reads += 1; return { confirmed: done, missed_messages: !done }; }, answer: () => { done = true; return {}; },
+    });
+    await tab.getByRole('button', { name: page.button }).waitFor();
+    await tab.waitForFunction(() => document.querySelector('[data-testid=mail-state]')?.textContent === '{"confirmed":false,"missed_messages":true}');
+    await tab.getByRole('button', { name: page.button }).click();
+    await tab.waitForFunction(() => document.querySelector('[data-testid=mail-state]')?.textContent === '{"confirmed":true,"missed_messages":false}');
+    assert.equal(reads, 2, 'asked once more');
+  }
+});
+
+test('Forgot password: nothing is said until it is known which page this is', async (t) => {
+  let answer: () => void = () => {};
+  const waiting = new Promise<void>((done) => { answer = done; });
+  const { tab } = await open(t, '/forgot-password', { signedIn: false, wait: () => waiting, answer: () => ({ body: { hasWorkspace: true, password_email: true } }) });
+  await tab.waitForTimeout(400);
+  assert.equal(await tab.getByRole('heading').count(), 0);
+  assert.equal(await tab.locator('[aria-busy=true]').count(), 1);
+  answer();
+  await tab.getByRole('heading', { name: 'Reset your password' }).waitFor();
+});
 
 test('Forgot password: a hosted workspace emails a link and says the same whatever the address; elsewhere the page names whom to ask', async (t) => {
   const hosted = await open(t, '/forgot-password', { signedIn: false, answer: (path) => ({ body: path.endsWith('has-workspace') ? { hasWorkspace: true, password_email: true } : { success: true } }) });

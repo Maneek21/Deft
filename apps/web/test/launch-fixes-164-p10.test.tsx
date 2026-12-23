@@ -29,11 +29,11 @@ test('004: the Reminders page says when reminders could not be loaded', () => {
 });
 
 test('005: sign-in recovery, signup and settings copy never call the workspace self-hosted', () => {
-  for (const path of ['app/forgot-password/page.tsx', 'app/signup/page.tsx', 'app/(app)/settings/page.tsx', 'lib/settings-navigation.ts']) {
+  for (const path of ['app/forgot-password/page.tsx', 'components/ask-admin-for-link.tsx', 'app/signup/page.tsx', 'app/(app)/settings/page.tsx', 'lib/settings-navigation.ts']) {
     const text = source(path).split('\n').filter((line) => !/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(line.trim())).join('\n');
     assert.doesNotMatch(text, /self-hosted Deft|Self-hosted Deft|self-hosted source/i, path);
   }
-  assert.match(source('app/forgot-password/page.tsx'), /Deft doesn.t send password emails/);
+  assert.match(source('components/ask-admin-for-link.tsx'), /Deft doesn.t send password emails/);
 });
 
 test('011: the Skills page has no link to a page that does not exist and no retired import hint', () => {

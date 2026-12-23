@@ -2,42 +2,28 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { AskAdminForLink } from '@/components/ask-admin-for-link';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+/** Without an answer by then, the page says whom to ask. */
+const ANSWER_WITHIN_MS = 8_000;
 
 export default function ForgotPasswordPage() {
-  // A hosted workspace says that it can email a link. Anywhere else, and until it has answered, this page says whom to ask.
-  const [emails, setEmails] = useState(false);
+  // A hosted workspace says that it can email a link. Anywhere else this page says whom to ask. Until it is known, neither shows.
+  const [emails, setEmails] = useState<boolean>();
   useEffect(() => {
     let current = true;
-    fetch(`${API_URL}/api/auth/has-workspace`)
+    fetch(`${API_URL}/api/auth/has-workspace`, { signal: AbortSignal.timeout(ANSWER_WITHIN_MS) })
       .then((res) => res.json())
-      .then((data: { password_email?: unknown }) => { if (current && data.password_email === true) setEmails(true); })
-      .catch(() => { /* The advice below holds everywhere. */ });
+      .then((data: { password_email?: unknown } | null) => { if (current) setEmails(data?.password_email === true); })
+      // The advice below holds everywhere.
+      .catch(() => { if (current) setEmails(false); });
     return () => { current = false; };
   }, []);
+  if (emails === undefined) return <div aria-busy="true" className="min-h-screen bg-[var(--surface-lowest)]" />;
   if (emails) return <ForgotPasswordForm />;
-
-  return (
-    <AuthScreen>
-      <AuthCard>
-        <h1 className="deft-page-title text-[var(--on-surface)]">Ask your admin for a recovery link</h1>
-
-        <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">
-          Deft doesn't send password emails. To reset your password, ask any owner or admin in your workspace to open <strong className="text-[var(--on-surface)]">Settings → People</strong>, open your name, choose <strong className="text-[var(--on-surface)]">Recovery link</strong> under Admin actions, and share the link it generates.
-        </p>
-
-        <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
-          Recovery links expire after 24 hours and work once. You'll be asked to set a new password before signing in.
-        </p>
-
-        <Link href="/login" className="deft-btn deft-btn-primary mt-2 w-full">
-          Back to sign in
-        </Link>
-      </AuthCard>
-    </AuthScreen>
-  );
+  return <AskAdminForLink />;
 }
 
 function ForgotPasswordForm() {
