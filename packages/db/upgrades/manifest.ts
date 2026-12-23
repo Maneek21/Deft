@@ -351,6 +351,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.5',file:'0.3.0-preview.172.5-agent-schedules.sql',description:'Add schedules that start an agent, with a workspace check on the agent, room, webhook and person they name'},
     {version:'0.3.0-preview.172.6',file:'0.3.0-preview.172.6-task-imports.sql',description:'Remember each import of tasks from a file and the tasks it made, so it can be undone for a day, with a workspace check on the project and the people'},
     {version:'0.3.0-preview.172.9',file:'0.3.0-preview.172.9-drive-file-links.sql',description:'Add download links for files in drives, with org-qualified file and version keys, a hashed token, an end date and a workspace check on who made or turned off each one, and the workspace switch for them'},
+    {version:'0.3.0-preview.172.21',file:'0.3.0-preview.172.21-workspace-web-search.sql',description:'Remember whether Defty may search the web in a workspace, its encrypted search key and how many searches it made that day'},
   ] satisfies UpgradeMigration[],
 } as const;
 
