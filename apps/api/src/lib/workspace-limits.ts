@@ -331,8 +331,8 @@ export function isStorageNearLimit(use: { usedBytes: number; limitBytes: number 
   return use.usedBytes > use.limitBytes * STORAGE_WARNING_SHARE;
 }
 
-/** What the volume holding `dir` reports now; null when it cannot be measured. */
-export async function measureStorage(dir: string): Promise<StorageMeasure | null> {
+/** What the volume holding `dir` reports now, with the space held for running uploads unless `reserved` is false; null when it cannot be measured. */
+export async function measureStorage(dir: string, options: { readonly reserved?: boolean } = {}): Promise<StorageMeasure | null> {
   let stats: VolumeStats;
   try {
     stats = await readVolume(dir).catch((error: unknown) => {
@@ -345,7 +345,7 @@ export async function measureStorage(dir: string): Promise<StorageMeasure | null
   }
   const limits = workspaceLimits();
   if (limits === null) return { hosted: false, freeBytes: Math.max(0, stats.bavail * stats.bsize) };
-  return { hosted: true, ...storageUse(stats, limits, reservedBytes) };
+  return { hosted: true, ...storageUse(stats, limits, options.reserved === false ? 0 : reservedBytes) };
 }
 
 export type StorageUseState = 'above' | 'below';
@@ -383,7 +383,8 @@ async function observeStorageUse(use: { usedBytes: number; limitBytes: number })
 /** The regular check (the upkeep tick): one look at the volume, and nothing on a self-hosted install. */
 export async function checkStorageUse(dir: string): Promise<void> {
   if (workspaceLimits() === null) return;
-  const measured = await measureStorage(dir);
+  // As in reserveStorage: a running upload may still fail, so the space held for it is not use yet.
+  const measured = await measureStorage(dir, { reserved: false });
   if (measured?.hosted) await observeStorageUse(measured);
 }
 
