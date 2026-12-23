@@ -14,7 +14,6 @@ import { db } from '../src/lib/db.js';
 import { clearOldAddress } from '../src/lib/account-mail.js';
 import { env } from '../src/lib/env.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
-import { mailRequestId } from '../src/lib/hosted-mail.js';
 import { accountMailWorld, type Name } from './fixtures/account-mail.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -39,7 +38,7 @@ test('every person may confirm their own address: exactly the agreed request, an
     assert.deepEqual(asked, { status: 202, body: { status: 'queued' } }, name);
     const mail = world.service.personMails.at(-1)!;
     assert.deepEqual(mail, {
-      cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: mailRequestId(mail.token), person_id: world.id[name], kind: 'confirm',
+      cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: jwt.decode(mail.token, { json: true })!.link, person_id: world.id[name], kind: 'confirm',
       to: world.address(name), token: mail.token, expires_at: mail.expires_at,
     });
     const left = Date.parse(mail.expires_at) - Date.now();

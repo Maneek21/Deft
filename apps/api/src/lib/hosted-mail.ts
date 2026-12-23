@@ -12,8 +12,9 @@
  * other request has exactly these fields:
  *
  *   cell_id     this workspace's id at the hosting service
- *   request_id  made from the token (mailRequestId): the same id is the same
- *               email, asked for again because no answer came, never a second one
+ *   request_id  a version 4 UUID: the id of the link in the email, or for
+ *               'unread' made from its token (mailRequestId). The same id is the
+ *               same email, asked for again because no answer came, never a second one
  *   person_id   the person's account id
  *   kind        'confirm' | 'password_reset' | 'unread'
  *   to          one address
@@ -147,6 +148,7 @@ export async function askForMail(
 /** Ask for an email to a person who has an account. */
 export function askForPersonMail(mail: {
   kind: Exclude<MailKind, 'invite'>;
+  requestId: string;
   personId: string;
   to: string;
   token: string;
@@ -156,7 +158,7 @@ export function askForPersonMail(mail: {
   signal?: AbortSignal;
 }): Promise<MailAnswer> {
   return askForMail(mail.kind, {
-    request_id: mailRequestId(mail.token),
+    request_id: mail.requestId,
     person_id: mail.personId,
     kind: mail.kind,
     to: mail.to,

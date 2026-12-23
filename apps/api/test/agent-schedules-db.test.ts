@@ -61,11 +61,27 @@ async function request(actor: string, method: string, path: string, body?: objec
 const timing = { repeats: 'daily', time_of_day: '09:00', timezone: 'Europe/Berlin' };
 const fields = (agent: Agent, room: string, changes: object = {}) => ({ agent_employee_id: agent.id, space_id: room, prompt: 'List what is late', ...timing, ...changes });
 
+/** An ordinary agent that answers only `whose`, as Claude Code and Codex do. */
+async function personal(whose: string, runtime = 'codex') {
+  const agent = await ws.agent('Helper', whose, { preset: 'private' });
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${runtime} WHERE id = ${agent.id}`);
+  return agent;
+}
+/** The server's mark of a member's own Claude or Codex (lib/personal-agent-rule.ts). */
+const mark = (agent: Agent) => ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = coalesce(heartbeat_overrides, '{}'::jsonb) || '{"personal_agent":"codex"}' WHERE id = ${agent.id}`);
+
 /** A shared agent that `whose` made. */
 async function helper(whose: string, runtime = 'hermes') {
   const agent = await ws.agent('Helper', whose);
   await ws.run(sql`UPDATE agent_employees SET runtime_kind = ${runtime} WHERE id = ${agent.id}`);
   return agent;
+}
+
+/** The same for an agent that answers only its owner, here a member, and for a shared one, here with an admin. */
+function forBoth(name: string, work: (agent: Agent, whose: string, another: () => Promise<Agent>) => Promise<void>) {
+  for (const [kind, who, create] of [['its owner\'s Codex', () => member, personal], ['a shared agent', () => admin, helper]] as const) {
+    test(`${name} (${kind})`, options, async () => work(await create(who()), who(), () => create(who())));
+  }
 }
 
 async function make(agent: Agent, room: string, whose: string, changes: object = {}) {
@@ -93,47 +109,51 @@ const answer = (messageId: string) => ws.run(sql`UPDATE agent_channel_events SET
 const notices = async (userId: string) => (await ws.run(sql`SELECT title, body, link FROM notifications WHERE org_id = ${ws.orgId} AND user_id = ${userId}
   AND metadata->>'subtype' = 'agent_schedule' ORDER BY created_at`)).rows as Array<{ title: string; body: string; link: string }>;
 
-test('the workspace\'s owner and admins have schedules on a shared agent, and nobody on one that answers only its owner', options, async () => {
-  const own = await helper(member, 'codex');
-  const admins = await helper(admin, 'claude_code');
+test('the owner of an agent that answers only them has its schedules, the workspace\'s owner and admins those of a shared one, and nobody those of a member\'s own', options, async () => {
+  const own = await personal(member);
+  const admins = await personal(admin, 'claude_code');
   const connected = await helper(admin, 'custom_mcp');
   // One that is known to be somebody's own program only by what it said when it connected.
   await ws.run(sql`INSERT INTO agent_channel_connections (id, org_id, agent_employee_id, metadata) VALUES (${randomUUID()}, ${ws.orgId}, ${connected.id}, ${JSON.stringify({ runtime_capabilities: [PERSONAL_PROGRAM_CAPABILITY] })}::jsonb)`);
+  const marked = [await personal(member), await personal(admin, 'claude_code')];
+  for (const agent of marked) await mark(agent);
   const shared = await ws.agent('Shared', member);
-  const room = await ws.room('public', [owner, admin, member, guest, own.userId, admins.userId, connected.userId, shared.userId]);
+  const room = await ws.room('public', [owner, admin, member, guest, ...[own, admins, connected, ...marked, shared].map(agent => agent.userId)]);
   const removed = await ws.person('Rae', 'admin');
   await ws.join(room, removed);
   await ws.run(sql`UPDATE org_members SET is_active = false WHERE user_id = ${removed}`);
   const stranger = await other.person('Sam', 'owner');
   const plain = await ws.person('Pat');
   await ws.join(room, plain);
-  const people: Array<[string, string, number]> = [
-    ['owner', owner, 201], ['admin', admin, 201], ['the member who made the agents', member, 403], ['another member', plain, 403],
-    ['guest', guest, 403], ['removed admin', removed, 403], ['the agent', own.userId, 403],
+  // Who may: on the member's agent, on the admin's two, and on the shared one the member made.
+  const people: Array<[string, string, number, number, number]> = [
+    ['owner', owner, 403, 403, 201], ['admin', admin, 403, 201, 201], ['the member who made two of them', member, 201, 403, 403], ['another member', plain, 403, 403, 403],
+    ['guest', guest, 403, 403, 403], ['removed admin', removed, 403, 403, 403], ['the agent', own.userId, 403, 403, 403],
   ];
-  for (const [who, actor, forShared] of people) {
-    for (const [agent, expected] of [[own, 404], [admins, 404], [connected, 404], [shared, forShared]] as const) {
+  for (const [who, actor, forOwn, forAdmins, forShared] of people) {
+    for (const [agent, expected] of [[own, forOwn], [admins, forAdmins], [connected, forAdmins], [marked[0]!, 404], [marked[1]!, 404], [shared, forShared]] as const) {
       const made = await request(actor, 'POST', '/schedules', fields(agent, room));
       assert.equal(made.status, expected, `${who} creates: ${JSON.stringify(made.body)}`);
       if (expected !== 201) assert.deepEqual(Object.keys(made.body).sort(), ['code', 'error']);
       if (expected === 404) assert.equal(made.body.code, 'NOT_FOUND');
       const list = await request(actor, 'GET', `/schedules?agent_employee_id=${agent.id}`);
       assert.equal(list.status, expected === 201 ? 200 : expected, `${who} lists`);
+      if (list.status === 200) assert.equal(list.body.agent.own_program, agent !== shared);
     }
   }
-  assert.equal((await ws.run(sql`SELECT 1 FROM agent_schedules WHERE agent_employee_id IN (${own.id}, ${admins.id}, ${connected.id})`)).rows.length, 0);
+  assert.equal((await ws.run(sql`SELECT 1 FROM agent_schedules WHERE agent_employee_id IN (${marked[0]!.id}, ${marked[1]!.id})`)).rows.length, 0);
   assert.equal((await request(stranger, 'POST', '/schedules', fields(shared, room), other.orgId)).status, 404);
   assert.equal((await request(stranger, 'GET', `/schedules?agent_employee_id=${shared.id}`, undefined, other.orgId)).status, 404);
 
+  const id = await make(own, room, member);
   const theirs = await make(shared, room, owner);
   for (const [path, method, body] of [['', 'PATCH', { prompt: 'Something else' }], ['/resume', 'POST'], ['/run', 'POST'], ['/keep-going', 'POST'], ['/pause', 'POST'], ['', 'DELETE']] as const) {
-    for (const actor of [member, plain, guest, removed, shared.userId]) {
-      assert.equal((await request(actor, method, `/schedules/${theirs}${path}`, body)).status, 403, `${method} ${path}`);
+    for (const [schedule, others] of [[id, [owner, admin, plain, guest, removed, own.userId]], [theirs, [member, plain, guest, removed, shared.userId]]] as const) {
+      for (const actor of others) assert.equal((await request(actor, method, `/schedules/${schedule}${path}`, body)).status, 403, `${method} ${path}`);
+      assert.equal((await request(stranger, method, `/schedules/${schedule}${path}`, body, other.orgId)).status, 404);
     }
-    assert.equal((await request(stranger, method, `/schedules/${theirs}${path}`, body, other.orgId)).status, 404);
   }
-  assert.equal((await row(theirs)).status, 'active');
-  assert.equal((await row(theirs)).prompt, 'List what is late');
+  for (const schedule of [id, theirs]) assert.deepEqual([(await row(schedule)).status, (await row(schedule)).prompt], ['active', 'List what is late']);
   // Another manager of a shared agent may stop a schedule, never speak through it.
   for (const [path, method, body] of [['', 'PATCH', { prompt: 'Something else' }], ['/run', 'POST'], ['/resume', 'POST'], ['/keep-going', 'POST']] as const) {
     assert.equal((await request(admin, method, `/schedules/${theirs}${path}`, body)).status, 403, `${method} ${path}`);
@@ -153,52 +173,51 @@ test('an agent key opens none of the schedule routes', options, async () => {
   }
 });
 
-test('the room must be one that both can post in, and hidden rooms look like missing ones', options, async () => {
-  const agent = await helper(admin);
-  const both = await ws.room('private', [admin, agent.userId]);
-  const onlyMe = await ws.room('private', [admin]);
+forBoth('the room must be one that both can post in, and hidden rooms look like missing ones', async (agent, whose) => {
+  const both = await ws.room('private', [whose, agent.userId]);
+  const onlyMe = await ws.room('private', [whose]);
   const onlyAgent = await ws.room('public', [agent.userId]);
-  const publicRoom = await ws.room('public', [admin]);
-  const dm = await ws.room('dm', [admin, agent.userId]);
-  const archived = await ws.room('public', [admin, agent.userId]);
+  const publicRoom = await ws.room('public', [whose]);
+  const dm = await ws.room('dm', [whose, agent.userId]);
+  const archived = await ws.room('public', [whose, agent.userId]);
   await ws.run(sql`UPDATE spaces SET is_archived = true WHERE id = ${archived}`);
   const elsewhere = await other.room('public', []);
   for (const room of [onlyMe, onlyAgent, archived, elsewhere, 'missing']) {
-    const made = await request(admin, 'POST', '/schedules', fields(agent, room));
+    const made = await request(whose, 'POST', '/schedules', fields(agent, room));
     assert.equal(made.status, 400);
     assert.equal(made.body.code, 'ROOM_UNAVAILABLE');
   }
-  const { body } = await request(admin, 'GET', `/schedules?agent_employee_id=${agent.id}`);
+  const { body } = await request(whose, 'GET', `/schedules?agent_employee_id=${agent.id}`);
   const offered = new Set(body.rooms.map((room: { id: string }) => room.id));
   assert.deepEqual([both, publicRoom, dm].map(id => offered.has(id)), [true, true, true]);
   assert.deepEqual([onlyMe, onlyAgent, archived, elsewhere].map(id => offered.has(id)), [false, false, false, false]);
-  for (const room of [both, publicRoom, dm]) await make(agent, room, admin);
+  for (const room of [both, publicRoom, dm]) await make(agent, room, whose);
 });
 
-test('input that is not a schedule is refused', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
+forBoth('input that is not a schedule is refused', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
   for (const changes of [
     { prompt: '  ' }, { prompt: 'x'.repeat(4001) }, { time_of_day: '24:00' }, { time_of_day: '9:00' }, { timezone: 'Mars/Base' }, { repeats: 'hourly' },
     { repeats: 'weekly' }, { repeats: 'weekly', weekdays: [] }, { repeats: 'weekly', weekdays: [7] }, { repeats: 'monthly' }, { repeats: 'monthly', month_day: 32 },
   ]) {
-    const made = await request(admin, 'POST', '/schedules', fields(agent, room, changes));
+    const made = await request(whose, 'POST', '/schedules', fields(agent, room, changes));
     assert.equal(made.status, 400, JSON.stringify(changes));
     assert.equal(made.body.code, 'VALIDATION_ERROR');
   }
-  const id = await make(agent, room, admin, { repeats: 'weekly', weekdays: [5, 1, 1] });
+  const id = await make(agent, room, whose, { repeats: 'weekly', weekdays: [5, 1, 1] });
   assert.deepEqual((await row(id)).weekdays, [1, 5]);
-  const edited = await request(admin, 'PATCH', `/schedules/${id}`, { repeats: 'monthly', month_day: 31, time_of_day: '07:15', timezone: 'Asia/Tokyo' });
+  const edited = await request(whose, 'PATCH', `/schedules/${id}`, { repeats: 'monthly', month_day: 31, time_of_day: '07:15', timezone: 'Asia/Tokyo' });
   assert.equal(edited.status, 200, JSON.stringify(edited.body));
   const saved = await row(id);
   assert.deepEqual([saved.repeats, saved.weekdays, saved.month_day, saved.prompt], ['monthly', null, 31, 'List what is late']);
   assert.equal(saved.next_run_at!.toISOString().slice(11, 16), '22:15');
 });
 
-for (const runtime of ['hermes', 'custom_mcp']) {
+for (const runtime of ['codex', 'claude_code', 'hermes', 'custom_mcp']) {
   test(`a run posts the prompt as its owner and reaches ${runtime}`, options, async () => {
-    const whose = admin;
-    const agent = await helper(whose, runtime);
+    const own = runtime === 'codex' || runtime === 'claude_code';
+    const whose = own ? member : admin;
+    const agent = await (own ? personal : helper)(whose, runtime);
     const room = await ws.room('private', [member, admin, agent.userId]);
     const id = await make(agent, room, whose, { prompt: 'Compare <b>A & B</b>\nthen tell <@someone|Someone>' });
     const done = await due(id);
@@ -224,40 +243,37 @@ for (const runtime of ['hermes', 'custom_mcp']) {
   });
 }
 
-test('two scans at once post one message', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
+forBoth('two scans at once post one message', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
   await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
   await Promise.all([runDueSchedules(), runDueSchedules(), runDueSchedules()]);
   assert.equal((await posted(room)).length, 1);
 });
 
-test('a run waits for the answer to the one before, whichever way it is started', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
+forBoth('a run waits for the answer to the one before, whichever way it is started', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
   const first = (await due(id)).last_message_id!;
   assert.equal((await due(id)).last_message_id, first, 'before the agent was told of it');
   await deliver(first);
   const skipped = await due(id);
   assert.deepEqual([skipped.last_message_id, (await posted(room)).length], [first, 1]);
   assert.ok(skipped.last_skipped_at && skipped.next_run_at! > new Date());
-  const now = await request(admin, 'POST', `/schedules/${id}/run`);
+  const now = await request(whose, 'POST', `/schedules/${id}/run`);
   assert.deepEqual([now.status, now.body.code], [409, 'STILL_WAITING']);
-  const listed = (await request(admin, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules[0];
+  const listed = (await request(whose, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules[0];
   assert.deepEqual([listed.last_run.waiting, listed.last_run.message_id], [true, first]);
   await answer(first);
   assert.notEqual((await due(id)).last_message_id, first);
   await ws.run(sql`UPDATE messages SET is_deleted = true WHERE space_id = ${room}`);
-  const again = await Promise.all([1, 2, 3].map(() => request(admin, 'POST', `/schedules/${id}/run`)));
+  const again = await Promise.all([1, 2, 3].map(() => request(whose, 'POST', `/schedules/${id}/run`)));
   assert.deepEqual(again.map(each => each.status).sort(), [200, 409, 409]);
 });
 
-test('after downtime at most one run is made, and none that is an hour late', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
+forBoth('after downtime at most one run is made, and none that is an hour late', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
   const late = await due(id, 61);
   assert.equal((await posted(room)).length, 0);
   assert.ok(late.next_run_at! > new Date() && late.status === 'active');
@@ -266,11 +282,10 @@ test('after downtime at most one run is made, and none that is an hour late', op
   assert.equal((await posted(room)).length, 1);
 });
 
-test('a run at the daily limit is held like any other question', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
+forBoth('a run at the daily limit is held like any other question', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
   await ws.run(sql`UPDATE agent_employees SET max_daily_actions = 1, daily_action_count = 1, daily_action_reset_at = now() WHERE id = ${agent.id}`);
-  const id = await make(agent, room, admin);
+  const id = await make(agent, room, whose);
   await deliver((await due(id)).last_message_id!);
   const principal = (await getAgentChannelPrincipal(agent.id, ws.orgId))!;
   assert.deepEqual(await listPendingChannelEvents({ principal, workerId: 'window' }), []);
@@ -280,38 +295,38 @@ test('a run at the daily limit is held like any other question', options, async 
   assert.equal((await listPendingChannelEvents({ principal, workerId: 'window' })).length, 1);
 });
 
-test('it stops, and says why, when the room is lost', options, async () => {
-  const agent = await helper(admin);
+forBoth('it stops, and says why, when the room is lost', async (agent, whose) => {
   for (const lose of [
-    (room: string) => ws.run(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${admin}`),
+    (room: string) => ws.run(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${whose}`),
     (room: string) => ws.run(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${agent.userId}`),
     (room: string) => ws.run(sql`UPDATE spaces SET is_archived = true WHERE id = ${room}`),
     (room: string) => ws.run(sql`UPDATE agent_schedules SET space_id = NULL WHERE space_id = ${room}`),
   ]) {
-    const room = await ws.room('private', [admin, agent.userId]);
-    const id = await make(agent, room, admin);
-    const before = (await notices(admin)).length;
+    const room = await ws.room('private', [whose, agent.userId]);
+    const id = await make(agent, room, whose);
+    const before = (await notices(whose)).length;
     await lose(room);
     const stopped = await due(id);
     assert.deepEqual([stopped.status, stopped.next_run_at, stopped.stop_reason], ['stopped', null, 'room']);
     assert.equal((await posted(room)).length, 0);
-    assert.equal((await notices(admin)).length, before + 1);
-    assert.equal((await request(admin, 'POST', `/schedules/${id}/resume`)).status, 400);
+    assert.equal((await notices(whose)).length, before + 1);
+    assert.equal((await request(whose, 'POST', `/schedules/${id}/resume`)).status, 400);
   }
-  const listed = (await request(admin, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules;
+  const listed = (await request(whose, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules;
   assert.ok(listed.every((each: { stop_text: string }) => /room/.test(each.stop_text)));
-  const room = await ws.room('private', [admin, agent.userId]);
-  assert.equal((await request(admin, 'PATCH', `/schedules/${listed[0].id}`, { space_id: room })).status, 200);
-  assert.equal((await request(admin, 'POST', `/schedules/${listed[0].id}/resume`)).status, 200);
+  const room = await ws.room('private', [whose, agent.userId]);
+  assert.equal((await request(whose, 'PATCH', `/schedules/${listed[0].id}`, { space_id: room })).status, 200);
+  assert.equal((await request(whose, 'POST', `/schedules/${listed[0].id}/resume`)).status, 200);
   assert.equal((await row(listed[0].id)).status, 'active');
 });
 
 test('it stops for good when its person leaves, and nothing is posted as them', options, async () => {
   const leaver = await ws.person('Lee', 'admin');
-  const own = await helper(leaver);
+  const own = await personal(leaver);
+  const made = await helper(leaver);
   const shared = await ws.agent('Shared', owner);
-  const room = await ws.room('private', [leaver, owner, own.userId, shared.userId]);
-  const ids = [await make(own, room, leaver), await make(shared, room, leaver)];
+  const room = await ws.room('private', [leaver, owner, own.userId, made.userId, shared.userId]);
+  const ids = [await make(own, room, leaver), await make(made, room, leaver), await make(shared, room, leaver)];
   // Somebody else's schedule on an agent the leaver owns.
   const theirs = await ws.agent('Theirs', leaver);
   const admins = await make(theirs, await ws.room('private', [admin, theirs.userId]), admin);
@@ -344,12 +359,13 @@ test('it stops when the agent changes hands, and the new owner sees no words of 
   const { schedules } = (await request(owner, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body;
   assert.deepEqual([schedules[0].mine, schedules[0].prompt, schedules[0].room, schedules[0].last_run], [false, null, null, null]);
 
-  const moved = await helper(admin);
-  const other = await ws.room('private', [admin, moved.userId]);
-  const id = await make(moved, other, admin);
-  await ws.run(sql`UPDATE agent_employees SET created_by = ${owner} WHERE id = ${moved.id}`);
-  assert.equal((await due(id)).status, 'stopped');
-  assert.equal((await posted(other)).length, 0);
+  for (const [moved, from, to] of [[await personal(member), member, admin], [await helper(admin), admin, owner]] as const) {
+    const other = await ws.room('private', [from, moved.userId]);
+    const id = await make(moved, other, from);
+    await ws.run(sql`UPDATE agent_employees SET created_by = ${to} WHERE id = ${moved.id}`);
+    assert.equal((await due(id)).status, 'stopped');
+    assert.equal((await posted(other)).length, 0);
+  }
 });
 
 test('it stops when its person may no longer manage the agent, and when the agent is deleted', options, async () => {
@@ -366,27 +382,26 @@ test('it stops when its person may no longer manage the agent, and when the agen
   assert.equal((await posted(room)).length, 0);
 });
 
-test('it ends after 90 days, with one notice a week before, unless its owner keeps it going', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
+forBoth('it ends after 90 days, with one notice a week before, unless its owner keeps it going', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
   const days = (at: Date) => Math.round((at.getTime() - Date.now()) / 86_400_000);
   assert.equal(days((await row(id)).ends_at), 90);
-  const before = (await notices(admin)).length;
+  const before = (await notices(whose)).length;
   await runDueSchedules();
-  assert.equal((await notices(admin)).length, before);
+  assert.equal((await notices(whose)).length, before);
   await ws.run(sql`UPDATE agent_schedules SET ends_at = now() + interval '6 days' WHERE id = ${id}`);
   await Promise.all([runDueSchedules(), runDueSchedules()]);
   await runDueSchedules();
-  assert.equal((await notices(admin)).length, before + 1);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/keep-going`)).status, 200);
+  assert.equal((await notices(whose)).length, before + 1);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/keep-going`)).status, 200);
   assert.deepEqual([days((await row(id)).ends_at), (await row(id)).end_notice_at], [90, null]);
   await ws.run(sql`UPDATE agent_schedules SET ends_at = now(), next_run_at = now() WHERE id = ${id}`);
   await runDueSchedules();
   assert.deepEqual([(await row(id)).status, (await posted(room)).length], ['ended', 0]);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/run`)).status, 409);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/resume`)).status, 409);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/keep-going`)).status, 200);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/run`)).status, 409);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/resume`)).status, 409);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/keep-going`)).status, 200);
   assert.equal((await row(id)).status, 'active');
 });
 
@@ -405,45 +420,87 @@ test('a manager of a shared agent who may not use it can stop its schedules, not
   assert.match(await stopText(admin), /^The person it belongs to /);
 });
 
-test('a paused or deleted schedule does not run by itself', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/pause`)).status, 200);
+forBoth('a paused or deleted schedule does not run by itself', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/pause`)).status, 200);
   assert.equal((await row(id)).next_run_at, null);
   await runDueSchedules();
   assert.equal((await posted(room)).length, 0);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/run`)).status, 200);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/run`)).status, 200);
   assert.deepEqual([(await posted(room)).length, (await row(id)).status], [1, 'paused']);
-  assert.equal((await request(admin, 'POST', `/schedules/${id}/resume`)).status, 200);
+  assert.equal((await request(whose, 'POST', `/schedules/${id}/resume`)).status, 200);
   await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
-  assert.equal((await request(admin, 'DELETE', `/schedules/${id}`)).status, 200);
+  assert.equal((await request(whose, 'DELETE', `/schedules/${id}`)).status, 200);
   await runDueSchedules();
   assert.equal((await posted(room)).length, 1);
-  assert.equal((await request(admin, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules.length, 0);
+  assert.equal((await request(whose, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules.length, 0);
 });
 
-test('a schedule stops, and tells its person, when the agent answers only its owner from then on', options, async () => {
+test('agents that answer only their owner are listed for that owner, without a member\'s own Claude or Codex', options, async () => {
+  const mine = await ws.person('Mia');
+  const agent = await personal(mine, 'claude_code');
+  await mark(await personal(mine));
+  await ws.agent('Shared', mine);
+  const list = async (actor: string) => (await request(actor, 'GET', '/schedules/agents')).body.agents;
+  assert.deepEqual(await list(mine), [{ id: agent.id, name: 'Helper' }]);
+  for (const actor of [guest, agent.userId]) assert.deepEqual(await list(actor), []);
+  assert.ok(!(await list(owner)).some((each: { id: string }) => each.id === agent.id));
+});
+
+for (const [kind, who, create] of [['a Codex', () => member, personal], ['a shared agent', () => admin, helper]] as const) {
+  test(`a schedule stops, and tells its person, when ${kind} is a member's own from then on`, options, async () => {
+    const whose = who();
+    const agent = await create(whose);
+    const room = await ws.room('private', [whose, agent.userId]);
+    const id = await make(agent, room, whose);
+    const before = (await notices(whose)).length;
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${agent.id}`);
+    await mark(agent);
+    assert.deepEqual([(await due(id)).status, (await row(id)).stop_reason, (await posted(room)).length], ['stopped', 'personal', 0]);
+    assert.deepEqual((await notices(whose)).slice(before).map(notice => [notice.body, notice.link]),
+      [['The agent answers only its owner now, and such an agent has no schedules.', null]]);
+    for (const [path, method] of [['/resume', 'POST'], ['/run', 'POST'], ['', 'DELETE']] as const) {
+      assert.equal((await request(whose, method, `/schedules/${id}${path}`)).status, 404);
+    }
+  });
+}
+
+test('when a shared agent becomes its owner\'s Codex, only that owner\'s schedule goes on', options, async () => {
   const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
-  const before = (await notices(admin)).length;
+  const room = await ws.room('private', [owner, admin, agent.userId]);
+  const [ofOwner, theirs] = [await make(agent, room, admin), await make(agent, room, owner)];
+  const [before, told] = [(await notices(admin)).length, (await notices(owner)).length];
   await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${agent.id}`);
-  assert.deepEqual([(await due(id)).status, (await row(id)).stop_reason, (await posted(room)).length], ['stopped', 'personal', 0]);
-  assert.deepEqual((await notices(admin)).slice(before).map(notice => [notice.body, notice.link]),
-    [['The agent answers only its owner now, and such an agent has no schedules.', null]]);
-  for (const [path, method] of [['/resume', 'POST'], ['/run', 'POST'], ['', 'DELETE']] as const) {
-    assert.equal((await request(admin, method, `/schedules/${id}${path}`)).status, 404);
+  assert.deepEqual([(await due(theirs)).status, (await row(theirs)).stop_reason, (await posted(room)).length], ['stopped', 'not_allowed', 0]);
+  assert.deepEqual((await notices(owner)).slice(told).map(notice => [notice.body, notice.link]), [['You can no longer use or manage this agent.', null]]);
+  assert.equal((await request(owner, 'POST', `/schedules/${theirs}/resume`)).status, 403);
+  assert.equal((await due(ofOwner)).status, 'active');
+  assert.deepEqual((await posted(room)).map(message => message.user_id), [admin]);
+  assert.equal((await notices(admin)).length, before);
+});
+
+test('a notice links to where its person sees the schedules of that agent', options, async () => {
+  for (const [agent, whose, page] of [[await personal(member), member, '/settings/mcp-access'], [await helper(admin), admin, null]] as const) {
+    const room = await ws.room('private', [whose, agent.userId]);
+    const id = await make(agent, room, whose);
+    const before = (await notices(whose)).length;
+    await ws.run(sql`UPDATE agent_schedules SET ends_at = now() + interval '6 days' WHERE id = ${id}`);
+    await runDueSchedules();
+    await ws.run(sql`DELETE FROM space_members WHERE space_id = ${room} AND user_id = ${agent.userId}`);
+    await due(id);
+    const link = `${page ?? `/settings/agent-employees/${agent.id}/developer`}#schedules-${agent.id}`;
+    assert.deepEqual((await notices(whose)).slice(before).map(notice => [notice.title, notice.link]),
+      [['A schedule for Helper ends in a week', link], ['A schedule for Helper stopped', link]]);
   }
 });
 
-test('the upkeep tick asks for a scan only while something is due', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
+forBoth('the upkeep tick asks for a scan only while something is due', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
   await runDueSchedules();
   const none = { cron: [], dedupe: [] };
   assert.equal((await checkUpkeep(none)).agentSchedules, false);
-  const id = await make(agent, room, admin);
+  const id = await make(agent, room, whose);
   assert.equal((await checkUpkeep(none)).agentSchedules, false);
   await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
   assert.equal((await checkUpkeep(none)).agentSchedules, true);
@@ -462,8 +519,9 @@ test('the time between checks may be up to a day on both settings', options, asy
 test('a person who made a shared agent and is a member now has no schedules on it', options, async () => {
   const maker = await ws.person('Max', 'admin');
   const agent = await ws.agent('Shared', maker);
-  const room = await ws.room('private', [maker, agent.userId]);
-  const [timed, paused] = [await make(agent, room, maker), await make(agent, room, maker)];
+  const own = await personal(maker);
+  const room = await ws.room('private', [maker, agent.userId, own.userId]);
+  const [timed, paused, ofOwn] = [await make(agent, room, maker), await make(agent, room, maker), await make(own, room, maker)];
   await request(maker, 'POST', `/schedules/${paused}/pause`);
   await ws.run(sql`UPDATE org_members SET role = 'member' WHERE user_id = ${maker}`);
   assert.equal((await request(maker, 'GET', `/schedules?agent_employee_id=${agent.id}`)).status, 403);
@@ -476,14 +534,15 @@ test('a person who made a shared agent and is a member now has no schedules on i
   assert.equal((await posted(room)).length, 0);
   const told = (await notices(maker)).slice(before);
   assert.deepEqual(told.map(notice => [notice.title, notice.link]), [['A schedule for Shared stopped', null]], 'the page is not theirs any more');
+  assert.equal((await due(ofOwn)).status, 'active');
+  assert.equal((await posted(room)).length, 1, 'their own Codex keeps its schedules');
 });
 
 for (const name of ['Ops > Infra', 'Bot <1>', 'R&D | Lab', '<@x|y>']) {
-  test(`an agent named ${name} is mentioned whole`, options, async () => {
-    const agent = await helper(admin);
+  forBoth(`an agent named ${name} is mentioned whole`, async (agent, whose) => {
     await ws.run(sql`UPDATE agent_employees SET name = ${name} WHERE id = ${agent.id}`);
-    const room = await ws.room('private', [admin, agent.userId]);
-    await due(await make(agent, room, admin, { prompt: 'Go' }));
+    const room = await ws.room('private', [whose, agent.userId]);
+    await due(await make(agent, room, whose, { prompt: 'Go' }));
     const [message] = await posted(room);
     const label = /^<p><@([^|]+)\|([^<>|]*)> Go<\/p>$/.exec(message!.content);
     assert.ok(label, message!.content);
@@ -494,10 +553,9 @@ for (const name of ['Ops > Infra', 'Bot <1>', 'R&D | Lab', '<@x|y>']) {
   });
 }
 
-test('@all, @here and @channel in a prompt tell nobody as a mention', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, owner, agent.userId]);
-  const id = await make(agent, room, admin, { prompt: 'Tell @all and @here and @channel' });
+forBoth('@all, @here and @channel in a prompt tell nobody as a mention', async (agent, whose) => {
+  const room = await ws.room('private', [whose, owner, agent.userId]);
+  const id = await make(agent, room, whose, { prompt: 'Tell @all and @here and @channel' });
   await ws.run(sql`DELETE FROM job_queue WHERE org_id = ${ws.orgId} AND name = 'message-alerts'`);
   await due(id);
   const [message] = await posted(room);
@@ -578,12 +636,11 @@ test('a person made a guest is told that their schedules stopped', options, asyn
   assert.deepEqual([notice!.body, notice!.link], ['You left the workspace or became a guest.', null]);
 });
 
-test('Run now is refused once the last day is over', options, async () => {
-  const agent = await helper(admin);
-  const room = await ws.room('private', [admin, agent.userId]);
-  const id = await make(agent, room, admin);
+forBoth('Run now is refused once the last day is over', async (agent, whose) => {
+  const room = await ws.room('private', [whose, agent.userId]);
+  const id = await make(agent, room, whose);
   await ws.run(sql`UPDATE agent_schedules SET ends_at = now() - interval '1 minute' WHERE id = ${id}`);
-  const refused = await request(admin, 'POST', `/schedules/${id}/run`);
+  const refused = await request(whose, 'POST', `/schedules/${id}/run`);
   assert.deepEqual([refused.status, refused.body.code], [409, 'SCHEDULE_ENDED']);
   assert.equal((await posted(room)).length, 0);
 });
@@ -621,7 +678,7 @@ test('the list asks the database the same number of times for one schedule and f
   assert.equal(many.filter((each: { last_run: { message_id: string } | null }) => each.last_run?.message_id).length, 6);
 });
 
-test('leaving a room and a change to a schedule in it at the same moment both succeed', options, async () => {
+forBoth('leaving a room and a change to a schedule in it at the same moment both succeed', async (_agent, whose, another) => {
   const locksWaiting = async () => Number((await db.$client.query(`SELECT count(DISTINCT waiting.pid)::int AS n FROM pg_locks waiting
     JOIN pg_stat_activity a ON a.pid = waiting.pid WHERE NOT waiting.granted AND a.datname = current_database()`)).rows[0].n);
   const waitFor = async (count: number) => {
@@ -629,16 +686,16 @@ test('leaving a room and a change to a schedule in it at the same moment both su
     throw new Error(`${count} connections did not wait`);
   };
   for (const [what, path, method, body] of [['an edit', '', 'PATCH', { prompt: 'Later' }], ['a run', '/run', 'POST', undefined]] as const) {
-    const agent = await helper(admin);
-    const room = await ws.room('private', [admin, agent.userId]);
-    const id = await make(agent, room, admin);
+    const agent = await another();
+    const room = await ws.room('private', [whose, agent.userId]);
+    const id = await make(agent, room, whose);
     const holder = await db.$client.connect();
     try {
       await holder.query('BEGIN');
       await holder.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [agent.userId]);
-      const changed = request(admin, method, `/schedules/${id}${path}`, body);
+      const changed = request(whose, method, `/schedules/${id}${path}`, body);
       await waitFor(1);
-      const left = request(admin, 'DELETE', `/spaces/${room}/members/me`);
+      const left = request(whose, 'DELETE', `/spaces/${room}/members/me`);
       await waitFor(2);
       await holder.query('COMMIT');
       assert.deepEqual([(await changed).status, (await left).status], [200, 200], what);
