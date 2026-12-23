@@ -51,6 +51,7 @@ import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } fr
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
 import { toPlainText } from '../lib/plain-text.js';
+import { contentDispositionAttachment } from '../lib/impex-image.js';
 import { storedMessagePreview } from '../lib/preview-cut.js';
 import { emitVisibleNotification } from '../lib/notification-delivery.js';
 import {
@@ -59,6 +60,7 @@ import {
   parseTaskTableQuery,
 } from '../lib/task-table-query.js';
 import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, tableOrderKeys, type TableDays, type TableOrderKey } from '../lib/task-table-sql.js';
+import { exportTasksCsv, TaskExportError } from '../lib/task-csv-export.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
@@ -640,6 +642,7 @@ taskRoutes.get('/table', async (c) => {
     }
 
     const days = await tableDays(c.req.query('tz'), user);
+    // The table lists top-level tasks; the export adds their subtasks (lib/task-csv-export.ts).
     const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
     const keys = tableOrderKeys(query);
     const cursorSignature = JSON.stringify({
@@ -742,6 +745,29 @@ taskRoutes.get('/table', async (c) => {
   } catch (err) {
     console.error('Failed to query task table:');
     return c.json({ error: 'Failed to query task table', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/tasks/table/export — every task that matches the table's filters, with its subtasks, as a CSV file.
+taskRoutes.get('/table/export', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = parseTaskTableQuery(c.req.query());
+    if (!parsed.success) return c.json({ error: 'Invalid table query', code: 'VALIDATION_ERROR' }, 400);
+    const file = await exportTasksCsv(parsed.data, user, c.req.query('tz'), c.req.raw.signal);
+    return new Response(file.body, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Length': String(file.size),
+        'Content-Disposition': contentDispositionAttachment(file.name, '.csv'),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (err) {
+    if (err instanceof TaskExportError) return c.json({ error: err.message, code: err.code }, err.status);
+    console.error('Failed to export tasks:');
+    return c.json({ error: 'The export did not finish. Try again.', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
