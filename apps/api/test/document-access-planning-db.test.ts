@@ -51,6 +51,7 @@ import { briefCitationsVisibleSql, linkedDocumentsQuery, previousMeetingNotesQue
 import { driveFolderDocumentsQuery, searchDocumentsQuery } from '../src/lib/agent-document-tools.js';
 import { documentAudienceQuery, documentsOpenableByAllQuery, drivesVisibleToAllQuery } from '../src/lib/document-audience.js';
 import { openableDocumentTitlesQuery } from '../src/lib/agent-message-run-details.js';
+import { namedDriveFilesQuery, searchDriveFilesQuery } from '../src/lib/drive-files.js';
 import { searchRouteDocumentsQuery } from '../src/routes/search.js';
 import { documentMentionSearchQuery, mentionedInQuery } from '../src/lib/native-mentions.js';
 import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
@@ -372,6 +373,9 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       )).limit(10).toSQL()],
       // GET /api/search's documents group, the route's own query (A2): full text or a title substring.
       ['search', searchRouteDocumentsQuery({ orgId: fx.orgId, userId: member, q: words }).toSQL()],
+      // GET /api/search's files group: the file rule asked once for each drive and folder.
+      ['search files', searchDriveFilesQuery({ id: member, org_id: fx.orgId }, words)!.toSQL()],
+      ['search files (names)', namedDriveFilesQuery({ id: member, org_id: fx.orgId }, ['a', 'b', 'c', 'd', 'e']).toSQL()],
     ];
   });
 });

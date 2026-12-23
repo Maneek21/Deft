@@ -78,6 +78,7 @@
 // from there unless the code must not load the app's database client.
 import { sql, type SQL } from 'drizzle-orm';
 import { DOC_ROLES, documents, drives, type DocRole } from '@deft/db/documents';
+import { driveFiles } from '@deft/db/drive-files';
 import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
 
 export type { DocRole };
@@ -516,6 +517,27 @@ export function visibleDriveFileIdSql(userId: string | SQL, orgId: OrgRef, drive
     WHERE access_file.is_deleted = false AND access_drive.is_deleted = false
       AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
       AND ${anyGrant([driveGrants(user, accessDrive), folderFileGrants(user, sql.raw('access_file.folder_id'), accessDrive)], checkedRole(min))})`;
+}
+
+/**
+ * The same rule for a query over the `drive_files` table (not aliased): true
+ * for a live file of `orgId` that `userId` can open, through its drive's role
+ * or a chat folder it sits under. The grants are visibleDriveFileIdSql's,
+ * asked once for each drive and folder of the workspace rather than once for
+ * each file, for a search over many files. Only folders of a drive that has a
+ * folder linked to one of the person's chats are asked about.
+ */
+export function visibleDriveFileCondition(userId: string, orgId: string): SQL {
+  return sql`(${driveFiles.org_id} = ${orgId} AND ${driveFiles.is_deleted} = false AND (
+    ${driveFiles.drive_id} IN (SELECT ${drives.id} FROM ${drives} WHERE ${visibleDriveCondition(userId, orgId)})
+    OR ${driveFiles.folder_id} IN (SELECT access_folder.id FROM doc_folders access_folder
+      JOIN drives access_drive ON access_drive.id = access_folder.drive_id AND access_drive.org_id = access_folder.org_id
+      WHERE access_folder.org_id = ${orgId} AND access_drive.is_deleted = false
+        AND access_folder.drive_id IN (SELECT access_near_link.drive_id FROM doc_folder_links access_near_link
+          JOIN space_members access_near_seat ON access_near_seat.space_id = access_near_link.principal_id
+          WHERE access_near_link.org_id = ${orgId} AND access_near_link.principal_type = 'space' AND access_near_seat.user_id = ${userId})
+        AND ${activeActorSql(userId, orgId)}
+        AND ${anyGrant([folderFileGrants(userId, sql.raw('access_folder.id'), accessDrive)], 'view')})))`;
 }
 
 /**
