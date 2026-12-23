@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatLength, hoursHref, hoursQuery, hoursTaskTitle, hoursView, lengthProblem, parseLength, periodDays } from '@/lib/hours';
+import { dayProblem, formatLength, hoursHref, hoursQuery, hoursTaskTitle, hoursView, lengthProblem, parseLength, periodDays } from '@/lib/hours';
 
 test('a length is read in every way people type it', () => {
   for (const [typed, minutes] of [
@@ -43,6 +43,23 @@ test('an address opens the page it was made from, and a wrong one opens my own h
   assert.deepEqual(open('show=all&period=dates&from=x&page=-2'), plain);
   // Nobody else can be chosen in my own hours.
   assert.equal(hoursQuery({ ...plain, person: 'u2' }).get('user_id'), null);
+});
+
+test('two dates the wrong way round are turned, and a day that does not exist or is before 2000 opens this week', () => {
+  const open = (search: string) => hoursView(new URLSearchParams(search), '2026-12-23');
+  const { from, to, period } = open('period=dates&from=2026-03-31&to=2026-01-01');
+  assert.deepEqual([period, from, to], ['dates', '2026-01-01', '2026-03-31']);
+  for (const wrong of ['from=2026-02-30&to=2026-03-01', 'from=2026-02-01&to=2026-13-01', 'from=1999-12-31&to=2026-01-01', 'from=2026-01-01']) {
+    assert.deepEqual(open(`period=dates&${wrong}`), open(''), wrong);
+  }
+  assert.equal(open('page=99999999').page, 999_999, 'the highest page the server takes');
+  for (const wrong of ['0', '-1', '1.5', 'x', '']) assert.equal(open(`page=${wrong}`).page, 1, wrong);
+});
+
+test('a day that cannot be saved says why', () => {
+  assert.deepEqual(['', '1999-12-31', '2000-01-01', '2026-12-23', '2026-12-24'].map((day) => dayProblem(day, '2026-12-23')),
+    ['Choose a day.', 'The day can’t be before Jan 1, 2000.', null, null, 'The day can’t be in the future.']);
+  assert.equal(dayProblem('2026-12-24', '2026-12-23', '2026-12-24'), null, 'an entry keeps its day');
 });
 
 test('a task without a name says why', () => {

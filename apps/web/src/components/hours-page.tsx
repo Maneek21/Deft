@@ -15,7 +15,7 @@ import { useAuth } from '@/lib/auth-context';
 import { formatDueDate } from '@/lib/due-date';
 import { HttpError } from '@/lib/drive-actions';
 import {
-  formatLength, hoursHref, hoursQuery, hoursTaskTitle, hoursView, PERIODS, periodDays, today,
+  DAY_TOO_EARLY, formatLength, hoursHref, hoursQuery, hoursTaskTitle, hoursView, PERIODS, periodDays, today, tooEarly,
   type HoursFilters, type HoursReport, type HoursRow, type HoursScope, type HoursTotals, type HoursView,
 } from '@/lib/hours';
 import { sessionSWRKey } from '@/lib/session-cache';
@@ -51,21 +51,36 @@ export function HoursPage() {
   ];
   // An address can ask for what this person may not see, or no longer: they get their own.
   const scope = !filters || scopes.some(({ id }) => id === asked.scope) ? asked.scope : 'mine';
-  const project = scope !== 'project' ? asked.project
-    : filters?.projects.find(({ id }) => id === asked.project)?.id ?? filters?.projects[0]?.id ?? null;
-  const view: HoursView = { ...asked, scope, project };
+  const view: HoursView = { ...asked, scope, project: asked.project ?? (scope === 'project' ? filters?.projects[0]?.id ?? null : null) };
+  const projects = (scope === 'mine' ? filters?.my_projects : filters?.projects) ?? [];
+  const projectChoices = withAsked(projects, view.project, 'Unknown project');
+  const personChoices = withAsked(filters?.people ?? [], view.person, 'Unknown person');
+  // A list of one project that is not among theirs has nothing to ask for.
+  const noProject = scope === 'project' && filters !== undefined && projectChoices !== projects;
 
   const question = hoursQuery(view).toString();
-  const ready = scope === 'mine' || filters !== undefined;
+  const mayAskAll = user?.role === 'owner' || user?.role === 'admin';
+  const names = asked.project !== null || (scope !== 'mine' && asked.person !== null);
+  const ready = filters !== undefined ? !noProject : !names && (scope === 'mine' || (scope === 'everyone' && mayAskAll));
   const list = useSWR<HoursReport>(ready ? scoped(`/api/time?${question}&page=${view.page}`) : null, fetchScopedJson);
   // The totals stay while another page of the same list is on its way.
   const [kept, setKept] = useState<{ question: string; report: HoursReport } | null>(null);
   useEffect(() => { if (list.data) setKept({ question, report: list.data }); }, [list.data, question]);
-  const report = list.data ?? (kept?.question === question && !list.error ? kept.report : undefined);
+  // The right to see these hours ended: what was read before goes at once, and so may the choices.
+  const denied = list.error instanceof HttpError && (list.error.status === 403 || list.error.status === 404) ? list.error : null;
+  const { mutate: readChoices } = choices;
+  useEffect(() => { if (denied) { setKept(null); void readChoices(); } }, [denied, readChoices]);
+  const report = denied ? undefined : list.data ?? (kept?.question === question && !list.error ? kept.report : undefined);
+  const pages = report ? Math.max(1, Math.ceil(report.total_entries / report.page_size)) : 1;
+  // A page beyond the last one, from an old address or after a deletion, opens the last one.
+  const lastPage = list.data && view.page > pages ? hoursHref({ ...view, page: pages }) : null;
+  useEffect(() => { if (lastPage) router.replace(lastPage, { scroll: false }); }, [lastPage, router]);
 
   const [dialog, setDialog] = useState<{ kind: 'edit' | 'delete'; row: HoursRow } | null>(null);
   const listTop = useRef<HTMLHeadingElement>(null);
-  const change = (patch: Partial<HoursView>) => router.replace(hoursHref({ ...view, page: 1, ...patch }), { scroll: false });
+  const [early, setEarly] = useState(false);
+  const change = (patch: Partial<HoursView>) => { setEarly(false); router.replace(hoursHref({ ...view, page: 1, ...patch }), { scroll: false }); };
+  const changeDay = (day: string | null, patch: (day: string) => Partial<HoursView>) => { if (day && tooEarly(day)) setEarly(true); else if (day) change(patch(day)); };
   const refresh = () => { void list.mutate(); void choices.mutate(); };
 
   const refused = [choices.error, list.error].some((error) => error instanceof HttpError && error.status === 404);
@@ -73,9 +88,7 @@ export function HoursPage() {
     return <EmptyState icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />} title="There is nothing here" description="This page does not exist, or you may not have access." action={{ label: 'Go to Tasks', href: '/tasks' }} />;
   }
 
-  const pages = report ? Math.max(1, Math.ceil(report.total_entries / report.page_size)) : 1;
-  const projects = scope === 'mine' ? filters?.my_projects ?? [] : filters?.projects ?? [];
-  const narrowed = (scope !== 'project' && view.project !== null) || (scope !== 'mine' && view.person !== null);
+  const narrowed = noProject || (scope !== 'project' && view.project !== null) || (scope !== 'mine' && view.person !== null);
   const turn = (page: number) => { change({ page }); listTop.current?.focus(); };
 
   return (
@@ -100,29 +113,32 @@ export function HoursPage() {
               <MenuSelect variant="filter" ariaLabel="Period" value={view.period} options={PERIODS} active menuWidth={180}
                 onChange={(period) => change(period === 'dates' ? { period } : { period, ...periodDays(period, today()) })} />
               {view.period === 'dates' && <>
-                <DateField aria-label="From" value={view.from} onCommit={(day) => { if (day) change({ from: day, to: day > view.to ? day : view.to }); }} className="deft-input w-[136px] px-2 text-[12px]" />
-                <DateField aria-label="To" value={view.to} onCommit={(day) => { if (day) change({ to: day, from: day < view.from ? day : view.from }); }} className="deft-input w-[136px] px-2 text-[12px]" />
+                <DateField aria-label="From" value={view.from} onCommit={(date) => changeDay(date, (day) => ({ from: day, to: day > view.to ? day : view.to }))} className="deft-input w-[136px] px-2 text-[12px]" />
+                <DateField aria-label="To" value={view.to} onCommit={(date) => changeDay(date, (day) => ({ to: day, from: day < view.from ? day : view.from }))} className="deft-input w-[136px] px-2 text-[12px]" />
               </>}
-              {(projects.length > 0 || view.project) && (
+              {filters && projectChoices.length > 0 && (
                 <MenuSelect variant="filter" ariaLabel="Project" value={view.project ?? ''} active={view.project !== null} menuWidth={260}
-                  options={[...(scope === 'project' ? [] : [{ value: '', label: 'All projects' }]), ...projects.map(({ id, name }) => ({ value: id, label: name }))]}
+                  options={[...(scope === 'project' ? [] : [{ value: '', label: 'All projects' }]), ...projectChoices.map(({ id, name }) => ({ value: id, label: name }))]}
                   onChange={(id) => change({ project: id || null })} />
               )}
-              {scope !== 'mine' && ((filters?.people.length ?? 0) > 0 || view.person) && (
+              {filters && scope !== 'mine' && personChoices.length > 0 && (
                 <MenuSelect variant="filter" ariaLabel="Person" value={view.person ?? ''} active={view.person !== null} menuWidth={240}
-                  options={[{ value: '', label: 'All people' }, ...(filters?.people ?? []).map(({ id, name }) => ({ value: id, label: name }))]}
+                  options={[{ value: '', label: 'All people' }, ...personChoices.map(({ id, name }) => ({ value: id, label: name }))]}
                   onChange={(id) => change({ person: id || null })} />
               )}
-              {narrowed && <button type="button" onClick={() => change({ person: null, ...(scope === 'project' ? {} : { project: null }) })} className="deft-btn deft-btn-ghost deft-btn-sm">Clear</button>}
+              {narrowed && <button type="button" onClick={() => change({ person: null, ...(scope === 'project' && !noProject ? {} : { project: null }) })} className="deft-btn deft-btn-ghost deft-btn-sm">Clear</button>}
             </div>
+            {early && <p role="alert" className="text-[12px] leading-4 text-[var(--danger)]">{DAY_TOO_EARLY}</p>}
           </div>}
         />
       </div>
 
       <div id={PANEL_ID} {...(scopes.length > 1 ? { role: 'tabpanel', 'aria-labelledby': segmentedTabId(PANEL_ID, scope) } : {})}
         className="flex-1 bg-[var(--surface-container-low)] px-4 py-4 max-md:flex-shrink-0 md:min-h-0 md:overflow-y-auto md:px-6">
-        {choices.error && !filters && scope !== 'mine' ? (
+        {choices.error && !filters && !ready ? (
           <LoadFailed what="the hours" onRetry={() => void choices.mutate()} />
+        ) : noProject ? (
+          <EmptyState icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />} title="Unknown project" description="You don’t see the hours of this project. Choose another one." />
         ) : list.error && !report ? (
           <LoadFailed what="the hours" refused={list.error instanceof HttpError && list.error.status === 403} onRetry={refresh} />
         ) : !report ? (
@@ -167,6 +183,11 @@ export function HoursPage() {
       {dialog?.kind === 'delete' && <DeleteTimeDialog entry={dialog.row} onClose={() => setDialog(null)} onDeleted={refresh} />}
     </div>
   );
+}
+
+/** The choices, with the one the address asks for when it is not among them. The same list when it is. */
+function withAsked(list: Array<{ id: string; name: string }>, id: string | null, unknown: string) {
+  return id === null || list.some((one) => one.id === id) ? list : [...list, { id, name: unknown }];
 }
 
 const taskLine = ({ task }: HoursRow) => [task.key, hoursTaskTitle(task)].filter(Boolean).join(' ');
@@ -222,7 +243,8 @@ function Entries({ rows, phone, withPerson, busy, onAct }: {
       <button type="button" onClick={() => onAct('delete', row)} aria-label={`Delete ${formatLength(row.minutes)} on ${formatDueDate(row.day)}, ${taskLine(row)}`} title="Delete" className="deft-icon-button"><Trash2 size={14} aria-hidden="true" /></button>
     </span>
   );
-  if (rows.length === 0) return <p className="py-3 text-[13px] text-[var(--on-surface-variant)]">No entries on this page.</p>;
+  // Only on the way from a page beyond the last one.
+  if (rows.length === 0) return <div role="status" aria-label="Loading entries" className="skeleton h-40 rounded-[var(--radius-lg)]" />;
   if (phone) {
     return (
       <ul aria-busy={busy} className={busy ? 'opacity-60' : undefined}>

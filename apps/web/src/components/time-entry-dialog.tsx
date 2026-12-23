@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { api } from '@/lib/api';
-import { formatLength, LENGTH_HINT, lengthProblem, NOTE_MAX, parseLength, taskHoursPath, timeEntryPath, today, withZone, type TimeEntry } from '@/lib/hours';
+import { dayProblem, formatLength, LENGTH_HINT, lengthProblem, NOTE_MAX, parseLength, taskHoursPath, timeEntryPath, today, withZone, type TimeEntry } from '@/lib/hours';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { read, send } from '@/lib/settings-request';
 import ConfirmDialog from './confirm-dialog';
@@ -26,6 +26,9 @@ export function TimeEntryDialog({ taskId, taskName, entry, onClose, onSaved }: {
   const [note, setNote] = useState(entry?.note ?? '');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<{ at: 'day' | 'length' | 'form'; text: string } | null>(null);
+  // Enter in the day field sends the form in the same moment, before the new day is drawn: what is saved is read here.
+  const chosenDay = useRef(day);
+  const chooseDay = (date: string) => { chosenDay.current = date; setDay(date); setProblem(null); };
   const lengthRef = useRef<HTMLInputElement>(null);
   const running = useRef(false);
   const intent = useRef(createNativeCreateIntent(`task-time:${taskId ?? 'change'}`));
@@ -36,12 +39,12 @@ export function TimeEntryDialog({ taskId, taskName, entry, onClose, onSaved }: {
     if (running.current) return;
     const wrong = lengthProblem(length);
     if (wrong) { setProblem({ at: 'length', text: wrong }); lengthRef.current?.focus(); return; }
-    // An entry keeps its day, also for somebody who has travelled west since.
-    if (!day || (day > today() && day !== entry?.day)) { setProblem({ at: 'day', text: day ? 'The day can’t be in the future.' : 'Choose a day.' }); return; }
+    const wrongDay = dayProblem(chosenDay.current, today(), entry?.day);
+    if (wrongDay) { setProblem({ at: 'day', text: wrongDay }); return; }
     running.current = true;
     setBusy(true);
     setProblem(null);
-    const body = { day, minutes: parseLength(length)!, note: note.trim() ? note : null };
+    const body = { day: chosenDay.current, minutes: parseLength(length)!, note: note.trim() ? note : null };
     let answer: Awaited<ReturnType<typeof read>>;
     if (entry) answer = await read(api.patch(withZone(timeEntryPath(entry.id)), body));
     else {
@@ -88,7 +91,7 @@ export function TimeEntryDialog({ taskId, taskName, entry, onClose, onSaved }: {
           <div className="min-w-0">
             <label htmlFor={`${id}-day`} className="deft-label mb-1.5 block">Day</label>
             <DateField
-              id={`${id}-day`} value={day} onCommit={(date) => { setDay(date ?? ''); setProblem(null); }}
+              id={`${id}-day`} value={day} onCommit={(date) => chooseDay(date ?? '')} onUnfinished={() => chooseDay('')}
               aria-invalid={problem?.at === 'day' || undefined} aria-describedby={problem?.at === 'day' ? `${id}-problem` : undefined}
               className="deft-input w-full min-w-0 px-2.5 text-[13px]"
             />

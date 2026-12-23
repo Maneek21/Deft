@@ -51,7 +51,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, answers: Record<string, unknown>, { on = 'task', at = '/tasks/hours', role = 'member', width = 1190 } = {}) {
+async function open(t: any, answers: Record<string, unknown>, { on = 'task', at = '/tasks/hours', role = 'member', width = 1190, before = undefined as undefined | ((page: any) => Promise<void>) } = {}) {
   const session = await browser.newContext({ viewport: { width, height: 844 } });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -60,6 +60,7 @@ async function open(t: any, answers: Record<string, unknown>, { on = 'task', at 
   await page.goto(`${ORIGIN}${at}`);
   await page.evaluate((data: any) => { Object.assign(window as any, data); }, { __page: on, __deftTestUser: { role }, __answers: answers });
   await page.evaluate(`window.__deftApiOverride = async (method, bare) => { if (method === 'POST') await new Promise((done) => setTimeout(done, 150)); return window.__answers[method + ' ' + bare] ?? { body: {} }; }`);
+  await before?.(page);
   await page.addScriptTag({ content: js });
   return page;
 }
@@ -154,4 +155,168 @@ test('a failed read says so, and nothing is wider than a phone', async (t) => {
   await phone.getByRole('heading', { name: 'Entries' }).waitFor();
   assert.equal(await phone.getByRole('table').count(), 0);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('a day that is typed and sent with Enter is the day that is saved, for a new entry and for an old one', async (t) => {
+  const page = await open(t, { [TASK]: { body: MINE }, 'POST /api/time/tasks/t1': { status: 201, body: { entry: ENTRY_ROW } }, 'PATCH /api/time/entries/e1': { body: { entry: ENTRY_ROW } } });
+  // Month first, as this browser writes a date, and year first, as Deft does.
+  for (const [typed, saved] of [['11052025', '2025-11-05'], ['2025-11-06', '2025-11-06']] as const) {
+    await page.getByRole('button', { name: 'Log time' }).click();
+    await page.getByLabel('Length').fill('2h');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => (window as any).__deftLastPost.day), saved);
+  }
+  await page.getByRole('button', { name: /1h 30m/ }).click();
+  await page.getByRole('button', { name: 'Edit 1h 30m on Dec 1, 2026' }).click();
+  await page.getByLabel('Length').focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('11072025');
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPatch.day), '2025-11-07');
+});
+
+test('the form sent in the very moment the day is typed, and a day left half typed or that does not exist', async (t) => {
+  const page = await open(t, { [TASK]: { body: MINE }, 'POST /api/time/tasks/t1': { status: 201, body: { entry: ENTRY_ROW } } });
+  await page.getByRole('button', { name: 'Log time' }).click();
+  await page.getByLabel('Length').fill('2h');
+  for (const typed of ['1105202', '02302025', '2025-02-30']) {
+    await page.getByLabel('Length').focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: 'Choose a day.' }).waitFor();
+  }
+  assert.equal(await page.getByLabel('Day').inputValue(), '');
+  assert.equal((await calls(page)).filter((call) => call.method === 'POST').length, 0);
+  await page.getByLabel('Length').focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('11052025');
+  await page.evaluate(() => {
+    const field = document.activeElement as HTMLInputElement;
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    field.form!.requestSubmit();
+  });
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPost.day), '2025-11-05');
+});
+
+test('a day in the future or before 2000 that is typed and sent with Enter says so and is not sent', async (t) => {
+  const page = await open(t, { [TASK]: { body: MINE } });
+  await page.getByRole('button', { name: 'Log time' }).click();
+  const dialog = page.getByRole('dialog');
+  for (const [typed, said] of [['01012999', 'The day can’t be in the future.'], ['12311999', 'The day can’t be before Jan 1, 2000.']] as const) {
+    await dialog.getByLabel('Length').fill('2h');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Enter');
+    await dialog.getByRole('alert').filter({ hasText: said }).waitFor();
+    assert.equal(await dialog.getByLabel('Day').getAttribute('aria-invalid'), 'true');
+  }
+  assert.equal((await calls(page)).filter((call) => call.method === 'POST').length, 0);
+});
+
+test('an entry with a day ahead of today keeps it when something else is changed', async (t) => {
+  const ahead = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+  const page = await open(t, { [TASK]: { body: { ...MINE, entries: [{ ...ENTRY_ROW, day: ahead }] } }, 'PATCH /api/time/entries/e1': { body: { entry: ENTRY_ROW } } });
+  await page.getByRole('button', { name: /1h 30m/ }).click();
+  await page.getByRole('button', { name: /^Edit 1h 30m/ }).click();
+  await page.getByLabel('Length').fill('45m');
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { day: ahead, minutes: 45, note: '<b>draft</b>' });
+});
+
+/** The answer for the choices is held until the test lets it go. */
+const holdChoices = (page: any) => page.evaluate(() => {
+  const answer = (window as any).__deftApiOverride;
+  const gate = new Promise((done) => { (window as any).__letGo = done; });
+  (window as any).__deftApiOverride = async (method: string, bare: string, full: string) => { if (bare === '/api/time/filters') await gate; return answer(method, bare, full); };
+});
+
+test('the hours are asked for at once, and wait for the choices only when the address names one or may not be theirs', async (t) => {
+  for (const [at, role, waits] of [
+    ['/tasks/hours', 'member', false], ['/tasks/hours?show=everyone', 'owner', false], ['/tasks/hours?show=everyone', 'member', true],
+    ['/tasks/hours?show=project', 'member', true], ['/tasks/hours?project=p1', 'member', true], ['/tasks/hours?show=everyone&person=u2', 'admin', true],
+  ] as const) {
+    const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at, role, before: holdChoices });
+    if (waits) {
+      await page.waitForTimeout(250);
+      assert.equal((await calls(page)).filter((call) => call.path.startsWith('/api/time?')).length, 0, at);
+      assert.equal(await page.getByRole('button', { name: /^(Project|Person)$/ }).count(), 0, 'no empty button while it waits');
+    } else await page.getByRole('heading', { name: 'Entries' }).waitFor();
+    await page.evaluate(() => (window as any).__letGo());
+    await page.getByRole('heading', { name: 'Entries' }).waitFor();
+    assert.equal((await calls(page)).filter((call) => call.path.startsWith('/api/time?')).length, 1, `${at} is asked once`);
+  }
+});
+
+test('the hours of others leave the screen the moment the server refuses them, and the choices are read again', async (t) => {
+  for (const status of [403, 404]) {
+    const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?show=project&project=p1' });
+    await page.getByRole('heading', { name: 'Entries' }).waitFor();
+    await page.evaluate(([list, choices, code]: any) => {
+      const own = { total_minutes: 5, total_entries: 0, page_size: 50, entries: [], by_project: { rows: [], rest: null }, by_person: { rows: [], rest: null }, by_task: { rows: [], rest: null } };
+      const gate = new Promise((done) => { (window as any).__letGo = done; });
+      (window as any).__deftApiOverride = async (_method: string, bare: string, full: string) => {
+        if (bare === choices) { await gate; return { body: { see_everyone: false, my_projects: [], projects: [], people: [] } }; }
+        return bare === list && full.includes('scope=project') ? { status: code, body: { error: 'x', code: 'x' } } : { body: own };
+      };
+    }, ['/api/time', '/api/time/filters', status]);
+    const before = (await calls(page)).filter((call) => call.path === '/api/time/filters').length;
+    // As a window does that comes to the front again.
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
+    await page.getByRole('heading', { name: 'Entries' }).waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('10h').count(), 0, 'no number is left');
+    assert.ok((await calls(page)).filter((call) => call.path === '/api/time/filters').length > before);
+    await page.evaluate(() => (window as any).__letGo());
+    await page.getByText('No hours in this period').waitFor();
+    assert.equal(await page.getByRole('tab').count(), 0);
+  }
+});
+
+test('a project or person of the address that is not in the list has a name and a way out', async (t) => {
+  const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?show=everyone&project=gone&person=nobody' });
+  await page.getByRole('button', { name: 'Project: Unknown project' }).waitFor();
+  await page.getByRole('button', { name: 'Person: Unknown person' }).waitFor();
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await page.getByRole('button', { name: 'Project: All projects' }).waitFor();
+  await page.getByRole('button', { name: 'Person: All people' }).waitFor();
+
+  const led = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?show=project&project=gone' });
+  await led.getByRole('button', { name: 'Project: Unknown project' }).waitFor();
+  assert.equal((await calls(led)).filter((call) => call.path.startsWith('/api/time?')).length, 0, 'nothing to ask about it');
+  await led.getByRole('button', { name: 'Clear' }).click();
+  await led.getByRole('button', { name: 'Project: Website' }).waitFor();
+  await led.getByRole('heading', { name: 'Entries' }).waitFor();
+});
+
+test('a page beyond the last one opens the last one', async (t) => {
+  const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?page=9999999' });
+  await page.getByText('Page 2 of 2').waitFor();
+  await page.getByRole('heading', { name: 'Entries' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('page'), '2');
+});
+
+test('one of the two dates before 2000 says so and changes nothing', async (t) => {
+  const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?period=dates&from=2026-12-01&to=2026-12-31' });
+  await page.getByRole('heading', { name: 'Entries' }).waitFor();
+  for (const label of ['From', 'To']) {
+    await page.getByLabel(label, { exact: true }).focus();
+    await page.keyboard.type('12311999');
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: 'The day can’t be before Jan 1, 2000.' }).waitFor();
+    assert.equal(new URL(page.url()).search, '?period=dates&from=2026-12-01&to=2026-12-31');
+    assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), label === 'From' ? '2026-12-01' : '2026-12-31');
+    await page.getByLabel(label, { exact: true }).blur();
+  }
+  await page.getByLabel('From', { exact: true }).focus();
+  await page.keyboard.type('12152026');
+  await page.keyboard.press('Enter');
+  await page.getByRole('alert').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => location.search === '?period=dates&from=2026-12-15&to=2026-12-31');
 });

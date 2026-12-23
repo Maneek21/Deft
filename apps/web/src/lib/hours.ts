@@ -1,6 +1,7 @@
 // Hours written down on tasks: how a length is typed and shown, the periods of
 // the Hours page, and what the server answers (apps/api/src/lib/task-time.ts).
 import { dateKeyInUserTimezone, getUserTimezone } from './time';
+import { yearFirstDate } from './typed-date';
 
 export const DAY_MINUTES = 24 * 60;
 export const NOTE_MAX = 500;
@@ -45,6 +46,16 @@ export function lengthProblem(text: string): string | null {
   return minutes > DAY_MINUTES ? 'One entry has at most 24 hours.' : null;
 }
 
+export const DAY_TOO_EARLY = 'The day can’t be before Jan 1, 2000.';
+/** Why a day can't be saved, or null when it can. An entry keeps its day, also for somebody who has travelled west since. */
+export function dayProblem(day: string, now: string, kept?: string): string | null {
+  if (!day) return 'Choose a day.';
+  if (tooEarly(day)) return DAY_TOO_EARLY;
+  return day > now && day !== kept ? 'The day can’t be in the future.' : null;
+}
+/** The server takes days from 2000 on: an older one is a slip of the keyboard. */
+export const tooEarly = (day: string) => day < '2000-01-01';
+
 /** "1h 30m", "45m", "1,204h". */
 export function formatLength(minutes: number): string {
   const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
@@ -83,19 +94,21 @@ export function periodDays(period: Exclude<Period, 'dates'>, day: string): { fro
 export type HoursScope = 'mine' | 'project' | 'everyone';
 export type HoursView = { scope: HoursScope; period: Period; from: string; to: string; project: string | null; person: string | null; page: number };
 
-const DAY = /^[2-9]\d{3}-\d{2}-\d{2}$/;
+const isDay = (text: string) => yearFirstDate(text) === text && !tooEarly(text);
+/** The highest page number the server takes. */
+const LAST_PAGE = 999_999;
 /** The page an address opens. What it does not say, or says wrong, is my own hours of this week. */
 export function hoursView(search: Pick<URLSearchParams, 'get'>, day: string): HoursView {
   const scope = search.get('show');
   const asked = PERIODS.find(({ value }) => value === search.get('period'))?.value ?? 'this_week';
   const [from, to] = [search.get('from') ?? '', search.get('to') ?? ''];
-  const typed = asked === 'dates' && DAY.test(from) && DAY.test(to);
+  const typed = asked === 'dates' && isDay(from) && isDay(to);
   const period = asked === 'dates' && !typed ? 'this_week' : asked;
   const page = Number(search.get('page'));
   return {
     scope: scope === 'project' || scope === 'everyone' ? scope : 'mine', period,
-    ...(period === 'dates' ? { from, to } : periodDays(period, day)),
-    project: search.get('project'), person: search.get('person'), page: Number.isInteger(page) && page > 0 ? page : 1,
+    ...(period === 'dates' ? from <= to ? { from, to } : { from: to, to: from } : periodDays(period, day)),
+    project: search.get('project'), person: search.get('person'), page: Number.isInteger(page) && page > 0 ? Math.min(page, LAST_PAGE) : 1,
   };
 }
 
