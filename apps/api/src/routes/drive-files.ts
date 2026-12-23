@@ -93,7 +93,7 @@ export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'l
 }
 
 /** The answer for a thrown error: a refusal, a limit, a closed request (499) or a 500 that names nothing. */
-function failed(c: Context, error: unknown, what: string): Response {
+export function failed(c: Context, error: unknown, what: string): Response {
   const kind = failureKind(c.req.raw.signal, error);
   try {
     if (kind === 'refusal') {
@@ -452,6 +452,19 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
+/** The headers every download of a drive file is sent with, here and through a file link (routes/drive-file-links.ts). */
+export function driveFileDownloadHeaders(file: Parameters<typeof downloadContentType>[0] & { size_bytes: number }, name: string): Record<string, string> {
+  return {
+    'Content-Type': downloadContentType(file),
+    'Content-Length': String(file.size_bytes),
+    'Content-Disposition': attachmentDisposition(name),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': DOWNLOAD_CSP,
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+}
+
 // GET /api/drive-files/:id/content[?version=<version id>][&purpose=preview]: download the current version (view) or an older
 // one (edit, never a guest). Audited as drive_file.download either way; `purpose=preview` (the file page's image preview) is
 // recorded in the entry and changes nothing else.
@@ -513,16 +526,8 @@ driveFileRoutes.get('/:id/content', async (c) => {
     const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });
     handedOff = true;
     return new Response(tracked, {
-      headers: {
-        'Content-Type': downloadContentType(delivery.file),
-        'Content-Length': String(delivery.file.size_bytes),
-        'Content-Disposition': attachmentDisposition(versionNumber && versionNumber !== viewer.file.version_count
-          ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': DOWNLOAD_CSP,
-        'Cross-Origin-Resource-Policy': 'same-origin',
-      },
+      headers: driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
+        ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
     });
   } catch (error) {
     if (error instanceof AttachmentDownloadAuthorityError) return c.json({ error: error.message, code: error.code }, error.status);
