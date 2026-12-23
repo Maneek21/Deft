@@ -544,3 +544,28 @@ test('a message that lands while the chat is still being made ready is counted: 
   await settle();
   assert.equal(unreadTotal(app), 1, 'the chat is there and open: it is read');
 });
+
+for (const [event, payload] of [['space:access_lost', { space_id: 'space-b' }], ['space:deleted', { id: 'space-b' }]] as const) test(`${event}: the kept messages of a room that is not open are forgotten`, async (t) => {
+  const { window } = await open(t);
+  await settle();
+  window.__deftKeep('space-a');
+  window.__deftKeep('space-b');
+  assert.equal(window.__deftKept('space-b'), 1);
+  // The list still names it, so only the event can say so.
+  window.__deftTestData.hold = { '/api/spaces': new Promise(() => {}) };
+  window.__deftDeliver(event, payload);
+  assert.equal(window.__deftKept('space-b'), 0);
+  assert.equal(window.__deftKept('space-a'), 1, 'only that one');
+});
+
+test('a list of rooms without a room forgets its kept messages, when nothing else said it was lost', async (t) => {
+  const { window, until } = await open(t);
+  await settle();
+  window.__deftKeep('space-a');
+  window.__deftKeep('space-b');
+  window.__deftTestData.spaces = SPACES.filter((space) => space.id !== 'space-b');
+  // The list is read again for a room someone added this person to.
+  window.__deftDeliver('space:member_joined', { space_id: 'space-a', user_id: 'u-priya' });
+  await until('the room forgotten', () => window.__deftKept('space-b') === 0);
+  assert.equal(window.__deftKept('space-a'), 1);
+});
