@@ -712,10 +712,14 @@ download that version. Uploading a new version does not change it.
   `POST /api/file-links/open` and `POST /api/file-links/download`. A proxy that
   already sends `/api/*` to the API needs no change.
 - **When a link stops.** It stops when it ends or is turned off; when its file,
-  its version or its drive is deleted; when the person who made it leaves, becomes
-  a guest or can no longer edit the drive; and when links are turned off for the
-  workspace. If what stopped it is undone, for example the file is restored, a link
-  that has not ended or been turned off works again.
+  its version or its drive is deleted; when the person who made it can no longer
+  edit the drive; and when links are turned off for the workspace. If what stopped
+  it is undone, for example the file is restored, a link that has not ended or been
+  turned off works again, and the person who restored the file is told.
+- **When someone leaves.** The links of a person who leaves the workspace or
+  becomes a guest are turned off for good. They stay off if the person comes back.
+- **Links that ended.** Deft clears the stored token of a link that ended, and
+  deletes a link 90 days after it ended or was turned off.
 - **Seeing and ending links.** Everyone who can edit the drive sees a file's links
   on the file's page. Owners and admins see every link of the workspace in
   **Settings → Links outside**, with a switch for all of them.
