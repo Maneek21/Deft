@@ -41,6 +41,24 @@ describe('reading the file', () => {
     assert.deepEqual(read('Title,Status\nOne,Done\nTwo,Done,extra\nThree,Done,').rows.map((row) => row.cut), [false, true, false]);
   });
 
+  test('a first line with a separator is a header, whatever its names are', () => {
+    assert.deepEqual(read('Task,Name\nA-1,Write').headers, ['Task', 'Name']);
+    assert.deepEqual(read('Card,Name\nA-1,Write').headers, ['Card', 'Name']);
+    assert.deepEqual(read('Task;Name\nA-1;Write').headers, ['Task', 'Name']);
+    assert.deepEqual(read('Task\tName\nA-1\tWrite').headers, ['Task', 'Name']);
+    assert.deepEqual(read('\uFEFFTask,Name\nA-1,Write').rows[0]!.cells, ['A-1', 'Write']);
+    assert.deepEqual(read('Title,\nWrite,').headers, ['Title']);
+    const board = read('Summary,,,,\nThis week,,,,\nName,Person,Status,Date,Priority\nA,Ana,Done,2024-12-05,High');
+    assert.deepEqual(board.headers, ['Name', 'Person', 'Status', 'Date', 'Priority']);
+    assert.deepEqual(board.rows.map((row) => row.cells[0]), ['A']);
+  });
+
+  test('a cell that says null stays, except in a file with the columns of ClickUp', () => {
+    assert.deepEqual(cells('Title,Description\nnull,null'), [['null', 'null']]);
+    assert.deepEqual(cells('Task Name,Description\nnull,x'), [['null', 'x']]);
+    assert.deepEqual(cells('Task Name,Task Content\nA,null\nnull,null'), [['A', '']]);
+  });
+
   test('refuses what is not a CSV of tasks, with a reason a person can use', () => {
     const refused = (input: Uint8Array, code: string, words: RegExp) =>
       assert.throws(() => readTaskFile(input), (error: TaskFileError) => error instanceof TaskFileError && error.code === code && words.test(error.message));
@@ -109,6 +127,12 @@ describe('guessing the columns', () => {
     assert.deepEqual(read('Name,Timeline - Start,Timeline - End\nA,,').guess, ['title', 'start_date', 'due_date']);
   });
 
+  test('monday.com, whose subitems have a header of their own', () => {
+    const file = read('Launch,,,,\nName,Person,Status,Date\nA,Ana,Done,2024-12-05\nSubitems,Name,Owner,Status\n,Part of A,Ana,Done\nB,Bo,Done,');
+    assert.deepEqual(file.rows.map((row) => [row.line, row.cells[0]]), [[3, 'A'], [5, ''], [6, 'B']]);
+    assert.deepEqual(read('Name,Notes\nSubitems,Check the list').rows.map((row) => row.cells[0]), ['Subitems']);
+  });
+
   test('a file nothing is known about keeps every column, unmatched', () => {
     const file = read('Foo,Bar\n1,2');
     assert.deepEqual(file.guess, [null, null]);
@@ -147,5 +171,13 @@ describe('guessing the values', () => {
     assert.deepEqual(dateOrderOf(['2024-03-04', '05/05/2024', '03.04.2024']), { order: 'dmy', example: null });
     assert.deepEqual(dateOrderOf(['', '03/04/2024']), { order: null, example: '03/04/2024' });
     assert.deepEqual(dateOrderOf(['25/04/2024', '04/25/2024', '03/04/2024']), { order: null, example: '03/04/2024' });
+  });
+
+  test('day and month: a weekday in front is no obstacle, and what is no day or month settles nothing', () => {
+    assert.deepEqual(dateOrderOf(['Fri, 25/04/2024', '03/04/2024']), { order: 'dmy', example: null });
+    assert.deepEqual(dateOrderOf(['Wednesday 03/04/2024']), { order: null, example: '03/04/2024' });
+    assert.deepEqual(dateOrderOf(['45/04/2024', '03/04/2024']), { order: null, example: '03/04/2024' });
+    assert.deepEqual(dateOrderOf(['04/32/2024', '03/04/2024']), { order: null, example: '03/04/2024' });
+    assert.deepEqual(dateOrderOf(['00/04/2024', '04/00/2024']), { order: 'dmy', example: null });
   });
 });

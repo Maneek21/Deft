@@ -55,6 +55,9 @@ const COLUMN_NAMES: Record<TaskFileField, readonly string[]> = {
   parent_key: ['parent key', 'parent issue', 'parent task', 'parent id', 'parent'],
 };
 
+/** The two columns that no other tool calls so. */
+const CLICKUP_NAMES = ['task name', 'task content'] as const;
+
 /** Lower case words with nothing between them but one space. */
 const words = (value: string) => value.normalize('NFKC').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -102,8 +105,9 @@ function separatorOf(text: string): ',' | ';' | '\t' {
     entry.times += 1;
     if (entry.last !== line) { entry.last = line; entry.lines += 1; }
   }
-  // A plain list of titles: its commas are part of the words.
-  if (COLUMN_NAMES.title.includes(words(text.trimStart().split(/\r?\n/, 1)[0]!))) return '\t';
+  // A plain list of titles: only the word on its first line, and the commas below are part of the words.
+  const first = text.replace(/^[\r\n]+/, '').split(/[\r\n]/, 1)[0]!;
+  if (!/[,;\t]/.test(first) && COLUMN_NAMES.title.includes(words(first))) return '\t';
   const best = seen.sort((a, b) => b.lines - a.lines || b.times - a.times)[0]!;
   return best.times ? best.separator : ',';
 }
@@ -122,8 +126,9 @@ export function readTaskFile(bytes: Uint8Array): TaskFile {
     if (lines.length > LIMITS.maxRows) throw new TaskFileError('FILE_TOO_LONG', 'This file has more than 1,000 tasks. Split it and import the parts.');
     throw new TaskFileError('FILE_UNREADABLE', `This file can’t be read: it has a cell that is too long or more than ${TASK_FILE_MAX_COLUMNS} columns after line ${lines.at(-1) ?? 1}.`);
   }
-  // ClickUp writes "null" in an empty cell.
-  const all = matrix.map((cells, at) => ({ line: lines[at]!, cells: cells.map((cell) => (cell.trim() === 'null' ? '' : cell)) }))
+  // ClickUp writes "null" in an empty cell. Anywhere else it is a word like any other.
+  const clickUp = matrix.slice(0, 10).some((row) => CLICKUP_NAMES.every((name) => row.some((cell) => words(cell) === name)));
+  const all = matrix.map((cells, at) => ({ line: lines[at]!, cells: clickUp ? cells.map((cell) => (cell.trim() === 'null' ? '' : cell)) : cells }))
     .filter((row) => row.cells.some((cell) => cell.trim()));
   if (all.length === 0) throw new TaskFileError('FILE_EMPTY', 'This file is empty.');
 
@@ -137,9 +142,11 @@ export function readTaskFile(bytes: Uint8Array): TaskFile {
 
   // Its header comes back for every group, each time below the name of the group.
   const isHeader = (row: { cells: string[] } | undefined) => Boolean(row) && named.length > 1 && named.every((name, at) => (row!.cells[at] ?? '').trim() === name);
+  // Its subitems have a header too: "Subitems", then "Name".
+  const isSubitemHeader = (row: { cells: string[] }) => words(row.cells[0] ?? '') === 'subitems' && words(row.cells[1] ?? '') === 'name';
   const body = all.slice(headerAt + 1);
   const rows = body
-    .filter((row, at) => !isHeader(row) && !(isHeader(body[at + 1]) && row.cells.filter((cell) => cell.trim()).length === 1))
+    .filter((row, at) => !isHeader(row) && !isSubitemHeader(row) && !(isHeader(body[at + 1]) && row.cells.filter((cell) => cell.trim()).length === 1))
     .map(({ line, cells }) => ({
       line,
       cut: cells.slice(named.length).some((cell) => cell.trim()),
@@ -230,12 +237,15 @@ export function dateOrderOf(values: Iterable<string>): { order: DateOrder | null
   const settled = new Set<DateOrder>();
   let example: string | null = null;
   for (const value of values) {
-    const match = NUMERIC_DATE.exec(value.trim());
+    const text = value.trim().replace(WEEKDAY, '');
+    const match = NUMERIC_DATE.exec(text);
     if (!match || match[2] === '.') continue;
     const [first, second] = [Number(match[1]), Number(match[3])];
+    // No day or month in any order: readDate reads none either.
+    if ([first, second].some((part) => part < 1 || part > 31)) continue;
     if (first > 12 && second <= 12) settled.add('dmy');
     else if (second > 12 && first <= 12) settled.add('mdy');
-    else if (first !== second && first <= 12) example ??= value.trim();
+    else if (first !== second && first <= 12) example ??= text;
   }
   if (settled.size === 1) return { order: [...settled][0]!, example: null };
   return example ? { order: null, example } : { order: 'dmy', example: null };
