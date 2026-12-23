@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionTokensToHtml, type NativeMentionKind } from '@deft/shared';
+import { NativeMentionKindSchema, nativeMentionTokensToHtml, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { NativeReferenceChip } from './native-reference-chip';
 

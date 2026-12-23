@@ -31,7 +31,7 @@ import {
   WIKI_TYPES, WIKI_TYPE_VISUALS, linkCountLabel, refusalWords, wikiTypeVisual, type MemoryRoutablePage,
 } from '@/components/wiki-marks';
 import { AppIntegrationKnowledgeCitation } from '@/lib/app-experience-knowledge-citation';
-import { canWriteMemoryScope } from '@deft/shared';
+import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';

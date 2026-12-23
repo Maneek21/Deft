@@ -13,7 +13,7 @@
 // The script is a constant, built only from the constants below: nothing from a request, a person or the environment
 // is ever put into it. That is what lets its hash be pinned (below, and in theme-first-paint.test.ts).
 
-import { HIGHLIGHTS, isCustomHighlight, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared';
+import { HIGHLIGHTS, isCustomHighlight, isHighlight, isThemeMode, THEME_MODES, type Highlight, type ThemeMode } from '@deft/shared/appearance';
 import { CUSTOM_VARIABLES, KEPT_CUSTOM } from './custom-highlight';
 
 export type Theme = 'light' | 'dark';

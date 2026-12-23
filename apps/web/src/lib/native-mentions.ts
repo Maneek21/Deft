@@ -1,7 +1,7 @@
 'use client';
 import { api } from './api';
 import { useEffect, useState } from 'react';
-import { type NativeMentionRef, nativeMentionKey } from '@deft/shared';
+import { type NativeMentionRef, nativeMentionKey } from '@deft/shared/native-mentions';
 
 export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;

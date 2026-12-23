@@ -9,7 +9,8 @@
 // mention's kind and id (a name, say) is ever shown.
 
 import { Fragment, type CSSProperties, type ReactNode } from 'react';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
+import { NativeMentionKindSchema } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 
 type BodyNode = { type?: unknown; text?: unknown; attrs?: Record<string, unknown> | null; content?: unknown };

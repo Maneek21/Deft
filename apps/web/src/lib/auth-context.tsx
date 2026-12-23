@@ -11,7 +11,7 @@ import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCa
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
 import { adoptAppearanceFor } from './appearance-sync';
-import type { Appearance } from '@deft/shared';
+import type { Appearance } from '@deft/shared/appearance';
 import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
