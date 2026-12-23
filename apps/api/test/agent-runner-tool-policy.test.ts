@@ -65,7 +65,8 @@ mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: 
 const { runAgentQuery, isDeftyChatReadAllowed } = await import('../src/lib/agent-runner.js');
 const { AGENT_TOOLS, CALENDAR_READ_TOOLS } = await import('../src/lib/agent-tools.js');
 const { nativeMentionsEnabled } = await import('../src/lib/native-mentions.js');
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
+const { sql } = await import('drizzle-orm');
 
 after(closeDb);
 
@@ -159,7 +160,12 @@ test('a call the live tool list says deletes or overwrites is proposed with that
   }
 });
 
-test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async () => {
+test('W2-a6-Y: the default policy still advertises the native tool list and dispatches reads', async (t) => {
+  // The whole list, App tools included, goes to a workspace with an App.
+  await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${orgId}, 'Tool policy org', ${orgId})`);
+  t.after(() => db.execute(sql`DELETE FROM orgs WHERE id = ${orgId}`));
+  await db.execute(sql`INSERT INTO module_installations (id, org_id, module_id, slug, source, installed_by_actor_type, installed_by_actor_id, updated_by_actor_type, updated_by_actor_id)
+    VALUES (${randomUUID()}, ${orgId}, 'test.app', 'test-app', 'sideloaded', 'user', ${userId}, 'user', ${userId})`);
   const content = 'What is blocking the login fix?';
   nextResponses = [toolUse('search_tasks', { query: 'login' }), { content: [{ type: 'text', text: 'Nothing is blocked.' }], stop_reason: 'end_turn' }];
   await runAgentQuery({ content, orgId, userId, orgName: 'Tool policy org', maxIterations: 2 });
