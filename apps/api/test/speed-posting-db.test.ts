@@ -138,6 +138,11 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
   await measure('an agent reply to 5 people', () => emitMessageToSpaceViewers(emitter as never, { orgId: org, spaceId: room, event: 'message:new', message: stored }));
   t.diagnostic(JSON.stringify(cost));
 
+  // The sender waits for no notice, and what they wait for does not grow with the people to tell.
+  for (const name of ['a message, answered', 'a reply with a mention, answered']) {
+    assert.deepEqual(texts[name]!.filter((text) => /"notifications"|"attention_/.test(text)), [], name);
+  }
+
   // The room is read once: archived, sealed for private context or not.
   const roomReads = texts['a message, answered']!.filter((text) => /select "is_archived"/.test(text));
   assert.equal(roomReads.length, 1);

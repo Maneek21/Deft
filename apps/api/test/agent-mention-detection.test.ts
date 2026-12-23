@@ -22,6 +22,7 @@ import { users, orgs, orgMembers, spaces, spaceMembers, jobQueue, messages, noti
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { ensureDeftyEmployee, ensureDeftyMembership, DEFTY_EMAIL } from '../src/lib/ensure-defty-membership.js';
 import { setOrgAPIKey } from '../src/lib/org-ai-config.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 let testOrgId: string;
 let humanUserId: string;
@@ -226,6 +227,7 @@ test('structured mention of Defty user triggers agent-reply dispatch', async () 
   assert.ok(body.id, 'response should include message id');
   createdMessageIds.push(body.id!);
 
+  await settleMessageAlerts(testOrgId);
   const [mentionNotification] = await db
     .select({ link: notifications.link })
     .from(notifications)

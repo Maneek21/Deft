@@ -1,0 +1,269 @@
+import { createHash } from 'node:crypto';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { messages, messageVersions, notifications, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { db } from './db.js';
+import { getOnlineUserIds, getUserStatus } from '../socket.js';
+import { syncNotificationsToAttention } from './attention.js';
+import { broadcastMentionRecipients } from './chat-broadcast.js';
+import type { CoreDatabaseTransaction } from './database-transaction.js';
+import { resolveMentionedUserIds } from './defty-wake.js';
+import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
+import { notifyKeywordWatchers } from './keyword-alerts.js';
+import { parseBroadcast } from './mentions.js';
+import { plainMentionMarkers, refreshMessageNoticeText } from './message-notice-edit.js';
+import { emitVisibleNotifications } from './notification-delivery.js';
+import { createNotificationIfAllowed, createNotificationsIfAllowed } from './notification-policy.js';
+import { storedMessagePreview } from './preview-cut.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
+import { REPLY_NOTIFICATION_TITLE_SUFFIX } from './reply-notification-text.js';
+import { notifyThreadRepliers } from './thread-reply-notifications.js';
+
+export const MESSAGE_ALERTS_JOB = 'message-alerts';
+
+/**
+ * What the post decided and the message row does not say. The message's words
+ * are not here: they are read from the message when the job runs.
+ */
+export type MessageAlertsJob = {
+  orgId: string;
+  spaceId: string;
+  messageId: string;
+  /** The people the message names, directly or through a group, as it was posted. */
+  mentionedUserIds: string[];
+  /** Those told by the native mention publication instead (native-mentions.ts). */
+  nativeRecipientIds: string[];
+  /** For an @here: who was online when it was posted. */
+  onlineUserIds?: string[];
+};
+
+/**
+ * Queues the notices of a new chat message in the message's own transaction,
+ * so a saved message always has them. Sent by sendMessageAlerts.
+ */
+export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'onlineUserIds'> & { content: string }): Promise<void> {
+  const { content, ...data } = input;
+  const { here, all } = parseBroadcast(content);
+  const job: MessageAlertsJob = here && !all
+    ? { ...data, onlineUserIds: getOnlineUserIds(input.orgId).filter((id) => getUserStatus(input.orgId, id) === 'online') }
+    : data;
+  await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, MESSAGE_ALERTS_JOB, job, {
+    executor: tx, orgId: input.orgId, dedupeKey: `${MESSAGE_ALERTS_JOB}:${input.messageId}`, maxAttempts: 5,
+  });
+}
+
+/**
+ * Posts whose live event is still on its way in this process. The job can be
+ * claimed the moment the message commits; it waits for the event, so nobody
+ * hears about a message before the room shows it.
+ */
+const announcing = new Map<string, Promise<void>>();
+const ANNOUNCE_WAIT_MS = 5_000;
+
+/** Call when the message is inserted; call the answer once its live event is out, or the post failed. */
+export function announcingMessage(messageId: string): () => void {
+  let done = () => {};
+  const announced = new Promise<void>((resolve) => { done = resolve; });
+  announcing.set(messageId, announced);
+  return () => { announcing.delete(messageId); done(); };
+}
+
+async function messageAnnounced(messageId: string): Promise<void> {
+  const announced = announcing.get(messageId);
+  if (!announced) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([announced, new Promise<void>((resolve) => { timer = setTimeout(resolve, ANNOUNCE_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
+/**
+ * The one notice a person gets about a new message, whichever rule tells them:
+ * always the same id, so a job that runs again tells nobody twice.
+ */
+export function messageAlertId(messageId: string, userId: string): string {
+  const hex = createHash('sha256').update(`${MESSAGE_ALERTS_JOB}\u0000${messageId}\u0000${userId}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+const lastInRoom = new Map<string, Promise<void>>();
+
+/** One message of a room at a time, in the order claimed: the later of two replies stays the one an Inbox entry shows. */
+async function inRoomOrder(spaceId: string, run: () => Promise<void>): Promise<void> {
+  const earlier = lastInRoom.get(spaceId) ?? Promise.resolve();
+  const mine = earlier.then(run, run);
+  lastInRoom.set(spaceId, mine);
+  try { await mine; } finally { if (lastInRoom.get(spaceId) === mine) lastInRoom.delete(spaceId); }
+}
+
+async function readMessage(orgId: string, spaceId: string, messageId: string) {
+  const [message] = await db.select({
+    parent_id: messages.parent_id, content: messages.content, edited_at: messages.edited_at,
+    sender_id: messages.user_id, sender_name: users.name,
+    space_type: spaces.type, space_name: spaces.name,
+  }).from(messages)
+    .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
+    .leftJoin(users, eq(users.id, messages.user_id))
+    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId), eq(messages.is_deleted, false))).limit(1);
+  return message;
+}
+
+/**
+ * Tells people about a new chat message: those it mentions, a reply's thread,
+ * keyword watchers and the room. Everyone is checked as they are now: only a
+ * person in the room (createNotificationIfAllowed) who may read the message
+ * (emitVisibleNotifications, syncNotificationsToAttention) hears of it, and
+ * nobody hears of one deleted meanwhile.
+ *
+ * Safe to run again: messageAlertId. A step that fails does not stop the
+ * others; the job then fails, and its next attempt tells whoever is left.
+ */
+export async function sendMessageAlerts(job: MessageAlertsJob, options: { retry?: boolean } = {}): Promise<void> {
+  await messageAnnounced(job.messageId);
+  await inRoomOrder(job.spaceId, () => alertPeople(job, options.retry === true));
+}
+
+async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void> {
+  const { orgId, spaceId, messageId, mentionedUserIds, nativeRecipientIds } = job;
+  const message = await readMessage(orgId, spaceId, messageId);
+  if (!message) return;
+  const { parent_id: parentId, sender_id: senderId } = message;
+  const senderName = message.sender_name ?? 'Someone';
+  const space = { type: message.space_type, name: message.space_name };
+  // Whom the message tells follows its words as posted; what a notice shows of it, its words now.
+  const edited = message.edited_at !== null;
+  const posted = edited ? await postedContent(messageId) ?? message.content : message.content;
+  const body = storedMessagePreview(edited ? plainMentionMarkers(message.content) : message.content) || null;
+  const noticeId = (userId: string) => messageAlertId(messageId, userId);
+  const link = `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(messageId)}`;
+  let failed = false;
+
+  const [parent] = parentId ? await db.select({ user_id: messages.user_id }).from(messages)
+    .where(and(eq(messages.id, parentId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId))).limit(1) : [];
+  // Whoever came to the room after the message, or is no longer active in the workspace, is not told.
+  const notToTell = sql<boolean>`COALESCE(${orgMembers.is_active} = false
+    OR ${spaceMembers.joined_at} > (SELECT posted.created_at FROM ${messages} posted WHERE posted.id = ${messageId}), false)`;
+  const members = await db.select({ user_id: spaceMembers.user_id, left_out: notToTell }).from(spaceMembers)
+    .leftJoin(orgMembers, and(eq(orgMembers.user_id, spaceMembers.user_id), eq(orgMembers.org_id, orgId)))
+    // The whole room only for a message that tells the whole room.
+    .where(and(eq(spaceMembers.space_id, spaceId), parentId ? notToTell : undefined));
+  const nobody = [senderId, ...members.filter((member) => member.left_out).map((member) => member.user_id)];
+
+  const mentionNotices: Array<typeof notifications.$inferSelect> = [];
+  for (const userId of mentionedUserIds) {
+    // The native publication owns the notice of a native mention.
+    if (nobody.includes(userId) || nativeRecipientIds.includes(userId)) continue;
+    try {
+      const notice = await createNotificationIfAllowed({
+        id: noticeId(userId), org_id: orgId, user_id: userId, type: 'mention',
+        title: `${senderName} mentioned you`, body, link,
+      }, { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true });
+      if (notice) mentionNotices.push(notice);
+    } catch { failed = true; console.error('[message-alerts] a mention notice could not be made'); }
+  }
+  await emitVisibleNotifications(mentionNotices).catch(() => console.error('[message-alerts] mention notices could not be shown live'));
+
+  // A top-level @all / @here from a full member reaches its people as a mention
+  // (the room notice below). A keyword watcher it matches gets the keyword
+  // alert instead, which is also a mention: nobody gets two notices.
+  const promoted = parentId ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
+    (_org, userId) => (job.onlineUserIds ?? []).includes(userId) ? 'online' : 'offline')
+    .catch(() => { failed = true; console.error('[message-alerts] the people of a broadcast could not be read'); return new Set<string>(); });
+
+  // Keyword alerts, after the mentions: whoever a keyword matched is left out
+  // of the thread and room notices below, so each person gets one alert.
+  const keywordMatched = await notifyKeywordWatchers({
+    orgId, spaceId, space, messageId, parentId, senderName, content: posted, body, noticeId,
+    // A reply's parent author has their own notice.
+    excludeUserIds: [...nobody, ...mentionedUserIds, ...nativeRecipientIds, ...(parent ? [parent.user_id] : [])],
+    onFailure: () => { failed = true; console.error('[message-alerts] a keyword alert could not be made'); },
+  }).catch(() => { failed = true; console.error('[message-alerts] keyword alerts could not be made'); return new Set<string>(); });
+
+  if (parentId) {
+    if (parent && !nobody.includes(parent.user_id) && !mentionedUserIds.includes(parent.user_id)) {
+      try {
+        const notice = await createNotificationIfAllowed({
+          id: noticeId(parent.user_id), org_id: orgId, user_id: parent.user_id, type: 'mention',
+          title: `${senderName}${REPLY_NOTIFICATION_TITLE_SUFFIX}`, body,
+          link: `${link}&thread=${encodeURIComponent(parentId)}`,
+          // The notification is hidden once the reply it names is deleted. The
+          // needs-you list keeps one entry per thread.
+          metadata: { message_id: messageId, space_id: spaceId, attention_dedupe_key: `mention:${parentId}` },
+        }, { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true });
+        if (notice) await emitVisibleNotifications([notice]).catch(() => console.error('[message-alerts] a reply notice could not be shown live'));
+      } catch { failed = true; console.error('[message-alerts] a reply notice could not be made'); }
+    }
+    if (parent) {
+      await notifyThreadRepliers({
+        orgId, spaceId, space, parentId, replyId: messageId, senderName, body, noticeId,
+        excludeUserIds: [...nobody, ...mentionedUserIds, ...nativeRecipientIds, ...keywordMatched, parent.user_id],
+      }).catch(() => { failed = true; console.error('[message-alerts] earlier repliers could not be told'); });
+    }
+  } else {
+    const told = new Set([...nobody, ...mentionedUserIds, ...keywordMatched]);
+    const recipients = members.map((member) => member.user_id).filter((userId) => !told.has(userId));
+    await alertRoom({ orgId, spaceId, space, messageId, senderName, body, recipients, promoted, noticeId })
+      .catch(() => { failed = true; console.error('[message-alerts] the room could not be told'); });
+  }
+
+  // An attempt that stopped between a notice and its Inbox entry left the notice alone: bring every one of them along.
+  if (retry) await projectNotices(orgId, spaceId, messageId, mentionedUserIds);
+  await followEdit({ orgId, spaceId, parentId, messageId, shown: message.content });
+  if (failed) throw new Error('Some notices of a message could not be made');
+}
+
+/** The words a message was posted with: an edit keeps each earlier version (message_versions). */
+async function postedContent(messageId: string): Promise<string | undefined> {
+  const [first] = await db.select({ content: messageVersions.content }).from(messageVersions)
+    .where(eq(messageVersions.message_id, messageId)).orderBy(asc(messageVersions.edited_at)).limit(1);
+  return first?.content;
+}
+
+/** The notice of a top-level message for the rest of its room; for the people of a broadcast it is a mention. */
+async function alertRoom(input: {
+  orgId: string; spaceId: string; space: { type: string; name: string }; messageId: string; senderName: string; body: string | null;
+  recipients: readonly string[]; promoted: ReadonlySet<string>; noticeId: (userId: string) => string;
+}): Promise<void> {
+  const { orgId, spaceId, space, messageId, promoted } = input;
+  const isDm = space.type === 'dm' || space.type === 'group_dm';
+  const values = input.recipients.map((userId) => ({
+    id: input.noticeId(userId),
+    org_id: orgId,
+    user_id: userId,
+    // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
+    type: promoted.has(userId) ? 'mention' as const : 'message' as const,
+    title: isDm ? `${input.senderName} sent you a message` : `${input.senderName} in #${space.name}`,
+    body: input.body,
+    link: `/chat?space=${spaceId}&message=${messageId}`,
+    metadata: { message_id: messageId, space_id: spaceId, is_direct_message: isDm },
+  }));
+  await emitVisibleNotifications([
+    ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
+      { channel: 'chat', spaceId, isMention: false, respectDnd: true, onConflictDoNothing: true }),
+    // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
+    // browser alert. A muted room, or one set to "nothing", still hears nothing.
+    ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
+      { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB }),
+  ]);
+}
+
+/** The Inbox entries of the notices this message has, for any that has none yet; one that exists is left as it is. */
+async function projectNotices(orgId: string, spaceId: string, messageId: string, mentionedUserIds: readonly string[]): Promise<void> {
+  const members = await db.select({ user_id: spaceMembers.user_id }).from(spaceMembers).where(eq(spaceMembers.space_id, spaceId));
+  const ids = [...new Set([...members.map((member) => member.user_id), ...mentionedUserIds])].map((userId) => messageAlertId(messageId, userId));
+  if (ids.length === 0) return;
+  await syncNotificationsToAttention(await db.select().from(notifications)
+    .where(and(eq(notifications.org_id, orgId), inArray(notifications.id, ids))));
+}
+
+/**
+ * An edit saved while the notices were being made found none to change
+ * (message-notice-edit.ts). Reading the message under a shared lock waits for
+ * an edit in progress; a later one finds the notices itself.
+ */
+async function followEdit(input: { orgId: string; spaceId: string; parentId: string | null; messageId: string; shown: string }): Promise<void> {
+  const [now] = await db.select({ content: messages.content }).from(messages).where(eq(messages.id, input.messageId)).for('share');
+  if (!now || now.content === input.shown) return;
+  const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(now.content), input.orgId);
+  await db.transaction((tx) => refreshMessageNoticeText(tx, {
+    id: input.messageId, orgId: input.orgId, spaceId: input.spaceId, parentId: input.parentId, content: now.content, mentionedUserIds,
+  }));
+}

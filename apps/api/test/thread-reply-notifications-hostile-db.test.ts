@@ -9,6 +9,7 @@ import { htmlToText } from '@deft/shared/rich-text';
 import { closeDb } from '../src/lib/db.js';
 import { setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const url = safeTestDatabaseUrl();
 const org = randomUUID();
@@ -45,6 +46,7 @@ async function request(actor: string, space: string, content: string, parent?: s
   });
   app.route('/api/messages', routes);
   const res = await app.request(`/api/messages/${space}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content, ...(parent ? { parent_id: parent } : {}) }) });
+  await settleMessageAlerts(tenant);
   return { status: res.status, data: await res.json() as any };
 }
 async function post(actor: string, space: string, content: string, parent?: string) {

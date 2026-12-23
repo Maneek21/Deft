@@ -1,6 +1,5 @@
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
-import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
@@ -13,27 +12,20 @@ import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
-import { emitVisibleNotification, emitVisibleNotifications } from '../lib/notification-delivery.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
 import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
-import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
-import { storedMessagePreview } from '../lib/preview-cut.js';
 import { plainMentionMarkers, refreshMessageNoticeText } from '../lib/message-notice-edit.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
-import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
-import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
-import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
-import { notifyKeywordWatchers } from '../lib/keyword-alerts.js';
-import { INBOX_THROUGH_DO_NOT_DISTURB } from '../lib/do-not-disturb.js';
+import { announcingMessage, enqueueMessageAlerts } from '../lib/message-alerts.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -474,6 +466,7 @@ messageRoutes.get('/:spaceId', async (c) => {
 
 // POST /api/messages/:spaceId — send message
 messageRoutes.post('/:spaceId', async (c) => {
+  let announced: (() => void) | undefined;
   try {
     const user = c.get('user');
     const spaceId = c.req.param('spaceId');
@@ -575,6 +568,10 @@ messageRoutes.post('/:spaceId', async (c) => {
       parentId: parsed.data.parent_id ?? null,
     });
 
+    // Named by a native mention: the durable native publication owns their notice.
+    const nativeRecipientIds = nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
+      .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : [];
+
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const { value: message, replayed } = await nativeCreate({
@@ -603,6 +600,11 @@ messageRoutes.post('/:spaceId', async (c) => {
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
+        await enqueueMessageAlerts(tx, {
+          orgId: user.org_id, spaceId, messageId: insertedMessage.id, mentionedUserIds, nativeRecipientIds, content: normalizedContent,
+        });
+        announced?.();
+        announced = announcingMessage(insertedMessage.id);
         deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id, followedByAgent: employeeWakeTargets.followed });
         await enqueueAgentEmployeeMessageJobs(employeeWakeTargets, {
           messageId: insertedMessage.id, spaceId, orgId: user.org_id,
@@ -678,7 +680,21 @@ messageRoutes.post('/:spaceId', async (c) => {
     const io = getIO();
     if (io) {
       await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', messageWithUser);
+      if (parsed.data.parent_id) {
+        try {
+          const stats = (await getReplyStats([parsed.data.parent_id])).get(parsed.data.parent_id);
+          io.to(`space:${spaceId}`).emit('thread:updated', {
+            parent_id: parsed.data.parent_id,
+            reply_count: stats?.reply_count ?? 1,
+            latest_reply_at: stats?.latest_reply_at ?? message!.created_at,
+          });
+        } catch {
+          console.error('Failed to update the thread:');
+        }
+      }
     }
+    // The people to tell are told by the job queued with the message (message-alerts.ts), from now on.
+    announced?.();
 
     // Async link preview fetch — don't block the response
     const urls = extractUrls(parsed.data.content);
@@ -696,162 +712,6 @@ messageRoutes.post('/:spaceId', async (c) => {
           console.error('Link preview fetch failed:');
         }
       })();
-    }
-
-    // Create mention notifications (mentions were parsed before the insert).
-    const nativeRecipients = new Set(nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
-      .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : []);
-    // What every notice about this message shows of it.
-    const noticeText = storedMessagePreview(normalizedContent) || null;
-    const mentionNotifications: Parameters<typeof emitVisibleNotifications>[0] = [];
-    for (const mentionedUserId of mentionedUserIds) {
-      if (nativeRecipients.has(mentionedUserId)) continue; // The durable native publication owns this alert.
-      // Don't notify the sender
-      if (mentionedUserId === user.id) continue;
-
-      try {
-        const [mentionedUser] = await db.select({ id: users.id })
-          .from(users)
-          .where(eq(users.id, mentionedUserId))
-          .limit(1);
-        if (!mentionedUser) continue;
-
-        const notification = await createNotificationIfAllowed({
-          org_id: user.org_id,
-          user_id: mentionedUserId,
-          type: 'mention',
-          title: `${userData?.name ?? 'Someone'} mentioned you`,
-          body: noticeText,
-          link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}`,
-        }, { channel: 'chat', spaceId, isMention: true });
-
-        if (notification) {
-          mentionNotifications.push(notification);
-        }
-      } catch (err) {
-        console.error(`Failed to create mention notification for ${logId(mentionedUserId)}:`);
-      }
-    }
-    await emitVisibleNotifications(mentionNotifications).catch(error => console.error('Failed to deliver mention notifications:'));
-
-    // A top-level @all / @here from a full member reaches its people as a mention
-    // (the room notice below). A keyword watcher it matches gets the keyword
-    // alert instead, which is also a mention: nobody gets two notices.
-    const promoted = parsed.data.parent_id
-      ? new Set<string>()
-      : await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent)
-        .catch(() => { console.error('Failed to read broadcast recipients:'); return new Set<string>(); });
-
-    // Keyword alerts, after the mentions: whoever a keyword matched is left out
-    // of the thread and room notices below, so each person gets one alert.
-    const keywordRecipients = await notifyKeywordWatchers({
-      orgId: user.org_id, spaceId, messageId: message!.id, parentId: parsed.data.parent_id ?? null,
-      senderId: user.id, senderName: userData?.name, content: normalizedContent,
-      excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
-    }).catch(() => { console.error('Failed to send keyword alerts:'); return new Set<string>(); });
-
-    if (parsed.data.parent_id) {
-      try {
-        const [parentMessage] = await db.select({
-          user_id: messages.user_id,
-        })
-          .from(messages)
-          .where(eq(messages.id, parsed.data.parent_id))
-          .limit(1);
-
-        if (parentMessage && parentMessage.user_id !== user.id && !mentionedUserIds.includes(parentMessage.user_id)) {
-          const notification = await createNotificationIfAllowed({
-            org_id: user.org_id,
-            user_id: parentMessage.user_id,
-            type: 'mention',
-            title: `${userData?.name ?? 'Someone'}${REPLY_NOTIFICATION_TITLE_SUFFIX}`,
-            body: noticeText,
-            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}&thread=${encodeURIComponent(parsed.data.parent_id)}`,
-            // The notification is hidden once the reply it names is deleted. The
-            // needs-you list keeps one entry per thread.
-            metadata: {
-              message_id: message!.id,
-              space_id: spaceId,
-              attention_dedupe_key: `mention:${parsed.data.parent_id}`,
-            },
-          }, { channel: 'chat', spaceId, isMention: true });
-
-          if (notification) {
-            await emitVisibleNotification(notification);
-          }
-        }
-
-        // Get updated reply stats for the parent
-        const replyStatsMap = await getReplyStats([parsed.data.parent_id]);
-        const stats = replyStatsMap.get(parsed.data.parent_id);
-
-        if (io) {
-          io.to(`space:${spaceId}`).emit('thread:updated', {
-            parent_id: parsed.data.parent_id,
-            reply_count: stats?.reply_count ?? 1,
-            latest_reply_at: stats?.latest_reply_at ?? message!.created_at,
-          });
-        }
-      } catch (err) {
-        console.error('Failed to handle thread reply notification:');
-      }
-      await notifyThreadRepliers({
-        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
-        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients, ...keywordRecipients],
-      }).catch(() => console.error('Failed to notify thread repliers:'));
-    }
-
-    // Create notifications for message recipients
-    try {
-      const [space] = await db.select({ type: spaces.type, name: spaces.name })
-        .from(spaces)
-        .where(eq(spaces.id, spaceId))
-        .limit(1);
-
-      if (space && !parsed.data.parent_id) {
-        // Get all space members except sender (with mute + DND status)
-        const members = await db.select({
-          user_id: spaceMembers.user_id,
-        })
-          .from(spaceMembers)
-          .where(and(
-            eq(spaceMembers.space_id, spaceId),
-            sql`${spaceMembers.user_id} != ${user.id}`,
-          ));
-
-        const isDm = space.type === 'dm' || space.type === 'group_dm';
-        const title = isDm
-          ? `${userData?.name ?? 'Someone'} sent you a message`
-          : `${userData?.name ?? 'Someone'} in #${space.name}`;
-        const link = `/chat?space=${spaceId}&message=${message!.id}`;
-        const values = members
-            .filter((member) => !mentionedUserIds.includes(member.user_id) && !keywordRecipients.has(member.user_id))
-            .map((member) => ({
-            org_id: user.org_id,
-            user_id: member.user_id,
-            // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
-            type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
-            title,
-            body: noticeText,
-            link,
-            metadata: {
-              message_id: message!.id,
-              space_id: spaceId,
-              is_direct_message: isDm,
-            },
-          }));
-        const recipientNotifications = [
-          ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
-            { channel: 'chat', spaceId, isMention: false, respectDnd: true }),
-          // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
-          // browser alert. A muted room, or one set to "nothing", still hears nothing.
-          ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
-            { channel: 'chat', spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB }),
-        ];
-        await emitVisibleNotifications(recipientNotifications);
-      }
-    } catch (err) {
-      console.error('Message notification error:');
     }
 
     // Defty is the only agent that fires agent-reply. BYOA agent mentions are
@@ -904,6 +764,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
     console.error('Failed to send message:');
     return c.json({ error: 'Failed to send message', code: 'INTERNAL_ERROR' }, 500);
+  } finally {
+    announced?.();
   }
 });
 

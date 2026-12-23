@@ -1,10 +1,9 @@
 import { and, eq, notInArray, sql } from 'drizzle-orm';
-import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { orgMembers, spaceMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
-import { storedMessagePreview } from './preview-cut.js';
 import { keywordSearchText, matchedKeyword, type KeywordPatterns } from './keyword-text.js';
 
 export { keywordSearchText, matchedKeyword, type KeywordPatterns };
@@ -33,9 +32,11 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
  * any letter case. One alert per message, like a mention: needs-you in the
  * Inbox with the message's text, and a phone alert under the chat alert rules.
  *
- * Nobody hears about their own message, and nobody already told about this
- * message another way: anyone in `excludeUserIds` (the people @mentioned in
- * it) and, for a reply, the parent's author (who has their own notice). A
+ * Nobody in `excludeUserIds` hears of it: the sender, whoever is told about
+ * this message another way (the people @mentioned in it and, for a reply, the
+ * parent's author). `noticeId` names each person's one notice of it, so
+ * running this again tells nobody twice. `content` is what is searched, `body`
+ * what the alert shows. A
  * direct or group message tells everyone in it already, so it is skipped.
  * Only active human members of the room are told, so only people who can
  * read the message; the notification policy decides the rest as it does for
@@ -47,24 +48,20 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
 export async function notifyKeywordWatchers(input: {
   orgId: string;
   spaceId: string;
+  space: { type: string; name: string };
   messageId: string;
   parentId: string | null;
-  senderId: string;
   senderName: string | null | undefined;
   content: string;
+  body: string | null;
   excludeUserIds: Iterable<string>;
+  noticeId: (userId: string) => string;
+  /** One person's alert could not be made; the others are. */
+  onFailure: () => void;
 }): Promise<Set<string>> {
   const matched = new Set<string>();
-  const [space] = await db.select({ type: spaces.type, name: spaces.name }).from(spaces)
-    .where(and(eq(spaces.id, input.spaceId), eq(spaces.org_id, input.orgId))).limit(1);
-  if (!space || (space.type !== 'public' && space.type !== 'private')) return matched;
-
-  const excluded = new Set([input.senderId, ...input.excludeUserIds]);
-  if (input.parentId) {
-    const [parent] = await db.select({ user_id: messages.user_id }).from(messages)
-      .where(and(eq(messages.id, input.parentId), eq(messages.org_id, input.orgId))).limit(1);
-    if (parent) excluded.add(parent.user_id);
-  }
+  const { space, body } = input;
+  if (space.type !== 'public' && space.type !== 'private') return matched;
 
   const watchers = await db.select({
     user_id: users.id,
@@ -77,7 +74,7 @@ export async function notifyKeywordWatchers(input: {
       eq(spaceMembers.space_id, input.spaceId),
       eq(users.kind, 'human'),
       eq(users.is_agent, false),
-      notInArray(users.id, [...excluded]),
+      notInArray(users.id, [...new Set(input.excludeUserIds)]),
       // Only people with keywords saved (savedKeywords' rule: a list in their
       // preferences wins, even empty; else the older field), so a large room
       // reads only its few watchers.
@@ -87,7 +84,6 @@ export async function notifyKeywordWatchers(input: {
     ));
   if (watchers.length === 0) return matched;
   const text = keywordSearchText(input.content);
-  const body = storedMessagePreview(input.content) || null;
   const name = input.senderName || 'Someone';
   const link = input.parentId
     ? `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}&thread=${encodeURIComponent(input.parentId)}`
@@ -99,6 +95,7 @@ export async function notifyKeywordWatchers(input: {
     if (!keyword) continue;
     try {
       const notification = await createNotificationIfAllowed({
+        id: input.noticeId(watcher.user_id),
         org_id: input.orgId,
         user_id: watcher.user_id,
         type: 'mention',
@@ -113,13 +110,13 @@ export async function notifyKeywordWatchers(input: {
         },
         // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
         // Unlike a tag, a muted room stays silent.
-      }, { channel: 'chat', spaceId: input.spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
+      }, { channel: 'chat', spaceId: input.spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
       // Told, or held back by their own settings: either way not told again by the room or thread notice.
       // An alert that failed to be made leaves them to that notice instead.
       matched.add(watcher.user_id);
       if (notification) created.push(notification);
     } catch {
-      console.error('[keyword-alerts] a keyword alert could not be created');
+      input.onFailure();
     }
   }
   await emitVisibleNotifications(created).catch(() => console.error('[keyword-alerts] keyword alerts could not be sent'));
