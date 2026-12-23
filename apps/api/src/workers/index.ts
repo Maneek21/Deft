@@ -134,6 +134,8 @@ const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
 // Telling others about status changes leaves the database to people's requests.
 const TASK_EFFECTS_BATCH_SIZE = 2;
+// Each may wait ten seconds for a web address.
+const WEB_SENDS_BATCH_SIZE = 2;
 const JOB_LEASE_MS = Math.max(
   10_000,
   Number.parseInt(process.env.DEFT_JOB_LEASE_MS ?? '60000', 10),
@@ -368,8 +370,8 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
     }
     case 'workflow-execute': {
       // Task 5.7 — basic workflows executor. Runs the actions for a
-      // workflow_rule whose trigger matched (currently only
-      // task.status_changed) against a single task.
+      // workflow_rule whose trigger matched against a single
+      // task.
       const mod = await import('./handlers/workflow-execute.js');
       return mod.handleWorkflowExecute;
     }
@@ -565,6 +567,9 @@ async function getHandler(queueName: string, jobName: string): Promise<JobHandle
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return getScheduledJobHandler(jobName);
   if (queueName === QUEUE_NAMES.TASK_EFFECTS && jobName === 'task-status-effects') {
     return (await import('./handlers/task-status-effects.js')).handleTaskStatusEffects;
+  }
+  if (queueName === QUEUE_NAMES.WEB_SENDS && jobName === 'task-rule-web-send') {
+    return (await import('./handlers/task-rule-web-send.js')).handleTaskRuleWebSend;
   }
   return null;
 }
@@ -780,6 +785,7 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
 
 function queueBatchSize(queueName: QueueName): number {
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return ATTENTION_PROJECTION_BATCH_SIZE;
+  if (queueName === QUEUE_NAMES.WEB_SENDS) return Math.min(WEB_SENDS_BATCH_SIZE, WORKER_BATCH_SIZE);
   return queueName === QUEUE_NAMES.TASK_EFFECTS ? Math.min(TASK_EFFECTS_BATCH_SIZE, WORKER_BATCH_SIZE) : WORKER_BATCH_SIZE;
 }
 

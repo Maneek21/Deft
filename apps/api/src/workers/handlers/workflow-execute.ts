@@ -14,6 +14,7 @@ import { logId, logNumber } from '../../lib/log-metadata.js';
 //   - assign_to     { user_id: string }   // role-based resolution deferred
 //   - add_label     { label_id: string }
 //   - notify        { user_id: string, title?: string }
+// and, from the rule's settings, a message to its web address.
 import type { JobData } from '../types.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
@@ -22,11 +23,14 @@ import {
   tasks, taskComments, taskLabels, labels,
   taskRelationships, orgMembers,
 } from '@deft/db/schema';
+import { workflowRuleSettings } from '@deft/db/task-rules';
 import { eq, and, or, sql } from 'drizzle-orm';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import { emitToUser } from '../../socket.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
+import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '../../lib/task-rule-web-sends.js';
+import type { TaskRuleEvent } from '../../lib/task-rules.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
@@ -36,6 +40,8 @@ interface WorkflowExecuteJobData {
   actor_user_id: string;
   /** Org of the rule and task; the job runs only when the rule is in it. */
   org_id: string;
+  /** The change that started the rule; absent on a job from before it was sent along. */
+  event?: TaskRuleEvent;
 }
 
 type WorkflowAction =
@@ -77,8 +83,25 @@ async function claimRun(tx: Transaction, job: JobData): Promise<boolean> {
   throw new Error('workflow-execute lost its job lease');
 }
 
+/** Queues the message to the rule's web address, when it has one that is not stopped. */
+async function queueMessage(
+  tx: Transaction, rule: typeof workflowRules.$inferSelect, task: typeof tasks.$inferSelect, event: TaskRuleEvent | undefined,
+): Promise<{ kind: string; ok: boolean; error?: string } | null> {
+  const [settings] = await tx.select().from(workflowRuleSettings)
+    .where(and(eq(workflowRuleSettings.rule_id, rule.id), eq(workflowRuleSettings.org_id, rule.org_id))).limit(1);
+  if (!settings?.web_url) return null;
+  if (!settings.web_paused_at && !(await stillManagesRules(rule.org_id, settings.saved_by, tx))) {
+    await pauseForSaver(rule.org_id, rule.id, settings.saved_by, tx);
+    return { kind: WEB_SEND_STEP, ok: false, error: 'the person who saved the rule is no longer an owner or admin' };
+  }
+  if (settings.web_paused_at) return { kind: WEB_SEND_STEP, ok: false, error: 'sending is paused' };
+  await queueWebSend(tx, rule, task.id, event
+    ?? { id: globalThis.crypto.randomUUID(), kind: 'task.status_changed', at: new Date().toISOString(), status: task.status });
+  return { kind: WEB_SEND_STEP, ok: true };
+}
+
 export async function handleWorkflowExecute(job: JobData): Promise<void> {
-  const { workflow_id, task_id, actor_user_id } =
+  const { workflow_id, task_id, actor_user_id, event } =
     job.data as WorkflowExecuteJobData;
   const org_id = jobOrgId(job);
   if (!workflow_id || !task_id || !org_id) return;
@@ -122,6 +145,9 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
   } else if (rule.action_type) {
     actions = [{ kind: rule.action_type as any, ...(cfg as any) }];
   }
+
+  // The web address is a step of its own, kept with the rule's settings.
+  actions = actions.filter((action) => (action.kind as string) !== WEB_SEND_STEP);
 
   const results: Array<{ kind: string; ok: boolean; error?: string; code?: string }> = [];
   const notices: Array<{ id: string; org_id: string; user_id: string }> = [];
@@ -284,6 +310,9 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
         results.push({ kind: action.kind, ok: false, error: message.slice(0, 300), code: 'WORKFLOW_ACTION_FAILED' });
       }
     }
+
+    const sending = await queueMessage(run, rule, task, event);
+    if (sending) results.push(sending);
 
     await run.insert(workflowRuns).values({
       rule_id: rule.id,

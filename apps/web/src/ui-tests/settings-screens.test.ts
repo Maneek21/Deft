@@ -1419,3 +1419,63 @@ test('task rules: actions the form has no line for stay as they are', async () =
   await page.until('it is sent', () => written(page, 'PATCH').length === 1);
   assert.deepEqual(Object.keys(written(page, 'PATCH')[0] as object).sort(), ['name', 'project_id', 'trigger_config', 'trigger_type']);
 });
+
+const WEB_RULE = { ...RULE, sends_to_address: true, web_address: { url: 'https://hooks.example.com/deft?key=abc', stopped: null, saved_by_name: 'Ada' } };
+
+test('task rules: a rule that only sends to a web address shows its secret once', async () => {
+  const page = await show(RULE_PAGE, {
+    api: (method, at) => method === 'POST' && at === '/api/workflows' ? { status: 201, body: { id: 'r9', web_address_secret: 'the-signing-secret' } } : ruleApi([])(method, at),
+  });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('#task-rule-name')), 'Tell the shop');
+  page.all('input[type="checkbox"]')[4].click();
+  await page.until('it asks for the address', () => page.text().includes('To create the rule: enter a web address that starts with https://.'));
+  fill(page, page.document.querySelector('input[type="url"]'), 'https://hooks.example.com/deft');
+  await page.click('Create task rule');
+  await page.until('the secret', () => page.all('input').some((input: any) => input.value === 'the-signing-secret'));
+  assert.deepEqual(written(page, 'POST')[0], { name: 'Tell the shop', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, project_id: null,
+    action_type: 'send_to_address', action_config: {}, web_address: 'https://hooks.example.com/deft', is_active: true });
+  await page.click('I have saved it');
+  await page.until('it is gone', () => !page.all('input').some((input: any) => input.value === 'the-signing-secret'));
+});
+
+test('task rules: saving without a change to the address does not send it', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([WEB_RULE]) });
+  await page.until('where it sends', () => page.text().includes('notify someone, send to hooks.example.com'));
+  await page.click('Edit Ship on done');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.equal('web_address' in (written(page, 'PATCH')[0] as object), false);
+  await page.until('the form is closed', () => !page.document.querySelector('#task-rule-name'));
+  await page.click('Edit Ship on done');
+  (await page.until('its box', () => page.all('input[type="checkbox"]')[4])).click();
+  await page.click('Save task rule');
+  await page.until('it is removed', () => written(page, 'PATCH').length === 2);
+  assert.equal((written(page, 'PATCH')[1] as any).web_address, null);
+});
+
+test('task rules: the last sends say how each went, and a stopped one can be turned on', async () => {
+  const at = '2026-12-20T10:00:00.000Z';
+  const sends = [
+    { id: 's1', kind: 'task.created', time: at, status: 'sent', attempts: 1, response_status: 200, reason: null, task: { key: 'LAU-1', title: 'Paint' } },
+    { id: 's2', kind: 'task.created', time: at, status: 'failed', attempts: 5, response_status: null, reason: 'no_answer', task: null },
+    { id: 's3', kind: 'test', time: at, status: 'failed', attempts: 1, response_status: 404, reason: null, task: null },
+  ];
+  const page = await show(RULE_PAGE, {
+    api: (method, path) => path === '/api/workflows/r1/sends' ? { body: { sends } }
+      : ruleApi([{ ...WEB_RULE, web_address: { ...WEB_RULE.web_address, stopped: 'saver', saved_by_name: 'Bea' } }])(method, path),
+  });
+  await page.until('why it stopped', () => page.text().includes('Sending stopped: Bea is no longer an owner or admin.'));
+  await page.click('Last sends');
+  await page.until('the list', () => page.all('li').length >= 3);
+  for (const line of ['LAU-1 Paint', 'Arrived', 'A task you can’t open', 'Failed, no answer, 5 tries', 'Failed, answer 404']) assert.ok(page.text().includes(line), line);
+  await page.click('Turn sending on');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(written(page, 'PATCH')[0], { web_address_resume: true });
+});
+
+test('task rules: a member reads that a rule sends to a web address, not where', async () => {
+  const page = await show(RULE_PAGE, { role: 'member', api: ruleApi([{ ...RULE, sends_to_address: true }]) } as never);
+  await page.until('the rule', () => page.text().includes('notify someone, send to a web address'));
+  for (const name of ['Last sends', 'Send a test', 'New secret']) assert.equal(page.button(name), undefined, name);
+});

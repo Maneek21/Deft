@@ -10,10 +10,11 @@ import { LoadFailed } from '@/components/load-failed';
 import { useToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { EmptyState } from '@/components/empty-state';
+import { RuleWebAddress, WebAddressSecret, WhatIsSent } from '@/components/task-rule-web-address';
 import { useAuth } from '@/lib/auth-context';
 import { canWriteWorkflowRules, workflowRulesReadOnlyReason } from '@/lib/workflow-rules-access';
 import {
-  RULE_STARTS, TARGET_STATUSES, ruleStartText, ruleSteps, ruleStepsText, stepsFitForm, type RuleStep, type TaskRule,
+  RULE_STARTS, TARGET_STATUSES, ruleStartText, ruleSteps, ruleStepsText, SEND_STEP, stepsFitForm, type RuleStep, type TaskRule,
 } from '@/lib/task-rules';
 import { Bell, CheckSquare, Loader2, MessageSquare, Pencil, Plus, Tags, Trash2, Zap, X } from 'lucide-react';
 
@@ -22,6 +23,8 @@ type Member = { id: string; name: string; email: string };
 type Project = { id: string; name: string };
 
 type ActionKind = 'add_comment' | 'assign_to' | 'add_label' | 'notify';
+/** The web address is kept with the rule's settings, not among its steps. */
+type FormAction = ActionKind | typeof SEND_STEP;
 
 /** A list a picker is filled from. Until it has come, an empty picker is not "there are none". */
 type Lookup = 'loading' | 'ok' | { refused: boolean };
@@ -47,11 +50,14 @@ export default function TaskRulesPage() {
   const [toStatus, setToStatus] = useState('done');
   const [projectId, setProjectId] = useState('');
   const [saving, setSaving] = useState(false);
-  const [selectedActions, setSelectedActions] = useState<Set<ActionKind>>(new Set());
+  const [selectedActions, setSelectedActions] = useState<Set<FormAction>>(new Set());
   const [commentTemplate, setCommentTemplate] = useState('');
   const [assignToUserId, setAssignToUserId] = useState('');
   const [labelId, setLabelId] = useState('');
   const [notifyUserId, setNotifyUserId] = useState('');
+  const [webAddress, setWebAddress] = useState('');
+  /** A signing secret just made, until its reader has saved it. */
+  const [newSecret, setNewSecret] = useState<{ ruleName: string; secret: string } | null>(null);
 
   const [labels, setLabels] = useState<Label[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
@@ -107,6 +113,7 @@ export default function TaskRulesPage() {
     setAssignToUserId('');
     setLabelId('');
     setNotifyUserId('');
+    setWebAddress('');
   };
 
   const closeForm = () => { resetForm(); setCreating(false); };
@@ -123,7 +130,10 @@ export default function TaskRulesPage() {
       const value = steps.find((step) => step.kind === kind)?.[field];
       return typeof value === 'string' ? value : '';
     };
-    if (stepsFitForm(steps)) setSelectedActions(new Set(steps.map((step) => step.kind as ActionKind)));
+    setSelectedActions(new Set<FormAction>([
+      ...(stepsFitForm(steps) ? steps.map((step) => step.kind as ActionKind) : []), ...(rule.web_address ? [SEND_STEP] as const : []),
+    ]));
+    setWebAddress(rule.web_address?.url ?? '');
     setCommentTemplate(valueOf('add_comment', 'template'));
     setAssignToUserId(valueOf('assign_to', 'user_id'));
     setLabelId(valueOf('add_label', 'label_id'));
@@ -131,7 +141,7 @@ export default function TaskRulesPage() {
     setCreating(true);
   };
 
-  const toggleAction = (kind: ActionKind) => {
+  const toggleAction = (kind: FormAction) => {
     setSelectedActions((prev) => {
       const next = new Set(prev);
       if (next.has(kind)) next.delete(kind);
@@ -149,10 +159,11 @@ export default function TaskRulesPage() {
     selectedActions.has('assign_to') && !members.some((m) => m.id === assignToUserId) && 'choose who to assign it to',
     selectedActions.has('add_label') && !labels.some((l) => l.id === labelId) && 'choose a label',
     selectedActions.has('notify') && !members.some((m) => m.id === notifyUserId) && 'choose who to notify',
+    selectedActions.has(SEND_STEP) && !/^https:\/\/[^/\s]/i.test(webAddress.trim()) && 'enter a web address that starts with https://',
   ].filter(Boolean);
   /** Steps this form has no line for stay as they are. */
   const keepsSteps = editing !== null && !stepsFitForm(ruleSteps(editing));
-  const ready = Boolean(name.trim()) && !saving && (keepsSteps || (selectedActions.size > 0 && !lookupMissing && unfilled.length === 0));
+  const ready = Boolean(name.trim()) && !saving && !lookupMissing && unfilled.length === 0 && (keepsSteps || selectedActions.size > 0);
   const firstOption = (lookup: Lookup, pick: string) => (lookup === 'ok' ? pick : lookup === 'loading' ? 'Loading...' : 'Not loaded');
 
   const handleSave = async () => {
@@ -164,22 +175,27 @@ export default function TaskRulesPage() {
       add_comment: { template: commentTemplate.trim() }, assign_to: { user_id: assignToUserId },
       add_label: { label_id: labelId }, notify: { user_id: notifyUserId },
     };
-    const actions = [...selectedActions].map((kind) => step(kind, values[kind]));
+    const actions = [...selectedActions].flatMap((kind) => kind === SEND_STEP ? [] : [step(kind, values[kind])]);
+    const address = selectedActions.has(SEND_STEP) ? webAddress.trim() : null;
     const body = {
       name: name.trim(),
       trigger_type: start,
       trigger_config: start === 'task.status_changed' && toStatus ? { to_status: toStatus } : {},
       project_id: projectId || null,
       ...(keepsSteps ? {} : {
-        action_type: actions.length === 1 ? actions[0]!.kind : 'composite',
-        action_config: actions.length === 1 ? actions[0] : { actions },
+        action_type: actions.length === 0 ? SEND_STEP : actions.length === 1 ? actions[0]!.kind : 'composite',
+        action_config: actions.length === 0 ? {} : actions.length === 1 ? actions[0] : { actions },
       }),
+      // Sent only when it changes: what is left out stays.
+      ...(address !== (editing?.web_address?.url ?? null) ? { web_address: address } : {}),
     };
     setSaving(true);
-    const saved = await send(editing ? api.patch(`/api/workflows/${editing.id}`, body) : api.post('/api/workflows', { ...body, is_active: true }));
+    const saved = await read<{ web_address_secret?: string }>(editing ? api.patch(`/api/workflows/${editing.id}`, body) : api.post('/api/workflows', { ...body, is_active: true }));
     setSaving(false);
     if (!saved.ok) toast({ message: `Could not ${editing ? 'save' : 'create'} the task rule. ${saved.reason}`, tone: 'error' });
     else {
+      const secret = saved.data.web_address_secret;
+      setNewSecret(secret ? { ruleName: body.name, secret } : null);
       closeForm();
       await load();
     }
@@ -225,7 +241,7 @@ export default function TaskRulesPage() {
 
         <div className="grid gap-3 md:grid-cols-3 mb-6">
           <WorkflowNote icon={CheckSquare} title="From any change" body="A rule starts when a task is created, assigned or moved to a status, by a person, an app or an agent." />
-          <WorkflowNote icon={MessageSquare} title="Native actions" body="Add comments, labels, assignees, or notifications without leaving Deft." />
+          <WorkflowNote icon={MessageSquare} title="Simple actions" body="Add a comment or label, assign the task, notify someone or send a message to a web address." />
           <WorkflowNote icon={Bell} title="Not from imports" body="Imported tasks and tasks from a template do not start rules. Neither do the steps of a rule." />
         </div>
 
@@ -319,6 +335,17 @@ export default function TaskRulesPage() {
               </ActionRow>
             </div>
             )}
+            <div className="mt-2">
+              <ActionRow label="Send to a web address" enabled={selectedActions.has(SEND_STEP)}
+                onToggle={() => toggleAction(SEND_STEP)}>
+                <input type="url" inputMode="url" autoComplete="off" spellCheck={false} aria-label="Web address"
+                  value={webAddress} onChange={(e) => setWebAddress(e.target.value)}
+                  placeholder="https://..."
+                  disabled={!selectedActions.has(SEND_STEP)}
+                  className="deft-input w-full" />
+              </ActionRow>
+              {selectedActions.has(SEND_STEP) && <WhatIsSent />}
+            </div>
 
             {unfilled.length > 0 && (
               <p className="mt-3 text-[12px] text-[var(--on-surface-variant)]">To {editing ? 'save' : 'create'} the rule: {unfilled.join(', ')}.</p>
@@ -347,6 +374,10 @@ export default function TaskRulesPage() {
           </section>
         )}
 
+        {canWrite && newSecret && (
+          <WebAddressSecret key={newSecret.secret} {...newSecret} onDone={() => setNewSecret(null)} />
+        )}
+
         {loading ? (
           <div className="flex items-center justify-center py-16" role="status" aria-label="Loading task rules">
             <Loader2 size={22} className="animate-spin text-[var(--on-surface-variant)]" />
@@ -365,8 +396,9 @@ export default function TaskRulesPage() {
           <div className="space-y-2">
             {rules.map((rule) => {
               return (
-                <div key={rule.id} className="deft-soft-card p-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
+                <div key={rule.id} className="deft-soft-card p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <div className="min-w-0 flex-1 basis-56">
                     <div className="text-[13px] font-medium truncate text-[var(--on-surface)]">
                       {rule.name}
                     </div>
@@ -393,6 +425,11 @@ export default function TaskRulesPage() {
                     <span className="deft-chip" data-selected={rule.is_active}>
                       {rule.is_active ? 'Active' : 'Paused'}
                     </span>
+                  )}
+                  </div>
+                  {canWrite && rule.web_address && (
+                    <RuleWebAddress rule={rule} onChanged={() => void load()}
+                      onSecret={(secret) => setNewSecret({ ruleName: rule.name, secret })} />
                   )}
                 </div>
               );

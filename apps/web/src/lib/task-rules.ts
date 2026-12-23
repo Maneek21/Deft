@@ -13,7 +13,13 @@ export type TaskRule = {
   /** Null or absent: every project. */
   project_id?: string | null;
   project_name?: string | null;
+  /** Whether it also sends to a web address; the address itself only for owners and admins. */
+  sends_to_address?: boolean;
+  web_address?: WebAddress;
 };
+
+/** The action_type of a rule whose only step is its web address. */
+export const SEND_STEP = 'send_to_address';
 
 export const RULE_STARTS = [
   { value: 'task.status_changed', label: 'A task moves to' },
@@ -37,6 +43,7 @@ const STEP_NAMES: Record<string, string> = {
 const FORM_STEPS = new Set(['add_comment', 'assign_to', 'add_label', 'notify']);
 
 export function ruleSteps(rule: Pick<TaskRule, 'action_type' | 'action_config'>): RuleStep[] {
+  if (rule.action_type === SEND_STEP) return [];
   const config = rule.action_config ?? {};
   return Array.isArray(config.actions) ? config.actions as RuleStep[] : [{ ...config, kind: rule.action_type }];
 }
@@ -55,6 +62,52 @@ export function ruleStartText(rule: Pick<TaskRule, 'trigger_type' | 'trigger_con
   return `When ${start}${rule.project_name ? ` in ${rule.project_name}` : ''}`;
 }
 
-export function ruleStepsText(rule: Pick<TaskRule, 'action_type' | 'action_config'>): string {
-  return ruleSteps(rule).map((step) => STEP_NAMES[step.kind] ?? step.kind).join(', ');
+export function ruleStepsText(rule: Pick<TaskRule, 'action_type' | 'action_config' | 'sends_to_address' | 'web_address'>): string {
+  const sends = rule.web_address ? `send to ${webAddressHost(rule.web_address.url)}` : rule.sends_to_address ? 'send to a web address' : null;
+  return [...ruleSteps(rule).map((step) => STEP_NAMES[step.kind] ?? step.kind), ...(sends ? [sends] : [])].join(', ');
+}
+
+export type WebAddress = {
+  url: string;
+  /** Why nothing is sent: too many failures in a row, or who saved the rule last is no longer an owner or admin. */
+  stopped: 'failures' | 'saver' | null;
+  saved_by_name: string | null;
+};
+
+/** One message to a rule's web address. */
+export type WebSend = {
+  id: string;
+  kind: string;
+  time: string;
+  status: 'waiting' | 'sent' | 'failed' | 'stopped';
+  attempts: number;
+  response_status: number | null;
+  reason: string | null;
+  /** Null for a test, and for a task the reader can't open. */
+  task: { key: string; title: string } | null;
+};
+
+export function webAddressHost(url: string): string {
+  try { return new URL(url).host; } catch { return url; }
+}
+
+export function stoppedText(address: Pick<WebAddress, 'stopped' | 'saved_by_name'>): string {
+  return address.stopped === 'saver'
+    ? `Sending stopped: ${address.saved_by_name ?? 'who saved this rule last'} is no longer an owner or admin. Turned on again, the rule sends the tasks you can open.`
+    : 'Sending is paused after 20 failed messages in a row. The rule’s other actions still run.';
+}
+
+const NOT_SENT: Record<string, string> = {
+  paused: 'Not sent, sending was paused', rule_off: 'Not sent, the rule was paused', address_removed: 'Not sent, the address was removed',
+  saver: 'Not sent, who saved the rule is no longer an owner or admin', task_unavailable: 'Not sent, who saved the rule can’t open the task',
+  limit: 'Not sent, this workspace made too many outside requests',
+};
+
+export function sendResultText(send: Pick<WebSend, 'status' | 'attempts' | 'response_status' | 'reason'>): string {
+  const last = send.response_status !== null ? `answer ${send.response_status}` : 'no answer';
+  const tries = send.attempts > 1 ? `, ${send.attempts} tries` : '';
+  if (send.status === 'sent') return `Arrived${tries}`;
+  if (send.status === 'waiting') return send.attempts === 0 ? 'On its way' : `Will be tried again, ${last}${tries}`;
+  if (send.status === 'stopped') return NOT_SENT[send.reason ?? ''] ?? 'Not sent';
+  return `Failed, ${last}${tries}`;
 }

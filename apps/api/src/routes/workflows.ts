@@ -2,10 +2,14 @@ import { Hono, type Context } from 'hono';
 import { eq, and, desc, getTableColumns, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../lib/db.js';
-import { projects, tasks, workflowRules, workflowRuns } from '@deft/db/schema';
-import { workflowRuleSettings } from '@deft/db/task-rules';
+import { projects, tasks, users, workflowRules, workflowRuns } from '@deft/db/schema';
+import { workflowRuleSettings, workflowWebSends } from '@deft/db/task-rules';
 import { logAuditEvent } from '../lib/audit.js';
 import { TASK_RULE_STARTS } from '../lib/task-rules.js';
+import {
+  checkedWebAddress, listWebSends, newWebSecret, queueWebSend, sealWebSecret, stillManagesRules, testMessage, WEB_SEND_STEP,
+} from '../lib/task-rule-web-sends.js';
+import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { taskStatusSchema } from '../lib/task-priority.js';
 import { taskHiddenFromGuestSql, visibleTaskCondition } from '../lib/task-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
@@ -26,7 +30,7 @@ const SUPPORTED_ACTION_KINDS = new Set(['add_comment', 'assign_to', 'add_label',
 
 const runEnvelopeSchema = z.object({
   actions: z.array(z.object({
-    kind: z.enum(['add_comment', 'assign_to', 'add_label', 'notify', 'unblock_dependents', 'unknown']).catch('unknown'),
+    kind: z.enum(['add_comment', 'assign_to', 'add_label', 'notify', 'unblock_dependents', 'send_to_address', 'unknown']).catch('unknown'),
     ok: z.boolean(),
   })),
 });
@@ -36,7 +40,13 @@ const runEnvelopeSchema = z.object({
 // the action_type, and otherwise { kind: action_type, ...action_config }, so a
 // `kind` inside the config would win. Deferred kinds (unblock_dependents)
 // therefore stay unavailable through each of them.
-function validateActionConfig(actionType: string, actionConfig: unknown): string | null {
+// A rule whose only step is its web address (workflow_rule_settings) has the
+// action_type 'send_to_address' and no steps here.
+function validateActionConfig(actionType: string, actionConfig: unknown, sends: boolean): string | null {
+  if (actionType === WEB_SEND_STEP) {
+    if (Object.keys((actionConfig ?? {}) as object).length > 0) return `${WEB_SEND_STEP} takes no action_config`;
+    return sends ? null : 'a rule needs at least one action';
+  }
   const cfg = (actionConfig ?? {}) as Record<string, unknown>;
   const actions = (cfg as any).actions;
   if (actions !== undefined || actionType === 'composite') {
@@ -72,8 +82,13 @@ const ruleFields = z.object({
   is_active: z.boolean(),
   // null: every project. A page from before projects leaves it out, which keeps it.
   project_id: z.string().min(1).max(200).nullable(),
+  // null: sends nowhere. Left out (a page from before it, an edit of something
+  // else), the address and its secret stay.
+  web_address: z.string().min(1).max(4_000).nullable(),
+  // Turns a paused address back on.
+  web_address_resume: z.literal(true),
 });
-const createSchema = ruleFields.partial({ is_active: true, project_id: true });
+const createSchema = ruleFields.partial({ is_active: true, project_id: true, web_address: true }).omit({ web_address_resume: true });
 const updateSchema = ruleFields.partial();
 
 /** Why a rule can't start this way, or null. */
@@ -103,13 +118,31 @@ async function checkProject(tx: RuleTransaction, orgId: string, projectId: strin
 function rulesOf(orgId: string, executor: Pick<typeof db, 'select'> = db) {
   return executor.select({
     ...getTableColumns(workflowRules), project_id: workflowRuleSettings.project_id, project_name: projects.name,
+    saved_by: workflowRuleSettings.saved_by, saved_by_name: users.name, web_url: workflowRuleSettings.web_url,
+    web_paused_at: workflowRuleSettings.web_paused_at, web_pause_reason: workflowRuleSettings.web_pause_reason,
   })
     .from(workflowRules)
     .leftJoin(workflowRuleSettings, and(eq(workflowRuleSettings.rule_id, workflowRules.id), eq(workflowRuleSettings.org_id, workflowRules.org_id)))
     .leftJoin(projects, and(eq(projects.id, workflowRuleSettings.project_id), eq(projects.org_id, workflowRules.org_id)))
+    .leftJoin(users, eq(users.id, workflowRuleSettings.saved_by))
     .where(eq(workflowRules.org_id, orgId))
     .orderBy(desc(workflowRules.created_at))
     .$dynamic();
+}
+
+type StoredRule = Awaited<ReturnType<typeof rulesOf>>[number];
+
+/**
+ * A rule as its reader sees it. Everyone who reads rules sees that one sends to
+ * a web address; the address itself, which can hold a key, only an owner or
+ * admin. The secret is in no answer but the one that made it.
+ */
+async function shownRule(user: { org_id: string; role?: string }, { web_url, web_paused_at, web_pause_reason, saved_by, saved_by_name, ...rule }: StoredRule) {
+  const manages = user.role === 'owner' || user.role === 'admin';
+  if (!manages || !web_url) return { ...rule, sends_to_address: web_url !== null };
+  // Said as soon as it is so, not only once a task has started the rule.
+  const stopped = web_pause_reason ?? (await stillManagesRules(user.org_id, saved_by!) ? null : 'saver' as const);
+  return { ...rule, sends_to_address: true, web_address: { url: web_url, stopped, stopped_at: web_paused_at, saved_by_name } };
 }
 
 async function ruleById(orgId: string, id: string, executor: Pick<typeof db, 'select'>) {
@@ -117,10 +150,19 @@ async function ruleById(orgId: string, id: string, executor: Pick<typeof db, 'se
   return rule!;
 }
 
+/** A new address checked, with its host resolved, before anything is held or stored. */
+async function addressToStore(address: string | null | undefined): Promise<string | null | undefined> {
+  if (typeof address !== 'string') return address;
+  const checked = await checkedWebAddress(address);
+  if (!checked) throw new RuleRefusal('Use a public web address that starts with https://', 'WEB_ADDRESS_REFUSED', 400);
+  return checked;
+}
+
 const audit = (tx: RuleTransaction, user: { id: string; org_id: string }, action: string, ruleId: string, afterState: Record<string, unknown>) =>
   logAuditEvent({ orgId: user.org_id, actorType: 'user', actorId: user.id, action, entityType: 'task_rule', entityId: ruleId, afterState }, tx);
 
 function answerRefusal(c: Context, error: unknown): Response {
+  if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
   if (error instanceof RuleRefusal) return c.json({ error: error.message, code: error.code }, error.status);
   throw error;
 }
@@ -132,7 +174,7 @@ workflowRoutes.get('/', async (c) => {
   // are. Only an owner or admin changes them (requireOrgAdmin, below).
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
-  return c.json(await rulesOf(user.org_id));
+  return c.json(await Promise.all((await rulesOf(user.org_id)).map((rule) => shownRule(user, rule))));
 });
 
 // POST /api/workflows — create rule
@@ -144,11 +186,13 @@ workflowRoutes.post('/', async (c) => {
   if (!parsed.success) {
     return c.json({ error: 'name, trigger_type, trigger_config, action_type, and action_config are required', code: 'VALIDATION_ERROR' }, 400);
   }
-  const { project_id, is_active, ...fields } = parsed.data;
-  const refusal = startRefusal(fields) ?? validateActionConfig(fields.action_type, fields.action_config);
+  const { project_id, is_active, web_address, ...fields } = parsed.data;
+  const refusal = startRefusal(fields) ?? validateActionConfig(fields.action_type, fields.action_config, Boolean(web_address));
   if (refusal) return c.json({ error: refusal, code: 'VALIDATION_ERROR' }, 400);
 
   try {
+    const url = await addressToStore(web_address);
+    const secret = url ? newWebSecret() : null;
     const rule = await db.transaction(async (tx) => {
       if (project_id) await checkProject(tx, user.org_id, project_id);
       const [made] = await tx.insert(workflowRules).values({
@@ -156,11 +200,13 @@ workflowRoutes.post('/', async (c) => {
       }).returning({ id: workflowRules.id });
       await tx.insert(workflowRuleSettings).values({
         rule_id: made!.id, org_id: user.org_id, project_id: project_id ?? null, saved_by: user.id,
+        web_url: url ?? null, web_secret_encrypted: secret && sealWebSecret(secret),
       });
-      await audit(tx, user, 'task_rule.created', made!.id, { name: fields.name });
+      await audit(tx, user, 'task_rule.created', made!.id, { name: fields.name, ...(url ? { sends_to: new URL(url).host } : {}) });
       return ruleById(user.org_id, made!.id, tx);
     });
-    return c.json(rule, 201);
+    // Shown once: the secret that signs what the rule sends.
+    return c.json({ ...await shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) }, 201);
   } catch (error) {
     return answerRefusal(c, error);
   }
@@ -174,9 +220,11 @@ workflowRoutes.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const parsed = updateSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-  const { project_id, ...fields } = parsed.data;
+  const { project_id, web_address, web_address_resume, ...fields } = parsed.data;
 
   try {
+    const url = await addressToStore(web_address);
+    let secret: string | null = null;
     const rule = await db.transaction(async (tx) => {
       // Held, so two edits at once are checked and stored one after the other.
       const [current] = await tx.select().from(workflowRules)
@@ -185,24 +233,39 @@ workflowRoutes.patch('/:id', async (c) => {
       // Validate the rule as it will be stored, not just the fields sent.
       const changesSteps = fields.action_type !== undefined || fields.action_config !== undefined;
       const changesStart = fields.trigger_type !== undefined || fields.trigger_config !== undefined;
+      const [settings] = await tx.select().from(workflowRuleSettings)
+        .where(and(eq(workflowRuleSettings.rule_id, id), eq(workflowRuleSettings.org_id, user.org_id))).limit(1);
+      const addressBefore = settings?.web_url ?? null;
+      const addressAfter = url === undefined ? addressBefore : url;
       const next = { ...current, ...fields };
       const refusal = (changesStart ? startRefusal(next) : null)
-        ?? (changesSteps ? validateActionConfig(next.action_type, next.action_config) : null);
+        ?? (changesSteps || (url === null && current.action_type === WEB_SEND_STEP)
+          ? validateActionConfig(next.action_type, next.action_config, Boolean(addressAfter)) : null);
       if (refusal) throw new RuleRefusal(refusal, 'VALIDATION_ERROR', 400);
       if (project_id) await checkProject(tx, user.org_id, project_id);
       await tx.update(workflowRules).set({ ...fields, updated_at: new Date() })
         .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, user.org_id)));
+      if (addressAfter && !addressBefore) secret = newWebSecret();
+      // A new address, or a save by somebody new after the last one could no longer send, starts afresh.
+      const resumes = web_address_resume || addressAfter !== addressBefore || settings?.web_pause_reason === 'saver';
+      const web = {
+        ...(url === undefined ? {} : { web_url: url }),
+        ...(secret ? { web_secret_encrypted: sealWebSecret(secret) } : url === null ? { web_secret_encrypted: null } : {}),
+        ...(resumes ? { web_failures: 0, web_paused_at: null, web_pause_reason: null } : {}),
+      };
       // What was not sent stays, a rule from before the settings included.
-      await tx.insert(workflowRuleSettings)
-        .values({ rule_id: id, org_id: user.org_id, project_id: project_id ?? null, saved_by: user.id })
-        .onConflictDoUpdate({
-          target: workflowRuleSettings.rule_id,
-          set: { saved_by: user.id, updated_at: new Date(), ...(project_id === undefined ? {} : { project_id }) },
-        });
-      await audit(tx, user, 'task_rule.changed', id, { name: fields.name ?? current.name, fields: Object.keys(parsed.data) });
+      if (settings) {
+        await tx.update(workflowRuleSettings).set({ saved_by: user.id, ...(project_id === undefined ? {} : { project_id }), ...web })
+          .where(and(eq(workflowRuleSettings.rule_id, id), eq(workflowRuleSettings.org_id, user.org_id)));
+      } else {
+        await tx.insert(workflowRuleSettings).values({ rule_id: id, org_id: user.org_id, project_id: project_id ?? null, saved_by: user.id, ...web });
+      }
+      await audit(tx, user, 'task_rule.changed', id, {
+        name: fields.name ?? current.name, fields: Object.keys(parsed.data), ...(url ? { sends_to: new URL(url).host } : {}),
+      });
       return ruleById(user.org_id, id, tx);
     });
-    return c.json(rule);
+    return c.json({ ...await shownRule(user, rule), ...(secret ? { web_address_secret: secret } : {}) });
   } catch (error) {
     return answerRefusal(c, error);
   }
@@ -232,6 +295,75 @@ workflowRoutes.delete('/:id', async (c) => {
   }
 
   return c.json({ success: true });
+});
+
+/** The rule with an address, held for a change to it. */
+async function heldAddress(tx: RuleTransaction, orgId: string, id: string) {
+  const [rule] = await tx.select({ id: workflowRules.id, org_id: workflowRules.org_id, name: workflowRules.name, url: workflowRuleSettings.web_url })
+    .from(workflowRules)
+    .innerJoin(workflowRuleSettings, and(eq(workflowRuleSettings.rule_id, workflowRules.id), eq(workflowRuleSettings.org_id, workflowRules.org_id)))
+    .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, orgId))).limit(1).for('update');
+  if (!rule?.url) throw new RuleRefusal('This rule sends to no web address', 'NOT_FOUND', 404);
+  return rule;
+}
+
+// GET /api/workflows/web-address-example — what a rule sends, with made-up values
+workflowRoutes.get('/web-address-example', (c) => {
+  const refused = requireOrgAdmin(c);
+  if (refused) return refused;
+  return c.json({ ...testMessage('7b1f4c1e-example', new Date().toISOString()), kind: 'task.status_changed' });
+});
+
+// GET /api/workflows/:id/sends — the newest messages to the rule's web address
+workflowRoutes.get('/:id/sends', async (c) => {
+  const refused = requireOrgAdmin(c);
+  if (refused) return refused;
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const [rule] = await db.select({ id: workflowRules.id }).from(workflowRules)
+    .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, user.org_id))).limit(1);
+  if (!rule) return c.json({ error: 'Workflow rule not found', code: 'NOT_FOUND' }, 404);
+  return c.json({ sends: await listWebSends(user.org_id, id, user.id) });
+});
+
+// POST /api/workflows/:id/web-address/test — queue one example message
+workflowRoutes.post('/:id/web-address/test', async (c) => {
+  const refused = requireOrgAdmin(c);
+  if (refused) return refused;
+  const user = c.get('user');
+  try {
+    const send = await db.transaction(async (tx) => {
+      const rule = await heldAddress(tx, user.org_id, c.req.param('id'));
+      const [waiting] = await tx.select({ id: workflowWebSends.id }).from(workflowWebSends).where(and(
+        eq(workflowWebSends.rule_id, rule.id), eq(workflowWebSends.org_id, user.org_id), eq(workflowWebSends.kind, 'test'), eq(workflowWebSends.status, 'waiting'),
+        sql`${workflowWebSends.created_at} > now() - interval '2 minutes'`,
+      )).limit(1);
+      // One at a time: a second press while one is on its way is that one.
+      return waiting ?? await queueWebSend(tx, rule, null, { id: crypto.randomUUID(), kind: 'test', at: new Date().toISOString(), status: null });
+    });
+    return c.json({ id: send!.id }, 202);
+  } catch (error) {
+    return answerRefusal(c, error);
+  }
+});
+
+// POST /api/workflows/:id/web-address/secret — a new signing secret; the old one signs nothing more
+workflowRoutes.post('/:id/web-address/secret', async (c) => {
+  const refused = requireOrgAdmin(c);
+  if (refused) return refused;
+  const user = c.get('user');
+  const secret = newWebSecret();
+  try {
+    await db.transaction(async (tx) => {
+      const rule = await heldAddress(tx, user.org_id, c.req.param('id'));
+      await tx.update(workflowRuleSettings).set({ web_secret_encrypted: sealWebSecret(secret) })
+        .where(and(eq(workflowRuleSettings.rule_id, rule.id), eq(workflowRuleSettings.org_id, user.org_id)));
+      await audit(tx, user, 'task_rule.secret_renewed', rule.id, { name: rule.name });
+    });
+    return c.json({ web_address_secret: secret });
+  } catch (error) {
+    return answerRefusal(c, error);
+  }
 });
 
 // GET /api/workflows/:id/runs — list recent runs

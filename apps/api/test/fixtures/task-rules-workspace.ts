@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { dequeueJob, QUEUE_NAMES } from '../../src/lib/queues.js';
+import { dequeueJob, QUEUE_NAMES, type QueueName } from '../../src/lib/queues.js';
 import { _processDequeuedJobForTest } from '../../src/workers/index.js';
 import { safeTestDatabaseUrl } from './safe-test-database.js';
 
@@ -59,12 +59,12 @@ export async function taskRulesWorkspace() {
     SELECT id, data->>'workflow_id' AS workflow_id, data->>'actor_user_id' AS actor_user_id, data->'event' AS event, run_at <= now() AS due, data
     FROM job_queue WHERE name = 'workflow-execute' AND org_id = $1 AND data->>'task_id' = $2 ORDER BY created_at, id`, [org, taskId]);
   /** Runs the due jobs of one kind as the worker does, until none is left. */
-  const drain = async (jobName: string) => {
+  const drain = async (jobName: string, queue: QueueName = QUEUE_NAMES.AGENT_JOBS) => {
     let done = 0;
     for (;;) {
-      const job = await dequeueJob(QUEUE_NAMES.AGENT_JOBS, { orgId: org, jobName });
+      const job = await dequeueJob(queue, { orgId: org, jobName });
       if (!job) return done;
-      await _processDequeuedJobForTest(QUEUE_NAMES.AGENT_JOBS, job);
+      await _processDequeuedJobForTest(queue, job);
       done += 1;
     }
   };
