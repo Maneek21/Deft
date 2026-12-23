@@ -156,3 +156,23 @@ test('the job makes a full pass at first, until nothing is left, and once a day;
   assert.equal((await observed()).length, 251);
   assert.deepEqual(await job(), [true]);
 });
+
+test('a clock that steps back does not put off the full pass', { skip }, async (t) => {
+  const clock = { now: Date.now() + 40 * 24 * 60 * 60 * 1000 };
+  t.mock.method(Date, 'now', () => clock.now);
+  const recentOnly = async () => {
+    seen.length = 0;
+    await backfillWorkspaceObservations(org);
+    return seen.map(({ text }) => /make_interval/.test(text));
+  };
+  assert.deepEqual(await recentOnly(), [false]);
+  assert.deepEqual(await recentOnly(), [true]);
+  // The clock was ahead, and is set right: the pass is made now, and its time is the right one.
+  clock.now -= 30 * 24 * 60 * 60 * 1000;
+  await message('late', 24 * 20);
+  assert.deepEqual(await recentOnly(), [false]);
+  assert.equal((await observed()).length, 1);
+  assert.deepEqual(await recentOnly(), [true]);
+  clock.now += 24 * 60 * 60 * 1000;
+  assert.deepEqual(await recentOnly(), [false]);
+});

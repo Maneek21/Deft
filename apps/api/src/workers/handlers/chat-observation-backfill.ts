@@ -18,7 +18,8 @@ const fullPassDoneAt = new Map<string, number>();
 export async function backfillWorkspaceObservations(orgId: string): Promise<number> {
   const startedAt = Date.now();
   const doneAt = fullPassDoneAt.get(orgId);
-  const recentOnly = doneAt !== undefined && startedAt - doneAt < FULL_PASS_INTERVAL_MS;
+  // A pass later than now was timed by a clock that has since stepped back, and does not count.
+  const recentOnly = doneAt !== undefined && startedAt >= doneAt && startedAt - doneAt < FULL_PASS_INTERVAL_MS;
   const { queued, more } = await enqueueMissingChatObservations({ orgId, limit: LIMIT_PER_ORG, recentOnly });
   if (!recentOnly && !more) fullPassDoneAt.set(orgId, startedAt);
   return queued;
