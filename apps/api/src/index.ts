@@ -87,6 +87,7 @@ import { agentPlanRoutes } from './routes/agent-plans.js';
 import { metricsRoutes, requireMetricsBearer } from './routes/metrics.js';
 import { skillsRoutes } from './routes/skills.js';
 import { taskTemplateRoutes } from './routes/task-templates.js';
+import { taskTemplateLibraryRoutes } from './routes/task-template-library.js';
 import { workIntentRoutes } from './routes/work-intents.js';
 import { workRecordRoutes } from './routes/work-records.js';
 import { moduleRoutes } from './routes/modules.js';
@@ -422,7 +423,8 @@ app.route('/api/agent-plans', agentPlanRoutes);
 app.route('/api/skills', skillsRoutes);
 // Task 4.11 — /api/projects/:id/apply-template (template bulk-create)
 app.route('/api/projects', taskTemplateRoutes);
-// Task 3 — /api/task-templates list + detail (read-only catalog)
+// /api/task-templates — the workspace's own templates (make, change, delete), then list + detail
+app.route('/api/task-templates', taskTemplateLibraryRoutes);
 app.route('/api/task-templates', taskTemplateRoutes);
 app.route('/api/work-intents', workIntentRoutes);
 app.route('/api/work-records', workRecordRoutes);
