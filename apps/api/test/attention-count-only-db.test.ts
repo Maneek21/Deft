@@ -3,13 +3,15 @@
  *
  * - Without a lane they are the list route's two lanes; the badge's address,
  *   which names Needs you, answers that lane as the list does and holds no
- *   other. For the owner, an admin, a member and a guest, over private rooms,
- *   a room left, a document no longer shared, a closed approval that opens
- *   again, and more than 250 unread notices. In each case the badge's address
- *   is asked first for one person and the one without a lane for the next, so
- *   what each answers rests on its own back-fill, not on the list's.
+ *   other, and so does the address that names Updates. For the owner, an
+ *   admin, a member and a guest, over private rooms, a room left, a document
+ *   no longer shared, a closed approval that opens again, and more than 250
+ *   unread notices of either lane. In each case the badge's address is asked
+ *   first for one person and the one without a lane for the next, so what each
+ *   answers rests on its own back-fill, not on the list's.
  * - The read right after access ends no longer counts the item.
- * - It answers the counts alone, for fewer statements than the list.
+ * - It answers the counts alone, for fewer statements than the list, and what
+ *   the badge's address counts in the database is limited to Needs you there.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/attention-count-only-db.test.ts
@@ -35,6 +37,7 @@ const document = randomUUID();
 const LIST = '/api/attention?lane=needs_you&limit=1';
 const BADGE = `${LIST}&count_only=1`;
 const COUNT = '/api/attention?limit=1&count_only=1';
+const UPDATES = '/api/attention?lane=updates&count_only=1';
 type Counts = Record<'needs_you' | 'updates', { count: number; unseen: number }>;
 let client: pg.Client | undefined;
 let seeded = false;
@@ -66,6 +69,7 @@ async function counts(userId: string, when: string): Promise<Counts> {
   const alone = answers.get(COUNT)!;
   const badge = answers.get(BADGE)!;
   const list = (await get(userId, LIST)).counts;
+  assert.deepEqual(await get(userId, UPDATES), { counts: { updates: list.updates } }, `${roles[userId]}, ${when}: the Updates lane as the list route, and nothing else`);
   for (const answer of [alone, badge]) assert.deepEqual(Object.keys(answer), ['counts'], `${when}: the counts and nothing else`);
   assert.deepEqual(alone.counts, list, `${roles[userId]}, ${when}: as the list route`);
   assert.deepEqual(badge.counts, { needs_you: list.needs_you }, `${roles[userId]}, ${when}: the badge's lane as the list route, and no other lane`);
@@ -194,12 +198,37 @@ test('the counts alone are the list route’s, through every change of access', 
 
 test('with more than 250 unread notices the counts alone raise the same 250 newest', async (t) => {
   if (unavailable) return t.skip(unavailable);
-  const before = await counts(people.member, 'before the notices');
-  await q(`INSERT INTO notifications(id,org_id,user_id,type,title,metadata,is_read,created_at)
-    SELECT gen_random_uuid()::text, $1, $2, 'system', 'notice ' || n, '{}'::jsonb, false, now() + n * interval '1 second'
-    FROM generate_series(1, 300) n`, [orgId, people.member]);
-  assert.equal((await counts(people.member, 'with 300 more')).updates.count, before.updates.count + 250);
+  // The badge's address goes first for the member, the one without a lane for the guest. Notices that land in
+  // Updates never show in the badge's answer, so its own back-fill is proved by those that land in Needs you.
+  for (const [hours, lane, metadata] of [[0, 'updates', {}], [1, 'needs_you', { action_required: true }]] as const) {
+    for (const id of [people.member, people.guest]) {
+      const before = await counts(id, `before the notices in ${lane}`);
+      // Each round is newer than the one before it, so its notices fill the window of 250.
+      await q(`INSERT INTO notifications(id,org_id,user_id,type,title,metadata,is_read,created_at)
+        SELECT gen_random_uuid()::text, $1, $2, 'system', 'notice ' || n, $3::jsonb, false, now() + $4 * interval '1 hour' + n * interval '1 second'
+        FROM generate_series(1, 300) n`, [orgId, id, JSON.stringify(metadata), hours]);
+      const raised = { count: before[lane].count + 250, unseen: before[lane].unseen + 250 };
+      assert.deepEqual(await counts(id, `with 300 more in ${lane}`), { ...before, [lane]: raised }, `${roles[id]}, ${lane}`);
+    }
+  }
 });
+
+/** A statement as drizzle hands it to pg: a text or a query object, the values beside it or in it. */
+type Statement = { text: string; values: unknown[] };
+function statementOf([query, values]: unknown[]): Statement {
+  const { text, values: own } = typeof query === 'string' ? { text: query, values: undefined } : query as Partial<Statement>;
+  return { text: text ?? '', values: Array.isArray(values) ? values : own ?? [] };
+}
+
+/** The statements that list the source types of the open items, and those that count them. */
+const listsTypes = ({ text }: Statement) => /^\s*select distinct "source_type".* from "attention_items"/is.test(text);
+const countsItems = ({ text }: Statement) => /^\s*select [^;]*?count\(\*\).*? from "attention_items"/is.test(text);
+
+/** The lane a statement is limited to: one of its conditions joined by AND, wherever it stands among them. */
+function laneOf({ text, values }: Statement): unknown {
+  const placeholder = /(?:\(| and )"attention_items"\."lane" = \$(\d+)(?= and |\))/i.exec(text)?.[1];
+  return placeholder === undefined ? null : values[Number(placeholder) - 1];
+}
 
 test('the counts alone take fewer statements than the list route', async (t) => {
   if (unavailable) return t.skip(unavailable);
@@ -209,20 +238,27 @@ test('the counts alone take fewer statements than the list route', async (t) => 
   const statements = async (userId: string, path: string) => {
     // Everything is raised by an earlier read, as in an open tab.
     await get(userId, path);
-    let sent = 0;
+    const sent: Statement[] = [];
     proto.query = function (this: unknown, ...args: unknown[]) {
-      if (this !== client) sent += 1;
+      if (this !== client) sent.push(statementOf(args));
       return original.apply(this, args);
     };
     try { await get(userId, path); } finally { proto.query = original; }
     return sent;
   };
   for (const id of everyone) {
-    const list = await statements(id, LIST);
-    for (const [name, path] of [['the counts alone', COUNT], ['the badge', BADGE]] as const) {
-      const alone = await statements(id, path);
+    const list = (await statements(id, LIST)).length;
+    for (const [name, path, lane] of [['the counts alone', COUNT, null], ['the badge', BADGE, 'needs_you']] as const) {
+      const sent = await statements(id, path);
+      const alone = sent.length;
       t.diagnostic(`${roles[id]}: ${list} statements for the list, ${alone} for ${name}`);
       assert.ok(alone < list, `${roles[id]}, ${name}: ${alone} against ${list}`);
+      // The badge's are limited to its lane; without a lane none is, so the check can tell the two apart.
+      for (const [what, matches] of [['lists source types', listsTypes], ['counts', countsItems]] as const) {
+        const found = sent.filter(matches);
+        assert.ok(found.length > 0, `${roles[id]}, ${name}: a statement that ${what}`);
+        for (const statement of found) assert.equal(laneOf(statement), lane, `${roles[id]}, ${name}: the lane of what ${what}: ${statement.text.slice(0, 400)}`);
+      }
     }
   }
 });
