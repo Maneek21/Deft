@@ -54,3 +54,10 @@ test('unresolved task and My Tasks routes never invent a project', () => {
   assert.equal(project.get('assignee'), 'noah');
   assert.equal(project.get('filterProject'), null);
 });
+
+test('a person\'s list keeps its person while its filters change, and no other view has one', () => {
+  const at = new URLSearchParams('view=my&person=noah&status=todo');
+  assert.equal(searchOf(taskSurfaceHref(at, { status: null })).get('person'), 'noah');
+  assert.equal(searchOf(taskSurfaceHref(at, { view: 'table' }, 'p1')).get('person'), null);
+  assert.equal(searchOf(taskProjectHref(at, 'p1')).get('person'), null);
+});

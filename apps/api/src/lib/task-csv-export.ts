@@ -120,13 +120,13 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       actorId: user.id,
       action: 'tasks.exported',
       entityType: inProject ? 'project' : 'user',
-      entityId: inProject ? query.projectId! : user.id,
-      metadata: { rows, list: query.mine ? 'my_tasks' : 'project' },
+      entityId: inProject ? query.projectId! : query.personId ?? user.id,
+      metadata: { rows, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
     }, db);
 
     const { size } = await out.stat();
     return {
-      name: `${query.mine ? 'my-tasks' : fileNamePart(projectName ?? '')}-tasks-${days.today}`,
+      name: `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`,
       size,
       body: readAndClose(file, size, () => exporting.delete(user.id)),
     };

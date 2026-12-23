@@ -77,9 +77,9 @@ export function shownTaskConditions(user: { id: string; org_id: string }): SQL[]
 /** The tasks this person may see that match the filters, subtasks too. Needs `projects` joined on `tasks.project_id`. */
 export function tableFilterConditions(query: TaskTableQuery, user: { id: string; org_id: string }, days: TableDays): SQL[] {
   const conditions: SQL[] = shownTaskConditions(user);
-  // My Tasks: primary assignee or co-assignee. Across projects, only live
+  // My Tasks, or one person's: primary assignee or co-assignee. Across projects, only live
   // ones (an opened project still lists its own tasks, archived or not).
-  if (query.mine) conditions.push(assignedToUserSql(user.id));
+  if (query.mine) conditions.push(assignedToUserSql(query.personId ?? user.id));
   if (query.mine && !query.projectId) conditions.push(liveProjectSql());
   if (query.projectId) conditions.push(eq(tasks.project_id, query.projectId));
   if (query.assigneeIds.length) conditions.push(inArray(tasks.assignee_id, query.assigneeIds));

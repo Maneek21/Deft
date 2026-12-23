@@ -62,6 +62,15 @@ A sign-off counts for exactly what was asked about. When the title or descriptio
 
 Cards on the board and rows in the table show a small mark: waiting, signed off, changes wanted or changed since. **Show history** on the task lists every request and answer with names and times. An agent that can read the task sees where the sign-off stands, but not the note or the comment, and it can neither ask nor answer.
 
+### See who has overdue tasks
+
+Owners and admins have a **Team** card on Home. It shows how many tasks each person has **Overdue**, due **This week** and **Active**, with the most overdue first. Choose a number to open the list of exactly those tasks.
+
+- It counts tasks you can see. A task with two people counts for both. Subtasks and tasks in archived projects are left out, as on **My Tasks**.
+- **Overdue** is before today, and **This week** is today and the next 7 days, both in the workspace's time zone. Done and cancelled tasks never count.
+- **Active** is To Do, In Progress and In Review. **Overdue** and **This week** also count the backlog.
+- You, agents and people who were removed are not on the card.
+
 ### Bring tasks from another tool
 
 Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.

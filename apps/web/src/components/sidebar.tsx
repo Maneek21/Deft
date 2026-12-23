@@ -505,7 +505,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     load();
   }, [user]);
 
-  const isMyTasksActive = currentView === 'my';
+  const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
 
   return (

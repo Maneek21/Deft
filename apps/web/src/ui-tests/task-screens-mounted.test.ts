@@ -7,6 +7,7 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { dateKeys } from '../../test/mounted/date-keys';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
+import { personTasksHref } from '../lib/task-surface-url';
 import { descriptionImports, literalDescriptions } from '../../../../packages/shared/test/helpers/description-imports';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
@@ -3199,4 +3200,52 @@ test('a guest who is asked finds the file and the two buttons on the task, and s
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
   }
+});
+
+test('a person\'s list is named after them, asks for their tasks and holds what the number counted', async (t) => {
+  const { page, errors } = await open(t, {
+    at: '/tasks?view=my&person=u-mei&status=backlog,todo,in_progress,in_review&dateTo=2026-12-13',
+    answers: { 'GET /api/members': [{ id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }] },
+    tasks: [
+      { ...task(4, 'Saddle stitch and trim', 'todo'), due_date: '2026-12-13T00:00:00.000Z' }, { ...task(3, 'Print run on Press 2', 'backlog'), due_date: '2026-12-01T00:00:00.000Z' },
+      { ...task(5, 'Later', 'todo'), due_date: '2026-12-14T00:00:00.000Z' }, { ...task(6, 'Finished', 'done'), due_date: '2026-12-01T00:00:00.000Z' }, task(7, 'No date', 'todo'),
+    ],
+  });
+  await page.getByRole('heading', { level: 1, name: 'Mei Tan’s tasks' }).waitFor();
+  await page.getByText(/^2 tasks.*, filtered$/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Import CSV' }).count(), 0, 'an import is not into a person');
+  const asked = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.startsWith('/api/tasks/my')).map((call: any) => new URLSearchParams(call.path.split('?')[1]).get('person')));
+  assert.ok(asked.length > 0 && asked.every((person: string) => person === 'u-mei'), String(asked));
+  assert.deepEqual(errors, []);
+});
+
+test('the numbers of the Team card open exactly the tasks they count, and the line above speaks of no other day', async (t) => {
+  // The workspace is a day ahead of this reader: what its card calls overdue is due today here.
+  const day = (offset: number) => new Date(Date.now() + (offset + 1) * 86_400_000).toISOString().slice(0, 10);
+  const days = { today: day(0), yesterday: day(-1), week_end: day(7) };
+  const due = (id: number, status: string, offset: number | null) => ({ ...task(id, `Task ${id}`, status), due_date: offset === null ? null : `${day(offset)}T00:00:00.000Z` });
+  const tasks = [
+    due(1, 'todo', -1), due(2, 'backlog', -5), due(3, 'in_progress', 0), due(4, 'backlog', 7), due(5, 'in_review', 8), due(6, 'todo', null), due(7, 'done', 0), due(8, 'cancelled', -1),
+  ];
+  const opens = { overdue: ['Task 1', 'Task 2'], due_this_week: ['Task 3', 'Task 4'], active: ['Task 1', 'Task 3', 'Task 5', 'Task 6'] } as const;
+  for (const [count, titles] of Object.entries(opens)) {
+    const { page, errors } = await open(t, {
+      at: personTasksHref('u-mei', count as keyof typeof opens, days), tasks,
+      answers: { 'GET /api/members': [{ id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }] },
+    });
+    const line = await page.getByText(new RegExp(`^${titles.length} tasks.*, filtered$`)).innerText();
+    if (count !== 'active') assert.equal(line, `${titles.length} tasks, filtered`, count);
+    for (const { title } of tasks) assert.equal(await page.getByText(title, { exact: true }).count() > 0, (titles as readonly string[]).includes(title), `${count}: ${title}`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+test('a person\'s list that is not this reader\'s to open says so, and leads to their own', async (t) => {
+  const { page } = await open(t, { at: '/tasks?view=my&person=u-mei', refused: { 'GET /api/tasks/my': { status: 403, body: { error: 'No', code: 'FORBIDDEN' } } } });
+  await page.getByText('These tasks are not available to you').waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.refused = {}; });
+  await page.getByRole('button', { name: 'Open My Tasks' }).click();
+  await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
+  await page.getByText('Saddle stitch and trim').first().waitFor();
 });

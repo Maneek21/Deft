@@ -3,14 +3,17 @@ import type { TaskViewConfigV1 } from './task-view-config';
 import { getUserTimezone } from './time';
 
 /** What the task table and its CSV export ask the server for: the same filters and order for both. */
-export function taskTableParams({ mine, projectId, filters, layout }: {
+export function taskTableParams({ mine, personId = null, projectId, filters, layout }: {
   mine: boolean;
+  /** Whose tasks `mine` lists, when they are not the reader's own. */
+  personId?: string | null;
   projectId: string | null;
   filters: Filters;
   layout: Pick<TaskViewConfigV1, 'sort' | 'groupBy'>;
 }): URLSearchParams {
   const params = new URLSearchParams();
   if (mine) params.set('mine', 'true');
+  if (mine && personId) params.set('person', personId);
   if (projectId) params.set('project_id', projectId);
   if (filters.assigneeIds.length) params.set('assignee', filters.assigneeIds.join(','));
   if (filters.priorities.length) params.set('priority', filters.priorities.join(','));
