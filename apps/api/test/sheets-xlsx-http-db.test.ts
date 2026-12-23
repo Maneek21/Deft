@@ -169,6 +169,30 @@ test('the export is a file with the title as its name, and reads back as the sam
   assert.deepEqual(grid((await sheetOf(id)).snapshot), grid(before.snapshot));
 });
 
+test('an imported file is not stored and makes no embed: its cells are text, and Storage counts only an Excel file kept in a drive', options, async () => {
+  const { storageSums, _resetStorageSumsForTest } = await import('../src/lib/storage-use.js');
+  const sums = async () => { _resetStorageSumsForTest(); return storageSums(fx.orgId); };
+  const before = await sums();
+  const id = await make('Links');
+  const addresses = ['deft-embed:youtube/dQw4w9WgXcQ', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'];
+  const linked = xlsxFile({ tabs: [{ name: 'Links', data: xlsxRow(1, inline('A1', 'Link')) + addresses.map((text, i) => xlsxRow(i + 2, inline(`A${i + 2}`, text))).join('') }] });
+  assert.equal((await send(fx.people.member, `/api/documents/${id}/sheet/import-xlsx`, linked)).status, 200);
+  assert.deepEqual(grid((await sheetOf(id)).snapshot).map((row) => row[0]), addresses);
+  const { rows: [stored] } = await fx.client.query('SELECT kind, content_json FROM documents WHERE id = $1', [id]);
+  assert.equal(stored.kind, 'spreadsheet');
+  assert.doesNotMatch(JSON.stringify(stored.content_json), /"type":"image"/);
+  assert.deepEqual(await sums(), before);
+
+  const kept = randomUUID(), item = randomUUID();
+  await fx.client.query(`INSERT INTO files (id, org_id, uploaded_by, filename, storage_key, mime_type, size_bytes) VALUES ($1, $2, $3, 'plan.xlsx', $1, 'application/octet-stream', $4)`, [kept, fx.orgId, fx.people.member, linked.byteLength]);
+  await fx.client.query(`INSERT INTO drive_files (id, org_id, drive_id, name, current_file_id, created_by, updated_by) VALUES ($1, $2, $3, 'plan.xlsx', $4, $5, $5)`, [item, fx.orgId, fx.workspaceDriveId, kept, fx.people.member]);
+  await fx.client.query(`INSERT INTO drive_file_versions (id, org_id, drive_file_id, file_id, version_number, created_by) VALUES ($1, $2, $3, $4, 1, $5)`, [randomUUID(), fx.orgId, item, kept, fx.people.member]);
+  assert.deepEqual(await sums(), { ...before, drive_files: before.drive_files + linked.byteLength });
+  await fx.client.query('DELETE FROM drive_file_versions WHERE drive_file_id = $1', [item]);
+  await fx.client.query('DELETE FROM drive_files WHERE id = $1', [item]);
+  await fx.client.query('DELETE FROM files WHERE id = $1', [kept]);
+});
+
 test('a file that is too large, not Excel, empty or sent twice at once is refused, and the slots are given back', options, async () => {
   const id = await make();
   const path = `/api/documents/${id}/sheet/import-xlsx`;

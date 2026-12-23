@@ -101,3 +101,10 @@ test('a long text is cut at 80 characters in the bar and at 200 in the list, whi
   assert.equal(words(list), `${'word '.repeat(40).trim()}… last`);
   assert.equal(links(list).length, 1);
 });
+
+test('a pinned answer of Defty shows its web links and draws no picture of another site', () => {
+  const parts = pinnedParts('Short lines work, see [Page 1](https://pages.test/1). ![a cat](https://evil.test/p.png)');
+  assert.deepEqual(links(parts), [['Page 1', 'https://pages.test/1', true]]);
+  assert.ok(parts.every((part) => part.kind === 'text' || part.kind === 'link'));
+  assert.doesNotMatch(JSON.stringify(parts), /evil\.test/);
+});

@@ -140,6 +140,15 @@ for (const [provider, model] of [['anthropic', 'test-model'], ['openai', 'gpt-4o
   });
 }
 
+test('Usage counts every request of an answer that searched the web', { skip }, async () => {
+  const { deftyUsage } = await import('../src/lib/agent-usage.js');
+  const total = async () => (await deftyUsage(fx.orgId)).days.reduce((sum, day) => [sum[0]! + day.answers, sum[1]! + day.tokens_in, sum[2]! + day.tokens_out], [0, 0, 0]);
+  const before = await total();
+  await ask(fx.people.member, 'Look it up', [[search('one')], [search('two')], 'Here.']);
+  assert.equal(asked.length, 3);
+  assert.deepEqual((await total()).map((n, i) => n - before[i]!), [1, 3, 3]);
+});
+
 test('only the cleaned words leave: no name, id, link or key task, and nothing about who asked', { skip }, async () => {
   await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Web', 'WEB')`, [randomUUID(), fx.orgId]);
   try {
