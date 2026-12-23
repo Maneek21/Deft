@@ -20,6 +20,8 @@ export const memberExports = pgTable('member_exports', {
   started_at: at('started_at'),
   ready_at: at('ready_at'),
   expires_at: at('expires_at'),
+  /** When the person last got the whole file. */
+  downloaded_at: at('downloaded_at'),
   /** When it failed or its file was deleted. */
   ended_at: at('ended_at'),
   created_at: at('created_at').defaultNow().notNull(),

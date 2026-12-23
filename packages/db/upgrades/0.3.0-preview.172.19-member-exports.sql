@@ -16,6 +16,7 @@ CREATE TABLE member_exports (
   started_at timestamptz,
   ready_at timestamptz,
   expires_at timestamptz,
+  downloaded_at timestamptz,
   ended_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
