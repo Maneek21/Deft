@@ -573,7 +573,9 @@ export const icsFeedLimiter = createIcsFeedRateLimiter();
 export interface FileLinkRateLimits {
   /** Every request to the open file-link routes, per client address. */
   address: MiddlewareHandler;
-  /** Counts a download of one link; a 429 when it has had too many this minute. */
+  /** The images of copies of documents, which one page asks for many of: ten times as many per client address, counted apart. */
+  images: MiddlewareHandler;
+  /** Counts a download, or an opening of a copy, of one link; a 429 when it has had too many this minute. */
   takeDownload: (c: Context, linkId: string) => Response | null;
 }
 
@@ -591,6 +593,7 @@ export function createFileLinkRateLimits(options: {
   const resolveIp = options.resolveIp ?? ipKey;
   const byAddress = new Map<string, FixedWindowBucket>();
   const byLink = new Map<string, FixedWindowBucket>();
+  const imagesByAddress = new Map<string, FixedWindowBucket>();
   const take = (c: Context, store: Map<string, FixedWindowBucket>, key: string, limit: number): Response | null => {
     if (shouldBypassRateLimitForAudit(c)) return null;
     const at = now();
@@ -601,6 +604,7 @@ export function createFileLinkRateLimits(options: {
   };
   return {
     address: async (c, next) => take(c, byAddress, await resolveIp(c), addressLimit) ?? next(),
+    images: async (c, next) => take(c, imagesByAddress, await resolveIp(c), addressLimit * 10) ?? next(),
     takeDownload: (c, linkId) => take(c, byLink, linkId, linkLimit),
   };
 }

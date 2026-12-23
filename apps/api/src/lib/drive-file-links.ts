@@ -27,6 +27,7 @@ import { logAuditEvent } from './audit.js';
 import { getVisibleAttachment } from './attachment-access.js';
 import { db } from './db.js';
 import { roleAtLeast, visibleDriveFileIdSql, visibleDriveIdSql } from './document-access.js';
+import { endMemberDocumentLinksInTx, sweepEndedDocumentLinks } from './document-outside-rule.js';
 import { DriveFileRefusal, driveFileForViewer } from './drive-files.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
@@ -43,7 +44,7 @@ export const FILE_LINK_PAGE = 50;
 /** Every refused open or download is answered this long after it arrived, so its time says nothing about why. */
 export const LINK_REFUSAL_MS = 300;
 
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 /** The link's address in the web app. The token is after `#`. */
 const pathOf = (token: string) => `/f/link#${token}`;
 
@@ -272,9 +273,11 @@ export async function fileHasWorkingLink(orgId: string, fileId: string): Promise
  * off if they come back. Called by lib/drives.ts endDriveAccessOnDepartureInTx
  * (every way out) and routes/members.ts PATCH /:id (the change to guest),
  * after what else they lock: the links' files first, then the links, so
- * deleting a file never waits on this while this waits on it.
+ * deleting a file never waits on this while this waits on it. Their links to
+ * copies of documents go first (lib/document-outside-rule.ts).
  */
 export async function endMemberFileLinksInTx(tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest'): Promise<void> {
+  await endMemberDocumentLinksInTx(tx, orgId, userId, reason);
   const theirs = and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.created_by, userId), liveSql());
   const linked = await tx.selectDistinct({ id: driveFileLinks.drive_file_id }).from(driveFileLinks).where(theirs);
   if (linked.length === 0) return;
@@ -292,8 +295,9 @@ export async function endMemberFileLinksInTx(tx: Tx, orgId: string, userId: stri
 /** How long a link that ended or was turned off is kept. */
 const ENDED_LINK_DAYS = 90;
 
-/** The cleanup, for every workspace: the stored token of a link that ended is cleared, and one that ended over ENDED_LINK_DAYS ago is deleted; at most `limit` each a run. */
+/** The cleanup, for every workspace: the stored token of a link that ended is cleared, and one that ended over ENDED_LINK_DAYS ago is deleted, and so is every link to a copy of a document that ended; at most `limit` each a run. */
 export async function sweepEndedFileLinks(limit = 1000): Promise<void> {
+  await sweepEndedDocumentLinks(limit);
   await db.execute(sql`UPDATE drive_file_links SET token_encrypted = NULL WHERE id IN (
     SELECT ended.id FROM drive_file_links ended WHERE ended.token_encrypted IS NOT NULL AND ended.expires_at <= now()
     ORDER BY ended.id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`);
@@ -336,21 +340,20 @@ export function workspaceFileLinksQuery(actor: DriveActor, after: FileLinkCursor
 }
 
 /**
- * The workspace's live links, newest first, a page at a time. A file the
- * viewer can't open themselves has neither its name nor its id; `in_trash`
- * says why, to someone who can edit its drive.
+ * The workspace's live links to files, newest first: one page and one row
+ * more, for lib/document-outside-links.ts listWorkspaceLinks, which puts them
+ * together with those to documents. A file the viewer can't open themselves
+ * has neither its name nor its id; `in_trash` says why, to someone who can
+ * edit its drive.
  */
 export async function listWorkspaceFileLinks(actor: DriveActor, after: FileLinkCursor | null) {
   const enabled = await fileLinksEnabled(db, actor.org_id);
   const found = await workspaceFileLinksQuery(actor, after);
-  const page = found.slice(0, FILE_LINK_PAGE);
-  const last = page.at(-1);
   return {
     enabled,
-    links: page.map(({ micros: _micros, can_open, file_id, file_name, ...row }) => ({
+    links: found.map(({ can_open, file_id, file_name, ...row }) => ({
       ...withIsoDates(row), file_id: can_open ? file_id : null, file_name: can_open ? file_name : null,
     })),
-    next: found.length > FILE_LINK_PAGE && last ? `${last.micros}_${last.id}` : null,
   };
 }
 

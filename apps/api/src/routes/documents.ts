@@ -145,6 +145,7 @@ import { documentKnowledgePages } from '../lib/document-knowledge.js';
 import {
   assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
+import { documentsHaveWorkingLink } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
@@ -838,7 +839,9 @@ documentRoutes.post('/:id/restore', async (c) => {
     const user = c.get('user');
     if (!(await noBodyOrJson(c))) return invalid(c);
     const { restoredIds } = await restoreDocument({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
-    return c.json({ restored_ids: restoredIds });
+    // Their links outside may work again (lib/document-outside-rule.ts), which the person who restored them is told.
+    const linksWorkAgain = await documentsHaveWorkingLink(user.org_id, restoredIds).catch(() => false);
+    return c.json({ restored_ids: restoredIds, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'restore the document');
   }

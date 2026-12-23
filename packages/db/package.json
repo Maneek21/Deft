@@ -10,6 +10,7 @@
     "./documents": "./src/documents-schema.ts",
     "./drive-files": "./src/drive-file-schema.ts",
     "./drive-file-links": "./src/drive-file-link-schema.ts",
+    "./document-outside-links": "./src/document-outside-link-schema.ts",
     "./channel-hooks": "./src/channel-hook-schema.ts",
     "./ics-publish-tokens": "./src/ics-publish-token-schema.ts",
     "./seat-statements": "./src/seat-statement-schema.ts",

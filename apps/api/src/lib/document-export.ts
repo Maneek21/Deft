@@ -376,7 +376,7 @@ type ReadableAttachmentRow = {
 };
 
 /** Single query for all ready attachments of `documentId` readable by `userId` (Opus B5). */
-async function loadReadableDocumentAttachments(
+export async function loadReadableDocumentAttachments(
   orgId: string,
   userId: string,
   documentId: string,
