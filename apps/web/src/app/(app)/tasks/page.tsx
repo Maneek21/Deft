@@ -1342,7 +1342,7 @@ export default function TasksPage() {
   const personRefused = taskLoad === 'error' && personId !== null && refusedPerson === personId;
   const note = noProject || personRefused ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
-      : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+      : `${taskCountNote(filteredTasks, total, undefined, Boolean(filters.dateFrom || filters.dateTo))}${filtered ? ', filtered' : ''}`;
   const canAddTasks = canAddTo(selectedProject);
   const hasProjectMenu = Boolean(selectedProject) && user?.role !== 'guest';
   // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
