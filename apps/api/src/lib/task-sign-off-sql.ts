@@ -14,7 +14,7 @@ const taskRef = (name: string): TaskRef => byAlias(name, ['id', 'org_id', 'title
 const signOffRef = (name: string): SignOffRef => byAlias(name, ['file_id', 'version']);
 
 /** The title and description of a task as one value. */
-export const textVersionOf = (task: Pick<TaskRef, 'title' | 'description'>) => sql<string>`encode(sha256(convert_to(jsonb_build_array(${task.title}, coalesce(${task.description}, ''))::text, 'UTF8')), 'hex')`;
+const textVersionOf = (task: TaskRef) => sql<string>`encode(sha256(convert_to(jsonb_build_array(${task.title}, coalesce(${task.description}, ''))::text, 'UTF8')), 'hex')`;
 export const textVersionSql = textVersionOf(tasks);
 
 /** The files of a task: linked to it, or named by files.task_id alone. */

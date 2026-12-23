@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -70,9 +70,11 @@ import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
-import { signOffAfterChange } from '../lib/task-sign-offs.js';
 
 export const taskRoutes = new Hono();
+
+/** What a change of a task answers: its row, the version of the text in it, and the mark of its sign-off now. */
+const CHANGED_TASK = { ...getTableColumns(tasks), text_version: textVersionSql, sign_off: signOffMarkSql };
 
 // Whatever a request would change about a task, nothing changes in a deleted
 // project. Names that share the place of a task's id ("bulk", "labels") are
@@ -2461,7 +2463,7 @@ taskRoutes.patch('/:id', async (c) => {
         const [updated] = await tx.update(tasks)
           .set(updateData)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .returning();
+          .returning(CHANGED_TASK);
         if (!updated) {
           taskDeleted = true;
           return null;
@@ -2499,7 +2501,7 @@ taskRoutes.patch('/:id', async (c) => {
       const [updated] = await db.update(tasks)
         .set(updateData)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        .returning();
+        .returning(CHANGED_TASK);
       if (!updated) taskDeleted = true;
       else await writeActivity(db);
       updatedTask = updated ?? null;
@@ -2657,7 +2659,6 @@ taskRoutes.patch('/:id', async (c) => {
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
-      ...await signOffAfterChange(user.org_id, updatedTask),
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {

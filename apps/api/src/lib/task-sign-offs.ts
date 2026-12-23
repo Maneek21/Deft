@@ -24,9 +24,7 @@ import { PROJECT_DELETED } from './deleted-project.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from './people-visibility.js';
-import {
-  changedSql, newerFileSql, onTaskSql, signOffMarkSql, textVersionOf, textVersionSql, type SignOffMark,
-} from './task-sign-off-sql.js';
+import { changedSql, newerFileSql, onTaskSql, textVersionSql } from './task-sign-off-sql.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 export type SignOffActor = Readonly<{ id: string; org_id: string }>;
@@ -262,20 +260,6 @@ export async function takeBackSignOff(actor: SignOffActor, taskId: string, signO
     return open;
   });
   await published(actor, task, signOffId, 'sign_off_taken_back', null);
-}
-
-/**
- * What a change of a task answers about its sign-off: the mark as it is now,
- * and the version of exactly the title and description that are answered with
- * it, whoever changed them since.
- */
-export async function signOffAfterChange(orgId: string, changed: { id: string; title: string; description: string | null }): Promise<{ text_version: string; sign_off: SignOffMark | null } | undefined> {
-  const [now] = await db.select({
-    text_version: textVersionOf({ title: sql`${changed.title}::text`, description: sql`${changed.description}::text` }), sign_off: signOffMarkSql,
-  }).from(tasks)
-    .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
-    .where(and(eq(tasks.id, changed.id), eq(tasks.org_id, orgId))).limit(1);
-  return now;
 }
 
 /** A file came onto the task: where a sign-off is shown, open screens read it again. */
