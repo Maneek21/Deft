@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { isMacPlatform, isSelectionLinkShortcut, type KeyEventLike } from './document-shortcuts';
+import { isMacPlatform, isSelectionLinkShortcut, type KeyEventLike } from './platform-keys';
 
 /**
  * A shortcut as a person on this computer presses it: "Mod" is Cmd on a Mac and Ctrl on Windows and Linux.

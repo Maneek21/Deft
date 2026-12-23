@@ -66,7 +66,6 @@ import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
-import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
@@ -98,6 +97,7 @@ import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/messa
 import { parseReminderTime } from './slash-command-autocomplete';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
+import { PART_MISSING } from '@/lib/load-part';
 import { ForwardDialog } from './forward-dialog';
 import { useKeepAtEnd } from '@/hooks/use-keep-at-end';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
@@ -117,7 +117,7 @@ import { MESSAGE_TEXT } from './message-text';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
-import { SpaceDocsTab } from './documents/space-docs-tab';
+import { SpaceDocsTab, TaskFormOnItsWay, TaskFromChat } from './chat-parts';
 import {
   approvalContinuationGate,
   approvalContinuationIdempotencyKey,
@@ -608,6 +608,9 @@ export function SpaceChat({
   const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
+  const [taskFormAwaited, setTaskFormAwaited] = useState(false);
+  // Another page: a form still on its way opens nowhere, and the composer keeps what was typed for it.
+  useEffect(() => () => { ++taskRequest.current; }, []);
   const [recapSummary, setRecapSummary] = useState<string | null>(null);
   const [recapLoading, setRecapLoading] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -2505,10 +2508,22 @@ export function SpaceChat({
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
             switch (command) {
-              case 'task':
-                ++taskRequest.current;
+              case 'task': {
+                const request = ++taskRequest.current;
+                // The composer lets go of the typed title only when this is over, so the form has to be there first.
+                setTaskFormAwaited(true);
+                try {
+                  await TaskFromChat.load();
+                } catch {
+                  throw new Error(PART_MISSING);
+                } finally {
+                  setTaskFormAwaited(false);
+                }
+                // Meanwhile another form was asked for, or the person went to another chat or page.
+                if (request !== taskRequest.current) throw new Error('The task form did not open. Try again.');
                 setCreateTaskMsg({ title: args || 'New task', description: '', messageId: '' });
                 break;
+              }
 
               case 'remind': {
                 // Parse time from args: "/remind 30m check email" → time="30m", text="check email"
@@ -2610,7 +2625,8 @@ export function SpaceChat({
         {showScheduled && <ScheduledPanel onClose={() => setShowScheduled(false)} />}
 
         {/* Create task from message */}
-        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
+        {taskFormAwaited && !createTaskMsg && TaskFormOnItsWay}
+        {createTaskMsg && <TaskFromChat key={createTaskMsg.messageId} spaceId={spaceId} {...createTaskMsg} onReopen={() => { if (previousSpaceIdRef.current === spaceId) setCreateTaskMsg(createTaskMsg); }} onClose={() => { ++taskRequest.current; setCreateTaskMsg(null); }} />}
 
         {/* Lightbox */}
         {lightboxSrc && (

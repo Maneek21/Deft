@@ -50,7 +50,7 @@ import {
 } from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
-import { HuddleOverlay } from '@/components/huddle-overlay';
+import { callParts } from '@/lib/call-parts';
 import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toast';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
@@ -774,6 +774,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (!user) return null;
 
+  // Fetched before a call is joined, so it is there whenever a call is active.
+  const HuddleOverlay = callParts()?.Screen;
+
   return (
     <ChatContext.Provider
       value={{
@@ -829,7 +832,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
-          {HUDDLES_ENABLED && huddleState.active && huddleState.huddleId && huddleState.spaceId && (
+          {HUDDLES_ENABLED && huddleState.active && huddleState.huddleId && huddleState.spaceId && HuddleOverlay && (
             <HuddleOverlay
               huddleId={huddleState.huddleId}
               spaceId={huddleState.spaceId}
