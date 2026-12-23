@@ -89,7 +89,8 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
-  await stopSchedulesInTx(tx, orgId, 'owner_left', { employeeIds: pausedEmployeeIds, ownerId: memberId });
+  await stopSchedulesInTx(tx, orgId, 'owner_left', { employeeIds: [], ownerId: memberId });
+  await stopSchedulesInTx(tx, orgId, 'agent_owner', { employeeIds: pausedEmployeeIds });
   await rememberDepartedOwnerInTx(tx, orgId, memberId);
   if (accounts.length === 0) return { pausedAccounts: [], pausedEmployeeIds };
   // A shared account follows the employee it points at. Keep a surviving

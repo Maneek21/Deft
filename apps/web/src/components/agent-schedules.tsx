@@ -55,6 +55,10 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
     if (ready && window.location.hash === '#schedules') section.current?.scrollIntoView({ block: 'start' });
   }, [ready]);
 
+  // Whether the agent has taken a run is known a moment after it is posted.
+  const later = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(later.current), []);
+
   const act = async (schedule: AgentSchedule, path: string, done: string) => {
     setBusy(`${schedule.id}${path}`);
     setSaid(null);
@@ -62,6 +66,10 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
     await load();
     setSaid({ id: schedule.id, text: answer.ok ? done : answer.reason, error: !answer.ok });
     setBusy(null);
+    if (path === 'run') {
+      clearTimeout(later.current);
+      later.current = setTimeout(() => void load(), 3_000);
+    }
   };
   const remove = async (schedule: AgentSchedule) => {
     setDeleting(null);
@@ -86,7 +94,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
             {agent?.own_program && ' Claude Code and Codex answer only while their window is open on your computer.'}
           </p>
         </div>
-        {agent && (
+        {agent?.can_add && (
           <button ref={addButton} type="button" onClick={() => setEditing('new')} className="deft-btn deft-btn-secondary">
             <Plus size={16} aria-hidden /> Add schedule
           </button>
@@ -106,7 +114,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
       )}
       {agent && list.schedules.length === 0 && (
         <p className="rounded-2xl border border-dashed border-[var(--ghost-border)] p-5 text-center text-sm text-[var(--on-surface-variant)]">
-          No schedules yet.
+          No schedules yet.{!agent.can_add && ' Only people who can use this agent can add one. Its Access page says who can.'}
         </p>
       )}
       {agent && list.schedules.length > 0 && (
@@ -327,7 +335,7 @@ export function OwnAgentSchedules() {
   const load = useCallback(async () => {
     const answer = await read<{ agents: Array<{ id: string; name: string }> }>(api.get('/api/agent-schedules/agents'));
     setFailed(!answer.ok);
-    if (answer.ok) setAgents(answer.data.agents);
+    if (answer.ok) setAgents(answer.data.agents ?? []);
   }, []);
   useEffect(() => { void load(); }, [load]);
   if (failed) {

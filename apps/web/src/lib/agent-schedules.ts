@@ -23,7 +23,8 @@ export type AgentSchedule = {
   last_run: { at: string; message_id: string | null; space_id: string | null; waiting: boolean; waiting_state: string | null } | null;
 };
 export type AgentScheduleList = {
-  agent: { id: string; name: string; own_program: boolean } | null;
+  /** `can_add`: false for a manager of a shared agent who may not use it. */
+  agent: { id: string; name: string; own_program: boolean; can_add: boolean } | null;
   rooms: Array<{ id: string; name: string }>;
   /** The person's own webhooks of the agent, which can also start a schedule. */
   webhooks: Array<{ id: string; label: string | null }>;
@@ -34,13 +35,20 @@ export type AgentScheduleList = {
 /** Monday first; the number is the server's (Sunday is 0). */
 export const WEEKDAYS = [[1, 'Monday'], [2, 'Tuesday'], [3, 'Wednesday'], [4, 'Thursday'], [5, 'Friday'], [6, 'Saturday'], [0, 'Sunday']] as const;
 
-/** "Every Monday and Friday at 09:00 (Europe/Berlin)" */
+/** "9:00 AM", as Deft shows every time. */
+function clockTime(time: string): string {
+  const [hour, minute] = time.split(':') as [string, string];
+  return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+}
+
+/** "Every Monday and Friday at 9:00 AM (Europe/Berlin)" */
 export function scheduleTimes(schedule: Pick<AgentSchedule, 'repeats' | 'weekdays' | 'month_day' | 'time_of_day' | 'timezone'>): string {
   const days = WEEKDAYS.filter(([day]) => schedule.weekdays?.includes(day)).map(([, name]) => name);
   const when = schedule.repeats === 'daily' || days.length === 7 ? 'Every day'
+    : days.join() === 'Monday,Tuesday,Wednesday,Thursday,Friday' ? 'Monday to Friday'
     : schedule.repeats === 'weekly' ? `Every ${days.length > 1 ? `${days.slice(0, -1).join(', ')} and ` : ''}${days.at(-1)}`
       : `Every month on day ${schedule.month_day}`;
-  return `${when} at ${schedule.time_of_day} (${schedule.timezone.replaceAll('_', ' ')})`;
+  return `${when} at ${clockTime(schedule.time_of_day)} (${schedule.timezone.replaceAll('_', ' ')})`;
 }
 
 export const webhookName = (webhook: { label: string | null }): string => webhook.label || 'Unnamed webhook';

@@ -299,11 +299,15 @@ test('it stops for good when its person leaves, and nothing is posted as them', 
   const shared = await ws.agent('Shared', owner);
   const room = await ws.room('private', [leaver, owner, own.userId, shared.userId]);
   const ids = [await make(own, room, leaver), await make(shared, room, leaver)];
+  // Somebody else's schedule on an agent the leaver owns.
+  const theirs = await ws.agent('Theirs', leaver);
+  const admins = await make(theirs, await ws.room('private', [admin, theirs.userId]), admin);
   await db.transaction(async tx => {
     await endAgentsOfDepartedInTx(tx, ws.orgId, leaver, new Date());
     await tx.execute(sql`UPDATE org_members SET is_active = false WHERE user_id = ${leaver}`);
   });
   for (const id of ids) assert.deepEqual([(await row(id)).status, (await row(id)).stop_reason], ['stopped', 'owner_left']);
+  assert.deepEqual([(await row(admins)).status, (await row(admins)).stop_reason], ['stopped', 'agent_owner']);
   // Coming back starts nothing again.
   await ws.run(sql`UPDATE org_members SET is_active = true WHERE user_id = ${leaver}`);
   await runDueSchedules();
@@ -371,6 +375,21 @@ test('it ends after 90 days, with one notice a week before, unless its owner kee
   assert.equal((await request(member, 'POST', `/schedules/${id}/resume`)).status, 409);
   assert.equal((await request(member, 'POST', `/schedules/${id}/keep-going`)).status, 200);
   assert.equal((await row(id)).status, 'active');
+});
+
+test('a manager of a shared agent who may not use it can stop its schedules, not add one', options, async () => {
+  const agent = await ws.agent('Kept', admin, { preset: 'private' });
+  const room = await ws.room('private', [owner, admin, agent.userId]);
+  const refused = await request(owner, 'POST', '/schedules', fields(agent, room));
+  assert.deepEqual([refused.status, refused.body.code], [403, 'AGENT_NOT_SHARED']);
+  assert.equal((await request(owner, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.agent.can_add, false);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}' WHERE id = ${agent.id}`);
+  const id = await make(agent, room, owner);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = ${agent.id}`);
+  assert.deepEqual([(await due(id)).status, (await row(id)).stop_reason, (await posted(room)).length], ['stopped', 'not_allowed', 0]);
+  const stopText = async (actor: string) => (await request(actor, 'GET', `/schedules?agent_employee_id=${agent.id}`)).body.schedules[0].stop_text;
+  assert.match(await stopText(owner), /^You /);
+  assert.match(await stopText(admin), /^The person it belongs to /);
 });
 
 test('a paused or deleted schedule does not run by itself', options, async () => {

@@ -56,15 +56,22 @@ export const MAX_SCHEDULES_PER_AGENT = 20;
 const SCAN_BATCH = 100;
 const ROOM_TYPES = ['public', 'private', 'dm', 'group_dm'] as const;
 
+/** What its own person is told. */
 const STOPPED = {
   room: 'You or the agent can no longer post in its room. Choose another room, then resume it.',
   owner_left: 'The person it belongs to left the workspace or became a guest.',
-  agent_owner: 'The agent has a new owner.',
+  agent_owner: 'The agent has a new owner, or its owner left.',
   agent_gone: 'The agent was deleted, or it can only post messages now.',
-  not_allowed: 'You can no longer manage this agent.',
+  not_allowed: 'You can no longer use or manage this agent.',
 } as const;
 export type StopReason = keyof typeof STOPPED;
-const stopText = (reason: string | null) => STOPPED[reason as StopReason] ?? 'It could not run.';
+/** The same for another manager, where the words above speak to its own person. */
+const STOPPED_FOR_OTHERS: Partial<Record<StopReason, string>> = {
+  room: 'The person it belongs to or the agent can no longer post in its room.',
+  not_allowed: 'The person it belongs to can no longer use or manage this agent.',
+};
+const stopText = (reason: string | null, mine = true) =>
+  (mine ? undefined : STOPPED_FOR_OTHERS[reason as StopReason]) ?? STOPPED[reason as StopReason] ?? 'It could not run.';
 
 export type ScheduleChanges = Partial<ScheduleTiming & { space_id: string; prompt: string; webhook_id: string | null }>;
 type Person = { userId: string; orgId: string };
@@ -91,9 +98,8 @@ async function loadAgent(tx: AgentManagementTx, orgId: string, employeeId: strin
 type StartableAgent = NonNullable<Awaited<ReturnType<typeof loadAgent>>>;
 
 /**
- * The room, when both can post in it now and its owner may use the agent. The
- * room's row is held as a new message holds it, so a membership or the room
- * cannot go before this commits.
+ * The room, when both can post in it now. Its row is held as a new message
+ * holds it, so a membership or the room cannot go before this commits.
  */
 async function lockSharedRoom(tx: AgentManagementTx, person: Person, agent: StartableAgent, spaceId: string | null) {
   if (!spaceId) return null;
@@ -104,8 +110,7 @@ async function lockSharedRoom(tx: AgentManagementTx, person: Person, agent: Star
   const [seat] = await tx.select({ id: spaceMembers.id }).from(spaceMembers)
     .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, person.userId))).limit(1);
   // A paused agent keeps its questions, so a pause does not end its schedules.
-  return seat && await employeeCanAccessSpace(agent.id, person.orgId, spaceId, { executor: tx, forDeliveryNotice: true })
-    && await canActorInvokeEmployee(person.orgId, agent, person.userId, tx) ? room : null;
+  return seat && await employeeCanAccessSpace(agent.id, person.orgId, spaceId, { executor: tx, forDeliveryNotice: true }) ? room : null;
 }
 
 /** The person's own webhook of this agent: whoever holds another's key could otherwise post as them. */
@@ -153,6 +158,10 @@ async function requireAgent(tx: AgentManagementTx, person: Person, employeeId: s
   if (!human) return refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: 'Only people can schedule an agent.' });
   const agent = await loadAgent(tx, person.orgId, employeeId);
   if (!agent) throw new ScheduleRefusal(409, 'AGENT_UNAVAILABLE', 'This agent cannot be started by a schedule.');
+  // Managing a shared agent does not include asking it: its Access page says who may.
+  if (!await canActorInvokeEmployee(person.orgId, agent, person.userId, tx)) {
+    throw new ScheduleRefusal(403, 'AGENT_NOT_SHARED', 'You cannot use this agent. Its Access page says who can.');
+  }
   return agent;
 }
 
@@ -242,20 +251,23 @@ export async function stopSchedulesInTx(tx: AgentManagementTx, orgId: string, re
 
 // ─── Runs ─────────────────────────────────────────────────────────────────
 
+/** The schedule's own columns, named with their table: in a subquery a bare `org_id` would be that table's. */
+const its = { org_id: sql.raw('agent_schedules.org_id'), agent_employee_id: sql.raw('agent_schedules.agent_employee_id'), last_message_id: sql.raw('agent_schedules.last_message_id') };
+
 /** The delivery of the last run's message to the agent. */
 const lastDelivery = (what: SQL, more: SQL = sql`true`) => sql`(select ${what} from agent_channel_events event
-  where event.org_id = ${agentSchedules.org_id} and event.agent_employee_id = ${agentSchedules.agent_employee_id}
-    and event.idempotency_key = 'message:' || ${agentSchedules.last_message_id} || ':employee:' || ${agentSchedules.agent_employee_id} and ${more})`;
+  where event.org_id = ${its.org_id} and event.agent_employee_id = ${its.agent_employee_id}
+    and event.idempotency_key = 'message:' || ${its.last_message_id} || ':employee:' || ${its.agent_employee_id} and ${more})`;
 
 /** Whether the last run still waits for its answer: its message is there, and the agent was not told of it yet or has not finished. */
 const waitingSql = sql<boolean>`(exists (select from messages asked
-    where asked.id = ${agentSchedules.last_message_id} and asked.org_id = ${agentSchedules.org_id} and not asked.is_deleted)
+    where asked.id = ${its.last_message_id} and asked.org_id = ${its.org_id} and not asked.is_deleted)
   and (exists ${lastDelivery(sql``, sql`event.status in ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')
       and ${unansweredWorkSql(sql`event`)} and not exists (select from agent_actions work where work.id = event.payload->>'pending_action_id'
         and work.org_id = event.org_id and work.approval_status <> 'pending')`)}
     or (not exists ${lastDelivery(sql``)} and exists (select from job_queue job
-      where job.org_id = ${agentSchedules.org_id} and job.name = 'agent-employee-message' and job.status in ('pending', 'running')
-        and job.dedupe_key = 'agent-employee-message:' || ${agentSchedules.last_message_id} || ':' || ${agentSchedules.agent_employee_id}))))`;
+      where job.org_id = ${its.org_id} and job.name = 'agent-employee-message' and job.status in ('pending', 'running')
+        and job.dedupe_key = 'agent-employee-message:' || ${its.last_message_id} || ':' || ${its.agent_employee_id}))))`;
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -276,6 +288,7 @@ async function postRun(tx: AgentManagementTx, row: AgentScheduleRow, webhook?: W
   const agent = await loadAgent(tx, row.org_id, row.agent_employee_id);
   if (!agent) return { outcome: 'stopped', reason: 'agent_gone' };
   if (agent.owner !== row.agent_owner_user_id) return { outcome: 'stopped', reason: 'agent_owner' };
+  if (!await canActorInvokeEmployee(row.org_id, agent, row.owner_user_id, tx)) return { outcome: 'stopped', reason: 'not_allowed' };
   const room = await lockSharedRoom(tx, person, agent, row.space_id);
   if (!room) return { outcome: 'stopped', reason: 'room' };
   const [last] = await tx.select({ waiting: waitingSql }).from(agentSchedules).where(live(row.org_id, eq(agentSchedules.id, row.id)));
@@ -490,12 +503,18 @@ export async function runDueSchedules(): Promise<void> {
   const key = { id: agentSchedules.id, org_id: agentSchedules.org_id, agent_employee_id: agentSchedules.agent_employee_id, owner_user_id: agentSchedules.owner_user_id };
   const on = and(isNull(agentSchedules.deleted_at), inArray(agentSchedules.status, ['active', 'paused']));
   await db.update(agentSchedules).set({ status: 'ended', next_run_at: null }).where(and(on, lte(agentSchedules.ends_at, sql`now()`)));
-  const ending = await db.update(agentSchedules).set({ end_notice_at: new Date() })
-    .where(and(on, isNull(agentSchedules.end_notice_at), lte(agentSchedules.ends_at, sql`now() + ${END_NOTICE_DAYS} * interval '1 day'`)))
-    .returning(key);
+  const endsSoon = and(on, isNull(agentSchedules.end_notice_at), lte(agentSchedules.ends_at, sql`now() + ${END_NOTICE_DAYS} * interval '1 day'`));
+  const ending = await db.select(key).from(agentSchedules).where(endsSoon).limit(SCAN_BATCH);
   let failed = 0;
   const each = async (work: () => Promise<void>) => { try { await work(); } catch { failed += 1; } };
-  for (const schedule of ending) await each(() => tellOwner(schedule, 'ending'));
+  for (const schedule of ending) {
+    await each(async () => {
+      // Told first: the notice has one id for this end, so a second scan tells nobody twice.
+      await tellOwner(schedule, 'ending');
+      await db.update(agentSchedules).set({ end_notice_at: new Date() })
+        .where(live(schedule.org_id, eq(agentSchedules.id, schedule.id), endsSoon));
+    });
+  }
   const due = await db.select(key).from(agentSchedules)
     .where(and(isNull(agentSchedules.deleted_at), eq(agentSchedules.status, 'active'), lte(agentSchedules.next_run_at, sql`now()`)))
     .orderBy(asc(agentSchedules.next_run_at)).limit(SCAN_BATCH);
@@ -517,17 +536,19 @@ const roomLabel = (room: { type: string; name: string | null }, agentName: strin
   room.type === 'dm' ? `Direct message with ${agentName}` : room.type === 'group_dm' ? room.name || 'Group message' : `#${room.name}`;
 
 export async function listSchedules(person: Person, employeeId: string) {
-  const { agent, ownedByActor } = await managed(mayManage(person), employeeId, async (tx, held) =>
-    ({ agent: await loadAgent(tx, person.orgId, employeeId), ownedByActor: held.ownedByActor }));
+  const { agent, canAdd } = await managed(mayManage(person), employeeId, async (tx) => {
+    const found = await loadAgent(tx, person.orgId, employeeId);
+    return { agent: found, canAdd: found !== null && await canActorInvokeEmployee(person.orgId, found, person.userId, tx) };
+  });
   if (!agent) return { agent: null, rooms: [], webhooks: [], schedules: [], timezone: 'UTC' };
   const [rows, rooms, webhooks, [me]] = await Promise.all([
     db.select({
       row: agentSchedules, owner_name: users.name, room_type: spaces.type, room_name: spaces.name, waiting: waitingSql,
       // The line under the question says why it waits (agent-delivery-line.ts).
       waiting_state: sql<string | null>`(select line.metadata->>'delivery_state' from messages line
-        where line.id = 'agent-line:' || ${lastDelivery(sql`event.id`)} and line.org_id = ${agentSchedules.org_id} and not line.is_deleted)`,
+        where line.id = 'agent-line:' || ${lastDelivery(sql`event.id`)} and line.org_id = ${its.org_id} and not line.is_deleted)`,
       last_room: sql<string | null>`(select asked.space_id from messages asked
-        where asked.id = ${agentSchedules.last_message_id} and asked.org_id = ${agentSchedules.org_id} and not asked.is_deleted)`,
+        where asked.id = ${its.last_message_id} and asked.org_id = ${its.org_id} and not asked.is_deleted)`,
     }).from(agentSchedules).leftJoin(users, eq(users.id, agentSchedules.owner_user_id))
       .leftJoin(spaces, and(eq(spaces.id, agentSchedules.space_id), eq(spaces.org_id, agentSchedules.org_id)))
       .where(live(person.orgId, eq(agentSchedules.agent_employee_id, employeeId))).orderBy(desc(agentSchedules.created_at), agentSchedules.id),
@@ -552,7 +573,7 @@ export async function listSchedules(person: Person, employeeId: string) {
     schedules.push({
       id, mine, owner_name, prompt: mine || seesRoom ? row.prompt : null,
       room: row.space_id && seesRoom ? { id: row.space_id, name: roomLabel({ type: room_type!, name: room_name }, agent.name) } : null,
-      repeats, weekdays, month_day, time_of_day, timezone, status, stop_text: status === 'stopped' ? stopText(row.stop_reason) : null,
+      repeats, weekdays, month_day, time_of_day, timezone, status, stop_text: status === 'stopped' ? stopText(row.stop_reason, mine) : null,
       next_run_at, last_skipped_at, ends_at, ends_soon: ends_at.getTime() - Date.now() <= END_NOTICE_DAYS * DAY_MS,
       webhook: mine ? webhooks.find((hook) => hook.id === row.webhook_id) ?? null : null,
       last_run: row.last_run_at && (mine || seesRoom) ? {
@@ -562,7 +583,7 @@ export async function listSchedules(person: Person, employeeId: string) {
     });
   }
   return {
-    agent: { id: agent.id, name: agent.name, own_program: agent.own_program, mine: ownedByActor },
+    agent: { id: agent.id, name: agent.name, own_program: agent.own_program, can_add: canAdd },
     rooms: rooms.map((room) => ({ id: room.id, name: roomLabel(room, agent.name) })), webhooks, schedules, timezone: me?.timezone ?? 'UTC',
   };
 }

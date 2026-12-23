@@ -43,7 +43,7 @@ const schedule = (over: object = {}) => ({
   ends_at: '2030-03-04T08:00:00Z', ends_soon: false, webhook: null, last_run: null, ...over,
 });
 const listOf = (schedules: object[], over: object = {}) => ({
-  agent: { id: 'e1', name: 'Casey', own_program: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
+  agent: { id: 'e1', name: 'Casey', own_program: true, can_add: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
 });
 
 async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown) {
@@ -69,7 +69,7 @@ const names = (tab: any) => tab.getByRole('listitem').getByRole('button').allTex
 test('a schedule says when it runs, and that a run waits for the closed window', async () => {
   const run = { at: '2026-12-20T08:00:00Z', message_id: 'm1', space_id: 'r1', waiting: true, waiting_state: 'off' };
   const { tab } = await mount('agent', () => ({ body: listOf([schedule({ last_run: run })]) }));
-  await tab.getByText('Every Monday and Friday at 09:00 (Europe/Berlin)').waitFor();
+  await tab.getByText('Every Monday and Friday at 9:00 AM (Europe/Berlin)').waitFor();
   await tab.getByText(/answer only while their window is open/).waitFor();
   await tab.getByText(/Open its window on your computer to get the answer\. The next run is skipped until it is answered\./).waitFor();
   assert.equal(await tab.getByRole('link', { name: 'Open the thread: List what is late' }).getAttribute('href'), '/chat?space=r1&thread=m1');
