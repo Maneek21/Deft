@@ -11,7 +11,7 @@
 // An agent reads and writes Markdown, which can't say everything a block
 // holds. So its change is measured from the block as Markdown gives it back
 // (`shown`), not from the stored one: what Markdown leaves out is not a change.
-import { blockHash, getDocumentSchema, jsonToMarkdown, markdownToJson } from '@deft/doc-schema';
+import { blockHash, embedOfNode, getDocumentSchema, jsonToMarkdown, markdownToJson } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { blockMatches, checkedBlockDocument, EDIT_TOTAL_CELLS } from './document-edit-text.js';
 import { matchingRanges, type Match } from './document-sequence.js';
@@ -34,6 +34,7 @@ const isLeaf = (node: JSONContent) => getDocumentSchema().nodes[node.type ?? '']
  */
 export function mergeAgentBlock(read: JSONContent, proposed: JSONContent, present: JSONContent,
   prepare: (node: JSONContent) => JSONContent = (node) => node): JSONContent | null {
+  if (writesEmbedBack(proposed, present)) return present;
   if (same(read, present)) return proposed;
   try {
     const merged = mergeNode(read, shownToAgent(read, prepare), proposed, present, { cells: EDIT_TOTAL_CELLS });
@@ -44,6 +45,16 @@ export function mergeAgentBlock(read: JSONContent, proposed: JSONContent, presen
     if (error instanceof Conflict || error instanceof RangeError) return null;
     throw error;
   }
+}
+
+/**
+ * True when `proposed` is only the link the embed `present` reads as: an
+ * agent wrote back what it read, so the embed stays an embed.
+ */
+export function writesEmbedBack(proposed: JSONContent, present: JSONContent): boolean {
+  if (!embedOfNode(present)) return false;
+  const [shown] = markdownToJson(jsonToMarkdown({ type: 'doc', content: [present] })).content ?? [];
+  return !!shown && same(proposed, shown);
 }
 
 /** The block as its Markdown reads back, or as it is when that isn't one block of the same type. */

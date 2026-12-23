@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { documentAttachments, documentEventLinks, documents } from '@deft/db/documents';
 import { events, files } from '@deft/db/schema';
-import { jsonToMarkdown, jsonToText } from '@deft/doc-schema';
+import { embedLinkParagraph, embedPlainLink, jsonToMarkdown, jsonToText } from '@deft/doc-schema';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   NativeMentionKindSchema,
@@ -473,6 +473,13 @@ export async function expandExportJson(
         const label = resolveMentionNodeLabel(node, deps.mentionLabels);
         budget.consume(1, Buffer.byteLength(label, 'utf8'));
         out.push({ type: 'text', text: label });
+        continue;
+      }
+      const embed = embedPlainLink(node);
+      if (embed) {
+        // A Figma, YouTube or Loom block is a plain link with its name in every file.
+        budget.consume(2, Buffer.byteLength(embed.text, 'utf8'));
+        out.push(embedLinkParagraph(node)!);
         continue;
       }
       if (node.type === 'image') {
