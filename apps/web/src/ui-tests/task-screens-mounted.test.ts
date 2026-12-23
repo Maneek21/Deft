@@ -60,11 +60,13 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 // `projectsLater` is what the projects are from the second read on, or null when that read fails. An answer named in
 // __deftHold waits for its promise. With `keeps` the server keeps what a change sends, and refuses one that names an older
 // version of the task, as the real one does.
-const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0; const answer = (method, bare, full) => {
+const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0;
+  const asked = (rows, full) => (new URLSearchParams(full.split('?')[1]).get('without') === 'description' ? rows.map(({ description, ...row }) => row) : [...rows]);
+  const answer = (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
   if (method + ' ' + bare in data.answers) return { body: data.answers[method + ' ' + bare] };
-  if (bare === '/api/tasks/table') return { body: data.pages ? data.pages[new URLSearchParams(full.split('?')[1]).get('cursor') ?? 'first'] : { data: data.tasks, total: data.tasks.length, next_cursor: null } };
+  if (bare === '/api/tasks/table') return { body: data.pages ? data.pages[new URLSearchParams(full.split('?')[1]).get('cursor') ?? 'first'] : { data: asked(data.tasks, full), total: data.tasks.length, next_cursor: null } };
   if (bare === '/api/tasks/search') { const key = new URLSearchParams(full.split('?')[1]).get('q'); return { body: all.filter((t) => t.project_prefix + '-' + t.number === key) }; }
   if (data.records && bare.endsWith('/module-records')) return { body: data.records[new URLSearchParams(full.split('?')[1]).get('offset')] };
   const one = all.find((t) => bare === '/api/tasks/' + t.id);
@@ -83,7 +85,7 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
     data.saidBefore = document.body.textContent.includes('not here');
     return data.projectsLater ? { body: data.projectsLater } : { status: 500, body: { error: 'Unavailable' } };
   }
-  if (bare === '/api/projects/p1/tasks' || bare === '/api/tasks/my') return { body: [...data.tasks] };
+  if (bare === '/api/projects/p1/tasks' || bare === '/api/tasks/my') return { body: asked(data.tasks, full) };
   if (bare === '/api/projects/p1/velocity') return { body: { average: 0 } };
   if (bare.endsWith('/dependencies')) return { body: { blocks: [], blocked_by: [], relates_to: [] } };
   if (bare.endsWith('/references')) return { body: { references: [] } };
@@ -761,6 +763,17 @@ for (const retry of [false, true]) {
   });
 }
 
+test('no list reads the descriptions, and an open task shows its own', async (t) => {
+  for (const view of ['board', 'table', 'timeline', 'calendar', 'my']) {
+    const { page, errors } = await open(t, { at: `/tasks?${view === 'my' ? '' : 'project=p1&'}view=${view}&task=FEST-4` });
+    await panelOf(page).getByText('Two colours, coated stock.').waitFor();
+    const lists: string[] = await page.evaluate(() => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && /^\/api\/(projects\/p1\/tasks|tasks\/(my|table))(\?|$)/.test(c.path)).map((c: any) => c.path));
+    assert.ok(lists.length > 0, view);
+    for (const path of lists) assert.equal(new URLSearchParams(path.split('?')[1]).get('without'), 'description', path);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('an open task that the person may no longer see closes and says so; a half-written comment is kept', async (t) => {
   // Told of the task itself, or only of a list that no longer holds it.
   const told: Array<[string, unknown]> = [['task:updated', { id: 't4' }], ['task:bulk_updated', { task_ids: ['t4'], project_id: 'p1' }]];
@@ -985,7 +998,7 @@ test('a subtask opens from its parent and by a link, and stays open with a half-
     await page.keyboard.type('Half a thought');
     const reads = await sent(page, 'GET', '/api/projects/p1/tasks');
     await page.evaluate(() => { (window as any).__deftDeliver('task:created', { id: 't50', project_id: 'p1' }); });
-    await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/projects/p1/tasks').length > before, reads);
+    await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === '/api/projects/p1/tasks').length > before, reads);
     await page.waitForTimeout(150);
     assert.match(await panelOf(page).getByRole('textbox', { name: 'Add a comment' }).textContent(), /Half a thought/);
     assert.equal(await heading(page, 'Fold the cover').count(), 1);

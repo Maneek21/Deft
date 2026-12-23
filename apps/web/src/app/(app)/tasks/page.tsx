@@ -62,7 +62,8 @@ type Task = {
   id: string;
   number: number;
   title: string;
-  description: string | null;
+  /** Not in the lists: an open task reads its own. */
+  description?: string | null;
   // Kept as a string at the API boundary; the current product vocabulary is fixed.
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
@@ -406,6 +407,7 @@ export default function TasksPage() {
       // Overdue / Today / Next 7 days are the viewer's days.
       params.set('tz', getUserTimezone());
       params.set('page_size', isMobile ? '50' : '200');
+      params.set('without', 'description');
 
       setTablePage((current) => ({ ...current, loading: true }));
       const tableResponse = await api.get(`/api/tasks/table?${params}`);
@@ -435,7 +437,7 @@ export default function TasksPage() {
     }
     if (isMyTasksView) {
       // Load all tasks assigned to the current user across all projects
-      const res = await api.get('/api/tasks/my');
+      const res = await api.get('/api/tasks/my?without=description');
       if (!current()) return null;
       if (!res.ok) return false;
       const data = await res.json();
@@ -444,7 +446,7 @@ export default function TasksPage() {
       return true;
     }
     if (!selectedProject) return null;
-    const res = await api.get(`/api/projects/${selectedProject.id}/tasks`);
+    const res = await api.get(`/api/projects/${selectedProject.id}/tasks?without=description`);
     if (!current()) return null;
     if (!res.ok) return false;
     const data = await res.json();

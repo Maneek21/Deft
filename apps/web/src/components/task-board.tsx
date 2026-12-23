@@ -30,7 +30,7 @@ type Task = {
   id: string;
   number: number;
   title: string;
-  description: string | null;
+  description?: string | null;
   // Status is now resolved-config driven; keep the string type wide for
   // arbitrary skill-defined IDs (e.g. 'lead' / 'qualified' for Sales).
   status: string;

@@ -20,6 +20,7 @@ import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/proje
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { withDescriptions } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
@@ -584,6 +585,7 @@ async function validateAssignableAssigneeId(assigneeId: unknown, orgId: string, 
 }
 
 // GET /api/projects/:id/tasks — list all tasks for a project
+// (?without=description: lib/task-list-query.ts)
 async function listProjectTasks(c: any) {
   try {
     const user = c.get('user');
@@ -615,7 +617,7 @@ async function listProjectTasks(c: any) {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(withDescriptions(c.req.query('without')) ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,

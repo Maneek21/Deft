@@ -27,6 +27,7 @@ import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
+import { withDescriptions } from '../lib/task-list-query.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
@@ -328,7 +329,7 @@ async function dispatchMentionNotifications(params: {
 // apps/api/src/lib/task-dependency.ts (shared with the agent add_dependency
 // tool). Imported at top of file.
 
-// GET /api/tasks/my — my tasks across all projects
+// GET /api/tasks/my — my tasks across all projects (?without=description: lib/task-list-query.ts)
 taskRoutes.get('/my', async (c) => {
   try {
     const user = c.get('user');
@@ -337,7 +338,7 @@ taskRoutes.get('/my', async (c) => {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(withDescriptions(c.req.query('without')) ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -660,7 +661,7 @@ function tableCursorCondition(keys: TableOrderKey[], values: Array<string | numb
   return or(...branches)!;
 }
 
-// GET /api/tasks/table — the server-backed query used only by Table view.
+// GET /api/tasks/table — the server-backed query used only by Table view (?without=description).
 taskRoutes.get('/table', async (c) => {
   try {
     const user = c.get('user');
@@ -754,7 +755,7 @@ taskRoutes.get('/table', async (c) => {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(withDescriptions(c.req.query('without')) ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
