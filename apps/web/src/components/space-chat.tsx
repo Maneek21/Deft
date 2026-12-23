@@ -24,7 +24,7 @@ import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
-import { spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { openingJoinHandled, spaceJoined, subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
@@ -1136,9 +1136,18 @@ export function SpaceChat({
     let cancelled = false;
     // The ticket stays in scope so every outcome of this read, including a
     // rejection, is ignored once a catch-up or retry has superseded it.
-    const ticket = reads.begin();
+    let ticket = reads.begin();
     const releaseLoad = trackReplacingRead(reads);
     async function load() {
+      // Once the join is handled the catch-up below reads the history, and
+      // that one read misses nothing: it takes this one's place. This one
+      // reads when the join is slow, the socket is down, or no join is due.
+      const token = localStorage.getItem('deft-access-token');
+      if (token) await openingJoinHandled(getSocket(token), spaceId);
+      if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
+      const waited = ticket;
+      ticket = reads.begin();
+      reads.settle(waited);
       const res = await api.get(`/api/messages/${spaceId}`);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {

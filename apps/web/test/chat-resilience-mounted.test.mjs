@@ -734,23 +734,23 @@ const reactionCount = async (scope, emoji) => {
 test('R4-1: a failed catch-up that superseded the initial read ends the loading state and offers Retry (thread and channel)', async () => {
   const page = await open(browser, {
     harness: 'defty-chat-harness.tsx', url: '/chat?space=s1&thread=t1',
-    // Hold the initial reads (channel #1 and #2, the second being the
-    // open's read once its join is handled; panel's thread read #2); fail
-    // the reconnect catch-up reads that follow (channel #3, thread #3).
+    // Hold the initial reads (channel #1, the open's one read once its join is
+    // handled; panel's thread read #2); fail the reconnect catch-up reads that
+    // follow (channel #2, thread #3).
     override: FAKE_SERVER,
     setupArg: { channel: [ROOT, DEST], thread: [REPLY] },
     setup: ({ channel, thread }) => {
       window.__srv.channel = channel;
       window.__srv.thread = thread;
-      window.__srv.holdWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads <= 2)
+      window.__srv.holdWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 1)
         || (path === '/api/messages/t1/thread' && window.__srv.threadReads === 2);
-      window.__srv.netFailWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 3)
+      window.__srv.netFailWhen = (path) => (path === '/api/messages/s1' && window.__srv.channelReads === 2)
         || (path === '/api/messages/t1/thread' && window.__srv.threadReads === 3);
     },
   });
   try {
     await page.getByRole('heading', { name: 'Thread' }).waitFor();
-    await waitHeld(page, 3);
+    await waitHeld(page, 2);
     await drop(page);
     await reconnect(page);
     const panel = page.locator('.w-\\[400px\\]');
@@ -759,7 +759,7 @@ test('R4-1: a failed catch-up that superseded the initial read ends the loading 
     const channelAlert = page.getByRole('alert').filter({ hasText: /Could not load (new )?messages\./ });
     await channelAlert.getByRole('button', { name: 'Retry' }).waitFor();
     // The superseded initial reads resolve later and must not change that.
-    await release(page, 0); await release(page, 1); await release(page, 2);
+    await release(page, 0); await release(page, 1);
     await srv(page, ([channel, thread]) => { window.__srv.channel = channel; window.__srv.thread = thread; },
       [[ROOT, DEST, MISSED_CHANNEL], [REPLY, MISSED_REPLY]]);
     await threadAlert.getByRole('button', { name: 'Retry' }).click();
@@ -1083,8 +1083,7 @@ test('W2R3-2: after Retry following a failed first read, earlier history is reac
 });
 
 test('W2R3-2: an exact multiple of the page size ends on an empty page and the control disappears', async () => {
-  // 100 on open (the first read, then one page of 100 once the join is
-  // handled), then a full earlier page of 100: its cursor is not null, so one
+  // 100 on open (one page once the join is handled), then a full earlier page of 100: its cursor is not null, so one
   // more (empty) read is needed, after which the control goes away.
   const page = await open(browser, {
     harness: 'defty-chat-harness.tsx', url: '/chat?space=s1', override: FAKE_SERVER,
