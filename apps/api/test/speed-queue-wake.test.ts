@@ -1498,6 +1498,8 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     // Takeover only completes employee deliveries. None are agent-reply jobs
     // that could release a same-space waiter. The sweep uses enqueue.
     'lib/agent-stopped-work.ts': ['none'],
+    // A newer webhook call replaces the data of the run that waits (no run time changes); a new run uses enqueue.
+    'lib/agent-schedules.ts': ['none'],
     'lib/chat-observation.ts': ['wake'],
     // outbox insert, completion of the outbox job (settles), reschedule, sent copy, reconcile.
     'lib/email-outbox-store.ts': ['wake', 'none', 'wake', 'wake', 'wake'],
