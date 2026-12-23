@@ -37,7 +37,15 @@ export async function prepareDatabase(app) {
   }
 }
 
-export async function startInstall({ app, hosted, logs }) {
+/** Loaded into the API first: requests to these outside addresses go to a stand-in on this machine. */
+function standInLoader(standIns) {
+  for (const to of Object.values(standIns)) if (new URL(to).hostname !== 'localhost') throw new Error('A stand-in must be on this machine');
+  const code = `const to = ${JSON.stringify(standIns)}, real = globalThis.fetch; globalThis.fetch = (input, init) => {
+    const url = new URL(input?.url ?? input); return to[url.origin] ? real(new URL(url.pathname + url.search, to[url.origin]), init) : real(input, init); };`;
+  return ['--import', `data:text/javascript,${encodeURIComponent(code)}`];
+}
+
+export async function startInstall({ app, hosted, settings = {}, logs, standIns }) {
   mkdirSync(logs, { recursive: true });
   // Something else on these ports would be tested instead of this install.
   for (const port of [4010, 4011, 4013]) {
@@ -53,6 +61,8 @@ export async function startInstall({ app, hosted, logs }) {
     JWT_SECRET: secret(), JWT_REFRESH_SECRET: secret(), ENCRYPTION_KEY: secret(),
     // Everyone in a story shares one address, so the limits per address are raised.
     ...Object.fromEntries(['AUTH', 'INVITE', 'LOGIN_IP', 'UPLOAD', 'DEFAULT'].map((name) => [`DEFT_${name}_RATE_LIMIT_PER_MINUTE`, '100000'])),
+    // What a story's feature needs switched on.
+    ...settings,
   };
   const processes = [];
   const install = { hosted, setupToken: null, askHosting: null };
@@ -101,7 +111,7 @@ export async function startInstall({ app, hosted, logs }) {
         DEFT_SETUP_TOKEN_SHA256: createHash('sha256').update(install.setupToken).digest('hex'), DEFT_SETUP_TOKEN_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
       });
     }
-    const api = start('api', 'apps/api', ['--import', 'tsx', 'src/server.ts']);
+    const api = start('api', 'apps/api', [...(standIns ? standInLoader(standIns) : []), '--import', 'tsx', 'src/server.ts']);
     const web = start('web', 'apps/web', ['node_modules/next/dist/bin/next', 'start', '-p', '4010']);
     const up = (address) => fetch(address).then((answer) => answer.ok, () => false);
     for (let second = 0; ; second += 1) {
