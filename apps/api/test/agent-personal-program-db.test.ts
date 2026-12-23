@@ -10,6 +10,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { connect as openSocket, createServer, type Socket } from 'node:net';
 import { serve } from '@hono/node-server';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -463,7 +464,7 @@ test('a change without a publish signal is found on the next queue check', async
   assert.ok(elapsed < 2000);
 });
 
-test('at capacity the ordinary three-read idle path answers immediately', async (t) => {
+test('at capacity the ordinary one-read idle path answers immediately', async (t) => {
   const window = program('full');
   await window.connect();
   await heardSecondsAgo(2);
@@ -477,7 +478,7 @@ test('at capacity the ordinary three-read idle path answers immediately', async 
     const start = performance.now();
     assert.deepEqual((await window.look()).body.events, []);
     assert.ok(performance.now() - start < 1000);
-    assert.equal(query.mock.calls.length, 3);
+    assert.equal(query.mock.calls.length, 1);
   } finally {
     controllers.forEach(controller => controller.abort());
     await Promise.all(holds);
@@ -517,7 +518,7 @@ test('Hermes polls return the same idle answer without writing until the heartbe
       ok: true, protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION, capabilities: AGENT_CHANNEL_CAPABILITIES,
       adapter_mode: 'autonomous_platform', cursor: null, events: [],
     });
-    assert.ok(commands.length > 0 && commands.length <= 3, `${commands.length} statements`);
+    assert.equal(commands.length, 1);
     assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
     await heardSecondsAgo(20);
     assert.deepEqual((await window.look(extra)).body, idle.body);
@@ -541,14 +542,123 @@ test('a warm idle check reads current authority without locking or writing', asy
   });
   query.mock.restore();
   assert.deepEqual([idle.status, idle.body.events], [200, []]);
-  // Three reads at entry, at most four one-second hints, three fresh reads on exit.
-  assert.ok(commands.length >= 6 && commands.length <= 3 + 4 + 3, `${commands.length} statements`);
+  // One read at entry and one a second while it waits. A fifth can start just as the wait ends.
+  assert.ok(commands.length >= 4 && commands.length <= 1 + 5, `${commands.length} statements`);
   assert.ok(commands.every(statement => /^select\b/i.test(statement.trim()) && !/\bfor (no key )?update\b/i.test(statement)));
   await heardSecondsAgo(20);
   const slow = performance.now();
   assert.equal((await window.look()).status, 200);
   assert.ok(performance.now() - slow < 1000, 'a slow caller does not wait another five seconds after a due heartbeat');
   assert.ok(await connection().then(row => row.last_seen_at!.getTime() > Date.now() - 15_000));
+});
+
+test('waiting agents share one check a second, and each gets only its own question', async (t) => {
+  const first = { employeeId, bearer };
+  const second = { employeeId: randomUUID(), user: randomUUID() };
+  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified)
+    VALUES (${second.user}, ${`${second.user}@test.invalid`}, 'Codex', 'agent', true, true)`);
+  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${orgId}, ${second.user}, 'member', true)`);
+  await db.execute(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, runtime_kind)
+    VALUES (${second.employeeId}, ${orgId}, ${second.user}, 'Codex', ${`codex-${second.employeeId}`}, 'custom', 'test', true, true, ${owner}, 'codex')`);
+  try {
+    const one = program('one');
+    await one.connect();
+    bearer = (await issueAgentChannelToken({ orgId, employeeId: second.employeeId, createdBy: owner, employeeName: 'Codex' })).raw;
+    const two = program('two');
+    bearer = first.bearer;
+    await two.connect();
+    await heardSecondsAgo(2);
+    const query = t.mock.method(pg.Client.prototype, 'query');
+    const polls = [one.look(), two.look()];
+    await waitForPolls(2);
+    const entry = query.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const checks = query.mock.calls.length - entry;
+    query.mock.restore();
+    assert.equal(entry, 2);
+    assert.equal(checks, 2);
+    const id = await ask('for the first agent');
+    assert.equal((await polls[0]!).body.events[0]?.id, id);
+    assert.deepEqual((await polls[1]!).body.events, []);
+  } finally {
+    bearer = first.bearer;
+    for (const table of ['agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens']) {
+      await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE agent_employee_id = ${second.employeeId}`);
+    }
+    await db.execute(sql`DELETE FROM agent_employees WHERE id = ${second.employeeId}`);
+    await db.execute(sql`DELETE FROM org_members WHERE user_id = ${second.user}`);
+    await db.execute(sql`DELETE FROM users WHERE id = ${second.user}`);
+  }
+});
+
+for (const [change, status, code] of [
+  ['revoked key', 401, 'UNAUTHORIZED'], ['paused agent', 403, 'AGENT_PAUSED'], ['takeover', 409, 'AGENT_STARTED_ELSEWHERE'],
+] as const) {
+  test(`a wait with nothing to do ends within two seconds of a ${change}`, async () => {
+    const window = program('ending');
+    await window.connect();
+    await heardSecondsAgo(2);
+    const poll = window.look();
+    await waitForPolls(1);
+    const start = performance.now();
+    if (change === 'takeover') await program('other').connect();
+    else if (change === 'paused agent') await db.execute(sql`UPDATE agent_employees SET is_active = false WHERE id = ${employeeId}`);
+    else await db.execute(sql`UPDATE agent_channel_tokens SET revoked_at = now() WHERE agent_employee_id = ${employeeId}`);
+    const result = await poll;
+    assert.deepEqual([result.status, result.body.code], [status, code]);
+    assert.ok(performance.now() - start < 2000);
+  });
+}
+
+test('a waiting program hears that an older one is running without waiting for the next poll', async () => {
+  const window = program('newer');
+  await window.connect();
+  await heardSecondsAgo(2);
+  const poll = window.look();
+  await waitForPolls(1);
+  const adapter_version = '@deft/agent-bridge/0.1.0';
+  assert.equal((await program('older', { personal: false }).look({ adapter_version })).status, 409);
+  assert.equal((await poll).body.older_program_running, true);
+});
+
+test('a question that arrives just after a connection died reaches the next poll at once', async (t) => {
+  const window = program('network change');
+  await window.connect();
+  await heardSecondsAgo(2);
+  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  // The proxy loses the program's side and never tells the server.
+  const sockets: Socket[] = [];
+  const proxy = createServer(client => {
+    const upstream = openSocket((server.address() as { port: number }).port, '127.0.0.1');
+    sockets.push(upstream);
+    client.on('data', data => upstream.write(data));
+    client.on('error', () => {});
+    upstream.on('error', () => {});
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(async () => {
+    sockets.forEach(socket => socket.destroy());
+    await Promise.all([new Promise(resolve => proxy.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  });
+  const client = openSocket((proxy.address() as { port: number }).port, '127.0.0.1');
+  await once(client, 'connect');
+  const start = performance.now();
+  client.write(`GET ${window.eventsPath} HTTP/1.1\r\nHost: deft\r\nAuthorization: Bearer ${bearer}\r\n\r\n`);
+  await waitForPolls(1);
+  client.destroy();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(programPolls.size, 1, 'the server has not noticed');
+  // It may keep waiting for as long as an idle poll does, and no longer.
+  await new Promise(resolve => setTimeout(resolve, 5500 - (performance.now() - start)));
+  assert.equal(programPolls.size, 0);
+  const id = await ask('sent after the connection died');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await assertUnclaimed(id);
+  const again = performance.now();
+  assert.equal((await window.look()).body.events[0]?.id, id);
+  assert.ok(performance.now() - again < 1000);
 });
 
 test('a remembered key still has to match the submitted key and the active row', async () => {

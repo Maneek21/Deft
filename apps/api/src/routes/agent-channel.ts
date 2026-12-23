@@ -42,6 +42,7 @@ import {
   DEFT_BUILD_COMMIT,
   DEFT_RELEASE_VERSION,
   DEFT_SCHEMA_HEAD,
+  findIdlePoll,
   getAgentChannelPrincipal,
   hasActiveAgentChannelClaim,
   listPendingChannelEvents,
@@ -71,6 +72,7 @@ import {
   PERSONAL_PROGRAM_CAPABILITY,
   activeChannelKey,
   channelWorkerId,
+  checkHeldQueue,
   checkProgramQueue,
   isPersonalProgram,
   earlierProgramIsAnswering,
@@ -726,7 +728,72 @@ agentChannelRoutes.get('/connect', async (c) => {
   });
 });
 
-agentChannelRoutes.get('/events', (c) => readChannelEvents(c));
+agentChannelRoutes.get('/events', async (c) => await answerIdlePoll(c) ?? readChannelEvents(c));
+
+type PollMode = Exclude<ReturnType<typeof channelCompatibility>, Response>;
+
+function pollKind(compatibility: PollMode, onlyKind: boolean) {
+  return {
+    personal: !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY),
+    legacy: !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities),
+  };
+}
+
+function emptyPoll(c: Context, compatibility: PollMode, older = false) {
+  // A program that keeps asking on this connection would hold up a server that is stopping.
+  if (programPolls.stopping) c.header('Connection', 'close');
+  return c.json({
+    ok: true,
+    protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
+    capabilities: [...AGENT_CHANNEL_CAPABILITIES],
+    adapter_mode: compatibility.adapterMode,
+    cursor: null,
+    events: [],
+    ...(older ? { older_program_running: true } : {}),
+  });
+}
+
+/**
+ * The answer when there is nothing to do, from one read, and the place where a
+ * person's own program waits. It never hands anything over and never refuses:
+ * for work, or a key, agent or program that may not have it, it returns null
+ * and the request starts again below with fresh authority.
+ */
+async function answerIdlePoll(c: Context, afterWait = false): Promise<Response | null> {
+  const bearer = extractBearer(c.req.header('Authorization'));
+  const compatibility = channelCompatibility(c);
+  const workerId = channelWorkerId(c.req.query('worker_id') ?? '');
+  if (!bearer || isResponse(compatibility) || !workerId || c.req.query('kind')?.trim()) return null;
+  const { personal, legacy } = pollKind(compatibility, false);
+  const queue = await findIdlePoll(bearer, workerId, personal, compatibility.adapterMode);
+  const callerSlug = c.req.query('caller_employee_slug');
+  if (!queue || (callerSlug && callerSlug !== queue.employee_slug)) return null;
+  if (queue.available || !(personal || legacy || queue.runtime_kind === 'hermes')) return null;
+  const current = isPersonalProgram(queue.metadata) ? queue.metadata?.worker_id : undefined;
+  if (personal ? current !== workerId : legacy && current && queue.running) return null;
+
+  const signal = c.req.raw.signal;
+  const closed = () => signal.aborted || programPolls.stopping;
+  const older = personal && queue.metadata?.older_program_running === true;
+  if (personal && (closed() || (afterWait && queue.status === 'disconnected'))) return emptyPoll(c, compatibility);
+  if (queue.heartbeat) await touchAgentChannelConnection(queue, { fromWorker: workerId, fromHeldPoll: afterWait });
+  // Just after connect we don't yet know how long the program sleeps between polls.
+  if (!afterWait && !queue.recent && !queue.heartbeat && personal
+    && queue.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
+    let heartbeatOnly = false;
+    const changed = await programPolls.wait(queue, signal, async () => {
+      const hint = await checkHeldQueue(queue.channel_token_id);
+      const other = !hint || hint.available || hint.metadata?.worker_id !== workerId || !isPersonalProgram(hint.metadata)
+        || (hint.metadata.older_program_running === true) !== older;
+      heartbeatOnly = !other && hint.heartbeat;
+      return other || hint.heartbeat;
+    });
+    if (closed()) return emptyPoll(c, compatibility);
+    // A notification is only a hint. Repeat the entire request once with fresh authority.
+    if (changed) return (heartbeatOnly ? await answerIdlePoll(c, true) : null) ?? readChannelEvents(c, true);
+  }
+  return emptyPoll(c, compatibility, older);
+}
 
 async function readChannelEvents(c: Context, afterWait = false): Promise<Response> {
   const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'));
@@ -746,23 +813,10 @@ async function readChannelEvents(c: Context, afterWait = false): Promise<Respons
     return errorResponse(c, 400, 'VALIDATION_ERROR', 'Unsupported kind filter; only certification.challenge is supported');
   }
   const onlyKind = rawKind === 'certification.challenge' ? 'certification.challenge' as const : undefined;
-  const personal = !onlyKind && compatibility.capabilities.includes(PERSONAL_PROGRAM_CAPABILITY);
-  const legacy = !onlyKind && olderBridge(compatibility.adapterVersion, compatibility.capabilities);
+  const { personal, legacy } = pollKind(compatibility, !!onlyKind);
   const signal = c.req.raw.signal;
   const closed = () => signal.aborted || programPolls.stopping;
-  const empty = (older = false) => {
-    // A program that keeps asking on this connection would hold up a server that is stopping.
-    if (programPolls.stopping) c.header('Connection', 'close');
-    return c.json({
-      ok: true,
-      protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-      capabilities: [...AGENT_CHANNEL_CAPABILITIES],
-      adapter_mode: compatibility.adapterMode,
-      cursor: null,
-      events: [],
-      ...(older ? { older_program_running: true } : {}),
-    });
-  };
+  const empty = (older = false) => emptyPoll(c, compatibility, older);
   const hermes = !onlyKind && principal.runtime_kind === 'hermes';
   if ((personal || legacy || hermes) && principal.channel_token_id) {
     const queue = await checkProgramQueue(principal, workerId, personal, compatibility.adapterMode);
@@ -776,18 +830,6 @@ async function readChannelEvents(c: Context, afterWait = false): Promise<Respons
     }
     if (!queue.available) {
       if (queue.heartbeat) await touchAgentChannelConnection(principal, { fromWorker: workerId, fromHeldPoll: afterWait });
-      // Just after connect we don't yet know how long the program sleeps between polls.
-      if (!afterWait && !queue.recent && !queue.heartbeat && personal
-        && principal.runtime_kind !== 'hermes' && compatibility.adapterMode === 'supervised_runtime') {
-        const waited = await programPolls.wait(principal, signal, async () => {
-          const hint = await checkProgramQueue(principal, workerId, true);
-          return !hint || hint.available || hint.heartbeat
-            || hint.metadata?.worker_id !== workerId || !isPersonalProgram(hint.metadata);
-        });
-        if (closed()) return empty();
-        // A notification is only a hint. Repeat the entire request once with fresh authority.
-        if (waited) return readChannelEvents(c, true);
-      }
       return empty(personal && queue.metadata?.older_program_running === true);
     }
   }

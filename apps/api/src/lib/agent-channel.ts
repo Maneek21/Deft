@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, STILL_RUNNING_MS } from './agent-personal-program.js';
+import { channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -357,6 +357,25 @@ async function matchesChannelKey(bearer: string, row: { token_id: string; token_
   return true;
 }
 
+async function recordKeyUse(row: { org_id: string; token_id: string }) {
+  await db.update(agentChannelTokens)
+    .set({ last_used_at: sql`clock_timestamp()` })
+    .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
+}
+
+/** The queue behind a key that may poll. Undefined for any other key: the ordinary path says why. */
+export async function findIdlePoll(bearer: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode) {
+  if (!bearer.startsWith('deft_ch_') || bearer.length < 18) return undefined;
+  for (const row of await readIdlePolls(bearer.slice(0, 18), workerId, personal, mode)) {
+    // eslint-disable-next-line no-await-in-loop
+    if (!await matchesChannelKey(bearer, row)) continue;
+    if (row.record_use) await recordKeyUse(row);
+    const { token_id, token_hash: _, trust_level, ...rest } = row;
+    return { ...rest, channel_token_id: token_id, trust_level: trust_level as AgentChannelPrincipal['trust_level'] };
+  }
+  return undefined;
+}
+
 export async function resolveAgentChannelBearer(
   bearer: string,
   onUnhealthy?: (agent: Pick<AgentChannelPrincipal, 'org_id' | 'employee_id' | 'employee_slug'>) => Promise<void>,
@@ -368,7 +387,7 @@ export async function resolveAgentChannelBearer(
   const candidates = await db
     .select({
       token_id: agentChannelTokens.id,
-      record_use: sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`,
+      record_use: channelKeyUseDueSql,
       token_hash: agentChannelTokens.token_hash,
       employee_id: agentEmployees.id,
       employee_user_id: agentEmployees.user_id,
@@ -405,9 +424,7 @@ export async function resolveAgentChannelBearer(
     }
     if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     if (row.record_use) {
-      await db.update(agentChannelTokens)
-        .set({ last_used_at: sql`clock_timestamp()` })
-        .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
+      await recordKeyUse(row);
     }
     return {
       org_id: row.org_id,
