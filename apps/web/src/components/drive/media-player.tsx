@@ -129,7 +129,7 @@ export function MediaPlayer({ file, onDownload }: { file: DriveFileDto; onDownlo
             className="h-1 w-full max-w-[280px] overflow-hidden rounded-full" style={{ background: 'var(--surface-container-high)' }}>
             <div className="h-full rounded-full" style={{ width: `${state.percent}%`, background: 'var(--primary-container)' }} />
           </div>
-          <button type="button" onClick={stop} data-media-focus="" className="deft-btn deft-btn-secondary">Stop</button>
+          <button type="button" onClick={stop} data-media-focus="" aria-label={`Stop loading ${file.name}`} className="deft-btn deft-btn-secondary">Stop</button>
         </Card>
       )}
       {state.kind === 'idle' && (

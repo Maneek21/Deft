@@ -168,6 +168,9 @@ test('mounted: progress shows while it loads, and Stop ends the load', async () 
   await play.press('Enter');
   const bar = tab.getByRole('progressbar', { name: 'Loading clip.webm' });
   await bar.waitFor();
+  const stop = tab.getByRole('button', { name: 'Stop loading clip.webm', exact: true });
+  assert.equal(await stop.innerText(), 'Stop');
+  assert.equal(await stop.evaluate((el: Element) => el === document.activeElement), true, 'the keyboard is on Stop, which names what is loading');
   await tab.evaluate(() => (window as any).__streams[0].push(420));
   await tab.getByText('Loading… 42%').waitFor();
   assert.equal(await bar.getAttribute('aria-valuenow'), '42');
