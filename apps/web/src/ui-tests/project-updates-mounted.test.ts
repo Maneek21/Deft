@@ -173,3 +173,90 @@ test('on a phone nothing is wider than the screen and every button can be presse
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
   for (const box of await page.locator('[role=dialog] label').all()) assert.ok(await box.evaluate((label: HTMLElement) => label.offsetHeight) >= 44);
 });
+
+test('the note has no "/" menu: a slash is text, and Escape asks before the window closes', async (t) => {
+  const page = await open(t, { can_post: true });
+  await press(page, 'Add an update');
+  const box = page.getByRole('textbox', { name: 'Note (optional)' });
+  await box.click();
+  await page.keyboard.type('/');
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('[data-tippy-root]').count(), 0);
+  for (const name of ['Code block', 'Task list', 'Bullet list']) assert.equal(await page.getByText(name, { exact: true }).count(), 0, name);
+  await page.keyboard.type('code');
+  await page.keyboard.press('Enter');
+  assert.match(await box.innerText(), /^\/code/);
+  await page.keyboard.press('Escape');
+  await page.getByText('Discard what you wrote?').waitFor();
+  await press(page, 'Discard');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  // With nothing written, Escape closes it at once.
+  await press(page, 'Add an update');
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+});
+
+test('correcting: the focus is on the chosen word, what was written is there, and the saved one says edited', async (t) => {
+  const before = update('a', { health: 'at_risk', note: '<p>Legal is late</p>', can_edit: true, can_delete: true });
+  const page = await open(t, { updates: [before], answers: { 'PATCH /api/projects/p1/updates/a': { body: { update: before } } } });
+  await press(page, 'Earlier updates');
+  await page.getByRole('dialog').getByRole('listitem').getByRole('button').click();
+  await page.getByRole('menuitem', { name: 'Edit' }).click();
+  const form = page.getByRole('dialog', { name: 'Edit update' });
+  await form.waitFor();
+  await page.waitForFunction(() => document.activeElement instanceof HTMLInputElement);
+  assert.deepEqual(await page.evaluate(() => { const at = document.activeElement as HTMLInputElement; return [at.value, at.checked]; }), ['at_risk', true]);
+  const box = form.getByRole('textbox', { name: 'Note (optional)' });
+  assert.equal((await box.innerText()).trim(), 'Legal is late');
+  const save = form.getByRole('button', { name: 'Save' });
+  assert.ok(await save.isDisabled(), 'nothing has changed');
+  // From the chosen word the keyboard goes on to the next one.
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await form.getByRole('radio', { name: 'Off track' }).isChecked());
+  await box.click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' by a week');
+  // A refusal keeps the text.
+  await page.evaluate(`window.__answers['PATCH /api/projects/p1/updates/a'] = { status: 409, body: { error: 'This project is archived and its updates can no longer be changed', code: 'PROJECT_ARCHIVED' } }`);
+  await save.click();
+  await form.getByRole('alert').getByText('This project is archived').waitFor();
+  assert.equal((await box.innerText()).trim(), 'Legal is late by a week');
+  const after = { ...before, health: 'off_track', note: '<p>Legal is late by a week</p>', edited: true };
+  await page.evaluate(`window.__answers['PATCH /api/projects/p1/updates/a'] = { body: {} }; window.__updates = [${JSON.stringify(after)}]`);
+  await save.click();
+  await form.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { health: 'off_track', note: '<p>Legal is late by a week</p>' });
+  const row = page.getByRole('dialog', { name: 'Updates' }).getByRole('listitem');
+  await row.getByText('Legal is late by a week').waitFor();
+  assert.match(await row.innerText(), /Off track[\s\S]*, edited/);
+  await press(page, 'Close');
+  assert.match(await line(page).innerText(), /Off track[\s\S]*Legal is late by a week[\s\S]*, edited/);
+  await page.getByRole('list', { name: 'Projects' }).getByText('Off track').waitFor();
+});
+
+test('a link in the newest note opens from the line, by the rules of the list', async (t) => {
+  const note = '<p>See <a href="https://example.com/plan?a=1&amp;b=2">the <strong>plan</strong></a></p><ul><li><p>and <a href="/tasks?project=p2">ours</a></p></li></ul><p><a href="javascript:alert(1)">bad</a> 1 &lt; 2 <img src="x" onerror="alert(1)"></p>';
+  const page = await open(t, { updates: [update('a', { note })] });
+  const links = async (place: any) => place.getByRole('link').evaluateAll((all: HTMLAnchorElement[]) => all.map((a) => [a.textContent, a.getAttribute('href'), a.target, a.rel]));
+  const inLine = await links(line(page));
+  assert.deepEqual(inLine, [['the plan', 'https://example.com/plan?a=1&b=2', '_blank', 'noopener noreferrer'], ['ours', '/tasks?project=p2', '', '']]);
+  assert.match(await line(page).innerText(), /See the plan and ours .*bad.* 1 < 2/);
+  assert.equal(await line(page).locator('img, ul, strong').count(), 0);
+  for (const name of ['the plan', 'ours']) assert.equal(await line(page).getByRole('link', { name }).evaluate((a: Element) => getComputedStyle(a).textDecorationLine), 'underline', name);
+  await press(page, 'Earlier updates');
+  await page.getByRole('dialog').getByRole('listitem').first().waitFor();
+  assert.deepEqual(await links(page.getByRole('dialog')), inLine);
+});
+
+test('a long name without spaces wraps on a phone, in the line and in the list', async (t) => {
+  const page = await open(t, { updates: [update('a', { author_name: 'Donaudampfschifffahrt'.repeat(6), note: '<p>Fine</p>' })] }, 390);
+  const fits = () => page.evaluate(() => {
+    const wide = [...document.querySelectorAll('section *, [role=dialog] *')].filter((el) => el.getBoundingClientRect().right > 390.5 || el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display === 'block');
+    return { page: document.documentElement.scrollWidth, wide: wide.map((el) => el.className) };
+  });
+  assert.deepEqual(await fits(), { page: 390, wide: [] });
+  await press(page, 'Earlier updates');
+  await page.getByRole('dialog').getByRole('listitem').waitFor();
+  assert.deepEqual(await fits(), { page: 390, wide: [] });
+});

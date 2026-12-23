@@ -5,16 +5,16 @@
 // server decides who may post, correct and delete (lib/project-updates.ts in
 // the API); each answer says it for this reader.
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { CircleAlert, CircleCheck, CircleX, Pencil, Trash2, X, type LucideIcon } from 'lucide-react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import {
   isProjectNoteTooLong, PROJECT_HEALTH, PROJECT_HEALTH_LABELS, PROJECT_NOTE_TOO_LONG_ERROR, PROJECT_UPDATE_OLD_AFTER_DAYS,
-  projectNoteTokens, projectUpdateAgeDays, type ProjectHealth,
+  projectUpdateAgeDays, type ProjectHealth,
 } from '@deft/shared/project-health';
-import { escapeHtmlText } from '@deft/shared/native-mentions';
+import { escapeHtmlText, nativeMentionChipsToTokens } from '@deft/shared/native-mentions';
 import { hasTaskDescription, taskDescriptionHtml } from '@deft/shared/rich-text';
 import { api } from '@/lib/api';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -109,13 +109,14 @@ function UpdateForm({ projectId, update, onDone, onClose }: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
+  /** The chosen word when correcting, else the first. */
   const firstRef = useRef<HTMLInputElement>(null);
   const intent = useRef(createNativeCreateIntent(`project-update:${projectId}`));
   const editor = useEditor({
     immediatelyRender: false,
     content: update?.note ?? '',
     onUpdate: ({ editor: now }) => setNote(now.getHTML()),
-    extensions: createBaseExtensions({ surface: 'task-comment', placeholder: 'What should people know?', disable: ['heading', 'codeBlock'] }),
+    extensions: createBaseExtensions({ surface: 'task-comment', placeholder: 'What should people know?', disable: ['heading', 'codeBlock', 'slashMenu'] }),
     editorProps: { attributes: { class: 'deft-editor', role: 'textbox', 'aria-labelledby': `${ids}-note`, 'aria-describedby': `${ids}-readers`, 'aria-multiline': 'true' } },
   });
   // An editor cannot be written in while its words are on their way.
@@ -164,13 +165,13 @@ function UpdateForm({ projectId, update, onDone, onClose }: {
           <fieldset disabled={busy}>
             <legend className="deft-label mb-1.5">How is it going?</legend>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {PROJECT_HEALTH.map((value, index) => {
+              {PROJECT_HEALTH.map((value) => {
                 const { icon: Icon, tone } = LOOK[value];
                 const chosen = health === value;
                 return (
                   <label key={value} className="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border px-3 text-[13px] font-medium text-[var(--on-surface)] "
                     style={{ borderColor: chosen ? `var(--status-${tone}-fg)` : 'var(--input-border)', background: chosen ? `var(--status-${tone}-bg)` : 'var(--input-bg)' }}>
-                    <input ref={index === 0 ? firstRef : undefined} type="radio" name={`${ids}-health`} value={value} checked={chosen} onChange={() => setHealth(value)}
+                    <input ref={value === (update?.health ?? PROJECT_HEALTH[0]) ? firstRef : undefined} type="radio" name={`${ids}-health`} value={value} checked={chosen} onChange={() => setHealth(value)}
                       className="peer sr-only" />
                     <span aria-hidden="true" className="deft-check-box flex h-[18px] w-[18px] flex-shrink-0 items-center justify-center rounded-full border peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]"
                       style={{ borderColor: chosen ? `var(--status-${tone}-fg)` : 'var(--outline)' }}>
@@ -197,6 +198,33 @@ function UpdateForm({ projectId, update, onDone, onClose }: {
       {leaving && <ConfirmDialog title="Discard what you wrote?" message="This update has not been saved." confirmLabel="Discard" cancelLabel="Keep writing" danger
         onConfirm={onClose} onCancel={() => setLeaving(false)} />}
     </>
+  );
+}
+
+const LINE_BREAKS = 'p, li, br, hr, div, blockquote, pre, h1, h2, h3, h4, h5, h6, tr, td, th';
+
+/** A note as one line: its words, mentions and links. Still untrusted: NativeMentionContent sanitizes it. */
+function noteLineHtml(note: string): string {
+  const { body } = new DOMParser().parseFromString(taskDescriptionHtml(nativeMentionChipsToTokens(note)), 'text/html');
+  body.querySelectorAll('script, style, template, noscript').forEach((element) => element.remove());
+  body.querySelectorAll(LINE_BREAKS).forEach((element) => element.after(' '));
+  const words = (text: string | null) => escapeHtmlText((text ?? '').replace(/\s+/g, ' '));
+  const line = (node: Node): string => {
+    if (!(node instanceof Element)) return words(node.textContent);
+    const href = node.localName === 'a' ? node.getAttribute('href') : null;
+    return href === null ? [...node.childNodes].map(line).join('') : `<a href="${escapeHtmlText(href).replace(/"/g, '&quot;')}">${words(node.textContent)}</a>`;
+  };
+  return line(body).trim();
+}
+
+/** The newest note in the line on the project page. A link the line cuts off is brought into view by the keyboard, and the line then starts again. */
+function NoteLine({ note }: { note: string }) {
+  const html = useMemo(() => noteLineHtml(note), [note]);
+  return (
+    <div onBlur={(event) => { event.currentTarget.scrollTop = 0; }}
+      className="line-clamp-2 min-w-0 text-[13px] leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere] [&_a:not([data-deft-ref-kind]_*)]:text-[var(--primary)] [&_a:not([data-deft-ref-kind]_*)]:underline max-md:order-2 max-md:w-full md:line-clamp-1 md:max-w-[56ch] md:flex-[0_1_auto]">
+      <NativeMentionContent mode="task-description" html={html} />
+    </div>
   );
 }
 
@@ -262,12 +290,8 @@ export function ProjectUpdateLine({ sessionScope, projectId, openList = false, o
       {latest && (
         <>
           <ProjectHealthPill health={latest.health} since={latest.created_at} />
-          {latest.note && (
-            <div className="line-clamp-2 min-w-0 text-[13px] leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere] max-md:order-2 max-md:w-full md:line-clamp-1 md:max-w-[56ch] md:flex-[0_1_auto]">
-              <NativeMentionContent html={escapeHtmlText(projectNoteTokens(latest.note).replace(/\s+/g, ' '))} />
-            </div>
-          )}
-          <span className={`min-w-0 max-md:order-1 ${QUIET}`} title={formatDateTime(latest.created_at)}>
+          {latest.note && <NoteLine note={latest.note} />}
+          <span className={`min-w-0 [overflow-wrap:anywhere] max-md:order-1 ${QUIET}`} title={formatDateTime(latest.created_at)}>
             {latest.author_name}, {formatShortDate(latest.created_at)}{latest.edited && ', edited'}
           </span>
           <span className="flex items-center gap-1.5 max-md:order-3">
