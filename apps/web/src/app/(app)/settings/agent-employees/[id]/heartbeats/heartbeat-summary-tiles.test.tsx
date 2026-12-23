@@ -3,16 +3,10 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HeartbeatSummaryTiles } from './heartbeat-summary-tiles';
 
-test('W2-4: with no recorded cost the 24h cost tile is not shown', () => {
-  const html = renderToStaticMarkup(<HeartbeatSummaryTiles summary={{ total_cents: 0, total_actions: 4, turn_count: 12 }} />);
-  assert.doesNotMatch(html, /24h cost/);
-  assert.doesNotMatch(html, /\$0\.00/);
-  assert.match(html, /24h actions/);
-  assert.match(html, /24h turns/);
-});
-
-test('W2-4: a recorded cost is shown', () => {
-  const html = renderToStaticMarkup(<HeartbeatSummaryTiles summary={{ total_cents: 250, total_actions: 4, turn_count: 12 }} />);
-  assert.match(html, /24h cost/);
-  assert.match(html, /\$2\.50/);
+test('the tiles count scheduled checks and show no money, also when an older row has a cost', () => {
+  const summary = { total_cents: 250, total_actions: 4, turn_count: 12 };
+  const html = renderToStaticMarkup(<HeartbeatSummaryTiles summary={summary} />);
+  assert.match(html, /Checks in 24 hours<\/div><div[^>]*>12</);
+  assert.match(html, /Checks that gave it work<\/div><div[^>]*>4</);
+  assert.doesNotMatch(html, /cost|\$|2\.50/i);
 });

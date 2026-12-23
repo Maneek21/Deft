@@ -52,6 +52,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
       { name: 'AI configuration', href: '/settings/ai', description: 'Configure model providers, search and voice features.', roles: ADMIN_ROLES },
       { name: 'Tool connections', href: '/settings/integrations', description: 'External MCP tool servers used by workspace agents and Apps.', roles: ADMIN_ROLES },
       { name: 'Policies & audit', href: '/settings/agent', description: 'Workspace trust defaults and action receipts.', roles: ADMIN_ROLES },
+      { name: 'Usage', href: '/settings/usage', description: 'What agents did, and what Defty used.', roles: ADMIN_ROLES },
     ],
   },
   {

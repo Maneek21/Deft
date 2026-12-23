@@ -393,7 +393,7 @@ export default function MembersPage() {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<DirectoryMember[]>([]);
-  // The directory says paused and stopped; the agents' own list adds over budget.
+  // The directory says paused and stopped; the agents' own list adds what its program says.
   const agentStates = useAgentStates(members.some((member) => member.agent));
   // Only their owner changes the role of a personal agent, removes it or gives it work.
   const othersPersonalAgents = useOthersPersonalAgents(members.some((member) => member.agent));

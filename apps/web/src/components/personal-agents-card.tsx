@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AgentBridgeSetup } from '@/components/agent-bridge-setup';
+import { AgentUsageNumbers } from '@/components/agent-usage-numbers';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
 import { useAgentStatusPoll } from '@/hooks/use-agent-status-poll';
@@ -171,6 +172,7 @@ export function PersonalAgentsCard() {
                   )}
                 </div>
               </div>
+              {agent && <AgentUsageNumbers id={agent.id} className="mt-3" />}
               {problem?.program === program.id && (
                 <p role="alert" ref={bringIntoView} className="mt-3 rounded-xl bg-[var(--danger-subtle)] px-3 py-2 text-sm text-[var(--on-surface)]">{problem.reason}</p>
               )}

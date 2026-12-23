@@ -581,7 +581,7 @@ export function SpaceChat({
     }
   }, [drawnMessages, messages, sendsHere]);
   const deftyUserId = org?.defty_user_id ?? null;
-  // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
+  // Defty has no such state; a connected agent in the list may be paused or stopped.
   const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;

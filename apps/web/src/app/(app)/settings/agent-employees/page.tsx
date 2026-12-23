@@ -63,8 +63,6 @@ type AgentEmployee = {
   certification_status: string;
   unhealthy: boolean;
   unhealthy_reason: string | null;
-  daily_cost_cents?: number | null;
-  daily_budget_cents?: number | null;
   pending_action_count?: number;
   recent_turn_count_24h?: number;
   last_turn_at?: string | null;

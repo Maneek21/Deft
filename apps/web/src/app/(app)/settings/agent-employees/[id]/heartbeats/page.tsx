@@ -14,7 +14,8 @@ import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement, t
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
-import { fmtCost, HeartbeatSummaryTiles, type HeartbeatCostSummary } from './heartbeat-summary-tiles';
+import { AgentUsageNumbers } from '@/components/agent-usage-numbers';
+import { HeartbeatSummaryTiles, type HeartbeatCostSummary } from './heartbeat-summary-tiles';
 
 type HeartbeatTurn = {
   id: string;
@@ -24,7 +25,6 @@ type HeartbeatTurn = {
   action_count: number;
   tokens_in: number | null;
   tokens_out: number | null;
-  cost_cents: number | null;
   outcome: string;
   outcome_reason: string | null;
   summary: string | null;
@@ -49,7 +49,7 @@ const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   queued: { label: 'Queued', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
   dispatched: { label: 'Sent', tone: 'text-[var(--status-done-fg)] bg-[var(--status-done-bg)] border-transparent' },
   no_op: { label: 'No action needed', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
-  skipped_budget: { label: 'Spending limit reached', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
+  skipped_budget: { label: 'At daily limit', tone: 'text-[var(--status-review-fg)] bg-[var(--status-review-bg)] border-transparent' },
   skipped_idempotent: { label: 'Already handled', tone: 'text-[var(--status-neutral-fg)] bg-[var(--status-neutral-bg)] border-transparent' },
   skipped_unhealthy: { label: 'Agent stopped', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
   skipped_disconnected: { label: 'Not connected', tone: 'text-[var(--status-blocked-fg)] bg-[var(--status-blocked-bg)] border-transparent' },
@@ -223,7 +223,7 @@ export default function HeartbeatsPage() {
         >
           <option value="all">All outcomes</option>
           <option value="queued">Queued</option>
-          <option value="skipped_budget">Spending limit reached</option>
+          <option value="skipped_budget">At daily limit</option>
           <option value="skipped_idempotent">Already handled</option>
           <option value="skipped_unhealthy">Agent stopped</option>
           <option value="error">Error</option>
@@ -308,6 +308,8 @@ export default function HeartbeatsPage() {
         </div>
       )}
 
+      {id && <AgentUsageNumbers id={id} className="deft-soft-card mb-4 p-4" />}
+
       {summary && <HeartbeatSummaryTiles summary={summary} />}
 
       {loading && <div className="text-sm text-[var(--outline)]">Loading usage…</div>}
@@ -353,7 +355,6 @@ export default function HeartbeatsPage() {
                 </div>
                 <div className="flex items-center gap-4 text-xs text-[var(--outline)]">
                   <span>Every {t.cadence_minutes} min</span>
-                  <span>{fmtCost(t.cost_cents)}</span>
                 </div>
               </button>
               {isOpen && (

@@ -157,32 +157,29 @@ test('a message is from a person, an agent, Defty or a webhook by what the serve
   assert.equal(messageSender({ user_id: 'u1', user_kind: 'human' }, null).isDefty, false);
 });
 
-test('a paused, a stopped and an over-budget agent each say so; a working one says nothing', () => {
-  const working = { is_active: true, unhealthy: false, daily_cost_cents: 20, daily_budget_cents: 10_000 };
+test('a paused and a stopped agent each say so; a working one says nothing, whatever cost an older row has', () => {
+  const working = { is_active: true, unhealthy: false };
+  const spent = { ...working, daily_cost_cents: 10_000, daily_budget_cents: 10_000 };
   assert.equal(agentStateLabel(working), null);
   assert.equal(agentStateLabel({ ...working, is_active: false }), 'Paused');
   assert.equal(agentStateLabel({ ...working, unhealthy: true }), 'Stopped');
-  // The server stops the agent's own work as soon as the day's cost reaches the budget.
-  assert.equal(agentStateLabel({ ...working, daily_cost_cents: 9_999 }), null);
-  assert.equal(agentStateLabel({ ...working, daily_cost_cents: 10_000 }), 'Over budget');
-  assert.equal(agentStateLabel({ ...working, daily_cost_cents: 0, daily_budget_cents: 0 }), 'Over budget');
+  assert.equal(agentStateLabel(spent), null);
   // Resuming a stopped agent does not start it, so Stopped is said first, as on the agents page.
-  assert.equal(agentStateLabel({ ...working, is_active: false, unhealthy: true, daily_cost_cents: 10_000 }), 'Stopped');
-  assert.equal(agentStateLabel({ ...working, is_active: false, daily_cost_cents: 10_000 }), 'Paused');
+  assert.equal(agentStateLabel({ ...spent, is_active: false, unhealthy: true }), 'Stopped');
+  assert.equal(agentStateLabel({ ...spent, is_active: false }), 'Paused');
   // Facts that did not arrive are not guessed.
   assert.equal(agentStateLabel({}), null);
-  assert.equal(agentStateLabel({ daily_cost_cents: 5 }), null);
   assert.deepEqual([...agentStatesByUser([
     { user_id: 'a1', ...working }, { user_id: 'a2', ...working, is_active: false }, { user_id: 'a3', ...working, unhealthy: true },
   ])], [['a1', null], ['a2', 'Paused'], ['a3', 'Stopped']]);
 });
 
 test('a resumed or recovered agent is not called Paused or Stopped from an older list', () => {
-  const working = { is_active: true, unhealthy: false, daily_cost_cents: 0, daily_budget_cents: 10_000 };
-  const now = agentStatesByUser([{ user_id: 'resumed', ...working }, { user_id: 'over', ...working, daily_cost_cents: 10_000 }, { user_id: 'unsaid' }]);
+  const working = { is_active: true, unhealthy: false };
+  const now = agentStatesByUser([{ user_id: 'resumed', ...working }, { user_id: 'stopped', ...working, unhealthy: true }, { user_id: 'unsaid' }]);
   assert.equal(currentAgentState(now, 'resumed', { is_active: false }), null);
   assert.equal(currentAgentState(now, 'resumed', { is_active: true, unhealthy: true }), null);
-  assert.equal(currentAgentState(now, 'over', { is_active: true }), 'Over budget');
+  assert.equal(currentAgentState(now, 'stopped', { is_active: true }), 'Stopped');
   // Not in the newer list, or nothing said of it there: the older facts are all there is.
   assert.equal(currentAgentState(now, 'unsaid', { is_active: false }), 'Paused');
   assert.equal(currentAgentState(new Map(), 'resumed', { is_active: true, unhealthy: true }), 'Stopped');

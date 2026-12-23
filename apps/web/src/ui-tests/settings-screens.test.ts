@@ -251,7 +251,7 @@ test('the agents page: each agent is Deft’s square with the word for its state
       : undefined,
   });
   await page.until('the agents', () => page.text().includes('Flint'));
-  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', 'Over budget']] as const) {
+  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', null]] as const) {
     const square: any = [...page.document.querySelectorAll('[data-avatar="agent"]')]
       .find((each: any) => each.closest('a')?.textContent.includes(name));
     assert.ok(square, `${name} has an avatar`);
