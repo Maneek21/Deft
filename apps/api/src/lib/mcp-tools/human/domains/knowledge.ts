@@ -642,8 +642,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
         });
       }
-      // The chat of the message it cites, or its own room, shows the change at once (lib/knowledge-events.ts).
-      if (page) void emitKnowledgeChange('knowledge:updated', sourceMessage?.space_id ?? page.space_id, page, sourceMessage?.id);
+      // The chat of the message it cites, its own room, or the room it came out of, shows the change at once (lib/knowledge-events.ts).
+      if (page) void emitKnowledgeChange('knowledge:updated', sourceMessage?.space_id ?? page.space_id ?? page.origin_space_id, page, sourceMessage?.id);
       return textResult({
         operation: 'updated',
         id: page?.id,
@@ -704,7 +704,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
       });
     }
-    if (page) void emitKnowledgeChange('knowledge:created', sourceMessage?.space_id ?? page.space_id, page, sourceMessage?.id);
+    if (page) void emitKnowledgeChange('knowledge:created', sourceMessage?.space_id ?? page.space_id ?? page.origin_space_id, page, sourceMessage?.id);
 
     return textResult({
       operation: 'created',
