@@ -27,20 +27,41 @@ try {
     ...sources.map((file) => `import ${JSON.stringify(pathToFileURL(file).href)};`),
     "import { loadOnly } from './empty.mjs';",
   ].join('\n'));
-  // Leaves by itself, not through an error: tsx writes its files in the background.
   writeFileSync(path.join(work, 'main.mjs'), `
     try { await import('./load.mjs'); } catch (error) {
       if (!/does not provide an export named 'loadOnly'/.test(error.message)) throw error;
     }
   `);
+  // tsx starts all its writes at once and ignores the ones that fail, for example
+  // because too many files are open. Smaller parts do not help: almost any part
+  // imports most of the API. So each file is written before the next source is
+  // compiled, and none is unfinished when the process ends. Older Node versions
+  // run tsx in a loader thread, which has its own node:fs: register() gets there.
+  const onWrite = (action) => `
+    import fs from 'node:fs';
+    import { register } from 'node:module';
+    import { isMainThread } from 'node:worker_threads';
+    if (isMainThread) register(import.meta.url);
+    fs.promises.writeFile = async (file, content) => { ${action} };
+  `;
+  writeFileSync(path.join(work, 'keep.mjs'), onWrite('fs.writeFileSync(file, content);'));
+  writeFileSync(path.join(work, 'check.mjs'), onWrite(`
+    const source = JSON.parse(content).map?.sources?.[0] ?? file;
+    fs.writeSync(2, '[api-compile-cache] tsx kept no file for ' + source + '\\n');
+    process.kill(process.pid, 'SIGKILL');
+  `));
   const cacheRoot = path.join(work, 'tmp');
   mkdirSync(cacheRoot);
-  const run = spawnSync(process.execPath, ['--import', 'tsx', path.join(work, 'main.mjs')], {
+  const load = (preload) => spawnSync(process.execPath, ['--import', pathToFileURL(path.join(work, preload)).href, '--import', 'tsx', path.join(work, 'main.mjs')], {
     cwd: apiDir,
-    env: { ...process.env, TMPDIR: cacheRoot },
+    // These would turn tsx's files off or change what is in them. They are named
+    // because Node hands NODE_V8_COVERAGE on when it is only left out.
+    env: { ...process.env, TMPDIR: cacheRoot, TSX_DISABLE_CACHE: undefined, NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined },
     stdio: 'inherit',
   });
-  if (run.status !== 0) throw new Error('the API sources did not load');
+  if (load('keep.mjs').status !== 0) throw new Error('the API sources did not load');
+  // Load everything again: a source that tsx has to compile now has no file.
+  if (load('check.mjs').status !== 0) throw new Error('the API sources did not load a second time from their compiled files');
 
   const [cache] = readdirSync(cacheRoot).filter((name) => name.startsWith('tsx-'));
   const files = cache ? readdirSync(path.join(cacheRoot, cache)) : [];

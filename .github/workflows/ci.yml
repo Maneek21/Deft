@@ -1661,12 +1661,14 @@ jobs:
       - name: Verify the API started from the sources the image holds compiled
         # tsx's folder: links are files from the image, plain files are ones
         # this start had to compile. A few plain files may come from packages.
+        # Every file the image holds must have its link.
         run: |
           docker exec deft-browser-app sh -c '
-            held="$(find /tmp/tsx-1000 -type l | wc -l)"
+            kept="$(find /app/apps/api/dist/compile-cache -type f | wc -l)"
+            linked="$(find /tmp/tsx-1000 -type l | wc -l)"
             compiled="$(find /tmp/tsx-1000 -type f | wc -l)"
-            echo "held by the image: $held, compiled at start: $compiled"
-            test "$held" -gt 1000 && test "$compiled" -lt 20
+            echo "held by the image: $kept, linked: $linked, compiled at start: $compiled"
+            test "$kept" -gt 0 && test "$linked" -eq "$kept" && test "$compiled" -lt 20
           '
       - name: Import a document inside the image through the prebuilt worker entry
         # Fails unless the API server chose the prebuilt entry at start (its
