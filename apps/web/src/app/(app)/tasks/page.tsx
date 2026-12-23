@@ -54,6 +54,7 @@ import { TaskImportDialog } from '@/components/task-import-dialog';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { OverflowMenu } from '@/components/overflow-menu';
 import { SaveTemplateDialog } from '@/components/save-template-dialog';
+import { ProjectHealthPill, ProjectUpdateLine, useProjectHealth } from '@/components/project-updates';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   normalizeTaskViewConfig,
@@ -369,6 +370,7 @@ export default function TasksPage() {
 
   // A project's Docs tab (?view=docs): behind the server's switch, and only with a project open.
   const projectDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  const projectHealth = useProjectHealth(sessionCacheScope);
   const docsTabOffered = projectDocsEnabled && Boolean(selectedProject) && !isMyTasksView;
   const docsView = docsTabOffered && requestedView === 'docs';
 
@@ -1397,7 +1399,7 @@ export default function TasksPage() {
             </p>
             <AnchoredOverlay open={projectDropdownOpen} onClose={() => setProjectDropdownOpen(false)} anchorRef={projectButtonRef} width={280} align="start" ariaLabel="Choose a project">
               <FocusFirst>
-                {projects.map((project) => (
+                {projects.map((project) => { const mark = projectHealth.get(project.id); return (
                   <button
                     key={project.id}
                     type="button"
@@ -1407,9 +1409,10 @@ export default function TasksPage() {
                   >
                     <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
                     <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
+                    {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
                     <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
                   </button>
-                ))}
+                ); })}
               </FocusFirst>
             </AnchoredOverlay>
           </div>
@@ -1457,6 +1460,11 @@ export default function TasksPage() {
             </div>
           )}
         </header>
+
+        {selectedProject && !isMyTasksView && (
+          <ProjectUpdateLine key={selectedProject.id} sessionScope={sessionCacheScope} projectId={selectedProject.id}
+            openList={searchParams.get('updates') === 'open'} onListClosed={() => { if (searchParams.has('updates')) setQuery({ updates: null }); }} />
+        )}
 
         {/* Views and filters */}
         <TaskFilters

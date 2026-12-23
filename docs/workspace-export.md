@@ -180,6 +180,7 @@ after switching them off.
   keys, invite and recovery links, two-step secrets, integration settings and
   connected accounts. Text that people typed into messages, notes or other
   content is exported as written, even if it contains a password.
+- Updates on how a project is doing.
 - Personal preferences and version history, except the saved versions of
   documents.
 - A document's live-editing state. Its content is in `documents.jsonl` and
