@@ -17,7 +17,8 @@ import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 
 export const STORAGE_KINDS = ['drive_files', 'older_versions', 'trash', 'attachments', 'clips', 'other'] as const;
-export type StorageSums = Record<(typeof STORAGE_KINDS)[number], number>;
+type StorageKind = (typeof STORAGE_KINDS)[number];
+export type StorageSums = Record<StorageKind, number>;
 
 const KEEP_MS = 60_000;
 const kept = new Map<string, { at: number; sums: Promise<StorageSums> }>();
@@ -27,39 +28,41 @@ let runs = 0;
 export const storageSumRuns = (): number => runs;
 export function _resetStorageSumsForTest(): void { kept.clear(); }
 
-/** One statement, one pass over the files. */
+/**
+ * One statement, one pass over the files, one row with a column per kind. Each
+ * EXISTS becomes a hash of that table's file ids (or an index lookup once the
+ * table is too large for one): joining a UNION of the four sorts them on disk
+ * first and takes more than twice as long. OFFSET 0 keeps `kind` from being
+ * worked out again for each sum.
+ */
 function storageSumsQuery(orgId: string) {
+  const attachedBy = (table: string) => sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} link WHERE link.org_id = ${orgId} AND link.file_id = file.id)`;
+  const sumOf = (kind: StorageKind) => sql`coalesce(sum(size_bytes) FILTER (WHERE kind = ${kind}), 0) AS ${sql.identifier(kind)}`;
   return sql`
-    SELECT CASE
-        WHEN version.file_id IS NOT NULL THEN CASE
-          WHEN item.is_deleted OR drive.is_deleted THEN 'trash'
-          WHEN item.current_file_id = file.id THEN 'drive_files'
-          ELSE 'older_versions' END
-        WHEN file.message_id IS NOT NULL OR file.task_id IS NOT NULL OR attached.file_id IS NOT NULL THEN 'attachments'
-        ELSE 'other' END AS kind,
-      sum(file.size_bytes::bigint) AS bytes
-    FROM files file
-    LEFT JOIN drive_file_versions version ON version.org_id = file.org_id AND version.file_id = file.id
-    LEFT JOIN drive_files item ON item.org_id = version.org_id AND item.id = version.drive_file_id
-    LEFT JOIN drives drive ON drive.org_id = item.org_id AND drive.id = item.drive_id
-    LEFT JOIN (
-      SELECT file_id FROM message_attachments WHERE org_id = ${orgId}
-      UNION SELECT file_id FROM task_attachments WHERE org_id = ${orgId}
-      UNION SELECT file_id FROM document_attachments WHERE org_id = ${orgId}
-      UNION SELECT file_id FROM note_files WHERE org_id = ${orgId}
-    ) attached ON attached.file_id = file.id
-    WHERE file.org_id = ${orgId}
-    GROUP BY 1
-    UNION ALL
-    SELECT 'clips', coalesce(sum(file_size::bigint), 0) FROM clips WHERE org_id = ${orgId}`;
+    SELECT ${sql.join(STORAGE_KINDS.filter((kind) => kind !== 'clips').map(sumOf), sql`, `)},
+      (SELECT coalesce(sum(file_size), 0) FROM clips WHERE org_id = ${orgId}) AS clips
+    FROM (
+      SELECT file.size_bytes, CASE
+          WHEN version.file_id IS NOT NULL THEN CASE
+            WHEN item.is_deleted OR drive.is_deleted THEN 'trash'
+            WHEN item.current_file_id = file.id THEN 'drive_files'
+            ELSE 'older_versions' END
+          WHEN file.message_id IS NOT NULL OR file.task_id IS NOT NULL
+            OR ${sql.join(['message_attachments', 'task_attachments', 'document_attachments', 'note_files'].map(attachedBy), sql` OR `)} THEN 'attachments'
+          ELSE 'other' END AS kind
+      FROM files file
+      LEFT JOIN drive_file_versions version ON version.org_id = file.org_id AND version.file_id = file.id
+      LEFT JOIN drive_files item ON item.org_id = version.org_id AND item.id = version.drive_file_id
+      LEFT JOIN drives drive ON drive.org_id = item.org_id AND drive.id = item.drive_id
+      WHERE file.org_id = ${orgId}
+      OFFSET 0
+    ) stored`;
 }
 
 async function readSums(orgId: string): Promise<StorageSums> {
   runs += 1;
-  const { rows } = await db.execute(storageSumsQuery(orgId));
-  const sums = Object.fromEntries(STORAGE_KINDS.map((kind) => [kind, 0])) as StorageSums;
-  for (const row of rows as Array<{ kind: keyof StorageSums; bytes: string | number }>) sums[row.kind] = Number(row.bytes);
-  return sums;
+  const { rows: [row] } = await db.execute<Record<StorageKind, string>>(storageSumsQuery(orgId));
+  return Object.fromEntries(STORAGE_KINDS.map((kind) => [kind, Number(row![kind])])) as StorageSums;
 }
 
 export function storageSums(orgId: string, now = Date.now()): Promise<StorageSums> {
