@@ -60,7 +60,12 @@ function stubBlockedAlertDatabase(leadCanReadSpace = true) {
   // Unexpected queries must never fall through to a real database connection.
   mock.method(db, 'execute', () => { throw new Error('Unexpected database execution'); });
   mock.method(db, 'update', () => { throw new Error('Unexpected database update'); });
-  mock.method(db, 'transaction', () => { throw new Error('Unexpected database transaction'); });
+  // The one transaction expected: the read-only check of the notice before it is sent, which finds nothing here.
+  mock.method(db, 'transaction', (run: (tx: unknown) => unknown, config?: { accessMode?: string }) => {
+    if (config?.accessMode !== 'read only') throw new Error('Unexpected database transaction');
+    const none = { from: () => none, where: async () => [] };
+    return run({ select: () => none, selectDistinct: () => none });
+  });
   return { createdNotifications, staleMessageReads: () => staleMessageReads };
 }
 

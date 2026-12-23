@@ -2,7 +2,9 @@ import { Hono } from 'hono';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { notifications } from '@deft/db/schema';
-import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
+import {
+  currentlyVisibleNotificationIds, nativeNotificationAccessSql, noticeShapeOf, notificationShapeColumns,
+} from '../lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
 import { withoutHiddenRequesters } from '../lib/access-request-notice-people.js';
 import { withMentionNames } from '../lib/mention-preview-text.js';
@@ -96,17 +98,23 @@ notificationRoutes.post('/:id/shown', async (c) => {
   try {
     const user = c.get('user');
     const notificationId = c.req.param('id');
-    const own = and(
-      eq(notifications.id, notificationId),
-      eq(notifications.user_id, user.id),
-      eq(notifications.org_id, user.org_id),
-      nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
-    );
-    const [existing] = await db.select({ id: notifications.id }).from(notifications).where(own).limit(1);
-    if (!existing) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
-    await db.update(notifications)
-      .set({ metadata: sql`COALESCE(${notifications.metadata}, '{}'::jsonb) || jsonb_build_object('shown_in_app_at', now())` })
-      .where(and(own, sql`(${notifications.metadata}->>'shown_in_app_at') IS NULL`));
+    const own = and(eq(notifications.id, notificationId), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id));
+    const found = await db.transaction(async (tx) => {
+      // Locked, so what the notification names cannot change before the access rule, planned for that alone, runs on it.
+      const [stored] = await tx.select({
+        shown: sql<boolean>`(${notifications.metadata}->>'shown_in_app_at') IS NOT NULL`, ...notificationShapeColumns,
+      }).from(notifications).where(own).for('no key update');
+      if (!stored) return false;
+      const visible = and(own, nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`,
+        undefined, undefined, noticeShapeOf([stored])));
+      const rows = stored.shown
+        ? await tx.select({ id: notifications.id }).from(notifications).where(visible)
+        : await tx.update(notifications)
+          .set({ metadata: sql`COALESCE(${notifications.metadata}, '{}'::jsonb) || jsonb_build_object('shown_in_app_at', now())` })
+          .where(visible).returning({ id: notifications.id });
+      return rows.length > 0;
+    });
+    if (!found) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
     return c.body(null, 204);
   } catch {
     console.error('Failed to mark notification as shown:');

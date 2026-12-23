@@ -927,7 +927,9 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     const plainItems = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
       eq(attentionItems.source_type, 'agent_action'), inArray(attentionItems.source_id, plainActions));
     const read = await readAttentionWithSourceTypes(plainItems, async (tx, scope) => {
-      assert.deepEqual(scope, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      const { notices, ...found } = scope;
+      assert.deepEqual(found, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      assert.ok(notices && !notices.wiki && !notices.work, `${name}: none came from a notice of a page, a task or a project`);
       return tx.select({ id: attentionItems.id }).from(attentionItems).where(and(plainItems, visibleAttentionCondition(person, scope)));
     });
     const plainExpected = new Set(items.filter((item) => whole.has(item.id) && plainActions.includes(item.source_id)).map((item) => item.id));
