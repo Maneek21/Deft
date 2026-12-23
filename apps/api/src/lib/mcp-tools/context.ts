@@ -47,7 +47,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { calendarDayInZone, getOrgTimezone } from '../task-dates.js';
+import { calendarDayInZone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -470,6 +470,16 @@ export async function mergeFreshEmployeeDiscovery(
   return { ...cachedPayload, ...await load(ctx) };
 }
 
+/** The workspace's name and today's date there, read on every call: an owner can change the name and the time zone at any time. */
+async function workspaceNow(orgId: string) {
+  const [org] = await db
+    .select({ id: orgs.id, name: orgs.name, timezone: orgs.timezone })
+    .from(orgs)
+    .where(eq(orgs.id, orgId))
+    .limit(1);
+  return org ? { date: calendarDayInZone(org.timezone), org: { id: org.id, name: org.name } } : null;
+}
+
 // ─── Main handler ─────────────────────────────────────────────────────────
 
 export async function platformContext(
@@ -605,7 +615,9 @@ export async function platformContext(
       const parsed = JSON.parse(cached.content[0]!.text) as Record<string, unknown>;
       parsed._cache_hit = true;
       const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId, roomAudience);
-      return textResult(await mergeFreshEmployeeDiscovery(filtered, ctx));
+      const current = await workspaceNow(ctx.org_id);
+      if (!current) return errorResult(`Org ${ctx.org_id} not found`);
+      return textResult(await mergeFreshEmployeeDiscovery({ ...filtered, ...current }, ctx));
     } catch {
       return errorResult('Unable to read cached workspace context. Retry platform_context.');
     }
@@ -613,12 +625,8 @@ export async function platformContext(
 
   try {
     // ─── org + employee + teammates ──────────────────────────────
-    const [org] = await db
-      .select({ id: orgs.id, name: orgs.name })
-      .from(orgs)
-      .where(eq(orgs.id, ctx.org_id))
-      .limit(1);
-    if (!org) {
+    const current = await workspaceNow(ctx.org_id);
+    if (!current) {
       return errorResult(`Org ${ctx.org_id} not found`);
     }
 
@@ -938,11 +946,7 @@ export async function platformContext(
     const now = new Date();
     const payload = {
       generated_at: now.toISOString(),
-      date: calendarDayInZone(await getOrgTimezone(ctx.org_id), 0, now),
-      org: {
-        id: org.id,
-        name: org.name,
-      },
+      ...current,
       employee: {
         id: ctx.employee_id,
         slug: ctx.employee_slug,

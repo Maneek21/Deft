@@ -12,7 +12,6 @@ import { getOrgAIConfig } from '../lib/org-ai-config.js';
 import {
   orgMembers,
   users,
-  orgs,
   messages,
   spaces,
   burnoutAlerts,
@@ -231,15 +230,6 @@ export async function detectTaskOverload(
 }
 
 export async function detectBurnout(orgId: string): Promise<void> {
-  // Get org timezone
-  const [org] = await db
-    .select({ timezone: orgs.timezone })
-    .from(orgs)
-    .where(eq(orgs.id, orgId))
-    .limit(1);
-
-  const orgTimezone = org?.timezone ?? 'UTC';
-
   // BYOK — resolve once, reuse for all per-member llm() calls below.
   const orgConfig = await getOrgAIConfig(orgId);
 
@@ -248,7 +238,6 @@ export async function detectBurnout(orgId: string): Promise<void> {
     .select({
       userId: orgMembers.user_id,
       name: users.name,
-      timezone: users.timezone,
       role: orgMembers.role,
     })
     .from(orgMembers)
@@ -388,10 +377,10 @@ export async function detectBurnout(orgId: string): Promise<void> {
       // --- SIGNAL 5: Overwork (weight 0.225) ---
       // Count days with messages after 10 PM in user's timezone, in spaces the
       // recipient can read
-      const userTimezone = member.timezone ?? orgTimezone;
+      const userTimezone = await resolveViewerTimezone({ userId: member.userId, orgId });
 
       const [lateNightRow] = await db
-        .select({ count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE ${userTimezone}))::int` })
+        .select({ count: sql<number>`count(DISTINCT DATE(${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}))::int` })
         .from(messages)
         .where(
           and(
@@ -399,7 +388,7 @@ export async function detectBurnout(orgId: string): Promise<void> {
             eq(messages.user_id, member.userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, fourteenDaysAgo),
-            sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE ${userTimezone}) >= 22`,
+            sql`EXTRACT(HOUR FROM ${messages.created_at} AT TIME ZONE 'UTC' AT TIME ZONE ${userTimezone}) >= 22`,
             readableSpaceSql(managerId, messages.space_id, messages.org_id),
           ),
         );
