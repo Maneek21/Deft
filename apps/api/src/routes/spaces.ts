@@ -326,17 +326,14 @@ spaceRoutes.get('/unread', async (c) => {
   try {
     const user = c.get('user');
 
-    const counts = await db.select({
-      space_id: spaceMembers.space_id,
-      unread: sql<number>`count(*)::int`,
-    })
-      .from(spaceMembers)
-      .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
-      .innerJoin(messages, eq(messages.space_id, spaces.id))
+    // One count per joined room, of the messages after its marker only. A
+    // message carries its room's workspace, which leads the index this reads
+    // (message_top_level_org_space_created_idx).
+    const unread = db.select({ count: sql<number>`count(*)::int`.as('unread_count') })
+      .from(messages)
       .where(and(
-        eq(spaceMembers.user_id, user.id),
-        eq(spaces.org_id, user.org_id),
-        eq(spaces.is_archived, false),
+        eq(messages.org_id, user.org_id),
+        eq(messages.space_id, spaceMembers.space_id),
         // Compare the joined marker in PostgreSQL to preserve microseconds.
         sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
         eq(messages.is_deleted, false),
@@ -344,7 +341,19 @@ spaceRoutes.get('/unread', async (c) => {
         sql`${messages.user_id} != ${user.id}`,
         isNull(messages.parent_id),
       ))
-      .groupBy(spaceMembers.space_id);
+      .as('unread');
+    const counts = await db.select({
+      space_id: spaceMembers.space_id,
+      unread: unread.count,
+    })
+      .from(spaceMembers)
+      .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
+      .innerJoinLateral(unread, sql`${unread.count} > 0`)
+      .where(and(
+        eq(spaceMembers.user_id, user.id),
+        eq(spaces.org_id, user.org_id),
+        eq(spaces.is_archived, false),
+      ));
 
     return c.json(counts);
   } catch (err) {
@@ -787,57 +796,64 @@ spaceRoutes.post('/:id/read', async (c) => {
     const user = c.get('user');
     const spaceId = c.req.param('id');
 
-    const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
-    if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+    const body = await c.req.json().catch(() => ({})) as { through?: unknown } | null;
+    const through = body ? body.through : undefined;
+    // The person's row for this room, in the workspace they are in: the rule of
+    // requireSpaceMembership, tested by the update itself.
+    const ownRow = and(
+      eq(spaceMembers.space_id, spaceId),
+      eq(spaceMembers.user_id, user.id),
+      eq(spaces.id, spaceMembers.space_id),
+      eq(spaces.org_id, user.org_id),
+    );
 
     // A chat read as messages arrive says how far: the newest message its screen
     // showed. Read up to that message, never past it (one still on its way to the
     // screen stays unread, so its phone alert still goes) and never back.
-    const body = await c.req.json().catch(() => ({})) as { through?: unknown };
-    if (body && body.through !== undefined) {
-      if (typeof body.through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
-      const [shown] = await db.select({ id: messages.id })
-        .from(messages)
-        .where(and(eq(messages.id, body.through), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id)))
-        .limit(1);
-      if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
-      // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
-      // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
-      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
-      await db.update(spaceMembers)
+    if (through !== undefined) {
+      const moveTo = (messageId: string) => db.update(spaceMembers)
+        // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
+        // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
         .set({
-          last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${shownAt} THEN ${shown.id} ELSE ${spaceMembers.last_read_message_id} END`,
-          last_read_at: sql`GREATEST(COALESCE(${spaceMembers.last_read_at}, ${shownAt}), ${shownAt})`,
+          last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${messages.created_at} THEN ${messages.id} ELSE ${spaceMembers.last_read_message_id} END`,
+          last_read_at: sql`GREATEST(${spaceMembers.last_read_at}, ${messages.created_at})`,
         })
-        .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)));
+        .from(spaces)
+        .innerJoin(messages, and(
+          eq(messages.id, messageId),
+          eq(messages.space_id, spaces.id),
+          eq(messages.org_id, spaces.org_id),
+          isNull(messages.parent_id),
+        ))
+        .where(ownRow)
+        .returning({ id: spaceMembers.id });
+      if (typeof through !== 'string' || (await moveTo(through)).length === 0) {
+        // Nothing moved: say why, to a member only.
+        if (!await requireSpaceMembership(spaceId, user.id, user.org_id)) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+        if (typeof through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
+        // Someone added to the room since the update is a member only now, so it is tried once more.
+        if ((await moveTo(through)).length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+      }
       // A mention read here is seen in the Inbox too (168 M1); never fails the read.
       await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
       return c.json({ success: true });
     }
 
-    // Get the latest message in this space
-    const [latestMessage] = await db.select({ id: messages.id })
+    // The whole room, and its latest message. A room with none keeps the id it had.
+    const latestId = db.select({ id: messages.id })
       .from(messages)
       .where(eq(messages.space_id, spaceId))
       .orderBy(desc(messages.created_at))
       .limit(1);
-
-    const updateData: Record<string, any> = {
-      last_read_at: new Date(),
-    };
-
-    if (latestMessage) {
-      updateData.last_read_message_id = latestMessage.id;
-    }
-
-    await db.update(spaceMembers)
-      .set(updateData)
-      .where(
-        and(
-          eq(spaceMembers.space_id, spaceId),
-          eq(spaceMembers.user_id, user.id),
-        )
-      );
+    const moved = await db.update(spaceMembers)
+      .set({
+        last_read_at: new Date(),
+        last_read_message_id: sql`COALESCE((${latestId}), ${spaceMembers.last_read_message_id})`,
+      })
+      .from(spaces)
+      .where(ownRow)
+      .returning({ id: spaceMembers.id });
+    if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
 
     return c.json({ success: true });

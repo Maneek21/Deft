@@ -380,7 +380,7 @@ async function atThePool(t: TestContext, label: string, userId: string, zone: st
 }
 
 /** What a loop over chats or projects sends for each, and the one statement each that does such a loop's work now. */
-const LOOP_STATEMENT = /^with "counted" as |from "messages"(?: inner join "users" on "messages"\."user_id" = "users"\."id")? where \("messages"\."space_id" = |from "tasks" where \("tasks"\."project_id" = /;
+const LOOP_STATEMENT = /from "space_members" inner join lateral \(select count\(|from "messages"(?: inner join "users" on "messages"\."user_id" = "users"\."id")? where \("messages"\."space_id" = |from "tasks" where \("tasks"\."project_id" = /;
 /** One of the four lists of the person's own tasks. */
 const OWN_LIST = /from "tasks" inner join "projects" .* where \("tasks"\."assignee_id" = \$1 and/;
 
