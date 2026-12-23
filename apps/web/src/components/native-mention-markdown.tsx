@@ -8,6 +8,7 @@ import { NativeMentionKindSchema } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { isSafeChatHref } from '@/lib/chat-links';
+import { isOwnPicture, pictureWords } from '@/lib/own-pictures';
 import { NativeReferenceChip } from './native-reference-chip';
 // Built from the shared kind list, so a kind added there (as `document` was) is read here too.
 // Each kind is matched literally, whatever characters it has.
@@ -107,6 +108,17 @@ function oneLinePerBreak() {
     walk(tree);
   };
 }
+/** A picture from another site becomes its description, so that site is not asked for it. */
+function ownPictures() {
+  return (tree: HtmlNode) => {
+    const walk = (node: HtmlNode) => {
+      node.children = node.children?.map((child) => (child.tagName !== 'img' || isOwnPicture(child.properties?.src as string | undefined) ? child
+        : { type: 'text', value: pictureWords(child.properties?.alt as string | undefined) }));
+      node.children?.forEach(walk);
+    };
+    walk(tree);
+  };
+}
 // If formatting one message fails, that message is shown as plain text, exactly as written (React text, never
 // HTML), and the messages around it keep rendering. Keyed to the text, so an edited message is formatted again.
 class PlainTextIfFormattingFails extends Component<{ content: string; children: ReactNode }, { failed: boolean }> {
@@ -118,8 +130,8 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as its description, and that site is not asked. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null;
 }) {
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
@@ -139,7 +151,7 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
         rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [ownPictures] : [])]}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
 }
 /** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */

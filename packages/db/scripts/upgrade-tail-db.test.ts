@@ -134,10 +134,11 @@ test('a .131 head applies the tail once and the second run is a no-op',
         to_regclass('drive_file_links') IS NOT NULL AND to_regclass('drive_file_link_settings') IS NOT NULL AS file_links,
         to_regclass('space_sections') IS NOT NULL AND to_regclass('space_section_channels') IS NOT NULL AS sections,
         to_regclass('project_updates') IS NOT NULL AS project_updates,
-        to_regclass('task_time_entries') IS NOT NULL AS task_time`);
+        to_regclass('task_time_entries') IS NOT NULL AS task_time,
+        to_regclass('workspace_web_search') IS NOT NULL AS web_search`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
-        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, project_updates: true, task_time: true },
-        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links, the .172.10 sections, the .172.12 project updates and the .172.13 hours on tasks exist after upgrade');
+        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, sections: true, project_updates: true, task_time: true, web_search: true },
+        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links, the .172.10 sections, the .172.12 project updates, the .172.13 hours on tasks and the .172.21 web search setting exist after upgrade');
 
       const before = (await client.query('SELECT version FROM deft_schema_migrations ORDER BY version')).rows
         .map((row: { version: string }) => row.version);
@@ -183,7 +184,8 @@ async function tailState(client: pg.Client) {
     to_regclass('drive_file_links') IS NOT NULL AS file_links,
     to_regclass('space_sections') IS NOT NULL AS sections,
     to_regclass('project_updates') IS NOT NULL AS project_updates,
-    to_regclass('task_time_entries') IS NOT NULL AS task_time`)).rows[0];
+    to_regclass('task_time_entries') IS NOT NULL AS task_time,
+    to_regclass('workspace_web_search') IS NOT NULL AS web_search`)).rows[0];
   return { ledger, shape };
 }
 
@@ -212,6 +214,7 @@ test('PR424-F11: --status and --dry-run on a .131 head change nothing',
       assert.equal(before.shape.sections, false, '.172.10 sections are absent at the head');
       assert.equal(before.shape.project_updates, false, '.172.12 project updates are absent at the head');
       assert.equal(before.shape.task_time, false, '.172.13 hours are absent at the head');
+      assert.equal(before.shape.web_search, false, '.172.21 web search setting is absent at the head');
       await runUpgrade(['--status']);
       assert.deepEqual(await tailState(client), before, '--status is read-only');
       await runUpgrade(['--dry-run']);
@@ -254,6 +257,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.sections, true);
       assert.equal(state.shape.project_updates, true);
       assert.equal(state.shape.task_time, true);
+      assert.equal(state.shape.web_search, true);
     } finally {
       await finish(client, name);
     }

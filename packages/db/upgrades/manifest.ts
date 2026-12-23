@@ -354,6 +354,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.10',file:'0.3.0-preview.172.10-space-sections.sql',description:'Add the sections a person sorts their channels into and the channels in them, removed when the person leaves the channel, with org-qualified keys and a workspace check on the person'},
     {version:'0.3.0-preview.172.12',file:'0.3.0-preview.172.12-project-updates.sql',description:'Add updates on how a project is doing, with a workspace check on the project and on who wrote or deleted each one'},
     {version:'0.3.0-preview.172.13',file:'0.3.0-preview.172.13-task-time-entries.sql',description:'Add the hours people write down on tasks, with a workspace check on the task and the person'},
+    {version:'0.3.0-preview.172.21',file:'0.3.0-preview.172.21-workspace-web-search.sql',description:'Remember whether Defty may search the web in a workspace, its encrypted search key and how many searches it made that day'},
   ] satisfies UpgradeMigration[],
 } as const;
 

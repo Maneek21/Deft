@@ -466,7 +466,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -474,15 +474,15 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
   // Detect if content is HTML (from TipTap editor)
   const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
     const processed = decorateSpaceChatHtml(text, broadcasts);
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -2572,6 +2572,7 @@ const MessageRow = memo(function MessageRow({
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
+  const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true;
   // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
@@ -2615,7 +2616,7 @@ const MessageRow = memo(function MessageRow({
           >
             {settledNote
               ? <span className="message-content">{settledNote}</span>
-              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false)}
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty)}
           </span>
         </div>
       )}
@@ -2888,7 +2889,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -2926,7 +2927,7 @@ const MessageRow = memo(function MessageRow({
                     const model = meta.model as string | null | undefined;
                     const tokensIn = meta.tokens_in as number | null | undefined;
                     const tokensOut = meta.tokens_out as number | null | undefined;
-                    if (!blocks && !citations && !model) return null;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
                     return (
                       <AgentMessageBlocks
                         blocks={blocks ?? null}
@@ -2935,6 +2936,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}
@@ -3059,7 +3061,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -3097,7 +3099,7 @@ const MessageRow = memo(function MessageRow({
                     const model = meta.model as string | null | undefined;
                     const tokensIn = meta.tokens_in as number | null | undefined;
                     const tokensOut = meta.tokens_out as number | null | undefined;
-                    if (!blocks && !citations && !model) return null;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
                     return (
                       <AgentMessageBlocks
                         blocks={blocks ?? null}
@@ -3106,6 +3108,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}
