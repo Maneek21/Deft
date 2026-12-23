@@ -10,15 +10,6 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-A small update for the first day of a new team.
-
-### People
-
-- **Guests start with no channels.** Before, a guest you invited was added to #general and every other default channel and could read them. Now they see only the channels someone adds them to. When you make a guest a member, they join the default channels.
-- **Guests you already invited keep the channels they are in.** If they should not read #general, remove them from it.
-- You can sign in whatever the capital letters in your email address. Before, `Mei@example.com` did not open the account of `mei@example.com`. Inviting someone with different capitals finds the account they already have.
-- You can use any photo of yourself as your avatar, up to 20 MB. Larger photos are cropped to a small square. Before, saving failed for photos over about 48 KB.
-
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
