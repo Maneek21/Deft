@@ -61,10 +61,11 @@ export async function workloadByPerson(orgId: string, options: {
 }): Promise<Map<string, PersonWorkload>> {
   const { today, week_end } = options.days;
   const open = sql`${tasks.status} NOT IN ('done', 'cancelled')`;
-  const finished = options.finishedDays ? sql`(${tasks.status} = 'done' AND EXISTS (SELECT 1 FROM ${taskActivity}
+  // Finished when it was last set to Done, or when it was made if it was made as done.
+  const finished = options.finishedDays ? sql`(${tasks.status} = 'done' AND coalesce((SELECT max(${taskActivity.created_at}) FROM ${taskActivity}
     WHERE ${taskActivity.org_id} = ${orgId} AND ${taskActivity.task_id} = ${tasks.id}
-      AND ${taskActivity.action} = 'status_changed' AND ${taskActivity.new_value} = 'done'
-      AND ${taskActivity.created_at} >= now() - make_interval(days => ${options.finishedDays}::int)))` : sql`false`;
+      AND ${taskActivity.action} = 'status_changed' AND ${taskActivity.new_value} = 'done'), ${tasks.created_at})
+    >= now() - make_interval(days => ${options.finishedDays}::int))` : sql`false`;
   const count = (condition: SQL) => sql<number>`count(*) FILTER (WHERE ${condition})::int`;
   const rows = await db.select({
     user_id: sql<string>`task_person.user_id`,
@@ -79,7 +80,8 @@ export async function workloadByPerson(orgId: string, options: {
   })
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.project_id))
-    .innerJoin(sql`${taskPeopleSql(orgId)} task_person`, sql`task_person.task_id = ${tasks.id}`)
+    // The tasks that count first, then the people of each.
+    .innerJoinLateral(sql`${taskPeopleSql()} task_person`, sql`true`)
     .where(and(listedTaskSql(orgId), sql`(${open} OR ${finished})`, ...options.readable))
     .groupBy(sql`task_person.user_id`);
   return new Map(rows.map((row) => [row.user_id, row]));

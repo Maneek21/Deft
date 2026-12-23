@@ -1,26 +1,32 @@
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { projects, taskAssignees, tasks } from '@deft/db/schema';
 
 /**
- * Whose task it is, the one rule: rows of (task_id, user_id), its assignee and
- * every co-assignee (`task_assignees`), each person once. A task of two people
- * is a task of each. `orgId` keeps it to one workspace's tasks; without it the
- * query around it does.
+ * Whose task it is, the one rule: its assignee and every co-assignee
+ * (`task_assignees`), each person once. A task of two people is a task of
+ * each. Rows of (user_id) for the row of `tasks` around it, to join LATERAL.
+ * It is looked up by the task: `task_assignees` has no index on the person.
+ * `assignedToUserSql` is the same rule for one person.
  */
-export function taskPeopleSql(orgId?: string): SQL {
-  return sql`(SELECT own_task.id AS task_id, own_task.assignee_id AS user_id FROM ${tasks} own_task
-      WHERE own_task.assignee_id IS NOT NULL ${orgId ? sql`AND own_task.org_id = ${orgId}` : sql``}
-    UNION SELECT shared_task.task_id, shared_task.user_id FROM ${taskAssignees} shared_task
-      ${orgId ? sql`JOIN ${tasks} shared_in ON shared_in.id = shared_task.task_id AND shared_in.org_id = ${orgId}` : sql``})`;
+export function taskPeopleSql(): SQL {
+  return sql`(SELECT ${tasks.assignee_id} AS user_id WHERE ${tasks.assignee_id} IS NOT NULL
+    UNION SELECT ${taskAssignees.user_id} FROM ${taskAssignees} WHERE ${taskAssignees.task_id} = ${tasks.id})`;
 }
 
 /**
- * The task is the user's (`taskPeopleSql`). A set of ids, not a join, so a
+ * The task is the user's (`taskPeopleSql`). A check per task, not a join, so a
  * task the user is both on is listed once. Used by My Tasks, another person's
  * list, the calendar and the ICS feed.
  */
 export function assignedToUserSql(userId: string): SQL {
-  return sql`${tasks.id} IN (SELECT task_person.task_id FROM ${taskPeopleSql()} task_person WHERE task_person.user_id = ${userId})`;
+  return or(
+    eq(tasks.assignee_id, userId),
+    sql`exists (
+      select 1 from ${taskAssignees}
+      where ${taskAssignees.task_id} = ${tasks.id}
+        and ${taskAssignees.user_id} = ${userId}
+    )`,
+  )!;
 }
 
 /**

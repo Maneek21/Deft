@@ -1074,8 +1074,14 @@ async function executeToolCallFor(
       const workload = await workloadByPerson(orgId, {
         readable: conditions, days: await workloadDays(orgId), finishedDays: finishedDaysAsked(params.days),
       });
+      // Active people of the workspace, as on the Team card, and agents.
       const names = workload.size === 0 ? [] : await db.select({ id: users.id, name: users.name })
-        .from(users).where(inArray(users.id, [...workload.keys()]));
+        .from(users)
+        .leftJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId)))
+        .where(and(
+          inArray(users.id, [...workload.keys()]),
+          or(eq(orgMembers.is_active, true), eq(users.kind, 'agent'), eq(users.is_agent, true)),
+        ));
       const result = names.map(({ id, name }) => {
         const { todo, in_progress, in_review, open, overdue, due_this_week, done } = workload.get(id)!;
         return { user_name: name, todo, in_progress, in_review, overdue, due_this_week, done, total: open + done };
