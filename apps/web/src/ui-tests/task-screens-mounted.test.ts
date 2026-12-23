@@ -770,6 +770,8 @@ for (const retry of [false, true]) {
       await panel.getByRole('button', { name: 'Sending...' }).waitFor();
       await words.click();
       for (const key of keys) await page.keyboard.press(key);
+      // The browser tells the editor of a moved cursor a moment after the key, later than this can type.
+      await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
       await page.keyboard.type(type);
       await letGo(page);
       await send.waitFor();
