@@ -19,22 +19,27 @@ window.asked = [];
 window.answer = { ok: true };
 window.__deftSocket.timeout = () => ({ emit(event, payload, done) {
   window.asked.push(payload.sharing);
-  const reply = () => window.answer === 'nothing' ? done(new Error('timeout')) : done(null, window.answer);
-  if (window.hold) window.release = reply; else queueMicrotask(reply);
+  const reply = (answer = window.answer) => answer === 'nothing' ? done(new Error('timeout')) : done(null, answer);
+  if (window.hold) window.release = reply; else queueMicrotask(() => reply());
 } });
 navigator.mediaDevices.getUserMedia = async ({ video }) => video ? picture('camera') : new AudioContext().createMediaStreamDestination().stream;
-navigator.mediaDevices.getDisplayMedia = async (wanted) => { window.wanted = wanted; if (window.chooserClosed) throw new DOMException('Permission denied', 'NotAllowedError'); if (window.choosing) await new Promise((pick) => { window.pick = pick; }); return picture('screen'); };
+navigator.mediaDevices.getDisplayMedia = async (wanted) => { window.wanted = wanted; if (window.chooserClosed) throw new DOMException('Permission denied', 'NotAllowedError'); if (window.choosing) await new Promise((pick) => { window.pick = pick; }); if (window.noPicture) { const sound = new AudioContext().createMediaStreamDestination().stream; window.sound = sound.getTracks()[0]; return sound; } return picture('screen'); };
+navigator.mediaDevices.getDisplayMedia = ((open) => (wanted) => { window.opened = (window.opened ?? 0) + 1; return open(wanted); })(navigator.mediaDevices.getDisplayMedia);
 function Call() {
   const call = window.call = useHuddle(true, 'me');
-  return <p>{JSON.stringify({ active: call.active, sharing: call.sharingScreen, sharer: call.screenSharer, camera: call.cameraOn, error: call.error?.message ?? null })}</p>;
+  return <p>{JSON.stringify({ active: call.active, sharing: call.sharingScreen, sharer: call.screenSharer, camera: call.cameraOn, ending: call.screenEnding, error: call.error?.message ?? null })}</p>;
 }
 createRoot(document.getElementById('root')).render(<Call />);`;
-const PEER = `export default class {
-  constructor({ stream }) { this.log = []; (window.peers ??= []).push(this); this.sent = stream.getVideoTracks().map((t) => t.__name).join(); }
+// What each person is given: every connection is made with a place for a picture, and only that place changes. Anything
+// that would negotiate again is written down too.
+const PEER = `const named = (t) => t ? t.__name ?? 'empty' : 'nothing';
+export default class {
+  constructor({ stream }) { this.log = []; this.connected = true; this.told = []; (window.peers ??= []).push(this); this.places = stream.getVideoTracks().map(named).join(); }
   on() {} signal() {} destroy() { this.log.push('gone'); }
-  addTrack(t) { this.log.push('add ' + t.__name); }
-  removeTrack(t) { this.log.push('remove ' + t.__name); }
-  replaceTrack(a, b) { this.log.push(a.__name + ' to ' + b.__name + (b.enabled ? '' : ' (dark)')); }
+  send(m) { this.told.push(JSON.parse(m).picture); }
+  addTrack(t) { this.log.push('add ' + named(t)); }
+  removeTrack(t) { this.log.push('remove ' + named(t)); }
+  replaceTrack(a, b) { this.log.push((a.__name ? 'not the place! ' : '') + named(b) + (!b || !b.__name || b.enabled ? '' : ' (dark)')); }
 }`;
 
 let browser: any;
@@ -90,6 +95,7 @@ async function inCall(t: any, others = ['mei', 'tom']) {
     set: (values: object) => page.evaluate((v: object) => { Object.assign(window, v); }, values),
     peers: () => page.evaluate(() => (window as any).peers.map((peer: any) => peer.log)),
     asked: () => page.evaluate(() => (window as any).asked),
+    told: () => page.evaluate(() => (window as any).peers.map((peer: any) => peer.told)),
     tracks: () => page.evaluate(() => (window as any).tracks?.map((track: any) => `${track.__name} ${track.readyState}${track.readyState === 'ended' || track.enabled ? '' : ' dark'}`) ?? []),
   };
 }
@@ -99,15 +105,16 @@ test('without a camera the screen is added for everyone once the server agrees, 
   await call.set({ hold: true });
   const pressed = call.toggle();
   await call.page.waitForFunction(() => (window as any).release);
-  assert.deepEqual(await call.peers(), [[], []], 'nothing is sent before the answer');
+  assert.deepEqual(await call.peers(), [['nothing'], ['nothing']], 'nothing is sent before the answer');
   await call.page.evaluate(() => { (window as any).hold = false; (window as any).release(); });
   await pressed;
   await call.settled({ sharing: true, sharer: 'me', camera: false });
-  assert.deepEqual(await call.peers(), [['add screen'], ['add screen']]);
+  assert.deepEqual(await call.peers(), [['nothing', 'screen'], ['nothing', 'screen']]);
   assert.equal((await call.page.evaluate(() => (window as any).wanted)).audio, false, 'no sound of the computer');
   await call.toggle();
   await call.settled({ sharing: false, sharer: null });
-  assert.deepEqual(await call.peers(), [['add screen', 'remove screen'], ['add screen', 'remove screen']]);
+  assert.deepEqual(await call.peers(), [['nothing', 'screen', 'empty'], ['nothing', 'screen', 'empty']]);
+  assert.deepEqual(await call.told(), [['none', 'screen', 'none'], ['none', 'screen', 'none']]);
   assert.deepEqual(await call.asked(), [true, false]);
   assert.deepEqual(await call.tracks(), ['screen ended']);
 });
@@ -121,11 +128,14 @@ test('with a camera the screen takes its place, and the camera comes back dark u
   await call.set({ hold: true });
   const pressed = call.toggle();
   await call.page.waitForFunction(() => (window as any).asked.length === 2);
-  assert.deepEqual(await call.peers(), [['add camera', 'camera to screen', 'screen to camera (dark)']]);
+  assert.deepEqual(await call.peers(), [['nothing', 'camera', 'screen', 'camera (dark)']]);
+  assert.deepEqual(await call.told(), [['none', 'camera', 'none', 'screen', 'none']]);
+  await call.settled({ sharing: false, ending: true });
   await call.page.evaluate(() => (window as any).release());
   await pressed;
-  await call.settled({ sharing: false, camera: true });
+  await call.settled({ sharing: false, camera: true, ending: false });
   assert.deepEqual(await call.tracks(), ['camera live', 'screen ended']);
+  assert.equal((await call.told())[0].at(-1), 'camera');
 });
 
 test('a camera turned off meanwhile does not come back, and none can be turned on', async (t) => {
@@ -138,7 +148,7 @@ test('a camera turned off meanwhile does not come back, and none can be turned o
   await call.settled({ sharing: true, camera: false });
   await call.toggle();
   await call.settled({ sharing: false, camera: false });
-  assert.deepEqual(await call.peers(), [['add camera', 'camera to screen', 'remove screen']]);
+  assert.deepEqual(await call.peers(), [['nothing', 'camera', 'screen', 'empty']]);
   assert.deepEqual(await call.tracks(), ['camera ended', 'screen ended']);
 });
 
@@ -150,7 +160,7 @@ test('the browser’s own Stop sharing does the same', async (t) => {
   await call.page.evaluate(() => (window as any).tracks[1].dispatchEvent(new Event('ended')));
   await call.settled({ sharing: false, camera: true, error: null });
   assert.deepEqual(await call.asked(), [true, false]);
-  assert.deepEqual((await call.peers())[0].slice(1), ['camera to screen', 'screen to camera (dark)']);
+  assert.deepEqual((await call.peers())[0].slice(2), ['screen', 'camera (dark)']);
 });
 
 test('closing the chooser changes nothing and shows no error', async (t) => {
@@ -169,7 +179,7 @@ test('the second of two reads who shares; their screen is let go and their camer
   await call.set({ answer: { error: 'Mei is sharing already', code: 'SCREEN_TAKEN' } });
   await call.toggle();
   await call.settled({ sharing: false, camera: true, error: 'Mei is sharing already' });
-  assert.deepEqual(await call.peers(), [['add camera']]);
+  assert.deepEqual(await call.peers(), [['nothing', 'camera']]);
   assert.deepEqual(await call.tracks(), ['camera live', 'screen ended']);
 });
 
@@ -179,7 +189,7 @@ test('a server that does not answer: nothing is sent, and it is told to stop', a
   await call.toggle();
   await call.settled({ sharing: false, error: 'Deft could not share your screen. Try again.' });
   assert.deepEqual(await call.asked(), [true, false]);
-  assert.deepEqual(await call.peers(), [[]]);
+  assert.deepEqual(await call.peers(), [['nothing']]);
   assert.deepEqual(await call.tracks(), ['screen ended']);
 });
 
@@ -189,12 +199,12 @@ test('somebody who joins during it is sent the screen; a fifth person ends it, c
   await call.toggle();
   await call.settled({ sharing: true });
   await call.join('kai', 'me');
-  assert.equal(await call.page.evaluate(() => (window as any).peers[2].sent), 'screen');
+  assert.deepEqual((await call.peers())[2], ['screen']);
   await call.settled({ sharing: true, sharer: 'me' });
   await call.join('oskar');
   await call.settled({ sharing: false, sharer: null, camera: false, error: 'Your screen is no longer shared because sharing works in calls of up to 4 people.' });
-  assert.equal(await call.page.evaluate(() => (window as any).peers[3].sent), '');
-  assert.deepEqual((await call.peers())[2], ['remove screen']);
+  assert.deepEqual((await call.peers())[3], ['nothing']);
+  assert.deepEqual((await call.peers())[2], ['screen', 'empty']);
   assert.deepEqual(await call.tracks(), ['camera ended', 'screen ended']);
   assert.deepEqual(await call.asked(), [true], 'the server knows already');
 });
@@ -238,4 +248,102 @@ test('a screen picked after the person left and joined again is let go, and the 
   await call.settled({ active: true, sharing: false, sharer: null, error: null });
   assert.deepEqual(await call.asked(), []);
   assert.deepEqual(await call.tracks(), ['screen ended']);
+});
+
+test('every connection starts with one place for a picture, and nothing is ever negotiated again', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.camera();
+  await call.toggle();
+  await call.camera();
+  await call.toggle();
+  await call.join('tom');
+  assert.deepEqual(await call.page.evaluate(() => (window as any).peers.map((peer: any) => peer.places)), ['empty', 'empty']);
+  assert.equal((await call.peers()).flat().some((entry: string) => /add|remove|not the place/.test(entry)), false);
+});
+
+test('no camera until the server confirms the end: it is asked twice, then the person is told', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.camera();
+  await call.toggle();
+  await call.settled({ sharing: true });
+  await call.set({ answer: 'nothing' });
+  await call.toggle();
+  await call.settled({ sharing: false, ending: false, camera: true });
+  assert.deepEqual(await call.asked(), [true, false, false]);
+  assert.match((await call.state()).error, /couldn't tell the others yet/);
+  assert.deepEqual(await call.tracks(), ['camera live dark', 'screen ended']);
+  assert.equal((await call.told())[0].at(-1), 'none');
+  await call.deliver('huddle:screen_changed', { user_id: null });
+  assert.deepEqual(await call.tracks(), ['camera live', 'screen ended'], 'it comes back when the call knows');
+  assert.equal((await call.told())[0].at(-1), 'camera');
+});
+
+test('a camera cannot be turned on while the end is open; pressing it later asks once more', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.toggle();
+  await call.set({ hold: true });
+  const stopping = call.toggle();
+  await call.settled({ sharing: false, ending: true });
+  await call.camera();
+  await call.settled({ camera: false, ending: true });
+  await call.page.evaluate(() => { (window as any).hold = false; (window as any).answer = 'nothing'; (window as any).release(); });
+  await stopping;
+  await call.settled({ ending: false });
+  await call.camera();
+  await call.settled({ camera: false });
+  assert.deepEqual(await call.asked(), [true, false, false, false, false]);
+  await call.set({ answer: { ok: true } });
+  await call.camera();
+  await call.settled({ camera: true });
+  assert.deepEqual((await call.tracks()).at(-1), 'camera live');
+});
+
+test('without an answer to the start, the camera is back before the server is heard again', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.camera();
+  await call.set({ hold: true });
+  const pressed = call.toggle();
+  await call.page.waitForFunction(() => (window as any).asked.length === 1);
+  assert.deepEqual(await call.tracks(), ['camera live dark', 'screen live']);
+  await call.page.evaluate(() => (window as any).release('nothing'));
+  await pressed;
+  assert.deepEqual(await call.asked(), [true, false], 'the end is asked for, and not answered yet');
+  assert.deepEqual(await call.tracks(), ['camera live', 'screen ended']);
+  await call.deliver('huddle:screen_changed', { user_id: 'me' });
+  assert.deepEqual(await call.tracks(), ['camera live dark', 'screen ended'], 'it had begun after all');
+  await call.deliver('huddle:screen_changed', { user_id: null });
+  assert.deepEqual(await call.tracks(), ['camera live', 'screen ended']);
+});
+
+test('a choice without a picture is said, and what came with it is let go', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.camera();
+  await call.set({ noPicture: true });
+  await call.toggle();
+  await call.settled({ sharing: false, camera: true, error: 'Your browser gave no picture of what you chose. Try again, or choose something else.' });
+  assert.equal(await call.page.evaluate(() => (window as any).sound.readyState), 'ended');
+  assert.deepEqual(await call.asked(), []);
+  await call.set({ noPicture: false });
+  await call.toggle();
+  await call.settled({ sharing: true });
+});
+
+test('a press from the last call does not free the button of the new one', async (t) => {
+  const call = await inCall(t, ['mei']);
+  await call.set({ choosing: true });
+  const old = call.toggle();
+  await call.page.waitForFunction(() => (window as any).pick);
+  await call.page.evaluate(() => { const w = window as any; w.pickOld = w.pick; w.pick = null; w.call.leaveHuddle(); });
+  await call.settled({ active: false });
+  await call.page.evaluate(() => (window as any).call.startHuddle('s1'));
+  await call.deliver('huddle:joined', { participants: [person('me'), person('mei')], screen_sharer: null });
+  const now = call.toggle();
+  await call.page.waitForFunction(() => (window as any).pick);
+  await call.page.evaluate(() => (window as any).pickOld());
+  await old;
+  await call.toggle();
+  assert.equal(await call.page.evaluate(() => (window as any).opened), 2, 'the chooser that is open stays the only one');
+  await call.page.evaluate(() => (window as any).pick());
+  await now;
+  await call.settled({ sharing: true });
 });
