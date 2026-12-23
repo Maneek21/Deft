@@ -17,7 +17,7 @@ export function taskSurfaceHref(search: Search, patch: Record<string, string | n
 export function taskProjectHref(search: Search, projectId: string) {
   return taskSurfaceHref(search, {
     project: projectId, view: parseTaskSurfaceView(search.get('view')),
-    task: null, module_return: null,
+    task: null, module_return: null, updates: null,
     ...(search.get('filterProject') !== projectId ? { filterProject: null } : {}),
   });
 }

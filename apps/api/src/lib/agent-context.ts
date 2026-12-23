@@ -64,6 +64,7 @@ import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -1258,6 +1259,10 @@ async function executeToolCallFor(
             new_value: a.new_value,
             at: a.created_at,
           })),
+          // The project above is one the asker and everyone who reads the answer can open.
+          // Defty reads as the asker; any other agent reads as itself.
+          latest_update: await latestProjectUpdateText({ orgId, userId: _userId }, project.id,
+            { audience, employeeId: await answersAsDefty(orgId, agentEmployeeId) ? undefined : agentEmployeeId }),
         },
         citations,
       };

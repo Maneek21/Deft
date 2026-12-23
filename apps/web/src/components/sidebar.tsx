@@ -70,6 +70,7 @@ import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
+import { ProjectHealthPill, useProjectHealth } from './project-updates';
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -480,7 +481,8 @@ function ChatSidebarContent({
 
 // ── Tasks sidebar content (My Tasks + Projects) ──────────────────────
 function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
-  const { user } = useAuth();
+  const { user, sessionCacheScope } = useAuth();
+  const projectHealth = useProjectHealth(sessionCacheScope);
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -525,7 +527,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
             <Plus size={14} strokeWidth={1.5} />
           </button>
         )}>Projects</GroupLabel>
-        {projects.map((project) => (
+        {projects.map((project) => { const mark = projectHealth.get(project.id); return (
           <button
             key={project.id}
             onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
@@ -540,11 +542,12 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
               {project.prefix.charAt(0)}
             </span>
             <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
             <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
               {project.total_tasks}
             </span>
           </button>
-        ))}
+        ); })}
       </div>
 
       {createProjectOpen && typeof document !== 'undefined' && createPortal(

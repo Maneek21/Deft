@@ -34,6 +34,16 @@ To use a template, choose **New task**, then **from template**, or apply it from
 Settings. Pick the start date and check the due dates before you apply it.
 Deleting a template leaves the tasks made from it in place.
 
+## Say how a project is doing
+
+The line under a project's name shows its latest update: **On track**, **At risk** or **Off track**, a note, who wrote it and when. The project lists show the same word beside each name. After 14 days the word turns grey and says how old the update is.
+
+The project's lead, owners and admins choose **Add an update**. Guests and agents cannot, and an archived project takes no new ones. A note has up to 2,000 characters and the formatting of a task comment. Everyone who can open the project can read it, guests too. A guest sees the name of the writer only when they share a chat.
+
+**Earlier updates** lists all of them, newest first. Those who can post can also edit and delete their own, and an edited one says "edited". An owner or an admin can delete any; the project then shows the update before it. Someone who stops being the lead can no longer post, edit or delete, and what they wrote stays. In an archived project nobody edits an update, and only an owner or an admin can delete one.
+
+Nobody is notified of an update, except people mentioned in its note who can open the project. Mentioning an agent there does not start it. Agents and personal AI apps can read the latest update when they look up the project.
+
 ## Find messages and files
 
 Open search with **Ctrl+K** (**⌘K** on a Mac). It finds files in drives by name, not by what is in them, and only files you can open. A file in the trash is not found.
