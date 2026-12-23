@@ -82,7 +82,7 @@ function UpdateForm({ projectId, update, onDone, onClose }: {
     content: update?.note ?? '',
     onUpdate: ({ editor: now }) => setNote(now.getHTML()),
     extensions: createBaseExtensions({ surface: 'task-comment', placeholder: 'What should people know?', disable: ['heading', 'codeBlock', 'slashMenu'] }),
-    editorProps: { attributes: { class: 'deft-editor', role: 'textbox', 'aria-labelledby': `${ids}-note`, 'aria-describedby': `${ids}-readers`, 'aria-multiline': 'true' } },
+    editorProps: { attributes: { class: 'deft-editor', role: 'textbox', 'aria-label': 'Note (optional)', 'aria-describedby': `${ids}-readers`, 'aria-multiline': 'true' } },
   });
   // An editor cannot be written in while its words are on their way.
   useEffect(() => { editor?.setEditable(!busy, false); }, [editor, busy]);
@@ -150,7 +150,7 @@ function UpdateForm({ projectId, update, onDone, onClose }: {
             </div>
           </fieldset>
           <div>
-            <p id={`${ids}-note`} className="deft-label mb-1.5">Note (optional)</p>
+            <p className="deft-label mb-1.5">Note (optional)</p>
             <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--input-border)] bg-[var(--input-bg)] focus-within:border-[var(--primary-container)]"
               onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void save(); } }}>
               <div className="max-h-[240px] min-h-[96px] overflow-y-auto px-3 py-2"><EditorContent editor={editor} /></div>
