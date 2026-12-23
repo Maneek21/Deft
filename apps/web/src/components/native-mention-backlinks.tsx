@@ -12,25 +12,36 @@ const REFRESH_MS = 60_000;
 const MENTION_EVENTS = ['task:created', 'task:description_changed', 'task:deleted'] as const;
 /** A description saves itself while someone types, so its events reload the list at most this often. */
 const EVENT_REFRESH_MS = 10_000;
+/** An event reaches every open tab at the same moment: each waits a random time up to this before it reloads. */
+const EVENT_SPREAD_MS = 1_500;
 
 export function NativeMentionBacklinks({ kind, id }: { kind: NativeMentionKind; id: string }) {
   const [state, setState] = useState<{ key: string; items: Array<{ href: string; label: string }>; limited: boolean; error?: boolean } | null>(null);
   useEffect(() => {
     let live = true;
+    // The number of the newest question and of the newest answer: a slow older answer or error never replaces a newer one.
+    let asked = 0;
+    let answered = 0;
     const update = async () => {
       const key = nativeMentionSessionKey();
+      const turn = ++asked;
+      const show = (next: { items: Array<{ href: string; label: string }>; limited: boolean; error?: boolean }) => {
+        if (!live || key !== nativeMentionSessionKey() || turn < answered) return;
+        answered = turn;
+        setState({ key, ...next });
+      };
       try {
         const response = await api.post('/api/native-mentions/backlinks', { ref: nativeMentionRef(kind, id) });
         if (!response.ok) throw new Error('References unavailable');
         const data = await response.json();
-        if (live && key === nativeMentionSessionKey()) setState({ key, items: data.backlinks, limited: data.limited });
+        show({ items: data.backlinks, limited: data.limited });
       } catch {
-        if (live && key === nativeMentionSessionKey()) setState({ key, items: [], limited: false, error: true });
+        show({ items: [], limited: false, error: true });
       }
     };
     void update();
     const clock = refreshWhileVisible(() => { void update(); }, REFRESH_MS);
-    const events = groupReloads(clock.now, EVENT_REFRESH_MS);
+    const events = groupReloads(clock.now, EVENT_REFRESH_MS, EVENT_SPREAD_MS);
     const token = localStorage.getItem('deft-access-token');
     const socket = token ? getSocket(token) : null;
     for (const event of MENTION_EVENTS) socket?.on(event, events.ask);

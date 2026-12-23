@@ -110,7 +110,10 @@ function askFor(entry: Watched) {
   });
 }
 
-/** Tells `reader` what `ref` is, now and after each refresh. All the page's references are refreshed together. */
+/**
+ * Tells `reader` what `ref` is, now and after each refresh. All the page's references are refreshed together. One that
+ * appears while the tab is hidden asks nothing: the refresh on return asks for it with the others.
+ */
 export function watchNativeReference(ref: NativeMentionRef, reader: (answer: NativeReferenceAnswer) => void): () => void {
   const id = nativeMentionKey(ref);
   let entry = watched.get(id);
@@ -123,7 +126,7 @@ export function watchNativeReference(ref: NativeMentionRef, reader: (answer: Nat
   references ??= refreshWhileVisible(() => { for (const each of watched.values()) askFor(each); }, REFERENCES_REFRESH_MS);
   const session = nativeMentionSessionKey();
   if (held.last?.key === session) reader(held.last);
-  else if (held.askedFor !== session) askFor(held);
+  else if (held.askedFor !== session && !document.hidden) askFor(held);
   return () => {
     held.readers.delete(reader);
     if (held.readers.size === 0 && watched.get(id) === held) watched.delete(id);
