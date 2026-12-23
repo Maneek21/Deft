@@ -6,8 +6,8 @@ import { events } from '@deft/db/schema';
 import { createNativeCalendarEventInTransaction } from '../lib/native-calendar.js';
 import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
 import { deleteOwnEventDate, deleteOwnNativeEvent } from '../lib/native-event-delete.js';
-import { changeOwnNativeEvent, newRepeat, repeatRefusal } from '../lib/native-event-update.js';
-import { repeatSchema } from '../lib/event-repeat.js';
+import { changeOwnNativeEvent, newRepeat, REPEATING_EVENT, repeatRefusal } from '../lib/native-event-update.js';
+import { eventRepeat, repeatSchema } from '../lib/event-repeat.js';
 import { readEventReminder, REMINDER_MINUTES, setEventReminder } from '../lib/event-reminders.js';
 import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { jsonBody } from '../lib/request-body.js';
@@ -69,11 +69,14 @@ eventRoutes.post('/', async (c) => {
   }
 });
 
+// `all_dates`: the change is meant for every date of an event that repeats.
+const updateEventSchema = createEventSchema.partial().extend({ all_dates: z.boolean().optional() });
+
 // PATCH /:id — update a native event. A repeating event changes on every date;
-// its start and end are those of its first date.
+// its start and end are those of its first date, and need all_dates.
 eventRoutes.patch('/:id', async (c) => {
   const user = c.get('user');
-  const parsed = createEventSchema.partial().safeParse(await jsonBody(c));
+  const parsed = updateEventSchema.safeParse(await jsonBody(c));
   if (!parsed.success) {
     return c.json({ error: 'Invalid event update', code: 'VALIDATION_ERROR' }, 400);
   }
@@ -84,6 +87,7 @@ eventRoutes.patch('/:id', async (c) => {
     const { repeat: _repeat, ...metaUpdates } = { ...(existing.metadata as any) };
 
     if (body.start !== undefined || body.end !== undefined) {
+      if (eventRepeat(existing.metadata) && !body.all_dates) return REPEATING_EVENT;
       const range = validateCalendarEventRange(
         body.start ?? metaUpdates.start ?? existing.timestamp.toISOString(),
         body.end ?? metaUpdates.end,
@@ -111,20 +115,21 @@ eventRoutes.patch('/:id', async (c) => {
   return c.json(result.event);
 });
 
-const deleteQuerySchema = z.object({ date: z.iso.date().optional() });
+const deleteQuerySchema = z.object({ date: z.iso.date().optional(), all_dates: z.literal('true').optional() });
 
-// DELETE /:id — delete a native event. With ?date=YYYY-MM-DD, only that date
-// of a repeating event.
+// DELETE /:id — delete a native event. Of a repeating event, ?date=YYYY-MM-DD
+// deletes only that date, and ?all_dates=true the whole event.
 eventRoutes.delete('/:id', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
-  const query = deleteQuerySchema.safeParse({ date: c.req.query('date') });
-  if (!query.success) return c.json({ error: 'Invalid date', code: 'VALIDATION_ERROR' }, 400);
+  const query = deleteQuerySchema.safeParse({ date: c.req.query('date'), all_dates: c.req.query('all_dates') });
+  if (!query.success) return c.json({ error: 'Invalid date or all_dates', code: 'VALIDATION_ERROR' }, 400);
 
   // Its meeting-prep briefs go with it (lib/native-event-delete.ts).
   const deleted = query.data.date === undefined
-    ? await deleteOwnNativeEvent(user.org_id, user.id, id)
+    ? await deleteOwnNativeEvent(user.org_id, user.id, id, query.data.all_dates === 'true')
     : await deleteOwnEventDate(user.org_id, user.id, id, query.data.date);
+  if (deleted === 'repeats') return c.json({ error: REPEATING_EVENT.error, code: REPEATING_EVENT.code }, REPEATING_EVENT.status);
   if (deleted === 'too_many') {
     return c.json({ error: 'Too many dates of this event were deleted. End it, or delete all dates.', code: 'TOO_MANY_DELETED_DATES' }, 409);
   }

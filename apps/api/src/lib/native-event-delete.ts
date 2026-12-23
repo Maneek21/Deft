@@ -19,9 +19,11 @@ export async function deleteOwnNativeEvent(
   orgId: string,
   userId: string,
   eventId: string,
-): Promise<{ id: string; title: string | null } | null> {
+  allDates: boolean,
+): Promise<{ id: string; title: string | null } | 'repeats' | null> {
   return db.transaction(async (tx) => {
-    const [existing] = await tx.select({ id: events.id }).from(events).where(ownEvent(orgId, userId, eventId)).limit(1).for('update');
+    const [existing] = await tx.select({ id: events.id, metadata: events.metadata }).from(events).where(ownEvent(orgId, userId, eventId)).limit(1).for('update');
+    if (existing && !allDates && eventRepeat(existing.metadata)) return 'repeats';
     return existing ? deleteInTx(tx, orgId, existing.id) : null;
   });
 }

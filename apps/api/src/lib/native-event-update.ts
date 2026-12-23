@@ -3,11 +3,13 @@ import { events } from '@deft/db/schema';
 import { documentEventLinks } from '@deft/db/documents';
 import { db } from './db.js';
 import { isDeftMadeEvent } from './calendar-event-visibility.js';
-import { eventRepeat, lastSeriesDate, movedDate, seriesDates, type EventRepeat, type EventRow, type RepeatInput } from './event-repeat.js';
+import { dayOfSeries, eventRepeat, lastSeriesDate, movedDate, seriesDates, type EventRepeat, type EventRow, type RepeatInput } from './event-repeat.js';
 import { rescheduleEventReminders } from './event-reminders.js';
 import { resolveViewerTimezone } from './task-dates.js';
 
-export type EventRefusal = { status: 400 | 404; code: string; error: string };
+export type EventRefusal = { status: 400 | 404 | 409; code: string; error: string };
+/** For a request that does not say that it means every date of a repeating event, as one of a page from before events could repeat. */
+export const REPEATING_EVENT: EventRefusal = { status: 409, code: 'REPEATING_EVENT', error: 'This event repeats. Reload the page to change it.' };
 export type EventChange = {
   set: { title?: string; body?: string | null; timestamp?: Date };
   /** The whole metadata, without `repeat`. */
@@ -36,7 +38,7 @@ export function repeatRefusal(event: { timestamp: Date; metadata: unknown }): Ev
 /**
  * Changes a native event its owner made, as a whole: a repeating event changes
  * on every date. The dates left out and the meeting notes of single dates move
- * along (movedDate). The row is held, so two changes follow each other.
+ * along (movedDate); one that would lie before the first date is dropped. The row is held, so two changes follow each other.
  */
 export async function changeOwnNativeEvent(
   person: { orgId: string; userId: string }, eventId: string, plan: (existing: EventRow) => EventChange | EventRefusal,
@@ -59,7 +61,8 @@ export async function changeOwnNativeEvent(
     const next = { timestamp: change.set.timestamp ?? existing.timestamp, metadata: repeat ? { ...change.metadata, repeat } : change.metadata };
     if (before && repeat) {
       const move = movedDate(existing, next);
-      repeat = { ...repeat, skipped: [...new Set(repeat.skipped.flatMap((date) => move(date) ?? []))].sort() };
+      const first = dayOfSeries(next, next.timestamp)!;
+      repeat = { ...repeat, skipped: [...new Set(repeat.skipped.flatMap((date) => move(date) ?? []))].filter((date) => date >= first).sort() };
       next.metadata = { ...change.metadata, repeat };
       const links = await tx.select({ id: documentEventLinks.id, date: documentEventLinks.event_date }).from(documentEventLinks)
         .where(and(eq(documentEventLinks.org_id, person.orgId), eq(documentEventLinks.event_id, existing.id), isNotNull(documentEventLinks.event_date)));

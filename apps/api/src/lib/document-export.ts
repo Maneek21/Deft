@@ -352,9 +352,11 @@ async function linkedMeetingSnapshotNodes(
   for (const ev of linked) {
     const meta = ev.metadata as Record<string, unknown> | null;
     const allDay = meta?.allDay === true || meta?.all_day === true;
-    // Notes of a repeating event are for one of its dates.
-    const start = (ev.event_date && seriesDateOn(ev, ev.event_date)?.start) || ev.timestamp;
-    const dateText = formatDatePart(start, timeZone, allDay);
+    // Notes of a repeating event are for one of its dates, also when that date was deleted since; when
+    // the event no longer has it at all, only its day is known.
+    const day = ev.event_date ? seriesDateOn(ev, ev.event_date, true) : null;
+    const dateText = !ev.event_date || day ? formatDatePart(day?.start ?? ev.timestamp, timeZone, allDay)
+      : formatDatePart(new Date(ev.event_date), 'UTC', true).replace(' (all day)', '');
     const evTitle = (ev.title ?? '').trim() || 'Meeting';
     const parts: JSONContent[] = [
       { type: 'text', marks: [{ type: 'bold' }], text: 'Meeting: ' },

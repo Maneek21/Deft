@@ -10,7 +10,11 @@ import { randomUUID } from 'node:crypto';
 import test, { after, afterEach, before } from 'node:test';
 import { Hono } from 'hono';
 import nodeIcal from 'node-ical';
-import { closeDb } from '../src/lib/db.js';
+import { and, sql } from 'drizzle-orm';
+import { closeDb, db } from '../src/lib/db.js';
+import { liveHumanCalendarEventCondition } from '../src/lib/calendar-event-visibility.js';
+import { exportDocument } from '../src/lib/document-export.js';
+import { repeatingSql } from '../src/lib/event-repeat.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { eventsQuery } from '../src/lib/mcp-tools/events.js';
 import {
@@ -140,7 +144,7 @@ test('the people invited see every date, read only; nobody else sees or changes 
   assert.deepEqual(await listed(admin, '2026-03-01', '2026-03-15'), []);
 });
 
-test('deleting one date leaves the others; deleting without a date takes all; the last date takes the event', opts, async () => {
+test('deleting one date leaves the others; deleting all dates takes all; the last date takes the event', opts, async () => {
   const { member } = fx.people;
   const event = await create(weekly({ repeat: { frequency: 'weekly', count: 3 } }));
   const remove = (date: string) => call(member, 'DELETE', `/api/events/${event.id}?date=${date}`);
@@ -155,7 +159,7 @@ test('deleting one date leaves the others; deleting without a date takes all; th
   const other = await create();
   await Promise.all(['2026-03-09', '2026-03-16', '2026-03-23'].map((date) => call(member, 'DELETE', `/api/events/${other.id}?date=${date}`)));
   assert.deepEqual(dates(await listed(member, '2026-03-01', '2026-04-10')), ['2026-03-02', '2026-03-30', '2026-04-06'], 'no deletion is lost when several arrive at once');
-  assert.equal((await call(member, 'DELETE', `/api/events/${other.id}`)).status, 200);
+  assert.equal((await call(member, 'DELETE', `/api/events/${other.id}?all_dates=true`)).status, 200);
   assert.deepEqual(await listed(member, '2026-03-01', '2026-04-10'), []);
   const single = await create({ ...weekly(), repeat: null });
   assert.equal((await call(member, 'DELETE', `/api/events/${single.id}?date=2026-03-02`)).status, 404, 'an event that does not repeat has no single dates');
@@ -169,7 +173,7 @@ test('an edit changes every date and keeps the deleted ones deleted', opts, asyn
   assert.equal((await edit({ title: 'Renamed', location: 'Room 2' })).status, 200);
   assert.deepEqual((await listed(member, '2026-03-01', '2026-03-20')).map((row) => [row.event_date, row.title, row.metadata.location]),
     [['2026-03-02', 'Renamed', 'Room 2'], ['2026-03-16', 'Renamed', 'Room 2']]);
-  assert.equal((await edit({ start: '2026-03-03T12:00:00Z', end: '2026-03-03T13:00:00Z' })).status, 200);
+  assert.equal((await edit({ start: '2026-03-03T12:00:00Z', end: '2026-03-03T13:00:00Z', all_dates: true })).status, 200);
   assert.deepEqual((await listed(member, '2026-03-01', '2026-03-20')).map((row) => [row.event_date, row.timestamp]),
     [['2026-03-03', '2026-03-03T12:00:00.000Z'], ['2026-03-17', '2026-03-17T12:00:00.000Z']]);
   assert.equal((await edit({ repeat: { frequency: 'weekly', until: '2026-03-17', timezone: 'Asia/Tokyo' } })).status, 200);
@@ -179,8 +183,8 @@ test('an edit changes every date and keeps the deleted ones deleted', opts, asyn
 
   for (const [bad, code] of [
     [{ repeat: { frequency: 'weekly', until: '2026-03-01' } }, 'INVALID_REPEAT'], [{ repeat: { frequency: 'yearly' } }, 'VALIDATION_ERROR'],
-    [{ repeat: { frequency: 'daily', count: 400 } }, 'VALIDATION_ERROR'], [{ start: '2026-03-20T12:00:00Z', end: '2026-03-20T13:00:00Z' }, 'INVALID_REPEAT'],
-    [{ start: 'x' }, 'INVALID_DATE'],
+    [{ repeat: { frequency: 'daily', count: 400 } }, 'VALIDATION_ERROR'], [{ start: '2026-03-20T12:00:00Z', end: '2026-03-20T13:00:00Z', all_dates: true }, 'INVALID_REPEAT'],
+    [{ start: 'x', all_dates: true }, 'INVALID_DATE'],
   ] as const) {
     const refused = await edit(bad);
     assert.deepEqual([refused.status, refused.body.code], [400, code], JSON.stringify(bad));
@@ -289,7 +293,7 @@ test('meeting notes belong to one date, and move along when the series does', op
   const withNotes = async (who: string) => (await listed(who, '2026-03-01', '2026-03-30')).filter((row) => row.documents.length > 0).map((row) => row.event_date);
   assert.deepEqual(await withNotes(member), ['2026-03-16']);
   assert.deepEqual(await withNotes(member2), [], 'notes in a private drive stay private');
-  await call(member, 'PATCH', `/api/events/${event.id}`, { start: '2026-03-04T09:00:00Z', end: '2026-03-04T10:00:00Z' });
+  await call(member, 'PATCH', `/api/events/${event.id}`, { start: '2026-03-04T09:00:00Z', end: '2026-03-04T10:00:00Z', all_dates: true });
   assert.deepEqual(await withNotes(member), ['2026-03-18']);
 });
 
@@ -310,4 +314,142 @@ test('the meeting briefing is made once for each date, for the person whose even
   await q('DELETE FROM automation_runs WHERE org_id = $1', [fx.orgId]);
   await handleMeetingPrepCheck({} as never);
   assert.equal((await notices()).length, 1, 'a deleted date has none');
+});
+
+test('the page from before events could repeat cannot move or delete a whole series', opts, async () => {
+  const { member, member2 } = fx.people;
+  const event = await create(weekly({ metadata: { attendees: [{ email: emails.get(member2) }] } }));
+  // What that page sends when the date of 16 March is saved: the date's own time as the start and end, and every field of its form.
+  const saved = { title: 'Team sync!', start: '2026-03-16T10:00:00.000Z', end: '2026-03-16T11:00:00.000Z', description: '', location: '' };
+  const change = (who: string, body: unknown) => call(who, 'PATCH', `/api/events/${event.id}`, body);
+  const refusal = { error: 'This event repeats. Reload the page to change it.', code: 'REPEATING_EVENT' };
+  for (const body of [saved, { start: saved.start }, { end: saved.end }, { ...saved, all_dates: false }, { ...saved, repeat: null }]) {
+    assert.deepEqual(await change(member, body), { status: 409, body: refusal }, JSON.stringify(body));
+  }
+  assert.deepEqual(await call(member, 'DELETE', `/api/events/${event.id}`), { status: 409, body: refusal });
+  assert.equal((await call(member, 'DELETE', `/api/events/${event.id}?all_dates=yes`)).status, 400);
+  assert.equal((await change(member2, saved)).status, 404, 'who cannot change it is not told that it repeats');
+  assert.equal((await call(member2, 'DELETE', `/api/events/${event.id}`)).status, 404);
+  assert.deepEqual((await listed(member, '2026-03-01', '2026-03-20')).map((row) => [row.event_date, row.title, row.timestamp.slice(11, 16)]),
+    ['2026-03-02', '2026-03-09', '2026-03-16'].map((date) => [date, 'Team sync', '09:00']));
+  assert.equal((await change(member, { title: 'Only the title' })).status, 200);
+  assert.equal((await change(member, { ...saved, start: '2026-03-02T10:00:00Z', end: '2026-03-02T11:00:00Z', all_dates: true })).status, 200);
+  assert.deepEqual((await listed(member, '2026-03-01', '2026-03-10')).map((row) => row.timestamp), ['2026-03-02T10:00:00.000Z', '2026-03-09T10:00:00.000Z']);
+  // An event that does not repeat is changed and deleted as before.
+  const single = await create({ ...weekly(), repeat: null });
+  assert.equal((await call(member, 'PATCH', `/api/events/${single.id}`, saved)).status, 200);
+  assert.equal((await call(member, 'DELETE', `/api/events/${single.id}`)).status, 200);
+});
+
+test('a series that begins later forgets the deleted dates before its first', opts, async () => {
+  const { member } = fx.people;
+  const event = await create();
+  for (const date of ['2026-03-09', '2026-03-30']) await call(member, 'DELETE', `/api/events/${event.id}?date=${date}`);
+  await call(member, 'PATCH', `/api/events/${event.id}`, { start: '2026-03-23T09:00:00Z', end: '2026-03-23T10:00:00Z', all_dates: true });
+  assert.deepEqual((await q('SELECT metadata FROM events WHERE id = $1', [event.id])).rows[0].metadata.repeat.skipped, ['2026-03-30']);
+  await call(member, 'PATCH', `/api/events/${event.id}`, { start: '2026-03-02T09:00:00Z', end: '2026-03-02T10:00:00Z', all_dates: true });
+  assert.deepEqual(dates(await listed(member, '2026-03-01', '2026-04-07')), ['2026-03-02', '2026-03-09', '2026-03-16', '2026-03-23', '2026-04-06']);
+});
+
+test('exported meeting notes name their own date, also when that date was deleted or the event changed its rhythm', opts, async () => {
+  const { member } = fx.people;
+  const event = await create();
+  const made = await call(member, 'POST', `/api/calendar/events/${event.id}/document`, { date: '2026-03-16' });
+  const meeting = async () => String((await exportDocument({ orgId: fx.orgId, userId: member, documentId: made.body.document.id, format: 'markdown' })).body).match(/Meeting:.*Team sync \((.*?)\)/)?.[1];
+  assert.equal(await meeting(), '16 Mar 2026, 09:00');
+  await call(member, 'DELETE', `/api/events/${event.id}?date=2026-03-16`);
+  assert.equal(await meeting(), '16 Mar 2026, 09:00');
+  await call(member, 'PATCH', `/api/events/${event.id}`, { repeat: { frequency: 'monthly' } });
+  assert.equal(await meeting(), '16 Mar 2026');
+});
+
+/** Many rows at once: `metadata` is an SQL expression with the number n, `start` too. */
+const many = (count: number, title: string, start: string, metadata: string, owner = fx.people.member) => q(`INSERT INTO events (id, org_id, user_id, source, event_type, title, timestamp, metadata)
+  SELECT gen_random_uuid()::text, $1, $2, 'native', 'calendar_event', $3, ${start}, ${metadata} FROM generate_series(1, ${count}) n`, [fx.orgId, owner, title]);
+const ruleSql = (rest: string) => `jsonb_build_object('repeat', jsonb_build_object('frequency', 'daily', 'timezone', 'UTC', 'skipped', '[]'::jsonb, ${rest}))`;
+
+test('six hundred series, ended or not, take no room from the single event of today', opts, async () => {
+  const { member } = fx.people;
+  await q(`UPDATE users SET timezone = 'UTC' WHERE id = $1`, [member]);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const noon = `${today}T12:00:00.000Z`;
+  await create({ title: 'Lunch', start: noon, end: `${today}T13:00:00.000Z` });
+  const seen = async () => {
+    const home = (await call(member, 'GET', '/api/dashboard?tz=UTC')).body.calendar_events.map((row: any) => row.title);
+    const defty = ((await executeToolCall('check_calendar', { date: today }, fx.orgId, member)).result as any[]).map((row) => row.title);
+    return [home, defty, (await listed(member, today, today)).map((row) => row.title)];
+  };
+  await many(300, 'Ended by date', `'2020-01-01 09:00'`, ruleSql(`'until', '2020-02-01', 'count', null`));
+  await many(300, 'Ended by number', `'2020-01-01 09:00'`, ruleSql(`'until', null, 'count', 5`));
+  assert.deepEqual(await seen(), [['Lunch'], ['Lunch'], ['Lunch']]);
+  await create({ title: 'Daily', start: '2026-01-01T11:00:00Z', end: '2026-01-01T11:30:00Z', repeat: { frequency: 'daily', timezone: 'UTC' } });
+  await create({ title: 'Last time', start: `${new Date(now.getTime() - 2 * DAY).toISOString().slice(0, 10)}T11:30:00Z`, end: `${new Date(now.getTime() - 2 * DAY).toISOString().slice(0, 10)}T11:45:00Z`, repeat: { frequency: 'daily', timezone: 'UTC', count: 3 } });
+  assert.deepEqual(await seen(), Array(3).fill(['Daily', 'Last time', 'Lunch']), 'and an ended one takes none from a series that goes on');
+  await many(600, 'Not today', `now() - interval '3 days'`, `jsonb_set(${ruleSql(`'until', null, 'count', null`)}, '{repeat,frequency}', '"weekly"')`);
+  assert.ok((await seen()).every((titles) => titles.includes('Lunch')));
+  await q(`UPDATE users SET timezone = 'Europe/Berlin' WHERE id = $1`, [member]);
+});
+
+test('an event whose repeat is null does not repeat, for every reader', opts, async () => {
+  const { member } = fx.people;
+  const start = new Date(Date.now() + 3_600_000).toISOString();
+  await many(1, 'Null repeat', `'${start}'`, `jsonb_build_object('repeat', null, 'start', '${start}')`);
+  const day = start.slice(0, 10);
+  assert.deepEqual((await listed(member, day, day)).map((row) => [row.title, row.event_date]), [['Null repeat', undefined]]);
+  assert.deepEqual(read(await humanCalendarList({}, ctx(member))).map((row: any) => row.title), ['Null repeat']);
+  assert.deepEqual(read(await humanSearch({ query: 'null repeat' }, ctx(member))).length, 1);
+});
+
+test('among 100,000 events the repeating ones are found by their index', opts, async () => {
+  const { member } = fx.people;
+  await many(100_000, 'Single', `timestamp '2026-01-01' + n * interval '5 minutes'`, `'{"status":"confirmed"}'::jsonb`);
+  await many(40, 'Series', `timestamp '2026-01-01' + n * interval '1 day'`, ruleSql(`'until', null, 'count', null`));
+  await q('ANALYZE events');
+  const explain = async (query: ReturnType<typeof sql>) => JSON.stringify(((await db.execute(sql`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`)) as any).rows);
+  const mine = await explain(sql`SELECT * FROM events WHERE ${and(liveHumanCalendarEventCondition(fx.orgId, member), repeatingSql)}`);
+  assert.match(mine, /event_repeating_org_time_idx/);
+  assert.doesNotMatch(mine, /Seq Scan","Parallel Aware":(?:true|false),"Async Capable":(?:true|false),"Relation Name":"events"/);
+  const everyones = await explain(sql`SELECT events.id FROM events WHERE ${repeatingSql} AND events.timestamp < now() ORDER BY events.org_id, events.timestamp, events.id LIMIT 500`);
+  assert.match(everyones, /event_repeating_org_time_idx/);
+});
+
+test('the meeting check reads the repeating events in portions, without all-day ones', opts, async () => {
+  const { member } = fx.people;
+  const soon = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 10 * 60_000);
+  await many(7, 'Portion', `timestamp '${new Date(soon.getTime() - 7 * DAY).toISOString().slice(0, 19)}'`, ruleSql(`'until', null, 'count', null`));
+  await many(1, 'Whole day', `timestamp '${new Date(soon.getTime() - 7 * DAY).toISOString().slice(0, 19)}'`, `${ruleSql(`'until', null, 'count', null`)} || '{"allDay":true}'`);
+  await handleMeetingPrepCheck({} as never, 2);
+  const { rows } = await q(`SELECT e.title, count(*)::int AS n FROM meeting_briefs b JOIN events e ON e.id = b.event_id WHERE b.org_id = $1 AND b.user_id = $2 GROUP BY 1`, [fx.orgId, member]);
+  assert.deepEqual(rows, [{ title: 'Portion', n: 7 }]);
+});
+
+test('someone in another time zone sees the dates at the maker\'s clock time, across both changes to summer time', opts, async () => {
+  const { member2 } = fx.people;
+  // Every Sunday at 23:30 in New York, made by member2; New York changes its clocks on 8 March, Berlin on 29 March.
+  const event = await create({ title: 'Late call', start: '2026-03-02T04:30:00Z', end: '2026-03-02T05:30:00Z', repeat: { frequency: 'weekly', timezone: 'America/New_York' },
+    metadata: { attendees: [{ email: emails.get(fx.people.member) }] } }, member2);
+  const seen = async (who: string, tz: string, from: string, to: string) => (await call(who, 'GET', `/api/calendar?from=${from}&to=${to}&tz=${tz}`)).body.events
+    .map((row: any) => [row.event_date, row.timestamp.slice(0, 16)]);
+  const all = [['2026-03-01', '2026-03-02T04:30'], ['2026-03-08', '2026-03-09T03:30'], ['2026-03-15', '2026-03-16T03:30'], ['2026-03-22', '2026-03-23T03:30'], ['2026-03-29', '2026-03-30T03:30'], ['2026-04-05', '2026-04-06T03:30']];
+  assert.deepEqual(await seen(member2, 'America/New_York', '2026-03-01', '2026-04-05'), all);
+  assert.deepEqual(await seen(fx.people.member, 'Europe/Berlin', '2026-03-02', '2026-04-06'), all, 'on Mondays there');
+  assert.deepEqual(await seen(fx.people.member, 'Europe/Berlin', '2026-03-29', '2026-03-29'), []);
+  assert.deepEqual(await seen(fx.people.member, 'Europe/Berlin', '2026-03-30', '2026-03-30'), [all[4]]);
+  assert.equal((await call(member2, 'DELETE', `/api/events/${event.id}?date=2026-03-29`)).status, 200);
+  assert.deepEqual(await seen(fx.people.member, 'Europe/Berlin', '2026-03-30', '2026-03-30'), []);
+});
+
+test('another agent than Defty reads its own calendar with the calendar tool, not that of the person who asks', opts, async () => {
+  const { member, agentUser } = fx.people;
+  const employee = (await q('SELECT id FROM agent_employees WHERE org_id = $1', [fx.orgId])).rows[0].id;
+  await create(weekly({ title: 'With the agent', metadata: { attendees: [{ email: emails.get(agentUser) }] } }));
+  await create(weekly({ title: 'Without the agent' }));
+  const seen = async (date: string, agent?: string) => ((await executeToolCall('check_calendar', { date }, fx.orgId, member, undefined, agent)).result as any[]).map((row) => row.title).sort();
+  assert.deepEqual(await seen('2026-03-16', employee), ['With the agent']);
+  assert.deepEqual(await seen('2026-03-17', employee), []);
+  assert.deepEqual(await seen('2026-03-16'), ['With the agent', 'Without the agent']);
+  await q('UPDATE agent_employees SET is_active = false WHERE id = $1', [employee]);
+  assert.ok(!Array.isArray((await executeToolCall('check_calendar', { date: '2026-03-16' }, fx.orgId, member, undefined, employee)).result), 'one that is switched off reads nothing');
+  await q('UPDATE agent_employees SET is_active = true WHERE id = $1', [employee]);
 });

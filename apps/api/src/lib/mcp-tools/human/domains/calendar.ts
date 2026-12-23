@@ -123,13 +123,9 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
       if (skipped === 'too_many') return errorResult('Too many dates of this event were cancelled');
       return skipped ? textResult({ cancelled: true, event: skipped, date: args.date }) : errorResult('Native event not found, not cancellable, or without that date');
     }
-    if (args.all_dates !== true) {
-      const [own] = await db.select({ metadata: events.metadata }).from(events)
-        .where(and(eq(events.id, id), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id), eq(events.source, 'native'))).limit(1);
-      if (own && eventRepeat(own.metadata)) return errorResult('This event repeats. Send date (its event_date, YYYY-MM-DD) to cancel one date, or all_dates: true to cancel every date.');
-    }
     // Its meeting-prep briefs go with it (lib/native-event-delete.ts).
-    const deleted = await deleteOwnNativeEvent(ctx.org_id, ctx.user_id, id);
+    const deleted = await deleteOwnNativeEvent(ctx.org_id, ctx.user_id, id, args.all_dates === true);
+    if (deleted === 'repeats') return errorResult('This event repeats. Send date (its event_date, YYYY-MM-DD) to cancel one date, or all_dates: true to cancel every date.');
     return deleted ? textResult({ cancelled: true, event: deleted }) : errorResult('Native event not found or not cancellable');
   });
 }
