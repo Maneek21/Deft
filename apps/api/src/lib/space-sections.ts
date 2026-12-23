@@ -23,7 +23,10 @@ const noSection = () => new SpaceSectionError('Section not found', 'NOT_FOUND', 
 const noChannel = () => new SpaceSectionError('Channel not found', 'NOT_FOUND', 404);
 const nameTaken = () => new SpaceSectionError('There is already a section with this name.', 'NAME_TAKEN', 409);
 
-const nameSchema = postgresTextSchema
+/** As sent, spaces and all: far more than a name needs, so a long text is refused before it is cleaned. */
+const MAX_RAW_NAME = 500;
+
+const nameSchema = postgresTextSchema.max(MAX_RAW_NAME)
   .transform((value) => value.normalize('NFC').replace(/\s+/gu, ' ').trim())
   .refine((value) => value.length > 0 && [...value].length <= MAX_SECTION_NAME);
 export const createSectionSchema = z.strictObject({ name: nameSchema, space_id: boundedTextIdSchema.optional() });
@@ -45,14 +48,16 @@ function change<T>(owner: Owner, work: (tx: Tx) => Promise<T>): Promise<T> {
 
 /** The person's sections in their order, each with the live channels in it. */
 export async function listSpaceSections(owner: Owner): Promise<SpaceSection[]> {
-  const [sections, places] = await Promise.all([
-    db.select({ id: spaceSections.id, name: spaceSections.name, is_open: spaceSections.is_open }).from(spaceSections)
-      .where(own(owner)).orderBy(asc(spaceSections.position), asc(spaceSections.created_at), asc(spaceSections.id)),
-    db.select({ space_id: spaceSectionChannels.space_id, section_id: spaceSectionChannels.section_id }).from(spaceSectionChannels)
-      .innerJoin(spaces, and(eq(spaces.id, spaceSectionChannels.space_id), eq(spaces.org_id, owner.orgId), eq(spaces.is_archived, false)))
-      .where(ownPlace(owner)).orderBy(asc(spaceSectionChannels.space_id)),
-  ]);
-  return sections.map((section) => ({ ...section, space_ids: places.filter((place) => place.section_id === section.id).map((place) => place.space_id) }));
+  const rows = await db.select({ id: spaceSections.id, name: spaceSections.name, is_open: spaceSections.is_open, space_id: spaces.id }).from(spaceSections)
+    .leftJoin(spaceSectionChannels, and(ownPlace(owner), eq(spaceSectionChannels.section_id, spaceSections.id)))
+    .leftJoin(spaces, and(eq(spaces.id, spaceSectionChannels.space_id), eq(spaces.org_id, owner.orgId), eq(spaces.is_archived, false)))
+    .where(own(owner)).orderBy(asc(spaceSections.position), asc(spaceSections.created_at), asc(spaceSections.id), asc(spaces.id));
+  const sections = new Map<string, SpaceSection>();
+  for (const { space_id, ...section } of rows) {
+    if (!sections.has(section.id)) sections.set(section.id, { ...section, space_ids: [] });
+    if (space_id) sections.get(section.id)!.space_ids.push(space_id);
+  }
+  return [...sections.values()];
 }
 
 /** Refuses a name another of the person's sections has, in any capitals (space_sections_name_key), or the list below has. */
@@ -107,9 +112,7 @@ export function orderSpaceSections(owner: Owner, ids: string[]): Promise<void> {
     if (held.length !== ids.length || !held.every((section) => ids.includes(section.id))) {
       throw new SpaceSectionError('Your sections changed in the meantime. Try again.', 'SECTIONS_CHANGED', 409);
     }
-    for (const [index, id] of ids.entries()) {
-      await tx.update(spaceSections).set({ position: index + 1 }).where(and(own(owner), eq(spaceSections.id, id)));
-    }
+    await tx.update(spaceSections).set({ position: sql`array_position(${sql.param(ids)}::text[], ${spaceSections.id})` }).where(own(owner));
   });
 }
 

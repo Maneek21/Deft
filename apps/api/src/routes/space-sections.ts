@@ -1,5 +1,6 @@
 // A person's own sections for their channels (lib/space-sections.ts).
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { z } from 'zod';
 import { boundedTextIdSchema } from '../lib/input-text.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
@@ -10,6 +11,8 @@ import {
 } from '../lib/space-sections.js';
 
 export const spaceSectionRoutes = new Hono();
+
+spaceSectionRoutes.use('*', bodyLimit({ maxSize: 16 * 1024, onError: (c) => c.json({ error: 'Request body is too large', code: 'VALIDATION_ERROR' }, 413) }));
 
 const ownerOf = (c: Context) => { const user = c.get('user'); return { orgId: user.org_id, userId: user.id }; };
 

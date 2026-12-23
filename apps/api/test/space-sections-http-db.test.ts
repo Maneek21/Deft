@@ -6,12 +6,18 @@
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/space-sections-http-db.test.ts
  */
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
+import pg from 'pg';
+import { oauthGrants } from '@deft/db/schema';
+import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { resolveMcpPrincipal } from '../src/lib/mcp-token.js';
+import { issueTokensForGrant, metadataUrls } from '../src/lib/oauth-mcp.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { authMiddleware } from '../src/middleware/auth.js';
+import { mcpAccessRoutes } from '../src/routes/mcp-access.js';
 import { spaceSectionRoutes } from '../src/routes/space-sections.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
@@ -24,6 +30,7 @@ const app = new Hono();
 app.use('/api/*', authMiddleware);
 app.route('/api/space-sections', spaceSectionRoutes);
 app.route('/api/spaces', spaceRoutes);
+app.route('/api/mcp-access', mcpAccessRoutes);
 
 let fx: DrivesFixture;
 const tokens = new Map<string, string>();
@@ -67,6 +74,7 @@ beforeEach(async () => { if (url) await fx.client.query('DELETE FROM space_secti
 after(async () => {
   if (fx) {
     await fx.client.query('DELETE FROM web_sessions WHERE org_id = ANY($1::text[])', [[fx.orgId, fx.otherOrgId]]);
+    await fx.client.query('DELETE FROM mcp_tokens WHERE org_id = $1', [fx.orgId]);
     await fx.teardown();
   }
   await closeDb();
@@ -195,9 +203,66 @@ test('an order names every section once, or nothing changes', opts, async () => 
     assert.deepEqual([res.status, res.body.code], [409, 'SECTIONS_CHANGED']);
   }
   assert.deepEqual(await names(member), ['A', 'B', 'C']);
+  assert.equal((await call(member, 'PUT', '/space-sections/order', { ids: [c.id, a.id, b.id] })).status, 200);
+  assert.deepEqual(await names(member), ['C', 'A', 'B']);
+  const { rows: [written] } = await fx.client.query('SELECT count(DISTINCT cmin::text)::int AS statements FROM space_sections WHERE org_id = $1 AND user_id = $2', [fx.orgId, member]);
+  assert.equal(written.statements, 1, 'the whole order is one statement');
 });
 
-test("an agent's key, no session and a deactivated person are refused", opts, async () => {
+test('the sections and their channels are read in one statement, 300 channels in 20 sections too', opts, async (t) => {
+  const { member } = fx.people;
+  const sections: Section[] = [];
+  for (let i = 0; i < 20; i += 1) sections.push(await make(member, `S${i}`));
+  const { rows } = await fx.client.query(`WITH made AS (
+      INSERT INTO spaces (id, org_id, name, type, created_by) SELECT gen_random_uuid()::text, $1, 'many-' || n, 'public', $2 FROM generate_series(0, 299) n RETURNING id, name
+    ), joined AS (INSERT INTO space_members (id, space_id, user_id) SELECT gen_random_uuid()::text, id, $2 FROM made)
+    SELECT id FROM made ORDER BY id`, [fx.orgId, member]);
+  const spaces = rows.map((row: { id: string }) => row.id);
+  await fx.client.query(`INSERT INTO space_section_channels (org_id, user_id, space_id, section_id)
+    SELECT $1, $2, space_id, ($4::text[])[1 + (n - 1) % 20] FROM unnest($3::text[]) WITH ORDINALITY AS s(space_id, n)`, [fx.orgId, member, spaces, sections.map((one) => one.id)]);
+  const query = t.mock.method(pg.Client.prototype, 'query');
+  const read = await list(member);
+  const statements = query.mock.calls.filter((one) => /space_section/.test(JSON.stringify(one.arguments[0])));
+  query.mock.restore();
+  assert.equal(statements.length, 1);
+  assert.deepEqual(read.map((one) => [one.name, [...one.space_ids].sort()]), sections.map((one, i) => [one.name, spaces.filter((_: string, at: number) => at % 20 === i).sort()]));
+  await fx.client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [spaces]);
+  await fx.client.query('DELETE FROM spaces WHERE id = ANY($1::text[])', [spaces]);
+});
+
+test('a text far longer than a name, or a body over 16 KB, is refused', opts, async () => {
+  const { member } = fx.people;
+  assert.equal((await make(member, `${' '.repeat(200)}Work${' '.repeat(200)}`)).name, 'Work', 'spaces around a name are fine');
+  const long = await call(member, 'POST', '/space-sections', { name: `${' '.repeat(5000)}Later` });
+  assert.deepEqual([long.status, long.body.code], [400, 'VALIDATION_ERROR']);
+  const big = { name: `${' '.repeat(17 * 1024)}Later` };
+  for (const [method, path] of [['POST', '/space-sections'], ['PATCH', `/space-sections/${randomUUID()}`], ['PUT', '/space-sections/order'], ['PUT', `/space-sections/channels/${fx.spaces.team}`]] as const) {
+    const res = await call(member, method, path, big);
+    assert.deepEqual([res.status, res.body.code], [413, 'VALIDATION_ERROR'], `${method} ${path}`);
+  }
+  assert.deepEqual(await names(member), ['Work']);
+});
+
+test('a channel leaves the section when the person is removed from it or it is archived, through the API', opts, async () => {
+  const { owner, member, member2 } = fx.people;
+  const space = await channel([owner, member, member2]);
+  const kept = await channel([member]);
+  const mine = await make(member, 'Work', space);
+  await put(member, kept, mine.id);
+  const theirs = await make(member2, 'Work', space);
+  assert.equal((await call(owner, 'DELETE', `/spaces/${space}/members/${member}`)).status, 200);
+  assert.deepEqual(await list(member), [{ ...mine, space_ids: [kept] }]);
+  assert.equal((await put(member, space, mine.id)).status, 404);
+  assert.deepEqual(await list(member2), [theirs], "the other person's stays");
+  assert.equal((await call(owner, 'POST', `/spaces/${space}/members`, { user_id: member })).status, 201);
+  assert.deepEqual((await list(member))[0]!.space_ids, [kept], 'back in the channel, it starts in Spaces');
+  assert.equal((await put(member, space, mine.id)).status, 200);
+  assert.equal((await call(owner, 'DELETE', `/spaces/${space}`)).status, 200);
+  assert.deepEqual([(await list(member))[0]!.space_ids, (await list(member2))[0]!.space_ids], [[kept], []]);
+  assert.equal((await put(member2, space, theirs.id)).status, 404);
+});
+
+test("an agent's key, a personal AI connection's token, no session and a deactivated person are refused", opts, async () => {
   const { member, agentUser } = fx.people;
   const mine = await make(member, 'Work');
   const away = await fx.addPerson();
@@ -206,8 +271,15 @@ test("an agent's key, no session and a deactivated person are refused", opts, as
   await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, away]);
   const { rows: [employee] } = await fx.client.query('SELECT id FROM agent_employees WHERE user_id = $1', [agentUser]);
   const key = `deft_${randomBytes(24).toString('hex')}`;
-  await fx.client.query('UPDATE agent_employees SET mcp_token_hash = $1 WHERE id = $2', [createHash('sha256').update(key).digest('hex'), employee.id]);
-  for (const who of [null, key, away]) {
+  await fx.client.query('UPDATE agent_employees SET mcp_token_hash = $1 WHERE id = $2', [await bcrypt.hash(key, 4), employee.id]);
+  const minted = await call(member, 'POST', '/mcp-access/tokens', { name: 'My assistant', scopes: ['read:workspace', 'write:workspace'] });
+  assert.equal(minted.status, 201);
+  const personal: string = minted.body.token;
+  const [clientId, scopes] = [randomUUID(), ['read:workspace', 'write:workspace']];
+  const [grant] = await db.insert(oauthGrants).values({ org_id: fx.orgId, user_id: member, client_id: clientId, app_name: 'My assistant', scopes }).returning();
+  const connection = (await issueTokensForGrant(grant!.id, fx.orgId, member, clientId, metadataUrls().resource, scopes)).access_token;
+  for (const token of [key, personal, connection]) assert.ok(await resolveMcpPrincipal(token), 'it works for the AI connection itself');
+  for (const who of [null, key, connection, personal, away]) {
     for (const [method, path, body] of [
       ['GET', '/space-sections', undefined], ['POST', '/space-sections', { name: 'N' }], ['PATCH', `/space-sections/${mine.id}`, { name: 'N' }],
       ['PUT', '/space-sections/order', { ids: [mine.id] }], ['PUT', `/space-sections/channels/${fx.spaces.team}`, { section_id: null }], ['DELETE', `/space-sections/${who === away ? kept.id : mine.id}`, undefined],
