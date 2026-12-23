@@ -845,9 +845,16 @@ spaceRoutes.post('/:id/read', async (c) => {
       .where(eq(messages.space_id, spaceId))
       .orderBy(desc(messages.created_at))
       .limit(1);
+    const latestAt = db.select({ created_at: messages.created_at })
+      .from(messages)
+      .where(eq(messages.space_id, spaceId))
+      .orderBy(desc(messages.created_at))
+      .limit(1);
     const moved = await db.update(spaceMembers)
       .set({
-        last_read_at: new Date(),
+        // Never before that message: a JS Date is cut to the millisecond, and the
+        // message may have been written in this very one.
+        last_read_at: sql`GREATEST(${sql.param(new Date(), spaceMembers.last_read_at)}::timestamp, (${latestAt}))`,
         last_read_message_id: sql`COALESCE((${latestId}), ${spaceMembers.last_read_message_id})`,
       })
       .from(spaces)

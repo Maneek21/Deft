@@ -15,7 +15,10 @@
  * workspace) and at several sizes of answer, the two answer in the same bytes,
  * and the live route asks no more of the database: statements, rows, time in
  * the database, time a connection is held, and connections held at once (at
- * most two, and never more than the route as it was). A query too short to
+ * most two, and never more than the route as it was). The time in the database
+ * is taken by sending each route's statements again, one at a time: statements
+ * that overlap wait for the same processor, so their times in the request add
+ * up to more although nothing more is asked. A query too short to
  * search holds one connection at a time on both and asks for no embedding.
  * The embedding provider is a stubbed `fetch` (no network call); one case
  * gives it an 80 ms round trip, and the live route answers sooner.
@@ -126,13 +129,14 @@ const MARKER = 'obsidianquasar7741';
 
 // ─── What a request asks of the database ─────────────────────────────────────
 
-// Every statement of the app's connections, the rows each returns, and the time each takes. The fixture's own
-// connection is left out, and so is the setting a new connection is given.
-const counter = { on: false, statements: 0, rows: 0, ms: 0 };
+// Every statement of the app's connections with its parameters, the rows each returns, and the time each takes. The
+// fixture's own connection is left out, and so is the setting a new connection is given.
+const counter = { on: false, statements: 0, rows: 0, ms: 0, sent: [] as unknown[][] };
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
   const text: string = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
   if (!counter.on || this === fx?.client || text.startsWith('SET jit')) return realQuery.apply(this, args);
+  counter.sent.push(args.filter((arg) => typeof arg !== 'function'));
   const started = performance.now();
   const done = (result?: { rows?: unknown[] }) => {
     counter.statements += 1;
@@ -1940,10 +1944,12 @@ async function page(fields: {
 }) {
   pagesMade += 1;
   const id = randomUUID();
-  await q(`INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content, scope, space_id, user_id, created_via, is_deleted)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+  // Each page has a confidence of its own, so that no two rank the same: the order of equal pages is the plan's, and
+  // the two routes' plans need not agree on it.
+  await q(`INSERT INTO wiki_pages (id, org_id, type, title, slug, summary, content, scope, space_id, user_id, created_via, is_deleted, confidence)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
   [id, fields.orgId ?? fx.orgId, fields.type ?? 'concept', fields.title, `speed-search-${run}-${pagesMade}`, fields.summary ?? null,
-    fields.content, fields.scope ?? 'org', fields.space ?? null, fields.user ?? null, fields.via ?? null, fields.deleted === true]);
+    fields.content, fields.scope ?? 'org', fields.space ?? null, fields.user ?? null, fields.via ?? null, fields.deleted === true, 1 - pagesMade / 100]);
   return id;
 }
 
@@ -2093,8 +2099,9 @@ after(async () => {
 
 type Measured = {
   bytes: Buffer; text: string; status: number;
-  statements: number; rows: number; ms: number; wall: number;
-  peak: number; held: number; acquisitions: number; embeddings: number;
+  statements: number; rows: number; sent: unknown[][]; wall: number;
+  /** `idle`: how long its connections were held beyond the statements they ran. */
+  peak: number; idle: number; acquisitions: number; embeddings: number;
 };
 
 async function measured(userId: string, path: string): Promise<Measured> {
@@ -2116,7 +2123,7 @@ async function measured(userId: string, path: string): Promise<Measured> {
   ordinary.on('acquire', acquired);
   ordinary.on('release', released);
   const callsBefore = provider.calls;
-  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+  Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, sent: [] });
   const started = performance.now();
   let response: Response;
   let bytes: Buffer;
@@ -2133,8 +2140,8 @@ async function measured(userId: string, path: string): Promise<Measured> {
   assert.equal(busyConnections(), 0, 'no connection is held after a request');
   return {
     bytes, text: bytes.toString('utf8'), status: response.status,
-    statements: counter.statements, rows: counter.rows, ms: counter.ms, wall,
-    peak, held: holds.reduce((sum, one) => sum + one, 0), acquisitions, embeddings: provider.calls - callsBefore,
+    statements: counter.statements, rows: counter.rows, sent: counter.sent, wall,
+    peak, idle: holds.reduce((sum, one) => sum + one, 0) - counter.ms, acquisitions, embeddings: provider.calls - callsBefore,
   };
 }
 
@@ -2148,6 +2155,28 @@ const WARM = 2;
 const ROUNDS = 8;
 /** Time in the database and time held are measured, so they carry noise: the live route may be this much over. */
 const NOISE = (base: number) => base * 0.2 + 3;
+
+/**
+ * The time in the database of each route's statements: the ones a request of it sent, with their parameters, sent
+ * again one at a time on one of the app's connections while the process does nothing else. The two routes take turns,
+ * and the quickest round of each counts: what else the machine does only ever adds time.
+ */
+async function timeInDatabase(sent: Record<'before' | 'live', unknown[][]>): Promise<Record<'before' | 'live', number>> {
+  const times = { before: [] as number[], live: [] as number[] };
+  const client = await ordinary.connect();
+  try {
+    for (let round = -WARM; round < ROUNDS; round += 1) {
+      for (const side of round % 2 ? ['live', 'before'] as const : ['before', 'live'] as const) {
+        const started = performance.now();
+        for (const args of sent[side]) await realQuery.apply(client, args);
+        if (round >= 0) times[side].push(performance.now() - started);
+      }
+    }
+  } finally {
+    client.release();
+  }
+  return { before: Math.min(...times.before), live: Math.min(...times.live) };
+}
 
 type Case = {
   label: string; viewer: () => string; q: string; rttMs?: number;
@@ -2193,14 +2222,19 @@ async function pairedCase(c: Case) {
   } else {
     assert.ok(Math.max(...peaks(sides.live)) <= c.livePeak, `${c.label}: the live route holds at most ${c.livePeak} at once`);
   }
-  const m = (side: Measured[], key: 'ms' | 'held' | 'wall' | 'statements' | 'rows') => median(side.map((one) => one[key]));
+  for (const args of [...sides.before[0]!.sent, ...sides.live[0]!.sent]) {
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text;
+    assert.match(text, /^\s*(?:select|with)\b/i, `${c.label}: only reads, so they can be sent again`);
+  }
+  const ms = await timeInDatabase({ before: sides.before[0]!.sent, live: sides.live[0]!.sent });
+  const m = (side: Measured[], key: 'idle' | 'wall' | 'statements' | 'rows') => median(side.map((one) => one[key]));
   const line = `${c.label}: statements ${m(sides.before, 'statements')} -> ${m(sides.live, 'statements')}, rows ${m(sides.before, 'rows')} -> ${m(sides.live, 'rows')}, `
-    + `db ms ${m(sides.before, 'ms').toFixed(1)} -> ${m(sides.live, 'ms').toFixed(1)}, held ms ${m(sides.before, 'held').toFixed(1)} -> ${m(sides.live, 'held').toFixed(1)}, `
+    + `db ms ${ms.before.toFixed(1)} -> ${ms.live.toFixed(1)}, held beyond ms ${m(sides.before, 'idle').toFixed(1)} -> ${m(sides.live, 'idle').toFixed(1)}, `
     + `peak ${peaks(sides.before).join('/')} -> ${peaks(sides.live).join('/')}, wall ms ${m(sides.before, 'wall').toFixed(1)} -> ${m(sides.live, 'wall').toFixed(1)}`;
   report.push(line);
   realConsole.log(line);
-  assert.ok(m(sides.live, 'ms') <= m(sides.before, 'ms') + NOISE(m(sides.before, 'ms')), `${c.label}: time in the database`);
-  assert.ok(m(sides.live, 'held') <= m(sides.before, 'held') + NOISE(m(sides.before, 'held')), `${c.label}: time a connection is held`);
+  assert.ok(ms.live <= ms.before + NOISE(ms.before), `${c.label}: time in the database`);
+  assert.ok(m(sides.live, 'idle') <= m(sides.before, 'idle') + NOISE(m(sides.before, 'idle')), `${c.label}: time a connection is held beyond its statements`);
   if (c.hidesMarker) {
     for (const one of [...sides.before, ...sides.live]) assert.ok(!one.text.includes(MARKER), `${c.label}: no page this viewer may not read`);
   }
@@ -2291,7 +2325,7 @@ test('the embedding holds no connection during its round trip, and asks once wit
 async function contextPair(label: string, params: Parameters<typeof liveContext.retrieveContextWithDiagnostics>[0], hidesMarker: boolean) {
   const measure = async (call: () => Promise<unknown>) => {
     const callsBefore = provider.calls;
-    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0 });
+    Object.assign(counter, { on: true, statements: 0, rows: 0, ms: 0, sent: [] });
     try {
       const value = await call();
       return { text: JSON.stringify(value), statements: counter.statements, rows: counter.rows, embeddings: provider.calls - callsBefore };

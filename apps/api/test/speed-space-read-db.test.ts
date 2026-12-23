@@ -139,6 +139,19 @@ test('reading the whole room names its latest message, a reply too, and is read 
   }
 });
 
+test('a room read in the very moment its latest message was written is read up to that message', { skip }, async () => {
+  // The message's time has microseconds and the app's clock has not, so the message can seem to be later than the read.
+  const { rows: [ahead] } = await client.query(
+    "UPDATE messages SET created_at=(now() AT TIME ZONE 'UTC') + interval '5 seconds' WHERE id=$1 RETURNING created_at::text AS at", [besideMessage]);
+  try {
+    await setMarker(besides, null);
+    assert.equal((await read(besides)).status, 200);
+    assert.deepEqual(await marker(besides), { at: ahead.at, message: besideMessage });
+  } finally {
+    await client.query('UPDATE messages SET created_at=$2::timestamp WHERE id=$1', [besideMessage, at('5')]);
+  }
+});
+
 test('a room without messages keeps the message its marker named', { skip }, async () => {
   await setMarker(empty, null, 'gone');
   assert.equal((await read(empty)).status, 200);
