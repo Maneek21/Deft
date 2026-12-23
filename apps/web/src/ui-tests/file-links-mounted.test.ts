@@ -7,7 +7,8 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // Download links for files in drives, mounted in Chromium with the API mocked:
 // the page someone with a link sees, the file page's links and Share outside,
-// and Settings → Links outside. Each screen is the real page component.
+// the same in a file's row menu on its drive's page, and Settings → Links
+// outside. Each screen is the real page component.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -35,10 +36,12 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${at('lib/auth-context.tsx')};
 import Outside from ${at('app/f/link/page.tsx')};
 import FilePage from ${at('app/(app)/f/[fileId]/page.tsx')};
+import DrivePage from ${at('app/(app)/drive/[driveId]/page.tsx')};
 import Settings from ${at('app/(app)/settings/links/page.tsx')};
-window.__deftTestParams = { fileId: 'file1' };
-const Page = { '/f/link': Outside, '/f/file1': FilePage, '/settings/links': Settings }[location.pathname];
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Page)));`,
+window.__deftTestParams = { fileId: 'file1', driveId: 'd1' };
+const Page = { '/f/link': Outside, '/f/file1': FilePage, '/drive/d1': DrivePage, '/settings/links': Settings }[location.pathname];
+window.__root = createRoot(document.getElementById('root'));
+window.__root.render(createElement(AuthProvider, null, createElement(Page)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -54,25 +57,25 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       },
     }],
   });
-  return { js: result.outputFiles[0].text as string, css: await appStyles(['src/app', 'src/components/drive', 'src/components/auth-screen.tsx', 'src/components/empty-state.tsx']) };
+  return { js: result.outputFiles[0].text as string, css: await appStyles(['src/app', 'src/components/controls', 'src/components/drive', 'src/components/auth-screen.tsx', 'src/components/empty-state.tsx']) };
 })();
 
 type Seen = { method: string; path: string; body: any; headers: Record<string, string> };
 type Answer = { status?: number; body: unknown; type?: string } | null;
 
-async function openPage(browser: any, address: string, answer: (seen: Seen) => Answer, options: { role?: string; phone?: boolean } = {}) {
+async function openPage(browser: any, address: string, answer: (seen: Seen) => Answer | Promise<Answer>, options: { role?: string; phone?: boolean; timezone?: string } = {}) {
   const { js, css } = await bundle();
-  const context = await browser.newContext({ viewport: options.phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: Boolean(options.phone) });
+  const context = await browser.newContext({ viewport: options.phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: Boolean(options.phone), timezoneId: options.timezone });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN });
   const tab = await context.newPage();
   tab.setDefaultTimeout(6000);
   const seen: Seen[] = [];
   const outside: string[] = [];
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== ORIGIN) { outside.push(request.url()); return route.abort(); }
-    if (url.pathname === address.split('#')[0]) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
+    if (url.pathname === address.split(/[#?]/)[0]) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
     if (!url.pathname.startsWith('/api/')) return route.abort();
     const send = (status: number, body: unknown, type = 'application/json') =>
       route.fulfill({ status, contentType: type, body: type === 'application/json' ? JSON.stringify(body) : String(body) });
@@ -81,7 +84,7 @@ async function openPage(browser: any, address: string, answer: (seen: Seen) => A
     }
     const one = { method: request.method(), path: url.pathname + url.search, body: request.postDataJSON?.() ?? null, headers: request.headers() };
     seen.push(one);
-    const got = answer(one);
+    const got = await answer(one);
     return got ? send(got.status ?? 200, got.body, got.type) : send(404, { error: 'Not found', code: 'NOT_FOUND' });
   });
   await tab.goto(`${ORIGIN}${address}`);
@@ -161,6 +164,49 @@ test('a busy or unreachable server offers another try, and a new link in the sam
   await tab.context().close();
 });
 
+test('another link opened during a download stops it, and its own Download works; leaving the page stops one too', async () => {
+  let finish: (() => void) | null = null;
+  const { tab, seen } = await openPage(browser, `/f/link#${TOKEN}`, async (r) => {
+    if (r.path === '/api/file-links/open') return { body: { ...SHARED, file_name: r.body.token === OTHER ? 'Other.pdf' : 'Depot plan.pdf' } };
+    if (r.body.token === TOKEN) await new Promise<void>((resolve) => { finish = resolve; });
+    return { body: 'the bytes', type: 'application/pdf' };
+  });
+  const stopped: string[] = [];
+  tab.on('requestfailed', (request: any) => { if (request.url().endsWith('/download')) stopped.push(request.postDataJSON().token); });
+  await tab.getByRole('button', { name: 'Download' }).click();
+  await tab.getByRole('button', { name: 'Downloading…' }).waitFor();
+  await tab.evaluate((next: string) => { location.hash = next; }, OTHER);
+  await tab.getByRole('heading', { name: 'Other.pdf' }).waitFor();
+  const button = tab.getByRole('button', { name: 'Download', exact: true });
+  await button.waitFor();
+  assert.equal(await button.isEnabled(), true);
+  assert.deepEqual(stopped, [TOKEN]);
+  const [saved] = await Promise.all([tab.waitForEvent('download'), button.click()]);
+  assert.equal(saved.suggestedFilename(), 'Other.pdf');
+  await tab.getByRole('status').filter({ hasText: 'Downloaded' }).waitFor();
+  finish!();
+  await tab.evaluate((next: string) => { location.hash = next; }, TOKEN);
+  await tab.getByRole('heading', { name: 'Depot plan.pdf' }).waitFor();
+  await tab.getByRole('button', { name: 'Download' }).click();
+  await tab.getByRole('button', { name: 'Downloading…' }).waitFor();
+  await tab.evaluate(() => { (window as any).__root.unmount(); });
+  await tab.waitForTimeout(200);
+  assert.deepEqual(stopped, [TOKEN, TOKEN]);
+  assert.equal(seen.filter((r) => r.path === '/api/file-links/download').length, 3);
+  finish!();
+  await tab.context().close();
+});
+
+test('the page has the default highlight whatever a person chose, and its end names the time zone', async () => {
+  const { tab } = await openPage(browser, `/f/link#${TOKEN}`, () => ({ body: { ...SHARED, expires_at: '2027-01-15T12:30:00.000Z' } }), { role: 'member', timezone: 'Asia/Kolkata' });
+  await tab.getByText('This link ends on January 15, 2027 at 6:00 PM GMT+5:30.').waitFor();
+  const fill = () => tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--hl-fill').trim());
+  const violet = await fill();
+  await tab.evaluate(() => { localStorage.setItem('deft-accent', 'moss'); document.documentElement.setAttribute('data-accent', 'moss'); });
+  assert.equal(await fill(), violet);
+  await tab.context().close();
+});
+
 // ---------------------------------------------------------------------------
 
 const FILE = {
@@ -173,7 +219,7 @@ const link = (id: string, more: object = {}) => ({
 });
 type FileState = { enabled: boolean; links: any[]; canEdit?: boolean; history?: boolean; refuse?: { status: number; body: unknown } };
 const fileApi = (state: FileState) => (r: Seen): Answer => {
-  if (r.path === '/api/drive-files/capabilities') return { body: { files_enabled: true, max_file_bytes: 1e6, pdf_viewer: false } };
+  if (r.path === '/api/drive-files/capabilities') return { body: { files_enabled: true, max_file_bytes: 1e6, pdf_viewer: false, links_outside: state.enabled } };
   if (r.path === '/api/members') return { body: [{ id: 'me', name: 'Mira Sol' }] };
   if (r.path === '/api/drive-files/file1') {
     return { body: { file: FILE, drive: { id: 'd1', name: 'Depots', kind: 'open' }, folders: [], role: 'edit', can_edit: state.canEdit ?? true, can_see_versions: state.history ?? true, can_delete_forever: false } };
@@ -231,7 +277,7 @@ test('the file’s links: who, when, how often; Copy, and Turn off after a quest
   await rows.first().waitFor();
   const [a, b] = await rows.allInnerTexts();
   assert.match(a!, /Ends .*\n[\s\S]*Made by Omar Fenwick, 1d ago[\s\S]*Downloaded 3 times, last 2h ago/);
-  assert.match(b!, /Version 1[\s\S]*Not downloaded yet[\s\S]*Doesn’t work now: Omar Fenwick can’t edit this drive any more/);
+  assert.match(b!, /Version 1[\s\S]*Not downloaded yet[\s\S]*Doesn’t work now: Omar Fenwick can no longer share this file\./);
   assert.equal(await rows.nth(1).getByRole('button', { name: /^Copy/ }).count(), 0);
   await rows.first().getByRole('button', { name: /^Copy the link that ends/ }).click();
   await tab.getByText('Link copied.').waitFor();
@@ -265,7 +311,99 @@ test('a viewer and a guest who edits get no Share outside and ask for no links; 
   await tab.context().close();
 });
 
+test('Copy pressed twice asks once', async () => {
+  const { tab, seen } = await openPage(browser, '/f/file1', fileApi({ enabled: true, links: [link('a')] }), { role: 'member' });
+  await tab.getByRole('button', { name: /^Copy the link that ends/ }).dblclick();
+  await tab.getByText('Link copied.').waitFor();
+  assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 1);
+  await tab.getByRole('button', { name: /^Copy the link that ends/ }).press('Enter');
+  await tab.waitForTimeout(200);
+  assert.equal(seen.filter((r) => r.path.endsWith('/copy')).length, 2, 'later it can be copied again');
+  await tab.context().close();
+});
+
+/** The drive's page with one file, and one in the trash. */
+const driveApi = (state: { enabled: boolean; role?: string; restored?: boolean }) => (r: Seen): Answer => {
+  const drive = { id: 'd1', name: 'Depots', icon: null, kind: 'private', role: state.role ?? 'edit' };
+  if (r.path === '/api/drives') return { body: { drives: [{ ...drive, system_key: null, default_role: null, frozen: false, pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null }] } };
+  if (r.path === '/api/drives/d1') return { body: { drive } };
+  if (r.path === '/api/drives/d1/tree') return { body: { folders: [], documents: [] } };
+  if (r.path === '/api/drives/d1/trash') return { body: { items: [] } };
+  if (r.path === '/api/spaces') return { body: [] };
+  if (r.path === '/api/drive-files?drive_id=d1') return { body: { files: [FILE] } };
+  if (r.path === '/api/drive-files/trash?drive_id=d1') {
+    return { body: { files: state.restored ? [] : [{ id: 'gone1', name: 'old-plan.txt', size_bytes: 9, mime_type: 'text/plain', deleted_at: inDays(-1), deleted_by: 'me' }], can_delete_forever: false } };
+  }
+  if (r.path === '/api/drive-files/gone1/restore') { state.restored = true; return { body: { file: { ...FILE, id: 'gone1' }, links_work_again: true } }; }
+  return fileApi({ enabled: state.enabled, links: [] })(r);
+};
+
+test('a file’s row menu on the drive’s page has Share outside for an editor who is no guest, while the workspace allows links', async () => {
+  const { tab, seen } = await openPage(browser, '/drive/d1', driveApi({ enabled: true }), { role: 'member' });
+  await tab.getByRole('button', { name: 'Actions for depot-plan.txt' }).click();
+  await tab.getByRole('menuitem', { name: 'Share outside' }).click();
+  await tab.getByRole('dialog', { name: 'Share “depot-plan.txt” outside' }).getByRole('button', { name: 'Make link' }).click();
+  await tab.getByRole('dialog', { name: 'Your link is ready' }).waitFor();
+  assert.deepEqual(seen.find((r) => r.method === 'POST')!.body, { days: 7, version: 2 });
+  await tab.context().close();
+  for (const [state, role] of [[{ enabled: false }, 'member'], [{ enabled: true }, 'guest'], [{ enabled: true, role: 'view' }, 'member']] as const) {
+    const other = await openPage(browser, '/drive/d1', driveApi(state), { role });
+    await other.tab.getByRole('button', { name: 'Actions for depot-plan.txt' }).click();
+    await other.tab.getByRole('menuitem', { name: 'Download' }).waitFor();
+    assert.equal(await other.tab.getByText('Share outside').count(), 0, JSON.stringify([state, role]));
+    await other.tab.context().close();
+  }
+});
+
+test('restoring a file whose links work again says so', async () => {
+  const { tab } = await openPage(browser, '/drive/d1?tab=trash', driveApi({ enabled: true }), { role: 'member', phone: true });
+  await tab.getByRole('button', { name: 'Restore old-plan.txt' }).click();
+  await tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Restore old-plan.txt' }).count(), 0);
+  await tab.context().close();
+});
+
 // ---------------------------------------------------------------------------
+
+test('Settings → Links outside: a page that fails says so, asks for no other page, and Try again gets it', async () => {
+  let down = true;
+  const row = (id: string) => ({ ...link(id), file_id: `f-${id}`, file_name: `${id}.txt`, in_trash: false });
+  const { tab, seen } = await openPage(browser, '/settings/links', (r) => {
+    if (r.path === '/api/file-links') return { body: { enabled: true, links: [row('one')], next: '5_2' } };
+    if (r.path !== '/api/file-links?after=5_2') return null;
+    return down ? { status: 500, body: { error: 'x', code: 'INTERNAL_ERROR' } } : { body: { enabled: true, links: [row('two')], next: '7_3' } };
+  }, { role: 'owner' });
+  await tab.getByRole('button', { name: 'Show more' }).click();
+  await tab.getByRole('alert').filter({ hasText: 'Couldn’t load more links.' }).waitFor();
+  assert.equal(await tab.getByRole('button', { name: 'Show more' }).count(), 0);
+  assert.equal(await tab.getByRole('link', { name: 'one.txt' }).count(), 1, 'what was loaded stays');
+  const again = tab.getByRole('button', { name: 'Try again' });
+  await again.click();
+  await tab.getByRole('alert').filter({ hasText: 'Couldn’t load more links.' }).waitFor();
+  down = false;
+  await again.click();
+  await tab.getByRole('link', { name: 'two.txt' }).waitFor();
+  assert.equal(await tab.getByRole('alert').count(), 0);
+  await tab.getByRole('button', { name: 'Show more' }).waitFor();
+  assert.deepEqual([...new Set(seen.map((r) => r.path).filter((p) => p.startsWith('/api/file-links')))], ['/api/file-links', '/api/file-links?after=5_2'], 'no page past the one that failed');
+  await tab.context().close();
+});
+
+test('Settings → Links outside: why a link doesn’t work, and a file in the trash', async () => {
+  const { tab } = await openPage(browser, '/settings/links', () => ({ body: { enabled: true, next: null, links: [
+    { ...link('a', { works: false }), file_id: 'f-a', file_name: 'budget.xlsx', in_trash: false },
+    { ...link('b', { works: false }), file_id: null, file_name: null, in_trash: true },
+    { ...link('c', { works: false }), file_id: null, file_name: null, in_trash: false },
+  ] } }), { role: 'admin', phone: true });
+  const rows = tab.locator('[data-workspace-link]');
+  await rows.first().waitFor();
+  const [a, b, c] = await rows.allInnerTexts();
+  assert.match(a!, /^budget\.xlsx[\s\S]*Doesn’t work now: Omar Fenwick can no longer share this file\./);
+  assert.match(b!, /^A file in the trash[\s\S]*Doesn’t work now/);
+  assert.match(c!, /^A file you can’t open[\s\S]*Doesn’t work now/);
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  await tab.context().close();
+});
 
 test('Settings → Links outside: every link, no name for a file that can’t be opened, the switch, Turn off and more pages', async () => {
   const state = { enabled: true, gone: new Set<string>() };

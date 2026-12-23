@@ -232,6 +232,9 @@ export async function downloadDriveFile(fileId: string, name: string, versionId?
   saveBlob(await fetchDriveFileBlob(fileId, 'application/octet-stream', versionId), name);
 }
 
+/** Said after a restore or a move that made the file's links work again (`links_work_again` in the API's answer). */
+export const LINKS_WORK_AGAIN = 'Its links for people outside work again.';
+
 /** Has the browser save `blob` as `name`. The caller made it application/octet-stream. */
 export function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);

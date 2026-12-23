@@ -24,12 +24,15 @@ export function workspaceFileLinkPages(scope: string | null) {
 type LinkBase = {
   id: string; created_by_name: string | null; created_at: string; expires_at: string;
   download_count: number; last_downloaded_at: string | null;
-  /** False while its maker can't edit the file's drive, or links are off for the workspace. */
+  /** False while its maker can't share the file, it is in the trash, or links are off for the workspace. */
   works: boolean;
 };
+/** Said beside a link that stopped although its file is there for the reader: its maker lost the right to share it. */
+export const makerCannotShare = (link: Pick<LinkBase, 'created_by_name'>) => `Doesn’t work now: ${link.created_by_name ?? 'someone'} can no longer share this file.`;
 export type FileLink = LinkBase & { version_number: number; current_version: boolean };
 export type FileLinks = { enabled: boolean; links: FileLink[] };
-export type WorkspaceFileLink = LinkBase & { file_id: string | null; file_name: string | null };
+/** No id and name: the reader can't open the file. `in_trash`: it is in the trash of a drive they can edit. */
+export type WorkspaceFileLink = LinkBase & { file_id: string | null; file_name: string | null; in_trash: boolean };
 export type WorkspaceFileLinks = { enabled: boolean; links: WorkspaceFileLink[]; next: string | null };
 export type MadeFileLink = { link: { id: string; expires_at: string }; path: string };
 
@@ -79,9 +82,9 @@ export async function openOutsideFile(token: string, signal?: AbortSignal): Prom
 }
 
 /** The file's bytes, always as application/octet-stream, so the browser saves them and never shows them here. */
-export async function fetchOutsideFile(token: string): Promise<{ ok: true; blob: Blob } | OutsideRefusal> {
+export async function fetchOutsideFile(token: string, signal: AbortSignal): Promise<{ ok: true; blob: Blob } | OutsideRefusal> {
   try {
-    const res = await send('download', token);
+    const res = await send('download', token, signal);
     return res.ok ? { ok: true, blob: new Blob([await res.arrayBuffer()], { type: 'application/octet-stream' }) } : await refusal(res);
   } catch {
     return unreachable;

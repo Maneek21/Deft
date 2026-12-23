@@ -8,18 +8,21 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { driveWrite } from '@/lib/drive-actions';
-import { downloadsLabel, WORKSPACE_FILE_LINKS_PATH, workspaceFileLinkPages, type WorkspaceFileLinks } from '@/lib/file-links';
+import { downloadsLabel, makerCannotShare, WORKSPACE_FILE_LINKS_PATH, workspaceFileLinkPages, type WorkspaceFileLinks } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
+import { DRIVE_FILES_CAPABILITIES_KEY } from '@/lib/drive-files';
 import { fetchScopedJson } from '@/components/documents/document-keys';
 import { Callout } from '@/components/controls/callout';
 import { TurnOffLinkDialog } from '@/components/drive/file-links';
 
 export default function SettingsLinksPage() {
   const { user, sessionCacheScope } = useAuth();
+  const { mutate } = useSWRConfig();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
   const pages = useSWRInfinite<WorkspaceFileLinks>(workspaceFileLinkPages(isAdmin ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
   const data = isAdmin ? pages.data : undefined;
@@ -28,6 +31,8 @@ export default function SettingsLinksPage() {
   const links = [...new Map((data ?? []).flatMap((page) => page.links).map((link) => [link.id, link])).values()];
   const more = Boolean(data?.at(-1)?.next);
   const loadingMore = pages.isValidating && pages.size > (data?.length ?? 0);
+  // The next page was asked for and refused: what is loaded stays, and only that page is asked for again.
+  const moreFailed = Boolean(pages.error) && pages.size > (data?.length ?? 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [turningOff, setTurningOff] = useState<string | null>(null);
@@ -39,6 +44,8 @@ export default function SettingsLinksPage() {
     const outcome = await driveWrite(() => api.patch(WORKSPACE_FILE_LINKS_PATH, { enabled: !enabled }), 'Could not change the setting');
     if (!outcome.ok) setError(outcome.message);
     await pages.mutate();
+    // Share outside is offered, or not, by what the capabilities say.
+    void mutate(DRIVE_FILES_CAPABILITIES_KEY);
     setBusy(false);
   };
 
@@ -90,7 +97,7 @@ export default function SettingsLinksPage() {
               ) : (
                 <ul className="flex flex-col">
                   {links.map((link) => {
-                    const name = link.file_name ?? 'A file you can’t open';
+                    const name = link.file_name ?? (link.in_trash ? 'A file in the trash' : 'A file you can’t open');
                     return (
                       <li key={link.id} data-workspace-link="" className="flex min-w-0 items-center gap-3 border-b py-3 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--ghost-border)' }}>
                         <div className="min-w-0 flex-1">
@@ -100,7 +107,7 @@ export default function SettingsLinksPage() {
                           <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(link.expires_at)}>
                             {`Made by ${link.created_by_name ?? 'someone'}, ${formatRelative(link.created_at)} · Ends ${formatFullDate(link.expires_at)} · ${downloadsLabel(link, formatRelative)}`}
                           </p>
-                          {enabled && !link.works && <p className="mt-0.5 text-[12px]" style={{ color: 'var(--on-surface)' }}>Doesn’t work now</p>}
+                          {enabled && !link.works && <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{link.file_id ? makerCannotShare(link) : 'Doesn’t work now'}</p>}
                         </div>
                         <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0" aria-label={`Turn off the link to ${name}, made by ${link.created_by_name ?? 'someone'}`}
                           onClick={() => setTurningOff(link.id)}>Turn off</button>
@@ -109,7 +116,13 @@ export default function SettingsLinksPage() {
                   })}
                 </ul>
               )}
-              {more && (
+              {more && moreFailed && (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn’t load more links.</p>
+                  <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" aria-busy={loadingMore} onClick={() => { if (!loadingMore) void pages.setSize(pages.size); }}>Try again</button>
+                </div>
+              )}
+              {more && !moreFailed && (
                 <button type="button" className="deft-btn deft-btn-ghost mt-3" disabled={loadingMore} onClick={() => { void pages.setSize(pages.size + 1); }}>
                   {loadingMore ? 'Loading…' : 'Show more'}
                 </button>

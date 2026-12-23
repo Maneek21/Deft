@@ -5,7 +5,7 @@
 // downloads nothing. A link that stopped, for any reason, and a wrong one
 // show the same words. The token stays in the address, so a reload works.
 
-import { useEffect, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX } from 'react';
 import { Download, LinkIcon } from 'lucide-react';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { DriveFileIcon } from './drive-file-icon';
@@ -14,16 +14,18 @@ import { fetchOutsideFile, openOutsideFile, readFileLinkToken, type OutsideFile 
 
 type State = { kind: 'loading' } | { kind: 'gone' } | { kind: 'failed'; message: string } | { kind: 'open'; token: string; file: OutsideFile };
 
-/** In the reader's own time zone: they have no account to take one from. */
-const endsAt = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+/** In the reader's own time zone, which it names: they have no account to take one from. */
+const endsAt = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 
 export function OutsideFilePage(): JSX.Element {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [downloading, setDownloading] = useState(false);
+  const running = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState<{ tone: 'error' | 'done'; text: string } | null>(null);
 
-  // Another link pasted over this one changes only what is after `#`.
+  // Another link pasted over this one changes only what is after `#`. A download of the last one stops, as it does
+  // when the page is left (below).
   useEffect(() => {
     const again = () => setAttempt((n) => n + 1);
     window.addEventListener('hashchange', again);
@@ -40,17 +42,25 @@ export function OutsideFilePage(): JSX.Element {
       if (controller.signal.aborted) return;
       setState(opened.ok ? { kind: 'open', token, file: opened.file } : opened.gone ? { kind: 'gone' } : { kind: 'failed', message: opened.message });
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      running.current?.abort();
+      running.current = null;
+      setDownloading(false);
+    };
   }, [attempt]);
 
   const download = async (token: string, file: OutsideFile) => {
     if (downloading) return;
+    const controller = new AbortController();
+    running.current = controller;
     setDownloading(true);
     setNotice(null);
-    const got = await fetchOutsideFile(token);
+    const got = await fetchOutsideFile(token, controller.signal);
+    // Stopped: the page shows another link by now, or is gone.
+    if (controller.signal.aborted) return;
+    running.current = null;
     setDownloading(false);
-    // Another link was opened in this tab meanwhile.
-    if (readFileLinkToken(window.location.hash) !== token) return;
     if (got.ok) {
       saveBlob(got.blob, file.file_name);
       setNotice({ tone: 'done', text: 'Downloaded. Look in your downloads folder.' });

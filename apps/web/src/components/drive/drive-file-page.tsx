@@ -24,7 +24,7 @@ import { namesWithDefty } from '@/lib/collab-people';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
   CATEGORY_LABEL, chooseDrivePreview, downloadDriveFile, driveFileCategory, driveFileKey, driveFilePageKey, driveFilePreviewKey, driveFilesKey,
-  driveFileTrashKey, driveFileVersionsKey, fetchDriveFileBlob, formatBytes, parseCsvPreview, uploadDriveFile,
+  driveFileTrashKey, driveFileVersionsKey, fetchDriveFileBlob, formatBytes, LINKS_WORK_AGAIN, parseCsvPreview, uploadDriveFile,
   type DriveFileDetail, type DriveFileDto, type DriveFileVersion,
 } from '@/lib/drive-files';
 import { EmptyState } from '@/components/empty-state';
@@ -144,6 +144,8 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), org?.defty_user_id ?? null), [people.data, org?.defty_user_id]);
   const [message, setMessage] = useState<string | null>(null);
+  /** Said after a change that went through. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | 'share' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -153,7 +155,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
 
   const refresh = async (driveIds: string[] = []) => {
     await Promise.allSettled([
-      detail.mutate(), versions.mutate(),
+      detail.mutate(), versions.mutate(), links.mutate(),
       ...driveIds.flatMap((id) => [mutate(driveFilesKey(id)), mutate(driveFileTrashKey(id))]),
     ]);
   };
@@ -170,6 +172,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
     if (busy) return;
     setBusy(true);
     setMessage(null);
+    setNotice(null);
     const outcome = await request();
     if (!outcome.ok) setMessage(outcome.message ?? 'Something went wrong');
     setBusy(false);
@@ -311,6 +314,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
           </div>
         </header>
         {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
+        {notice && <Callout tone="info" onClose={() => setNotice(null)}>{notice}</Callout>}
         {uploading && (
           <div role="status" aria-live="polite" className="flex flex-col gap-1">
             <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Uploading the new version…</span>
@@ -396,9 +400,10 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
           fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} onClose={() => setDialog(null)}
           onMove={(target) => {
             void write(async () => {
-              const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
+              const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
                 'Could not move the file');
               if (outcome.ok) setDialog(null);
+              if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
               await refresh([drive.id, target.driveId]);
               return outcome;
             });

@@ -10,7 +10,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { Copy } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite, fetchJson } from '@/lib/drive-actions';
-import { downloadsLabel, FILE_LINK_DAY_OPTIONS, fileLinksKey, type FileLink, type FileLinks, type MadeFileLink } from '@/lib/file-links';
+import { downloadsLabel, FILE_LINK_DAY_OPTIONS, fileLinksKey, makerCannotShare, type FileLink, type FileLinks, type MadeFileLink } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -155,7 +155,7 @@ function LinkRow({ link, enabled, onCopy, onTurnOff }: {
       <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>Made by {who}, {formatRelative(link.created_at)}</p>
       <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{downloadsLabel(link, formatRelative)}</p>
       {enabled && !link.works && (
-        <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>Doesn’t work now: {who} can’t edit this drive any more.</p>
+        <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{makerCannotShare(link)}</p>
       )}
       <div className="flex flex-wrap items-center gap-1 pt-1">
         {link.works && (
@@ -178,10 +178,15 @@ export function FileLinksCard({ fileId, onShare }: { fileId: string; onShare: ()
   const [status, setStatus] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
   const [turningOff, setTurningOff] = useState<string | null>(null);
   const [shown, setShown] = useState<{ url: string } | null>(null);
+  const copying = useRef(false);
 
   const copy = async (link: FileLink) => {
+    // A second press before the answer asks nothing.
+    if (copying.current) return;
+    copying.current = true;
     setStatus(null);
     const outcome = await driveWrite<{ path: string }>(() => api.post(`${fileLinksKey(fileId)}/${encodeURIComponent(link.id)}/copy`), 'Could not copy the link');
+    copying.current = false;
     if (!outcome.ok) { setStatus({ tone: 'error', text: outcome.message }); void links.mutate(); return; }
     const url = absolute(outcome.body.path);
     // Some browsers let a page copy only right after a click: then the link is shown, to copy from there.
