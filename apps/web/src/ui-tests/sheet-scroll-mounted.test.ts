@@ -14,7 +14,7 @@ const { build } = require('esbuild');
 const HARNESS = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { cellKey, createEmptySnapshot, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
+import { cellKey, createEmptySnapshot, SHEET_YDOC_KEYS, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { SheetEditor } from './src/components/sheets/sheet-editor';
 
 const { rows, cols, frozenRows = 0, frozenCols = 0, wide } = window.__sheet;
@@ -27,6 +27,15 @@ for (let r = 0; r < Math.min(rows, 200); r += 1) snap.cells[key(r, 0)] = r % 2 ?
 snap.cells[key(4, 1)] = 'Tea';
 const ydoc = snapshotToYDoc(snap);
 window.__at = (r, c) => yDocToSnapshot(ydoc).cells[key(r, c)] ?? null;
+/** Someone else adds a row or a column, or deletes a row. */
+window.__others = {
+  addRow: (at) => ydoc.transact(() => ydoc.getArray(SHEET_YDOC_KEYS.rows).insert(at, ['rAdded0' + at]), 'remote'),
+  addCol: (at) => ydoc.transact(() => {
+    ydoc.getMap(SHEET_YDOC_KEYS.colMeta).set('cAdded0' + at, { name: 'New', type: 'auto', width: 120 });
+    ydoc.getArray(SHEET_YDOC_KEYS.cols).insert(at, ['cAdded0' + at]);
+  }, 'remote'),
+  deleteRow: (at) => ydoc.transact(() => ydoc.getArray(SHEET_YDOC_KEYS.rows).delete(at, 1), 'remote'),
+};
 const states = new Map();
 const listeners = new Set();
 const awareness = { clientID: 1, getStates: () => states, setLocalStateField() {}, on: (_, f) => listeners.add(f), off: (_, f) => listeners.delete(f) };
@@ -118,11 +127,12 @@ async function open(t: TestContext, sheet: Sheet, size = { width: 1000, height: 
   const selected = () => page.locator('[data-sheet-selection-label]').textContent();
   const at = (row: number, col: number) => page.evaluate(([r, c]: number[]) => (window as any).__at(r, c), [row, col]);
   const stays = async (what: () => Promise<unknown>) => {
-    const was = await place();
+    const { top, left } = await place();
     await what();
     await settle();
     await settle();
-    assert.deepEqual(await place(), was, 'the sheet did not move');
+    const now = await place();
+    assert.deepEqual({ top: now.top, left: now.left }, { top, left }, 'the sheet did not move');
   };
   return { page, cell, settle, place, wheel, inView, shows, selected, at, stays, errors };
 }
@@ -254,6 +264,30 @@ test("another person's selection does not move the sheet", async (t) => {
   await wheel('down', 500);
   assert.match(await cell('D91').getAttribute('style'), /rgb\(255, 0, 0\)|#ff0000/);
   assert.equal(await selected(), 'B5');
+});
+
+for (const [what, change] of [
+  ['a row below', () => (window as any).__others.addRow(9)],
+  ['a row above', () => (window as any).__others.addRow(1)],
+  ['a column', () => (window as any).__others.addCol(1)],
+] as const) {
+  test(`${what} that someone else adds does not move the sheet`, async (t) => {
+    const { page, cell, wheel, stays, shows, selected } = await open(t, SHEET);
+    await cell('B5').click();
+    await wheel('down', 500, 3);
+    await stays(() => page.evaluate(change));
+    const now = what === 'a row above' ? 'B6' : what === 'a column' ? 'C5' : 'B5';
+    assert.equal(await selected(), now, 'the same cell is selected');
+    await page.keyboard.press('ArrowDown');
+    await shows(`${now[0]}${Number(now[1]) + 1}`);
+  });
+}
+
+test('a selected row that someone else deletes does not move the sheet', async (t) => {
+  const { page, cell, wheel, stays } = await open(t, SHEET);
+  await cell('B5').click();
+  await wheel('down', 500, 3);
+  await stays(() => page.evaluate(() => (window as any).__others.deleteRow(4)));
 });
 
 test('scrolling is free in a filtered sheet', async (t) => {

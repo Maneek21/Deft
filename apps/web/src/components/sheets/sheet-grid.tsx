@@ -301,11 +301,19 @@ export function SheetGrid({
     if (col >= frozenColCount) colVirtualizer.scrollToIndex(col, { align: 'auto' });
   }, [frozenRowCount, frozenColCount, rowVirtualizer, colVirtualizer]);
 
-  // Keep keyboard-selected cells scrolled into view across both axes (spec §10.2)
+  // Keep keyboard-selected cells scrolled into view across both axes (spec §10.2).
+  // Rows and columns that come or go around the selected cell leave the sheet where it is.
+  const shownRef = useRef<{ cell: string; rows: readonly number[]; cols: readonly string[] } | null>(null);
   useEffect(() => {
     if (!scrollRef.current || !effectiveSelection) return;
-    scrollToCell(effectiveSelection.focusRow, effectiveSelection.focusCol);
-  }, [effectiveSelection, scrollToCell]);
+    const { focusRow, focusCol, replaced } = effectiveSelection;
+    const before = shownRef.current;
+    const cell = `${snapshot.rows[visibleRowIndices[focusRow]!]}:${snapshot.cols[focusCol]}`;
+    shownRef.current = { cell, rows: visibleRowIndices, cols: snapshot.cols };
+    const sheetChanged = before !== null && (before.rows !== visibleRowIndices || before.cols !== snapshot.cols);
+    if (sheetChanged && (replaced || before.cell === cell)) return;
+    scrollToCell(focusRow, focusCol);
+  }, [effectiveSelection, scrollToCell, visibleRowIndices, snapshot.rows, snapshot.cols]);
 
   const showActiveCell = useCallback(() => {
     if (anchorRow !== undefined && anchorCol !== undefined) scrollToCell(anchorRow, anchorCol);
