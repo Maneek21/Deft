@@ -1,6 +1,7 @@
 // A person's own sections for their channels (lib/space-sections.ts).
 import { Hono, type Context } from 'hono';
 import type { z } from 'zod';
+import { boundedTextIdSchema } from '../lib/input-text.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { jsonBody } from '../lib/request-body.js';
 import {
@@ -18,6 +19,13 @@ async function read<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer
   return parsed.success ? parsed.data : null;
 }
 const invalid = (c: Context) => c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+
+/** The id in the address: one the database can't hold belongs to nothing. */
+function idOf(c: Context, name: 'id' | 'spaceId'): string {
+  const parsed = boundedTextIdSchema.safeParse(c.req.param(name));
+  if (!parsed.success) throw new SpaceSectionError(name === 'id' ? 'Section not found' : 'Channel not found', 'NOT_FOUND', 404);
+  return parsed.data;
+}
 
 spaceSectionRoutes.onError((error, c) => {
   if (error instanceof SpaceSectionError) return c.json({ error: error.message, code: error.code }, error.status);
@@ -43,18 +51,18 @@ spaceSectionRoutes.put('/order', async (c) => {
 spaceSectionRoutes.put('/channels/:spaceId', async (c) => {
   const input = await read(c, placeChannelSchema);
   if (!input) return invalid(c);
-  await placeChannel(ownerOf(c), c.req.param('spaceId'), input.section_id);
+  await placeChannel(ownerOf(c), idOf(c, 'spaceId'), input.section_id);
   return c.json({ ok: true });
 });
 
 spaceSectionRoutes.patch('/:id', async (c) => {
   const input = await read(c, updateSectionSchema);
   if (!input) return invalid(c);
-  await updateSpaceSection(ownerOf(c), c.req.param('id'), input);
+  await updateSpaceSection(ownerOf(c), idOf(c, 'id'), input);
   return c.json({ ok: true });
 });
 
 spaceSectionRoutes.delete('/:id', async (c) => {
-  await deleteSpaceSection(ownerOf(c), c.req.param('id'));
+  await deleteSpaceSection(ownerOf(c), idOf(c, 'id'));
   return c.json({ ok: true });
 });

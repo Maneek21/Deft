@@ -136,6 +136,8 @@ test('only a channel the person is in, that is live and not a direct message, go
   }
   assert.deepEqual(await names(member), ['Work'], 'a refused channel makes no section either');
   assert.equal((await put(member, fx.spaces.team, randomUUID())).status, 404);
+  assert.equal((await put(member, 'a%00b', null)).status, 404);
+  assert.equal((await call(member, 'DELETE', '/space-sections/a%00b')).status, 404);
 });
 
 test('a channel leaves the section when the person leaves it or it is archived', opts, async () => {
