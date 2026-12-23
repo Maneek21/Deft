@@ -289,3 +289,50 @@ test('thread: a reply that is never answered ends after a minute, and is back wi
   const [first, again] = await b.posts();
   assert.equal(again.key, first.key);
 });
+
+for (const where of ['chat', 'thread'] as const) {
+  test(`${where}: Send pressed twice before the screen was drawn again sends the file once, and no empty message`, async (t) => {
+    const b = await open(t);
+    const thread = threadOf(b);
+    const input = where === 'chat' ? b.box(/^Message #general/) : thread.input;
+    await b.box(/^Message #general/).waitFor();
+    if (where === 'thread') await thread.open();
+    await b.page.evaluate(() => { (window as any).nextFile = 'f1'; });
+    await b.page.locator('input[type=file]').nth(where === 'chat' ? 0 : -1).setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan') });
+    await b.page.getByText('f1.txt').waitFor();
+    await input.click();
+    await b.page.keyboard.type('one');
+    await input.evaluate((el: Element) => {
+      for (let press = 0; press < 2; press += 1) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    });
+    await b.posted(1);
+    await b.page.keyboard.type('two');
+    if (where === 'chat') assert.equal(await b.page.locator('[data-sending]').count(), 1);
+    await b.answer();
+    await b.page.waitForTimeout(150);
+    assert.deepEqual((await b.posts()).map((post: any) => [post.text, post.files]), [['one', ['f1']]]);
+    assert.equal((await input.innerText()).trim(), 'two');
+    assert.equal(await b.page.getByRole('alert').filter({ hasText: /\S/ }).count(), 0);
+  });
+}
+
+test('thread: closed and opened again, it shows the reply accepted meanwhile without a live event, once', async (t) => {
+  const b = await open(t);
+  const thread = threadOf(b);
+  await b.box(/^Message #general/).waitFor();
+  await thread.open();
+  await thread.reply('Agreed then');
+  await b.posted(1);
+  await thread.close();
+  await thread.open();
+  await thread.input.click();
+  await b.page.keyboard.type('ne');
+  await b.answer();
+  const reply = b.page.locator('.message-content').filter({ hasText: 'Agreed then' });
+  await reply.waitFor();
+  await b.page.keyboard.type('xt');
+  await b.page.evaluate((root: any) => (window as any).__deftDeliver('message:new', { ...root, id: 'sent-1', parent_id: 'root-1', content: 'Agreed then', user_id: 'u-priya' }), ROOT);
+  await b.page.waitForTimeout(100);
+  assert.equal(await reply.count(), 1);
+  assert.deepEqual(await thread.lines(), ['next']);
+});

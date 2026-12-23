@@ -1474,3 +1474,22 @@ test('another session finds no room and no message box of the last one', async (
   assert.deepEqual(await keptOf(page, 's1'), []);
   assert.equal(await page.getByText('plan.txt').count(), 0);
 });
+
+for (const how of ['refused', 'never answered'] as const) test(`a scheduled message ${how}, with one sent after it: both are back with their files, in the order of sending`, async (t) => {
+  const page = await open(t);
+  await attachNamed(page, 'f4');
+  await box(page).click();
+  await page.keyboard.type('For later');
+  if (how === 'never answered') await page.clock.install();
+  await page.getByTitle('Schedule send').click();
+  await page.getByRole('button', { name: 'In 1 hour' }).click();
+  await page.waitForFunction(() => (window as any).__scheduled);
+  await page.keyboard.press('Escape');
+  await attachNamed(page, 'f5');
+  await press(page, 'Now');
+  assert.deepEqual(await boxFiles(page), []);
+  if (how === 'refused') await page.evaluate(() => (window as any).__scheduled({ status: 429, body: { error: 'Too many requests', code: 'X' } }));
+  else await page.clock.fastForward(61_000);
+  await failure(page, how === 'refused' ? 'Too many requests' : 'The server did not answer.');
+  assert.deepEqual([await lines(page), await boxFiles(page), await posted(page)], [['For later', 'Now'], ['f4', 'f5'], []]);
+});

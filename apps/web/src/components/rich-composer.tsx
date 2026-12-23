@@ -113,7 +113,8 @@ type Props = {
    * message does not go any more.
    */
   onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
-  onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
+  /** `at`: as in `SendTurn`. */
+  onScheduleSend?: (isoTime: string, html: string, text: string, at: number) => Promise<void>;
   pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
@@ -152,8 +153,11 @@ type Outgoing = {
   command: boolean;
   /** People tagged in it who won't be told: their note comes back with the text. */
   untold: string[];
-  /** A scheduled message or a command waits only for what was sent from its own box. */
+  /** A scheduled message is in no line: what is sent after it from its own box waits for `done`. */
+  scheduled: boolean;
   place: Place;
+  /** A command that still ran when its box closed: nothing waits for it any more. */
+  alone?: boolean;
   /** Nothing holds it any more: until then it is part of the kept draft. */
   left: boolean;
   /** Resolves once it was answered, or came back. */
@@ -532,7 +536,7 @@ export function RichComposer({
   /** It does not go, nor do those sent after it from this box: they were written to follow it. Their texts come back, in order. */
   const takeBack = useCallback((message: Outgoing, why = '') => {
     const { key, place } = message;
-    const back = lineRef.current.splice(lineRef.current.indexOf(message));
+    const back = lineRef.current.splice(lineRef.current.indexOf(message), message.alone ? 1 : Infinity);
     const docs = back.map((one) => one.doc);
     if (place.over) { /* What a session left running puts nothing in the box of the next. */ }
     else if (!mountedRef.current) giveBack(key, docs, why, place.at);
@@ -552,9 +556,12 @@ export function RichComposer({
     const html = editor.getHTML();
     const text = editor.getText();
     const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
-    const place = takePlace(isoTime || command ? null : draftKey, line.at(-1)?.done);
+    const last = line.at(-1);
+    // In the room's line it is behind the last one already, and need not wait for that one's answer itself.
+    const inLine = Boolean(draftKey) && last?.key === draftKey && !last.scheduled;
+    const place = takePlace(isoTime ? null : draftKey, inLine ? undefined : last?.done);
     const message: Outgoing = {
-      key: draftKey, command: Boolean(command), place, left: place.first, done: Promise.resolve(),
+      key: draftKey, command: Boolean(command), scheduled: Boolean(isoTime), place, left: place.first, done: Promise.resolve(),
       untold: mentionReachState.notes.map((note) => note.id), doc: takeText(editor),
     };
     line.push(message);
@@ -574,7 +581,7 @@ export function RichComposer({
     };
     const deliver = async () => {
       const page = latestRef.current;
-      if (isoTime) return page.onScheduleSend?.(isoTime, html, text);
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, place.at);
       if (!command) return page.onSend(html, text, { at: place.at, come });
       await come();
       return latestRef.current.onSlashCommand?.(command.name, command.args);
@@ -606,6 +613,12 @@ export function RichComposer({
       // The messages that wait still go to their room. A command does not, nor what was written to follow it.
       const command = unsent().find((message) => message.command);
       if (command) takeBack(command);
+      // One that runs already may never be answered: the room's next messages do not wait for it.
+      for (const running of lineRef.current) {
+        if (!running.command) continue;
+        running.alone = true;
+        running.place.leave();
+      }
       mountedRef.current = false;
       if (unsent().length === 0) return;
       keepUnsent([]);
