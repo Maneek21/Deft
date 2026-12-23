@@ -157,7 +157,7 @@ export function HoursPage() {
         ) : (
           <div className="flex flex-col gap-4">
             <p className="text-[13px] text-[var(--on-surface-variant)]" aria-live="polite">
-              <span className="deft-page-title deft-num mr-2 text-[var(--on-surface)]">{formatLength(report.total_minutes)}</span>
+              <span className="deft-page-title deft-num mr-2 text-[var(--on-surface)]">{formatLength(report.total_minutes)}</span>{' '}
               in {report.total_entries.toLocaleString('en-US')} {report.total_entries === 1 ? 'entry' : 'entries'}
             </p>
             <div className={`grid items-start gap-3 ${scope === 'mine' ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>

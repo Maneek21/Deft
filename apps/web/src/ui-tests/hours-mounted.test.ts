@@ -130,6 +130,7 @@ test('the page shows what the person may choose, totals that add up, and why a t
   const page = await open(t, { [LIST]: { body: REPORT }, [CHOICES]: { body: FILTERS } }, { on: 'hours', at: '/tasks/hours?show=everyone&period=dates&from=2026-12-01&to=2026-12-31' });
   await page.getByRole('heading', { name: 'Entries' }).waitFor();
   assert.equal(await page.getByRole('tab').count(), 3);
+  assert.equal(await page.locator('#hours-list p[aria-live]').textContent(), '10h in 60 entries');
   for (const text of ["A task you can't open", 'Deleted task', 'my note', 'Page 1 of 2']) assert.equal(await page.getByText(text).count(), 1, text);
   assert.equal(await page.getByRole('button', { name: /^Edit/ }).count(), 1, 'only one of these is their own');
   await page.getByRole('button', { name: 'Show all 11' }).click();
