@@ -1,7 +1,7 @@
-// Makes the preview of one picture (lib/picture-preview.ts). While another is
-// being made the job steps aside, so previews hold two worker slots at most.
+// Makes the preview of one picture (lib/picture-preview.ts). The worker runs
+// two of these jobs at most (workers/index.ts): one is made, the next waits.
 import { logId } from '../../lib/log-metadata.js';
-import { makePicturePreview } from '../../lib/picture-preview.js';
+import { makePicturePreview, PICTURE_PREVIEW_ATTEMPTS } from '../../lib/picture-preview.js';
 import { RetryLaterJobError } from '../../lib/queues.js';
 import { jobOrgId } from '../job-org.js';
 import type { JobData } from '../types.js';
@@ -13,5 +13,5 @@ export async function handlePicturePreview(job: JobData): Promise<void> {
     console.warn(`[picture-preview] job ${logId(job.id)} names no file and workspace; skipping`);
     return;
   }
-  if (await makePicturePreview(orgId, fileId, job.signal) === 'busy') throw new RetryLaterJobError('Another picture preview is being made', 1_000);
+  if (await makePicturePreview(orgId, fileId, job.signal, job.attempts >= PICTURE_PREVIEW_ATTEMPTS) === 'busy') throw new RetryLaterJobError('Another picture preview is being made', 1_000);
 }

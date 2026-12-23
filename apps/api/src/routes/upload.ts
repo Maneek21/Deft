@@ -305,6 +305,7 @@ fileServingRoutes.get('/:id', async (c) => {
         return new Response(new Uint8Array(preview.data), {
           headers: {
             'Content-Type': preview.mimeType,
+            'Content-Length': String(preview.data.length),
             'Content-Disposition': 'attachment; filename="preview.webp"',
             'Cache-Control': 'private, no-store',
             'X-Content-Type-Options': 'nosniff',
@@ -312,19 +313,23 @@ fileServingRoutes.get('/:id', async (c) => {
           },
         });
       }
+      const headers = {
+        'Content-Type': delivery.file.detected_mime_type || 'application/octet-stream',
+        'Content-Length': String(delivery.file.size_bytes),
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(delivery.file.filename)}"`,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      // HEAD runs this handler too, and its body is never read: the file is closed here.
+      if (c.req.method === 'HEAD') {
+        await stream!.cancel().catch(() => undefined);
+        return new Response(null, { headers });
+      }
       // Ends the transfer if the bytes changed after the first check, or the reader goes away or stops reading.
       const body = deliverWithRelease(stream!, () => undefined, { signal: c.req.raw.signal, onFailure: (error) => {
         if (error instanceof StoredFileChangedError) console.error(`[files] ${logId(fileRecord.id)} changed while it was being sent; the transfer was ended`);
       } });
-      return new Response(body, {
-        headers: {
-          'Content-Type': delivery.file.detected_mime_type || 'application/octet-stream',
-          'Content-Length': String(delivery.file.size_bytes),
-          'Content-Disposition': `attachment; filename="${encodeURIComponent(delivery.file.filename)}"`,
-          'Cache-Control': 'private, no-store',
-          'X-Content-Type-Options': 'nosniff',
-        },
-      });
+      return new Response(body, { headers });
     } catch (error) {
       if (error instanceof AttachmentDownloadAuthorityError) return c.json({ error: error.message, code: error.code }, error.status);
       if (error instanceof StoredFileChangedError) console.error(`[files] ${logId(fileRecord.id)} is missing or not the file that was uploaded; nothing was sent`);

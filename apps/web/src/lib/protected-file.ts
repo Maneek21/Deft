@@ -31,26 +31,35 @@ export async function fetchProtectedFile(
   return response.blob();
 }
 
-export type PictureOriginal = { id: string; width: number; height: number };
+/** The full picture behind a preview, and its size when the server's answer told it. */
+export type PictureOriginal = { id: string; width?: number; height?: number };
 
-/** The full picture behind each preview on screen, by the preview's object address: what the lightbox loads (lightbox.tsx). */
-const originals = new Map<string, PictureOriginal>();
+/** A picture on screen: its file, and the full picture to load when what is shown is only its preview. */
+export type ShownPicture = { file: { id: string; name: string }; original: PictureOriginal | null };
 
-export function rememberPictureOriginal(previewUrl: string, original: PictureOriginal): void {
-  originals.set(previewUrl, original);
+/** Every picture on screen, by its object address: what the lightbox loads and downloads (lightbox.tsx). */
+const shown = new Map<string, ShownPicture>();
+
+export function rememberShownPicture(objectUrl: string, picture: ShownPicture): void {
+  shown.set(objectUrl, picture);
 }
 
-export function forgetPictureOriginal(previewUrl: string): void {
-  originals.delete(previewUrl);
+export function forgetShownPicture(objectUrl: string): void {
+  shown.delete(objectUrl);
 }
 
-export function pictureOriginal(previewUrl: string): PictureOriginal | null {
-  return originals.get(previewUrl) ?? null;
+export function shownPicture(objectUrl: string): ShownPicture | null {
+  return shown.get(objectUrl) ?? null;
+}
+
+/** Whether an answer without a readable picture size may still be a preview: always WebP, under its own name (apps/api routes/upload.ts). */
+function mayBePreview(blob: Blob, disposition: string | null): boolean {
+  return blob.type === 'image/webp' && (disposition === null || disposition.endsWith('filename="preview.webp"'));
 }
 
 /**
  * A picture for a list: its small preview once the server has one, with the
- * full picture's size (`original`); otherwise the file itself and null.
+ * full picture (`original`); otherwise the file itself and null.
  */
 export async function fetchProtectedPicture(
   fileId: string,
@@ -60,5 +69,7 @@ export async function fetchProtectedPicture(
   const response = await request(protectedFilePath(fileId), { signal, headers: { 'X-Deft-Picture': 'preview' } });
   if (!response.ok) throw new Error(await protectedFileError(response));
   const size = /^([1-9]\d{0,5})x([1-9]\d{0,5})$/.exec(response.headers.get('X-Deft-Picture') ?? '');
-  return { blob: await response.blob(), original: size ? { id: fileId, width: Number(size[1]), height: Number(size[2]) } : null };
+  const blob = await response.blob();
+  if (size) return { blob, original: { id: fileId, width: Number(size[1]), height: Number(size[2]) } };
+  return { blob, original: mayBePreview(blob, response.headers.get('Content-Disposition')) ? { id: fileId } : null };
 }

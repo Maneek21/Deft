@@ -598,3 +598,81 @@ test('a picture with a preview keeps its place while it loads, and opening it lo
     await escapeTwice(page);
     await noRevokedImages(page);
   }));
+
+test('a preview whose size header is hidden still opens the full picture', (t) =>
+  run(t, () => {
+    window.fileResponder = async (id, options) => {
+      const small = new Headers(options?.headers).get('X-Deft-Picture') === 'preview';
+      const drawn = await window.fileKit.canvas(small ? 800 : 1600, small ? 600 : 1200);
+      return new Response(await drawn.blob(), { headers: { 'content-type': small ? 'image/webp' : 'image/png' } });
+    };
+    const pic = (id, name, size) => ({ id, name, type: 'image/jpeg', size: 1_500_000, url: '/api/files/' + id, ...size });
+    window.buildThreads = ({ ROOT, REPLY }) => ({ t1: { parent: { ...ROOT, content: 'Orchard', files: [] }, replies: [{ ...REPLY, content: 'Survey',
+      files: [pic('pic-known', 'known.jpg', { width: 1600, height: 1200 }), pic('pic-unknown', 'unknown.jpg', {})] }] } });
+  }, async (page, { width }) => {
+    for (const name of ['known.jpg', 'unknown.jpg']) {
+      await loaded(page, name);
+      await thumb(page, name).click();
+      await page.waitForFunction(() => [...document.images].some((i) => i.alt === 'Image preview' && i.naturalWidth === 1600));
+      const box = await preview(page).boundingBox();
+      assert.ok(box.width <= width * 0.9 + 1 && Math.abs(box.width / box.height - 4 / 3) < 0.02, JSON.stringify(box));
+      assert.equal((await preview(page).getAttribute('style') ?? '').includes('1600px'), name === 'known.jpg', 'the size the list knows keeps its place');
+      await page.keyboard.press('Escape');
+      await preview(page).waitFor({ state: 'detached' });
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.threadClosed === 1);
+  }));
+
+test('the open picture has a Download button that saves the original file under its own name, with mouse and keyboard', (t) =>
+  run(t, () => {
+    window.failDownloads = false;
+    window.fileResponder = async (id, options) => {
+      const small = new Headers(options?.headers).get('X-Deft-Picture') === 'preview';
+      if (id === 'pic-plain') return window.fileKit.png();
+      if (!small && window.failDownloads) return window.fileKit.status(404, '{"error":"File not found"}');
+      const drawn = await window.fileKit.canvas(small ? 80 : 1600, small ? 60 : 1200);
+      return new Response(await drawn.blob(), { headers: small ? { 'content-type': 'image/webp', 'X-Deft-Picture': '1600x1200' } : { 'content-type': 'image/png' } });
+    };
+    window.saved = [];
+    HTMLAnchorElement.prototype.click = function click() {
+      const { href, download } = this;
+      window.saved.push(fetch(href).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((i) => ({ download, width: i.width })));
+    };
+    window.buildThreads = ({ ROOT, REPLY }) => ({ t1: { parent: { ...ROOT, content: 'Orchard', files: [] }, replies: [{ ...REPLY, content: 'Survey', files: [
+      { id: 'pic-big', name: 'big orchard.jpg', type: 'image/jpeg', size: 1_500_000, url: '/api/files/pic-big', width: 1600, height: 1200 },
+      { id: 'pic-plain', name: 'plain.png', type: 'image/png', size: 90, url: '/api/files/pic-plain' },
+    ] }] } });
+  }, async (page, { width, height }) => {
+    const saved = () => page.evaluate(() => Promise.all(window.saved));
+    await loaded(page, 'big orchard.jpg');
+    await thumb(page, 'big orchard.jpg').click();
+    await preview(page).waitFor();
+    const button = page.getByRole('button', { name: 'Download big orchard.jpg', exact: true });
+    const [box, close] = await Promise.all([button.boundingBox(), page.getByRole('button', { name: 'Close image preview' }).boundingBox()]);
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= close.x && box.y + box.height <= height && close.x + close.width <= width, 'beside the close button, on screen');
+    assert.ok(box.width >= close.width - 1 && Math.abs(box.height - close.height) < 1, `as large as the close button: ${JSON.stringify([box, close])}`);
+    await button.click();
+    await page.waitForFunction(() => window.saved.length === 1);
+    assert.deepEqual(await saved(), [{ download: 'big orchard.jpg', width: 1600 }], 'the full picture, not the preview');
+    assert.equal(await preview(page).count(), 1, 'the picture stays open');
+
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.saved.length === 2);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Close image preview');
+
+    await page.evaluate(() => { window.failDownloads = true; });
+    await button.click();
+    await page.getByRole('alert').filter({ hasText: 'File not found' }).waitFor();
+    assert.equal((await saved()).length, 2);
+    await page.keyboard.press('Escape');
+    await preview(page).waitFor({ state: 'detached' });
+
+    await openByClick(page, 'plain.png');
+    await page.getByRole('button', { name: 'Download plain.png', exact: true }).click();
+    await page.waitForFunction(() => window.saved.length === 3);
+    assert.deepEqual((await saved())[2], { download: 'plain.png', width: 1 }, 'a picture without a preview too');
+    await escapeTwice(page);
+  }));

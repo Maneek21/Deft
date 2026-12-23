@@ -38,3 +38,12 @@ test('a picture is asked for as its preview and says whether the answer is one',
   assert.equal((await fetchProtectedPicture('pic', answer({ 'X-Deft-Picture': '0x3000' }))).original, null);
   assert.deepEqual(asked, ['preview', 'preview', 'preview']);
 });
+
+test('a preview whose picture size cannot be read is still known as one', async () => {
+  const original = async (type: string, headers: Record<string, string>) => (await fetchProtectedPicture('pic',
+    async () => new Response(new Blob(['bytes']), { headers: { 'Content-Type': type, ...headers } }))).original;
+  assert.deepEqual(await original('image/webp', { 'Content-Disposition': 'attachment; filename="preview.webp"' }), { id: 'pic' });
+  assert.deepEqual(await original('image/webp', {}), { id: 'pic' }, 'its name cannot be read either');
+  assert.equal(await original('image/webp', { 'Content-Disposition': 'attachment; filename="orchard.webp"' }), null, 'the file itself');
+  assert.equal(await original('image/jpeg', {}), null, 'a preview is always WebP');
+});

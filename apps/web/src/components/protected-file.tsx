@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { fetchProtectedFile, fetchProtectedPicture, forgetPictureOriginal, rememberPictureOriginal } from '@/lib/protected-file';
+import { fetchProtectedFile, fetchProtectedPicture, forgetShownPicture, rememberShownPicture } from '@/lib/protected-file';
 
 export type ProtectedFileDescriptor = {
   id: string;
@@ -39,6 +39,8 @@ export function ProtectedImage({
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const revoked = useRef(onRevoke);
   revoked.current = onRevoke;
+  const shownFile = useRef(file);
+  shownFile.current = file;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -51,7 +53,8 @@ export function ProtectedImage({
       .then(({ blob, original }) => {
         if (controller.signal.aborted) return;
         nextObjectUrl = URL.createObjectURL(blob);
-        if (original) rememberPictureOriginal(nextObjectUrl, original);
+        const { id, name, width, height } = shownFile.current;
+        rememberShownPicture(nextObjectUrl, { file: { id, name }, original: original && { width, height, ...original } });
         setObjectUrl(nextObjectUrl);
       })
       .catch((cause: unknown) => {
@@ -63,7 +66,7 @@ export function ProtectedImage({
       controller.abort();
       if (nextObjectUrl) {
         revoked.current?.(nextObjectUrl);
-        forgetPictureOriginal(nextObjectUrl);
+        forgetShownPicture(nextObjectUrl);
         URL.revokeObjectURL(nextObjectUrl);
       }
     };
