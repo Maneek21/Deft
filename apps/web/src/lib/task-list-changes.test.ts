@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTaskListChanges, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, withChangedTasks } from './task-list-changes';
+import { createTaskListChanges, createTaskMarks, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from './task-list-changes';
 import type { RefetchClock } from './task-view-refresh';
 
 type Row = { id: string; updated_at: string; sort_order: number; title?: string };
@@ -18,14 +18,34 @@ test('a changed row replaces its own, a new one takes its place, and one that is
   assert.deepEqual(withChangedTasks(LIST, ['child'], [row('a', 1, 5)], byPlace)[0], row('a', 1, 5));
 });
 
-test('an older row, the same row and a task the list never held change nothing', () => {
+test('the same row and a task the list never held change nothing; a server clock that was set back holds no row fast', () => {
   const shown = [row('a', 1, 9, 'Newest')];
-  assert.equal(withChangedTasks(shown, ['a'], [row('a', 1, 3, 'Older')], byPlace), shown);
+  assert.deepEqual(withChangedTasks(shown, ['a'], [row('a', 1, 3, 'After the clock went back')], byPlace), [row('a', 1, 3, 'After the clock went back')]);
   assert.equal(withChangedTasks(shown, ['a'], [row('a', 1, 9, 'Newest')], byPlace), shown);
   assert.equal(withChangedTasks(shown, ['x'], [], byPlace), shown);
 });
 
-function setup(answer: () => Promise<boolean> | boolean = () => true) {
+test('an answer brings back no task deleted since it was asked for, and puts nothing over a change of this person', () => {
+  const marks = createTaskMarks();
+  const server = [row('a', 1, 0, 'Old'), row('b', 2, 0, 'Old'), row('c', 3, 0, 'Old')];
+  const shown = [row('a', 1, 0, 'Mine'), row('c', 3)];
+  const early = marks.begin();
+  marks.deleted(['b']);
+  const [first, second] = [marks.changing('a'), marks.changing('a')];
+  const during = marks.begin();
+  const titles = (began: number) => marks.rows(began, shown, server).map((task) => task.title);
+  assert.deepEqual([titles(early), titles(during)], [['Mine', 'Old'], ['Mine', 'Old', 'Old']]);
+  assert.deepEqual(marks.again(early, server), ['a']);
+  first();
+  assert.equal(marks.isChanging('a'), true, 'the second change is still on its way');
+  second();
+  assert.deepEqual([marks.isChanging('a'), marks.again(during, server)], [false, ['a']], 'answered, but asked for before that');
+  assert.deepEqual(titles(marks.begin()), ['Old', 'Old', 'Old'], 'a read that began afterwards is the server\'s word');
+  marks.changed('c');
+  assert.deepEqual(marks.again(during, server), ['a', 'c']);
+});
+
+function setup(answer: () => Promise<boolean> | boolean = () => true, windowMs?: number) {
   let now = 0;
   let next = 1;
   const timers = new Map<number, { at: number; run: () => void }>();
@@ -36,17 +56,16 @@ function setup(answer: () => Promise<boolean> | boolean = () => true) {
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const reads: string[] = [];
-  let gone: ReadonlySet<string> = new Set();
   const changes = createTaskListChanges({
-    readChanged: async (ids, deleted) => { reads.push(ids.join(',')); gone = deleted; return answer(); },
+    readChanged: async (ids) => { reads.push(ids.join(',')); return answer(); },
     readAll: async () => { reads.push('all'); },
-  }, clock);
+  }, windowMs, clock);
   const pass = async (ms: number) => {
     now += ms;
     for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.run(); }
     await settle();
   };
-  return { changes, reads, pass, gone: () => [...gone] };
+  return { changes, reads, pass };
 }
 
 test('changes within a second are one read of those tasks, and the first one never waits longer than that', async () => {
@@ -60,6 +79,12 @@ test('changes within a second are one read of those tasks, and the first one nev
   changes.changed(['c']);
   await pass(TASK_CHANGES_WINDOW_MS);
   assert.deepEqual(reads, ['a,b', 'c']);
+});
+
+test('the table reads its page at most every two seconds', async () => {
+  const { changes, reads, pass } = setup(() => true, TASK_TABLE_WINDOW_MS);
+  for (let n = 0; n < 8; n += 1) { changes.everything(); await pass(500); }
+  assert.equal(reads.length, 2, 'in four seconds of changes');
 });
 
 test('the whole list is read when asked, for more tasks than one answer holds, and after a read that failed', async () => {
@@ -80,9 +105,9 @@ test('the whole list is read when asked, for more tasks than one answer holds, a
   assert.deepEqual(left.reads, ['a'], 'nothing more once the list is closed');
 });
 
-test('a deleted task is not read, and is named to a read that is under way; after cancel nothing is read', async () => {
+test('a deleted task is not read; after cancel nothing is read', async () => {
   let answer!: (read: boolean) => void;
-  const { changes, reads, pass, gone } = setup(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+  const { changes, reads, pass } = setup(() => new Promise<boolean>((resolve) => { answer = resolve; }));
   changes.changed(['a']);
   changes.deleted(['a']);
   await pass(TASK_CHANGES_WINDOW_MS);
@@ -90,7 +115,6 @@ test('a deleted task is not read, and is named to a read that is under way; afte
   changes.changed(['b']);
   await pass(TASK_CHANGES_WINDOW_MS);
   changes.deleted(['b']);
-  assert.deepEqual(gone(), ['b']);
   // A change during a read waits for it, then for its own window.
   changes.changed(['c']);
   await pass(TASK_CHANGES_WINDOW_MS);

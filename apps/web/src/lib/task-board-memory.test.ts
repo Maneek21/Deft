@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { setActiveSessionCacheScope } from './session-cache';
 import { clearSessionLocalData } from './session-local-data';
-import { forgetBoard, keepBoard, keepProjects, KEPT_BOARDS_MAX, keptBoard, keptProjects, MY_TASKS_BOARD } from './task-board-memory';
+import { boardsGeneration, forgetBoard, forgetBoards, keepBoard, keepProjects, KEPT_BOARDS_MAX, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from './task-board-memory';
 
 const [HERE, THERE] = ['org-1:priya', 'org-2:priya'];
 beforeEach(() => { clearSessionLocalData(); setActiveSessionCacheScope(HERE); });
@@ -41,4 +41,21 @@ test('the board of a project this person no longer has is dropped', () => {
   assert.deepEqual(['p1', 'p2', MY_TASKS_BOARD].filter((board) => keptBoard(HERE, board)), ['p2', MY_TASKS_BOARD]);
   forgetBoard(HERE, 'p2');
   assert.equal(keptBoard(HERE, 'p2'), null);
+});
+
+test('when what a person may see has changed everything goes, whoever listens is told, and what was read before is not kept', () => {
+  let told = 0;
+  const stop = onBoardsForgotten(() => { told += 1; });
+  keepProjects(HERE, [{ id: 'p1' }]);
+  keepBoard(HERE, 'p1', []);
+  const before = boardsGeneration();
+  forgetBoards();
+  keepBoard(HERE, 'p1', [], before);
+  keepProjects(HERE, [{ id: 'p1' }], before);
+  assert.deepEqual([keptProjects(HERE), keptBoard(HERE, 'p1'), told], [[], null, 1]);
+  keepBoard(HERE, 'p1', [], boardsGeneration());
+  assert.deepEqual(keptBoard(HERE, 'p1'), []);
+  stop();
+  forgetBoards();
+  assert.equal(told, 1);
 });

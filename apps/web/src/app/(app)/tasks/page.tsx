@@ -8,9 +8,9 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
-import { taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
-import { createTaskListChanges, withChangedTasks } from '@/lib/task-list-changes';
-import { forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD } from '@/lib/task-board-memory';
+import { taskEventConcernsList, taskEventIds, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
+import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
@@ -142,16 +142,32 @@ function projectOfAddress(projects: Project[], address: Address): Project | unde
   return projects.find((p) => p.prefix === prefix);
 }
 
-/** What Tasks opens with when it was open before in this session: its projects, and the last board of the one asked for. */
-function keptStart(scope: string | null, address: Address) {
-  const projects = keptProjects<Project>(scope);
-  const mine = address.get('view') === 'my';
-  const project = mine ? null : projectOfAddress(projects, address) ?? null;
-  const board = mine ? MY_TASKS_BOARD : project?.id ?? null;
-  // A page of the table is the server's.
-  const tasks = projects.length === 0 || board === null || parseTaskSurfaceView(address.get('view')) === 'table' ? null : keptBoard<Task>(scope, board);
-  return { projects, project, board, tasks };
+/** A whole task as a row of the list, which holds no descriptions: neither its own nor those of its subtasks. */
+function listRow<T extends object>(task: T): Omit<T, 'description' | 'subtasks'> {
+  const { description: _description, subtasks: _subtasks, ...row } = task as T & { description?: unknown; subtasks?: unknown };
+  return row;
 }
+
+/** The list on the screen, and whose it is: `board` is a project or My Tasks, `scope` the session it was read under. */
+type ShownList = {
+  scope: string | null;
+  board: string | null;
+  tasks: Task[];
+  /** Every task of the board, and not a page of the table: only that is remembered. */
+  whole: boolean;
+  /** When the whole list was read (lib/task-board-memory.ts). */
+  readIn: number;
+  load: 'loading' | 'ready' | 'error';
+};
+
+/** What a board opens with: what it showed last in this session, or nothing yet. A page of the table is the server's. */
+function openBoard(scope: string | null, board: string | null, view: TaskSurfaceView): ShownList {
+  const kept = board === null || view === 'table' ? null : keptBoard<Task>(scope, board);
+  return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), load: kept ? 'ready' : 'loading' };
+}
+
+/** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
+type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown> };
 
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
@@ -181,15 +197,9 @@ export default function TasksPage() {
   const routeIdentity = searchParams.toString();
   const routeRef = useRef(routeIdentity);
   routeRef.current = routeIdentity;
-  const [start] = useState(() => keptStart(sessionCacheScope, searchParams));
-  const [projects, setProjects] = useState<Project[]>(start.projects);
-  const [selectedProject, setSelectedProject] = useState<Project | null>(start.project);
-  const [tasks, setTasks] = useState<Task[]>(start.tasks ?? []);
-  /** Whose whole list `tasks` is: a project's, or My Tasks. Null for a page of the table, and for none. */
-  const shownListRef = useRef<string | null>(start.tasks ? start.board : null);
-  useEffect(() => {
-    if (shownListRef.current) keepBoard(sessionCacheScope, shownListRef.current, tasks);
-  }, [tasks, sessionCacheScope]);
+  const [projects, setProjects] = useState<Project[]>(() => keptProjects<Project>(sessionCacheScope));
+  /** The server has said which projects there are; until then they are the remembered ones. */
+  const [projectsKnown, setProjectsKnown] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
@@ -199,14 +209,49 @@ export default function TasksPage() {
   const requestedView = searchParams.get('view');
   const view: View = parseTaskSurfaceView(requestedView) ?? 'board';
 
+  // The address alone says which project is open, and the list on the screen is that board's or none: when the address
+  // changes, the new board is taken before anything is drawn.
+  const currentProjectId = searchParams.get('project');
+  const isMyTasksView = requestedView === 'my';
+  const selectedProject = useMemo(
+    () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
+    [isMyTasksView, projects, searchParams],
+  );
+  const board = isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, view));
+  let list = storedList;
+  if (list.board !== board || list.scope !== sessionCacheScope) {
+    list = openBoard(sessionCacheScope, board, view);
+    setList(list);
+  }
+  const { tasks, load: taskLoad } = list;
+  const listRef = useRef(list);
+  listRef.current = list;
+  /** Changes the list of `board` while that is still the one on the screen. */
+  const changeList = useCallback((change: (now: ShownList) => Partial<ShownList> | null) => {
+    setList((now) => {
+      const next = now.board === board && now.scope === sessionCacheScope ? change(now) : null;
+      return next ? { ...now, ...next } : now;
+    });
+  }, [board, sessionCacheScope]);
+  const setTasks = useCallback((change: (now: Task[]) => Task[]) => setList((now) => {
+    const next = change(now.tasks);
+    return next === now.tasks ? now : { ...now, tasks: next };
+  }), []);
+  useEffect(() => {
+    if (list.whole && list.board) keepBoard(list.scope, list.board, list.tasks, list.readIn);
+  }, [list]);
+  // A project that was only guessed goes into no address before the server has said that it is there.
+  const addressProjectId = projectsKnown || currentProjectId ? selectedProject?.id : undefined;
+
   // Task 4.9 — once the user toggles the view manually, we stop auto-selecting
   // the resolved-config default so their preference wins.
   const [userSelectedView, setUserSelectedView] = useState(false);
 
   // Fix 1: helper to patch URL query params
   const setQuery = useCallback((patch: Record<string, string | null>) => {
-    router.replace(taskSurfaceHref(searchParams, patch, selectedProject?.id));
-  }, [searchParams, router, selectedProject?.id]);
+    router.replace(taskSurfaceHref(searchParams, patch, addressProjectId));
+  }, [searchParams, router, addressProjectId]);
 
   const closeTaskDetail = useCallback(() => {
     const moduleReturnHref = moduleRecordReturnHrefFromTask(searchParams);
@@ -215,8 +260,8 @@ export default function TasksPage() {
       return;
     }
     setSelectedTask(null);
-    router.push(taskSurfaceHref(searchParams, { task: null, module_return: null }, selectedProject?.id), { scroll: false });
-  }, [router, searchParams, selectedProject?.id]);
+    router.push(taskSurfaceHref(searchParams, { task: null, module_return: null }, addressProjectId), { scroll: false });
+  }, [router, searchParams, addressProjectId]);
 
   useEffect(() => {
     if (requestedView === 'list') setQuery({ view: 'table' });
@@ -229,14 +274,14 @@ export default function TasksPage() {
     ...DEFAULT_TASK_VIEW_CONFIG,
     view: 'table',
   }));
-  const [loading, setLoading] = useState(start.projects.length === 0);
+  const [loading, setLoading] = useState(projects.length === 0);
   // A failed read is an error with a Retry, never an empty workspace or an empty board.
   const [projectsAttempt, setProjectsAttempt] = useState(0);
   /** The last read of the projects that ended, and whether it brought them. */
   const [projectsRead, setProjectsRead] = useState({ attempt: -1, ok: true });
+  const projectsAnswered = projectsRead.attempt >= 0;
   /** The project an address names that was not in the list, and the read that was asked for because of it. */
   const projectsAsked = useRef<{ name: string; attempt: number } | null>(null);
-  const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>(start.tasks ? 'ready' : 'loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
@@ -312,8 +357,6 @@ export default function TasksPage() {
 
   const activeViewOption = primaryViewOptions.find((option) => option.value === view) ?? primaryViewOptions[0]!;
 
-  const currentProjectId = searchParams.get('project');
-  const isMyTasksView = searchParams.get('view') === 'my';
   // A project's Docs tab (?view=docs): behind the server's switch, and only with a project open.
   const projectDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
   const docsTabOffered = projectDocsEnabled && Boolean(selectedProject) && !isMyTasksView;
@@ -336,6 +379,7 @@ export default function TasksPage() {
     if (!user) return;
     let active = true;
     const session = api.getAccessToken();
+    const readIn = boardsGeneration();
     async function loadProjects() {
       let data: Project[] | null = null;
       try {
@@ -344,8 +388,9 @@ export default function TasksPage() {
       } catch { /* no connection: shown as the same error */ }
       if (!active || !isSameWebSession(session, api.getAccessToken())) return;
       if (data) {
-        keepProjects(sessionCacheScope, data);
+        keepProjects(sessionCacheScope, data, readIn);
         setProjects(data);
+        setProjectsKnown(true);
       }
       setProjectsRead({ attempt: projectsAttempt, ok: data !== null });
       setLoading(false);
@@ -354,19 +399,24 @@ export default function TasksPage() {
     return () => { active = false; };
   }, [user, projectsAttempt, sessionCacheScope]);
 
-  // Sync selectedProject when URL changes
+  // What this person may see has changed (lib/task-board-memory.ts): the projects are read again, and the list below.
+  useEffect(() => onBoardsForgotten(() => setProjectsAttempt((n) => n + 1)), []);
+
+  // A task that was opened from another project's task stays open, one of the project before it does not.
   useEffect(() => {
-    if (isMyTasksView) { setSelectedProject(null); return; }
+    if (selectedProject) setSelectedTask((open) => (open && open.project_id !== selectedProject.id ? null : open));
+  }, [selectedProject?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // An address that names no project gets the one it opens; one that names a project that is not here says so.
+  useEffect(() => {
+    if (isMyTasksView) return;
     // Without any project only an address that names one goes on: it can be the first, made a moment ago in the side menu.
     if (projects.length === 0 && (!currentProjectId || projectsRead.attempt < 0 || !projectsRead.ok)) return;
     const taskParam = searchParams.get('task');
     const taskPrefix = taskParam?.match(/^(.+)-\d+$/)?.[1];
-    const urlProject = projectOfAddress(projects, searchParams);
     // An unresolved/unavailable task or explicit project must never select an
     // unrelated first project. UUID task links resolve through their own read.
-    if (!urlProject) {
-      shownListRef.current = null;
-      setSelectedProject(null); setTasks([]);
+    if (!selectedProject) {
       // The task this address names may have opened while the projects were read.
       setSelectedTask((open) => (open && taskParam && (taskParam === `${open.project_prefix}-${open.number}` || taskParam.endsWith(open.id)) ? open : null));
       // The project can be newer than the list that was read here, so the list is read once more before anything is said.
@@ -374,32 +424,19 @@ export default function TasksPage() {
       if (named && projectsAsked.current?.name !== named) {
         projectsAsked.current = { name: named, attempt: projectsAttempt + 1 };
         setProjectsAttempt(projectsAttempt + 1);
-        setTaskLoad('loading');
         return;
       }
       const answered = projectsRead.attempt >= (projectsAsked.current?.attempt ?? 0);
       if (!taskParam && answered) setLinkNotice({ address: linkAddress, kind: projectsRead.ok ? 'missing' : 'failed' });
       return;
     }
-    if (urlProject.id !== selectedProject?.id) {
-      setSelectedProject(urlProject);
-      // A task that was opened from another project's task stays open.
-      setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
-      const kept = view === 'table' ? null : keptBoard<Task>(sessionCacheScope, urlProject.id);
-      shownListRef.current = kept ? urlProject.id : null;
-      setTasks(kept ?? []);
-      setTaskLoad(kept ? 'ready' : 'loading');
-    } else if (urlProject !== selectedProject) {
-      // The same project as the projects were read again.
-      setSelectedProject(urlProject);
-    }
     // The initial default project only names itself in the address. A
     // history update, which Next.js syncs with useSearchParams, so
     // currentProjectId follows and loadTasks runs; router.replace here was a
     // router navigation that read the session again (164 SPEED-003).
     // Choosing a project still navigates with the router.
-    if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject, view, sessionCacheScope, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
+    if (!currentProjectId && projectsKnown) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: selectedProject.id }));
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject, projectsKnown, linkAddress, linkAttempt, projectsAttempt, projectsRead]);
 
   // A task made from a chat starts on the project that was open last.
   useEffect(() => {
@@ -412,27 +449,47 @@ export default function TasksPage() {
   // page the user navigated to, not the one shown before it.
   const requestedTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
   const shownTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
-  /** The last whole read, ended or not. */
-  const listReadRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** The last whole read, ended or not, and the board it brought. */
+  const listReadRef = useRef<Promise<string | null>>(Promise.resolve(null));
+  /** Deletions and this person's own changes, for the answers of reads that began before them. */
+  const [marks] = useState(createTaskMarks);
+  const ownChanges = useRef(new Map<string, OwnChanges>());
+  /** Tasks whose answer was left aside for a change of this person that is still on its way. */
+  const asideRef = useRef(new Set<string>());
+  const readAgainRef = useRef<(ids: string[]) => void>(() => {});
+  const readAgain = useCallback((ids: string[]) => {
+    for (const id of ids) if (marks.isChanging(id)) asideRef.current.add(id);
+    const now = ids.filter((id) => !marks.isChanging(id));
+    if (now.length > 0) readAgainRef.current(now);
+  }, [marks]);
+  /** What changed since the last read was told to nobody here: there was no connection. */
+  const lostRef = useRef(false);
+  // An address without a project waits for the list of projects. When that cannot be read, the remembered board is read.
+  const readable = isMyTasksView || (board !== null && (currentProjectId === board || (!currentProjectId && !projectsKnown && projectsAnswered)));
   /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
   const readTasks = useCallback(async (at: TablePageAt, move: boolean): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
     const session = api.getAccessToken();
-    if (!isMyTasksView && currentProjectId !== selectedProject?.id) return null;
+    if (!readable || board === null) return null;
     // Only the latest list read may apply, so an earlier response that
     // arrives late cannot replace newer task data.
     const request = ++taskLoadSeqRef.current;
     requestedTablePageRef.current = at;
+    const began = marks.begin();
+    const readIn = boardsGeneration();
+    const token = localStorage.getItem('deft-access-token');
+    if (token && !getSocket(token).connected) lostRef.current = true;
+    const show = (rows: Task[], whole: boolean) => {
+      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, load: 'ready' }));
+      readAgain(marks.again(began, rows));
+    };
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
     if (view === 'table') {
       const params = new URLSearchParams();
       if (isMyTasksView) params.set('mine', 'true');
-      const projectId = isMyTasksView ? filters.projectId : selectedProject?.id;
-      // Project state resolves after the URL on first paint. Do not send an
-      // invalid unscoped table request while that selection is still loading.
-      if (!isMyTasksView && !projectId) return null;
+      const projectId = isMyTasksView ? filters.projectId : board;
       if (projectId) params.set('project_id', projectId);
       if (filters.assigneeIds.length) params.set('assignee', filters.assigneeIds.join(','));
       if (filters.priorities.length) params.set('priority', filters.priorities.join(','));
@@ -457,8 +514,7 @@ export default function TasksPage() {
       if (tableResponse.ok) {
         const page = await tableResponse.json();
         if (!current()) return null;
-        shownListRef.current = null;
-        setTasks(page.data);
+        show(page.data, false);
         setTablePage((current) => ({
           ...current,
           serverBacked: true,
@@ -478,47 +534,33 @@ export default function TasksPage() {
       shownTablePageRef.current = FIRST_TABLE_PAGE;
       setTablePage((current) => ({ ...current, serverBacked: false, loading: false, failed: null }));
     }
-    if (isMyTasksView) {
-      // Load all tasks assigned to the current user across all projects
-      const res = await api.get('/api/tasks/my?without=description');
-      if (!current()) return null;
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (!current()) return null;
-      shownListRef.current = MY_TASKS_BOARD;
-      setTasks(data);
-      return true;
-    }
-    if (!selectedProject) return null;
-    const res = await api.get(`/api/projects/${selectedProject.id}/tasks?without=description`);
+    // Every task of the project, or every one assigned to this person.
+    const res = await api.get(`${isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`}?without=description`);
     if (!current()) return null;
     if (res.status === 403 || res.status === 404) {
       // Not this person's to see any more: nothing of it stays on the screen or in memory.
-      forgetBoard(sessionCacheScope, selectedProject.id);
-      shownListRef.current = null;
-      setTasks([]);
-      setTaskLoad('loading');
+      forgetBoard(sessionCacheScope, board);
+      changeList(() => ({ tasks: [], whole: false, load: 'loading' }));
     }
     if (!res.ok) return false;
     const data = await res.json();
     if (!current()) return null;
-    shownListRef.current = selectedProject.id;
-    setTasks(data);
+    show(data, true);
     return true;
-  }, [selectedProject?.id, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope]);
+  }, [board, readable, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
-    listReadRef.current = reading.catch(() => null);
+    listReadRef.current = reading.then((applied) => (applied ? board : null), () => null);
     const request = taskLoadSeqRef.current;
     const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
     if (applied === null) return;
     // A list already on the screen stays when a later read fails.
-    setTaskLoad((now) => (applied || now === 'ready' ? 'ready' : 'error'));
     if (applied) return;
+    changeList((now) => ({ load: now.load === 'ready' ? 'ready' : 'error' }));
     if (move) requestedTablePageRef.current = shownTablePageRef.current;
     setTablePage((now) => ({ ...now, loading: false, failed: move ? at : now.failed }));
-  }, [readTasks]);
+  }, [readTasks, board, changeList]);
 
   useEffect(() => {
     loadTasks();
@@ -528,27 +570,41 @@ export default function TasksPage() {
    * Reads only these tasks of the list again (lib/task-list-changes.ts). A task that is not answered is not in the list
    * any more, or not for this viewer. False when they could not be read.
    */
-  const readChangedTasks = useCallback(async (ids: string[], gone?: ReadonlySet<string>): Promise<boolean> => {
-    // A whole read under way may be older than these changes: they come after it.
-    await listReadRef.current;
-    const list = isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id;
-    if (view === 'table' || !list || shownListRef.current !== list) return false;
-    const whole = taskLoadSeqRef.current;
-    const session = api.getAccessToken();
-    // A whole read that began meanwhile has the changes too.
-    const current = () => whole === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
-    const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${list}/tasks`;
-    try {
-      const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}`);
-      if (!current()) return true;
-      if (!res.ok) return false;
-      const rows = (await res.json() as Task[]).filter((row) => !gone?.has(row.id));
-      if (current()) setTasks((shown) => withChangedTasks(shown, ids, rows, isMyTasksView ? byLastChange : byPlace));
-      return true;
-    } catch {
-      return !current();
-    }
-  }, [isMyTasksView, selectedProject?.id, view]);
+  const changedReadRef = useRef<{ board: string | null; last: Promise<unknown> }>({ board: null, last: Promise.resolve() });
+  const readChangedTasks = useCallback((ids: string[]): Promise<boolean> => {
+    const read = async (): Promise<boolean> => {
+      // A whole read under way may be older than these changes: they come after it.
+      const brought = await listReadRef.current;
+      const { board: onScreen, whole } = listRef.current;
+      if (view === 'table' || board === null || (brought !== board && !(whole && onScreen === board))) return false;
+      const wholeRead = taskLoadSeqRef.current;
+      const session = api.getAccessToken();
+      const began = marks.begin();
+      // A whole read that began meanwhile has the changes too.
+      const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
+      const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
+      try {
+        const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}`);
+        if (!current()) return true;
+        if (!res.ok) return false;
+        const rows = await res.json() as Task[];
+        if (!current()) return true;
+        changeList((now) => {
+          const next = withChangedTasks(now.tasks, ids, marks.rows(began, now.tasks, rows), isMyTasksView ? byLastChange : byPlace);
+          return next === now.tasks ? null : { tasks: next };
+        });
+        readAgain(marks.again(began, rows));
+        return true;
+      } catch {
+        return !current();
+      }
+    };
+    // One after the other, so that an answer is never older than the one before it.
+    const before = changedReadRef.current.board === board ? changedReadRef.current.last : Promise.resolve();
+    const reading = before.then(read);
+    changedReadRef.current = { board, last: reading };
+    return reading;
+  }, [board, isMyTasksView, view, changeList, marks, readAgain]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -563,14 +619,10 @@ export default function TasksPage() {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
   }, [tasks]);
 
-  /** The connection was lost, or a remembered list opened without one, and the list was not read since it came back. */
-  const lostRef = useRef<boolean | null>(null);
-
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
     if (!token) return;
     const socket = getSocket(token);
-    lostRef.current ??= start.tasks !== null && !socket.connected;
 
     const changes = createTaskListChanges({
       readChanged: readChangedTasks,
@@ -579,10 +631,12 @@ export default function TasksPage() {
         const asked = requestedTablePageRef.current;
         return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
       },
-    });
+    }, view === 'table' ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
+    readAgainRef.current = (ids) => { if (view === 'table') changes.everything(); else changes.changed(ids); };
+    const stopForgotten = onBoardsForgotten(() => changes.everything());
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
-      dependsOnTaskFields: isMyTasksView || view === 'table',
+      dependsOnTaskFields: isMyTasksView,
       shownIds: shownTaskIdsRef.current,
     });
     const onTaskEvent = (payload: TaskEventPayload) => {
@@ -590,7 +644,7 @@ export default function TasksPage() {
       const ids = taskEventIds(payload);
       const fields = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
       // The table does not show the place on the board.
-      if (view === 'table' && fields.length > 0 && fields.every((field) => field === 'sort_order')) return;
+      if (view === 'table' && taskOnlyMoved(payload)) return;
       // Another parent changes the rows of both parents, and the event names neither.
       if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')) changes.everything();
       else changes.changed(ids);
@@ -598,6 +652,7 @@ export default function TasksPage() {
     const onDeleted = (payload: TaskEventPayload) => {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
+      marks.deleted(ids);
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
       changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
@@ -621,6 +676,8 @@ export default function TasksPage() {
 
     return () => {
       changes.cancel();
+      readAgainRef.current = () => {};
+      stopForgotten();
       socket.off('disconnect', onLost);
       socket.off('presence:init', onBack);
       socket.off('task:created', onTaskEvent);
@@ -628,7 +685,7 @@ export default function TasksPage() {
       socket.off('task:bulk_updated', onTaskEvent);
       socket.off('task:deleted', onDeleted);
     };
-  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, start]);
+  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
 
   // Load org members for assignee dropdown in bulk actions
   useEffect(() => {
@@ -864,6 +921,8 @@ export default function TasksPage() {
     const taskParam = searchParams.get('task');
     if (!taskParam) { setSelectedTask(null); return; }
     if (projects.length === 0) return;
+    // The project of a task is guessed from the projects too: it waits for their list, unless that cannot be read.
+    if (!currentProjectId && !isMyTasksView && !projectsAnswered) return;
     let active = true;
     const requestedRoute = searchParams.toString();
     const session = api.getAccessToken();
@@ -875,7 +934,7 @@ export default function TasksPage() {
       // First the address names the project, then the task opens in it. Opened before that, it would be cleared again,
       // because the address still names no project.
       const project = projects.find((p) => p.id === task.project_id);
-      if (project && !isMyTasksView && currentProjectId !== project.id) { setQuery({ project: project.id }); return; }
+      if (project && projectsKnown && !isMyTasksView && currentProjectId !== project.id) { setQuery({ project: project.id }); return; }
       setSelectedTask(task);
     };
     const unresolved = (kind: 'missing' | 'failed') => { if (current()) setLinkNotice({ address: linkAddress, kind }); };
@@ -897,7 +956,7 @@ export default function TasksPage() {
           const prefix = taskParam.match(/^(.+)-\d+$/)?.[1];
           if (!prefix) return unresolved('missing');
           const project = projects.find((p) => p.prefix === prefix);
-          if (project && !isMyTasksView && currentProjectId !== project.id) {
+          if (project && projectsKnown && !isMyTasksView && currentProjectId !== project.id) {
             if (current()) setQuery({ project: project.id });
             return;
           }
@@ -918,7 +977,7 @@ export default function TasksPage() {
       resolve().catch(() => unresolved('failed'));
     }
     return () => { active = false; };
-  }, [tasks, searchParams, projects, currentProjectId, isMyTasksView, setQuery, linkAddress, linkAttempt]);
+  }, [tasks, searchParams, projects, projectsKnown, projectsAnswered, currentProjectId, isMyTasksView, setQuery, linkAddress, linkAttempt]);
 
   // Filter tasks
   const filteredTasks = useMemo(() => {
@@ -979,8 +1038,7 @@ export default function TasksPage() {
     const member = patch.assignee_id !== undefined
       ? orgMembers.find((candidate) => candidate.id === patch.assignee_id)
       : null;
-    const optimistic: Task = {
-      ...previousTask,
+    const add: Partial<Task> = {
       ...patch,
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
@@ -989,28 +1047,42 @@ export default function TasksPage() {
       } : {}),
       ...(patch.label_ids ? { labels: orgLabels.filter((label) => patch.label_ids!.includes(label.id)) } : {}),
     };
-
-    setTasks((prev) => prev.map((task) => task.id === taskId ? optimistic : task));
-    if (selectedTask?.id === taskId) {
-      setSelectedTask(optimistic);
+    // Changes of one task go one after the other, each on the version the one before it left. Until the last is
+    // answered the row shows all of them, and no read puts an older one in its place.
+    const own: OwnChanges = ownChanges.current.get(taskId) ?? { row: previousTask, adds: [], last: Promise.resolve() };
+    ownChanges.current.set(taskId, own);
+    own.adds.push(add);
+    const arrived = marks.changing(taskId);
+    const show = () => {
+      const row: Task = Object.assign({}, own.row, ...own.adds);
+      setTasks((prev) => prev.map((task) => (task.id === taskId ? row : task)));
+      setSelectedTask((open) => (open?.id === taskId ? row : open));
+    };
+    show();
+    const session = api.getAccessToken();
+    const change = async (before: Promise<unknown>) => {
+      await before;
+      const res = isSameWebSession(session, api.getAccessToken())
+        ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
+        : null;
+      const updated = res?.ok ? await res.json().catch(() => ({})) : null;
+      if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
+      own.adds.splice(own.adds.indexOf(add), 1);
+      return { res, updated };
+    };
+    const answer = change(own.last);
+    own.last = answer;
+    const { res, updated } = await answer;
+    show();
+    arrived();
+    if (own.adds.length === 0) {
+      ownChanges.current.delete(taskId);
+      if (asideRef.current.delete(taskId)) readAgain([taskId]);
     }
-    const res = await api.patch(`/api/tasks/${taskId}`, {
-      ...patch,
-      expected_updated_at: previousTask.updated_at,
-    }).catch(() => null);
-
-    if (res?.ok) {
-      const updated = await res.json();
-      setTasks((prev) => prev.map((task) => task.id === taskId ? { ...optimistic, ...updated } : task));
-      if (selectedTask?.id === taskId) {
-        setSelectedTask({ ...optimistic, ...updated });
-      }
+    if (updated) {
       showAgentDispatchNotice(updated);
       return true;
     }
-
-    setTasks((prev) => prev.map((task) => task.id === taskId ? previousTask : task));
-    if (selectedTask?.id === taskId) setSelectedTask(previousTask);
 
     let projectDeleted: string | null = null;
     let code = '';
@@ -1037,7 +1109,8 @@ export default function TasksPage() {
   };
 
   const handleTaskUpdated = (updatedTask: any) => {
-    setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? updatedTask : t)));
+    marks.changed(updatedTask.id);
+    setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? { ...t, ...listRow(updatedTask) } : t)));
     if (selectedTask?.id === updatedTask.id) {
       setSelectedTask(updatedTask);
     }
@@ -1165,6 +1238,7 @@ export default function TasksPage() {
     setPendingDelete(null);
     const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
     if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    marks.deleted([taskId]);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
       setSelectedTask(null);
@@ -1180,7 +1254,6 @@ export default function TasksPage() {
   };
 
   const handleSelectProject = (project: Project) => {
-    setSelectedProject(project);
     setProjectDropdownOpen(false);
     setSelectedTask(null);
     // Let the newly selected project apply its default view once.
@@ -1454,7 +1527,7 @@ export default function TasksPage() {
                 icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
                 title="Tasks could not load"
                 description="Nothing is lost. Check your connection and try again."
-                action={{ label: 'Retry', onClick: () => { setTaskLoad('loading'); void loadTasks(); } }}
+                action={{ label: 'Retry', onClick: () => { changeList(() => ({ load: 'loading' })); void loadTasks(); } }}
               />
             </div>
           ) : taskLoad === 'loading' && tasks.length === 0 ? (

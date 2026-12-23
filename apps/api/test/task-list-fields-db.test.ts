@@ -83,6 +83,20 @@ test('only the rows of the tasks asked for, and a parent for its subtask', { ski
   assert.deepEqual(ids(await read(member, ask('/api/tasks/my', `ids=${T.away},${T.child},${T.secret}`))), [T.away, T.open].sort());
 });
 
+test('a deleted subtask and a template do not lead to their parent', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  for (const flag of ['is_deleted', 'is_template']) {
+    await fx.client.query(`UPDATE tasks SET ${flag} = true WHERE id = $1`, [T.child]);
+    try {
+      assert.deepEqual(await read(member2, ask(LISTS[0]!, `ids=${T.child}`)), [], flag);
+      assert.deepEqual(await read(member, ask('/api/tasks/my', `ids=${T.child}`)), [], flag);
+    } finally {
+      await fx.client.query(`UPDATE tasks SET ${flag} = false WHERE id = $1`, [T.child]);
+    }
+  }
+  assert.deepEqual(ids(await read(member2, ask(LISTS[0]!, `ids=${T.child}`))), [T.open]);
+});
+
 test('a task hidden from the reader is not answered, nor the parent of a hidden subtask', { skip }, async () => {
   const { member, member2, guest, outsider } = fx.people;
   const path = LISTS[0]!;

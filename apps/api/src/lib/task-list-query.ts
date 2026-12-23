@@ -19,7 +19,8 @@ export function parseTaskListQuery(query: Record<string, string | undefined>): T
 
 /**
  * The rows of a list that the tasks `ids` concern: the tasks themselves, and for a subtask its parent, whose row counts
- * it. A subtask hidden from `userId` does not lead to its parent. It narrows a list and is no access check.
+ * it. A subtask that is deleted, a template or hidden from `userId` does not lead to its parent. It narrows a list and is
+ * no access check.
  */
 export function taskListIdsSql(ids: string[] | null, userId: string, orgId: string): SQL | undefined {
   if (!ids) return undefined;
@@ -28,5 +29,6 @@ export function taskListIdsSql(ids: string[] | null, userId: string, orgId: stri
     WHERE changed_task.org_id = ${orgId}
       AND changed_task.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
       AND changed_task.parent_task_id IS NOT NULL
+      AND changed_task.is_deleted = false AND changed_task.is_template = false
       AND ${visibleTaskSql(userId, taskAliasColumns('changed_task'))})`);
 }

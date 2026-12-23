@@ -19,8 +19,10 @@ import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { useSetPageContext } from '@/components/app-header-context';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import * as boards from '@/lib/task-board-memory';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 setActiveSessionCacheScope('mounted-session');
+window.__deftBoards = boards;
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);

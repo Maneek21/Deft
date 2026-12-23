@@ -43,13 +43,16 @@ if (LIVE) (window as { __deftSignOut?: () => void }).__deftSignOut = () => { set
 const useLivePerson = () => useSyncExternalStore(subscribe, () => user, () => user);
 const usePerson = LIVE ? useLivePerson : () => user;
 
+/** Another role or name for the person on the screen, as a fresh read of the account brings it. */
+if (LIVE) (window as { __deftChangeUser?: (change: object) => void }).__deftChangeUser = (change) => replaceUser({ ...user, ...change });
+
 export function useAuth(): ReturnType<typeof realUseAuth> {
   return {
     user: usePerson(),
     org: { id: 'org-1', name: 'Deft', slug: 'deft' },
     paused: null,
     loading: false,
-    sessionCacheScope: 'mounted-session',
+    sessionCacheScope: (typeof window === 'undefined' ? undefined : (window as { __deftScope?: string }).__deftScope) ?? 'mounted-session',
     login: async () => {},
     verifyTwoStep: async () => {},
     signup: async () => {},

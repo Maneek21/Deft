@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCoalescedRefetch, taskEventConcernsList, taskEventIds } from './task-event-refetch';
+import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, taskEventTouches, taskOnlyMoved } from './task-event-refetch';
 
 const scope = (overrides: Partial<Parameters<typeof taskEventConcernsList>[1]> = {}) => ({
   projectId: 'project-a',
@@ -25,6 +25,18 @@ test('an event without a project id, or a list that depends on task fields, relo
   assert.equal(taskEventConcernsList({ task_ids: ['x'] }, scope()), true);
   assert.equal(taskEventConcernsList({ id: 'new', project_id: 'project-b' }, scope({ dependsOnTaskFields: true })), true);
   assert.equal(taskEventConcernsList({ id: 'new', project_id: 'project-b' }, scope({ projectId: null })), false);
+});
+
+test('a list that depends on whose a task is takes one it does not show only when that, or its parent, changed', () => {
+  const mine = scope({ projectId: null, dependsOnTaskFields: true });
+  const concerns = (id: string, changed_fields?: string[]) => taskEventConcernsList({ id, project_id: 'project-b', changed_fields }, mine);
+  assert.deepEqual([concerns('new', ['status', 'title']), concerns('new', ['status', 'assignee_id']), concerns('new', ['parent_task_id']), concerns('new'), concerns('shown', ['status'])],
+    [false, true, true, true, true]);
+});
+
+test('what an event may have changed: the fields it names, or any when it names none', () => {
+  assert.deepEqual([['due_date'], ['labels'], [], undefined].map((changed_fields) => taskEventTouches({ changed_fields }, ['due_date', 'title'])), [true, false, true, true]);
+  assert.deepEqual([['sort_order'], ['sort_order', 'status'], [], undefined].map((changed_fields) => taskOnlyMoved({ changed_fields })), [true, false, false, false]);
 });
 
 test('a burst of events triggers a single reload', async () => {

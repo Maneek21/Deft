@@ -458,7 +458,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     }
   }
 
-  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: finalUpdatedIds, changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
+  // Tasks of one project: its name lets the lists of the others leave the event alone.
+  const projectIds = [...new Set(targetTasks.filter((task) => finalUpdatedIds.includes(task.id)).map((task) => task.project_id))];
+  emitOrgTaskEvent(actor.orgId, 'task:bulk_updated', { task_ids: finalUpdatedIds, ...(projectIds.length === 1 ? { project_id: projectIds[0] } : {}), changed_fields: Object.entries(updates).filter(([, value]) => value !== undefined).map(([field]) => field) });
   return {
     success: true,
     requested: taskIds.length,

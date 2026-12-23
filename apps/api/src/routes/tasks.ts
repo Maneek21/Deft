@@ -2705,7 +2705,9 @@ taskRoutes.patch('/:id', async (c) => {
     }
 
     // Lists show every other field: one event for the whole change.
-    const listFields = Object.keys(updateData).filter((field) => field !== 'description' && field !== 'updated_at');
+    // A new assignee also marks the metadata, which is no change of what was sent.
+    const listFields = Object.keys(updateData).filter((field) => field !== 'description' && field !== 'updated_at'
+      && (field !== 'metadata' || metadataPatch !== undefined));
     if (labelsChanged) listFields.push('labels');
     if (listFields.length > 0) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: listFields });

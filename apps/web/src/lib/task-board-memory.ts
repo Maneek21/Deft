@@ -11,7 +11,24 @@ export const MY_TASKS_BOARD = 'my';
 
 type Memory = { scope: string; projects: unknown[]; boards: Map<string, unknown[]> };
 let memory: Memory | null = null;
+let generation = 0;
+const forgotten = new Set<() => void>();
 onSessionEnd(() => { memory = null; });
+
+/** Taken when a read begins: what was read before everything was forgotten is not kept afterwards. */
+export const boardsGeneration = () => generation;
+
+/** What this person may see has changed: nothing read before counts any more, and an open Tasks page reads again. */
+export function forgetBoards(): void {
+  generation += 1;
+  memory = null;
+  for (const listener of forgotten) listener();
+}
+
+export function onBoardsForgotten(listener: () => void): () => void {
+  forgotten.add(listener);
+  return () => { forgotten.delete(listener); };
+}
 
 function memoryOf(scope: string | null): Memory | null {
   if (memory && memory.scope !== getActiveSessionCacheScope()) memory = null;
@@ -28,8 +45,8 @@ export function keptProjects<P>(scope: string | null): P[] {
 }
 
 /** The projects this person has now. The board of one that is not among them any more is dropped. */
-export function keepProjects(scope: string | null, projects: ReadonlyArray<{ id: string }>): void {
-  const kept = writable(scope);
+export function keepProjects(scope: string | null, projects: ReadonlyArray<{ id: string }>, readIn = generation): void {
+  const kept = readIn === generation ? writable(scope) : null;
   if (!kept) return;
   kept.projects = [...projects];
   const ids = new Set([MY_TASKS_BOARD, ...projects.map((project) => project.id)]);
@@ -41,8 +58,8 @@ export function keptBoard<T>(scope: string | null, board: string): T[] | null {
 }
 
 /** Keeps the tasks of `board`, and of the boards kept before it the last ones. */
-export function keepBoard(scope: string | null, board: string, tasks: unknown[]): void {
-  const boards = writable(scope)?.boards;
+export function keepBoard(scope: string | null, board: string, tasks: unknown[], readIn = generation): void {
+  const boards = readIn === generation ? writable(scope)?.boards : undefined;
   if (!boards) return;
   boards.delete(board);
   boards.set(board, tasks);

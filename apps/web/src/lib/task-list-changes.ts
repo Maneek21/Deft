@@ -6,10 +6,12 @@ import { createSingleFlightRefetch, type RefetchClock } from './task-view-refres
 
 /** Changes within this time are read together. */
 export const TASK_CHANGES_WINDOW_MS = 1000;
+/** The table reads its whole page for every change, so it waits longer. */
+export const TASK_TABLE_WINDOW_MS = 2000;
 /** As many as the server answers for at once; for more, the list is read whole. */
 export const TASK_CHANGES_MAX = 50;
 
-type ListedTask = { id: string; updated_at: string };
+type ListedTask = { id: string };
 
 /** Whether `row` says nothing that `shown` does not say already. */
 function sameTask(shown: object, row: object): boolean {
@@ -19,7 +21,8 @@ function sameTask(shown: object, row: object): boolean {
 
 /**
  * The list after `asked` was read again: `rows` are the ones still in it, so what was asked for and is not among them
- * leaves the list. A row older than the one on the screen changes nothing. The same array when nothing changed.
+ * leaves the list. The same array when nothing changed. Times are not compared: the reads come one after the other, and
+ * what happened during one is in the marks below, so a server clock that was set back cannot hold a task's row fast.
  */
 export function withChangedTasks<T extends ListedTask>(
   shown: T[],
@@ -35,7 +38,7 @@ export function withChangedTasks<T extends ListedTask>(
     if (gone.has(task.id)) { changed = true; continue; }
     const row = read.get(task.id);
     read.delete(task.id);
-    if (!row || Date.parse(row.updated_at) < Date.parse(task.updated_at) || sameTask(task, row)) next.push(task);
+    if (!row || sameTask(task, row)) next.push(task);
     else { changed = true; next.push(row); }
   }
   if (!changed && read.size === 0) return shown;
@@ -43,33 +46,71 @@ export function withChangedTasks<T extends ListedTask>(
 }
 
 /**
+ * What happened to single tasks while a read was under way. For those its answer may be too old: a task deleted since
+ * stays away, and one this person changed since keeps its row and has to be read again.
+ */
+export function createTaskMarks() {
+  let now = 0;
+  const deleted = new Map<string, number>();
+  const changed = new Map<string, number>();
+  const changing = new Map<string, number>();
+  const own = (id: string, began: number) => changing.has(id) || (changed.get(id) ?? 0) > began;
+  return {
+    /** Taken when a read begins, and given with its answer. */
+    begin: () => now,
+    deleted(ids: Iterable<string>) {
+      now += 1;
+      for (const id of ids) deleted.set(id, now);
+    },
+    changed(id: string) { changed.set(id, now += 1); },
+    /** This person's change is on its way until the returned function is called. */
+    changing(id: string): () => void {
+      changing.set(id, (changing.get(id) ?? 0) + 1);
+      return () => {
+        const left = changing.get(id)! - 1;
+        if (left > 0) changing.set(id, left);
+        else changing.delete(id);
+        changed.set(id, now += 1);
+      };
+    },
+    isChanging: (id: string) => changing.has(id),
+    /** The rows of an answer as they may be shown over `shown`. */
+    rows<T extends ListedTask>(began: number, shown: readonly T[], rows: readonly T[]): T[] {
+      const here = new Map(shown.map((task) => [task.id, task]));
+      return rows.filter((row) => (deleted.get(row.id) ?? 0) <= began).map((row) => (own(row.id, began) && here.get(row.id)) || row);
+    },
+    /** The tasks of an answer that have to be read again. */
+    again: (began: number, rows: readonly ListedTask[]) => rows.map((row) => row.id).filter((id) => own(id, began)),
+  };
+}
+
+/**
  * Collects changed tasks for a window and then reads them together, one read at a time. `readChanged` answers false
- * when it could not read them; the whole list is read then. `gone` holds the tasks deleted while a read is under way.
+ * when it could not read them; the whole list is read then.
  */
 export function createTaskListChanges(
   { readChanged, readAll }: {
-    readChanged: (ids: string[], gone: ReadonlySet<string>) => Promise<boolean>;
+    readChanged: (ids: string[]) => Promise<boolean>;
     readAll: () => Promise<unknown>;
   },
+  windowMs = TASK_CHANGES_WINDOW_MS,
   clock?: RefetchClock,
 ) {
   let changed = new Set<string>();
   let everything = false;
-  let gone = new Set<string>();
   let cancelled = false;
   const reads = createSingleFlightRefetch(async () => {
     const ids = [...changed];
     const whole = everything || ids.length > TASK_CHANGES_MAX;
     changed = new Set();
     everything = false;
-    gone = new Set();
     if (!whole && ids.length === 0) return;
-    if (!whole && await readChanged(ids, gone)) return;
+    if (!whole && await readChanged(ids)) return;
     if (!cancelled) await readAll();
-  }, TASK_CHANGES_WINDOW_MS, clock, TASK_CHANGES_WINDOW_MS);
+  }, windowMs, clock, windowMs);
   return {
     changed(ids: readonly string[]) {
-      for (const id of ids) { changed.add(id); gone.delete(id); }
+      for (const id of ids) changed.add(id);
       reads.schedule();
     },
     everything() {
@@ -77,7 +118,7 @@ export function createTaskListChanges(
       reads.schedule();
     },
     deleted(ids: Iterable<string>) {
-      for (const id of ids) { changed.delete(id); gone.add(id); }
+      for (const id of ids) changed.delete(id);
     },
     cancel() {
       cancelled = true;
