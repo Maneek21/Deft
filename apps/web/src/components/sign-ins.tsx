@@ -114,7 +114,7 @@ export function SignIns({ onOpenNotifications }: { onOpenNotifications: () => vo
   );
 
   return (
-    <section aria-labelledby="sign-ins-heading" className="deft-soft-card mt-5 p-5">
+    <section aria-labelledby="sign-ins-heading" className="deft-soft-card relative mt-5 p-5">
       <h2 id="sign-ins-heading" ref={heading} tabIndex={-1} className="deft-section-title mb-1 flex items-center gap-2 text-[var(--on-surface)] outline-none">
         <MonitorCheck size={16} aria-hidden="true" />
         Where you’re signed in
