@@ -6,7 +6,7 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
 import type { CalEvent } from '@/lib/calendar';
 import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
-import { channelIdOf, meetingLinkChange, webAddress } from '@/lib/meeting-link';
+import { channelIdOf, CLOSED_CHANNEL, meetingLinkChange, webAddress } from '@/lib/meeting-link';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
 import { X, Users } from 'lucide-react';
@@ -14,6 +14,7 @@ import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
 import { AppDialog } from '../overlay-primitives';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
+import { useIsGuest } from '@/hooks/use-is-guest';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
 
@@ -44,7 +45,7 @@ export function CreateEventModal({
   const [location, setLocation] = useState(initial?.location ?? '');
   const [linkBefore] = useState(() => {
     const stored: unknown = editEvent?.metadata?.hangoutLink;
-    const channel = channelIdOf(stored) ?? '';
+    const channel = editEvent?.meeting_channel === null ? CLOSED_CHANNEL : channelIdOf(stored) ?? '';
     return { url: channel || typeof stored !== 'string' ? '' : stored, channel };
   });
   const [link, setLink] = useState(linkBefore);
@@ -86,13 +87,14 @@ export function CreateEventModal({
     calendarMemberMatches(m, attendeeSearch)
   );
 
-  // Known only once the members are read, and not to a guest, whose list hides the others' addresses.
-  const outside = !membersRead || allMembers.some((m) => !m.email) ? [] : attendees.filter((a) =>
+  // Known only once the members are read, and never to a guest, whose list leaves people and their addresses out.
+  const isGuest = useIsGuest();
+  const outside = !membersRead || isGuest ? [] : attendees.filter((a) =>
     !allMembers.some((m) => m.email && a.email && m.email.trim().toLowerCase() === a.email.trim().toLowerCase()));
 
-  // A stored channel the person isn't in keeps its place in the menu, by name only when they can open it.
+  // A stored channel that is not in the person's own list keeps its place in the menu, by name only when they can open it.
   const kept = linkBefore.channel && !channels.some((channel) => channel.value === linkBefore.channel)
-    ? [{ value: linkBefore.channel, label: editEvent?.meeting_channel?.name ? `#${editEvent.meeting_channel.name}` : 'A channel you’re not in' }] : [];
+    ? [{ value: linkBefore.channel, label: editEvent?.meeting_channel?.name ? `#${editEvent.meeting_channel.name}` : 'A channel you can’t open' }] : [];
   const linkPlaces = [{ value: '', label: 'A web address' }, ...[...kept, ...channels].map((channel) => ({ ...channel, group: 'Channels' }))];
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -236,8 +238,9 @@ export function CreateEventModal({
             <MenuSelect ariaLabel="Where the meeting is" value={link.channel} options={linkPlaces} fullWidth
               onChange={(channel) => setLink((now) => ({ ...now, channel }))} />
           )}
+          {/* A text field: the form checks the address itself, and an old one stays as it is until it is changed. */}
           {!link.channel && (
-            <input aria-label="Meeting link address" type="url" inputMode="url" maxLength={2000} value={link.url} onChange={(e) => setLink({ url: e.target.value, channel: '' })}
+            <input aria-label="Meeting link address" type="text" inputMode="url" maxLength={2000} value={link.url} onChange={(e) => setLink({ url: e.target.value, channel: '' })}
               placeholder="https://"
               className={`deft-input ${linkPlaces.length > 1 ? 'mt-2' : ''}`}
             />

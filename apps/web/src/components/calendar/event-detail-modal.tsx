@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { CreateEventModal } from './create-event-modal';
 import { EventReply } from './event-reply';
+import { MeetingLinkButton } from './meeting-link-button';
 import { eventAnswer, type EventAnswer } from '@/lib/event-reply';
 import { meetingButton, webAddress } from '@/lib/meeting-link';
 
@@ -239,20 +240,7 @@ export function EventDetailModal({
           {meeting && (
             <div className="flex min-w-0 flex-wrap items-center gap-2.5">
               <Video size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-              {meeting.kind === 'web' && (
-                <>
-                  <a href={meeting.href} target="_blank" rel="noopener noreferrer" className="deft-btn deft-btn-secondary deft-btn-sm">
-                    {meeting.label}
-                    {meeting.site && <span className="sr-only"> on {meeting.site}</span>}
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </a>
-                  {meeting.site && <span aria-hidden="true" className="min-w-0 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{meeting.site}</span>}
-                </>
-              )}
-              {meeting.kind === 'channel' && (
-                <Link href={meeting.href} className="deft-btn deft-btn-secondary deft-btn-sm min-w-0 max-w-full"><span className="truncate">{meeting.label}</span></Link>
-              )}
-              {meeting.kind === 'closed' && <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>You&apos;re not in this channel</p>}
+              <MeetingLinkButton meeting={meeting} />
             </div>
           )}
 

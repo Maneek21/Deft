@@ -8,7 +8,7 @@ import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from 
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
+  bucketByDay, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -286,7 +286,9 @@ export default function CalendarPage() {
     setSelectedEvent(event);
   }, []);
 
-  // ?event=<id> (a notice, an assistant's link) opens that event once its day is read, also when the calendar is open already.
+  // ?event=<id> (a notice, an assistant's link) opens that event, also when the calendar is open already. The day in
+  // the link is the one in the profile's time zone, and some links have none: an event that is not among the days
+  // that were read is read by its id, and the calendar goes to the day it is on here.
   const linkedEvent = searchParams.get('event');
   const linkedDate = searchParams.get('date');
   const [openedLink, setOpenedLink] = useState<string | null>(null);
@@ -300,11 +302,26 @@ export default function CalendarPage() {
     // The address let go of it: the same notice opens it again.
     if (!linkedEvent) { setOpenedLink(null); return; }
     if (openedLink === linkedEvent || !calData) return;
+    if (loading) return;
     const event = calData.events.find((one) => one.id === linkedEvent);
-    if (!event) return;
-    setOpenedLink(linkedEvent);
-    setSelectedEvent(event);
-  }, [calData, linkedEvent, openedLink]);
+    if (event) {
+      setOpenedLink(linkedEvent);
+      setSelectedEvent(event);
+      return;
+    }
+    let current = true;
+    api.get(`/api/calendar/events/${encodeURIComponent(linkedEvent)}`).then(async (res) => {
+      const found = res.ok ? (await res.json() as { event: CalEvent }).event : null;
+      if (!current) return;
+      setOpenedLink(linkedEvent);
+      const day = found && parseCalendarDateParam(eventDayKey(found));
+      if (!day) return;
+      setView('day');
+      setAnchor(day);
+      setSelectedEvent(found);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [calData, linkedEvent, loading, openedLink]);
   const closeEvent = useCallback(() => {
     setSelectedEvent(null);
     if (linkedEvent) setQuery(view, anchor);
@@ -424,6 +441,7 @@ export default function CalendarPage() {
       {/* Event detail modal */}
       {selectedEvent && (
         <EventDetailModal
+          key={selectedEvent.id}
           event={selectedEvent}
           briefText={briefs.get(selectedEvent.id)?.brief_text}
           briefGenerator={briefs.get(selectedEvent.id)?.generator}

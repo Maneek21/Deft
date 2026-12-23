@@ -14,7 +14,7 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const NEXT_STUBS: Record<string, string> = {
-  'next/navigation': 'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} });',
+  'next/navigation': 'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; import { useMemo, useSyncExternalStore } from "react"; const heard = (run) => { window.addEventListener("popstate", run); return () => window.removeEventListener("popstate", run); }; export const useSearchParams = () => { const search = useSyncExternalStore(heard, () => window.location.search); return useMemo(() => new URLSearchParams(search), [search]); }; const router = { push() {}, replace(to) { window.goTo(to); }, refresh() {}, back() {}, prefetch() {} }; export const useRouter = () => router;',
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
   'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
 };
@@ -33,9 +33,12 @@ import { EventDetailModal } from ${from('components/calendar/event-detail-modal.
 import { CreateEventModal } from ${from('components/calendar/create-event-modal.tsx')};
 import { AttentionRow } from ${from('components/attention-row.tsx')};
 import { eventRowParts } from ${from('components/calendar/event-reply.tsx')};
+import CalendarPage from ${from('app/(app)/calendar/page.tsx')};
+window.goTo = (to) => { history.replaceState(null, '', to); window.dispatchEvent(new PopStateEvent('popstate')); };
 window.show = (what, value, role = 'member') => {
   const noop = () => {};
   const child = what === 'event' ? createElement(EventDetailModal, { event: value, onClose: noop, onAnswered: () => { window.told = (window.told ?? 0) + 1; } })
+    : what === 'page' ? createElement(CalendarPage)
     : what === 'form' ? createElement(CreateEventModal, { onClose: noop, onCreated: () => { window.saved = true; }, editEvent: value })
     : createElement(AttentionRow, { item: value, ...eventRowParts(value, () => { window.done = true; }), onSeen: noop, onAcknowledge: noop, onResolve: noop, onSnooze: noop });
   createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider,
@@ -62,8 +65,8 @@ after(async () => { await browser?.close(); });
 const MEMBERS = [{ id: 'u-mia', name: 'Mia', email: 'mia@example.test' }, { id: 'u-noah', name: 'Noah', email: 'noah@example.test' }];
 type Sent = { method: string; path: string; body: any };
 
-async function open(what: 'event' | 'form' | 'row', value: unknown, options: { role?: string; reply?: { status: number; code: string }; spaces?: unknown[] } = {}) {
-  const tab = await browser.newPage();
+async function open(what: 'event' | 'form' | 'row' | 'page', value: unknown, options: { role?: string; reply?: { status: number; code: string }; spaces?: unknown[]; members?: unknown[]; events?: any[]; address?: string; timezoneId?: string } = {}) {
+  const tab = await browser.newPage(options.timezoneId ? { timezoneId: options.timezoneId } : {});
   tab.setDefaultTimeout(6000);
   const sent: Sent[] = [];
   const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
@@ -75,11 +78,19 @@ async function open(what: 'event' | 'form' | 'row', value: unknown, options: { r
       sent.push({ method: request.method(), path: url.pathname, body: request.postDataJSON() });
       return route.fulfill({ status: options.reply?.status ?? 200, headers, json: options.reply ? { error: 'x', code: options.reply.code } : {} });
     }
-    if (url.pathname === '/api/members') return route.fulfill({ headers, json: options.role === 'guest' ? MEMBERS.map((m) => ({ ...m, email: null })) : MEMBERS });
+    if (url.pathname === '/api/members') return route.fulfill({ headers, json: options.role === 'guest' ? MEMBERS.map((m) => ({ ...m, email: null })) : [...MEMBERS, ...(options.members ?? [])] });
     if (url.pathname === '/api/spaces') return route.fulfill({ headers, json: options.spaces ?? [] });
+    if (options.events && url.pathname === '/api/calendar') {
+      // As the server does: the events of the days asked for.
+      const [from, to] = [url.searchParams.get('from')!, url.searchParams.get('to')!];
+      return route.fulfill({ headers, json: { tasks: [], documents: [], notes: [], reminders: [], events: options.events.filter((event) => event.timestamp >= from && event.timestamp <= to) } });
+    }
+    const one = options.events?.find((event) => url.pathname === `/api/calendar/events/${event.id}`);
+    if (one) return route.fulfill({ headers, json: { event: one } });
+    if (url.pathname === '/api/calendar/briefs') return route.fulfill({ headers, json: { briefs: [] } });
     return route.abort();
   });
-  await tab.goto('http://127.0.0.1/calendar');
+  await tab.goto(`http://127.0.0.1${options.address ?? '/calendar'}`);
   await tab.addScriptTag({ content: script });
   await tab.evaluate(([w, v, r]: any) => (window as any).show(w, v, r), [what, value, options.role]);
   return { tab, sent };
@@ -195,8 +206,9 @@ test('event window: a channel opens in Deft, or says only that the reader is not
   assert.equal(await mine.tab.getByRole('link', { name: 'Open #design', exact: true }).getAttribute('href'), '/chat?space=s1');
   assert.equal(await mine.tab.getByRole('link').count(), 1, 'an ordinary location is no link');
   await mine.tab.close();
-  const closed = await open('event', { ...inChannel, meeting_channel: null });
-  await closed.tab.getByText("You're not in this channel").waitFor();
+  // The answer to somebody who can't open it has no link.
+  const closed = await open('event', { ...EVENT, meeting_channel: null });
+  await closed.tab.getByText("In a channel you can't open").waitFor();
   assert.equal(await closed.tab.getByRole('link').count(), 0);
   await closed.tab.close();
 });
@@ -225,5 +237,77 @@ test('event form: the link is sent only when it changed, as https or a channel',
   await save();
   await tab.waitForTimeout(200);
   assert.deepEqual(sent[2]!.body.meeting_link, { space_id: 's1' });
+  await tab.close();
+});
+
+test('event form: an agent in the workspace, which has no address, does not hide who is outside', async () => {
+  const event = { ...EVENT, viewer_is_owner: true, metadata: { ...EVENT.metadata, attendees: [{ email: 'zoe@outside.test', displayName: 'Zoe' }] } };
+  const { tab } = await open('form', event, { members: [{ id: 'a1', name: 'Helper', email: null, kind: 'agent' }] });
+  assert.equal(await tab.getByRole('note').innerText(), "Zoe Not in this workspace: they won't be told.");
+  await tab.close();
+});
+
+test('event form: an old link that is no full address does not stop the save, and a wrong one is said once', async () => {
+  const stored = { ...EVENT, viewer_is_owner: true, metadata: { ...EVENT.metadata, hangoutLink: 'meet.google.com/abc' } };
+  const { tab, sent } = await open('form', stored);
+  const field = tab.getByRole('textbox', { name: 'Meeting link address' });
+  assert.equal(await field.evaluate((input: HTMLInputElement) => input.checkValidity()), true);
+  await tab.getByRole('button', { name: 'Save changes' }).click();
+  await tab.waitForFunction(() => (window as any).saved === true);
+  assert.equal('meeting_link' in sent[0]!.body, false);
+  await field.fill('meet.google.com/xyz');
+  await tab.getByRole('button', { name: 'Save changes' }).click();
+  await tab.getByRole('alert').getByText('The meeting link must start with https://').waitFor();
+  assert.equal(sent.length, 1);
+  await tab.close();
+});
+
+test('event form: a channel its owner can\'t open stays, named as nothing else', async () => {
+  const { tab, sent } = await open('form', { ...EVENT, viewer_is_owner: true, meeting_channel: null }, { spaces: [{ id: 's1', name: 'design', type: 'public' }] });
+  await tab.getByRole('button', { name: /Where the meeting is/ }).getByText('A channel you can’t open').waitFor();
+  await tab.getByRole('button', { name: 'Save changes' }).click();
+  await tab.waitForFunction(() => (window as any).saved === true);
+  assert.equal('meeting_link' in sent[0]!.body, false);
+  await tab.close();
+});
+
+test('inbox row: a guest joins the meeting from their own notice, until it is over', async () => {
+  const web = await open('row', { ...ROW, meeting: { url: 'https://meet.google.com/abc' } }, { role: 'guest' });
+  const join = web.tab.getByRole('link', { name: 'Join Google Meet (opens in a new tab)', exact: true });
+  assert.deepEqual([await join.getAttribute('href'), await join.getAttribute('target'), await join.getAttribute('rel')], ['https://meet.google.com/abc', '_blank', 'noopener noreferrer']);
+  await web.tab.close();
+  const channel = await open('row', { ...ROW, meeting: { channel: { id: 's1', name: 'design' } } }, { role: 'guest' });
+  assert.equal(await channel.tab.getByRole('link', { name: 'Open #design', exact: true }).getAttribute('href'), '/chat?space=s1');
+  await channel.tab.close();
+  const over = await open('row', { ...ROW, metadata: { ...ROW.metadata, start: at(-3), end: at(-2) }, meeting: { url: 'https://meet.google.com/abc' } }, { role: 'guest' });
+  await over.tab.getByText('Invitation: Planning').waitFor();
+  assert.equal(await over.tab.getByRole('link').count(), 0);
+  await over.tab.close();
+});
+
+const onDay = (id: string, title: string, start: string) => ({ ...EVENT, id, title, timestamp: start, metadata: { ...EVENT.metadata, start, end: new Date(Date.parse(start) + 3600_000).toISOString() } });
+
+test('calendar: a notice opens its event on the day it has for the reader, and a link without a day opens it too', async () => {
+  // 09:00 on the 10th in India is 16:30 on the 10th in New Zealand and 20:30 on the 9th in Los Angeles.
+  const event = onDay('event-9', 'Far planning', '2027-03-10T03:30:00.000Z');
+  for (const address of ['/calendar?view=day&date=2027-03-10&event=event-9', '/calendar?event=event-9']) {
+    const { tab } = await open('page', null, { events: [event], address, timezoneId: 'America/Los_Angeles' });
+    await tab.getByRole('dialog', { name: 'Far planning' }).waitFor();
+    await tab.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+    assert.match(new URL(tab.url()).search, /^\?view=day&date=2027-03-09$/, address);
+    await tab.getByTestId('calendar-card').getByText('Far planning').waitFor();
+    await tab.close();
+  }
+});
+
+test('calendar: going from one event to another leaves the first one\'s answer behind', async () => {
+  const start = '2027-03-10T03:30:00.000Z';
+  const events = [onDay('event-a', 'First', start), onDay('event-b', 'Second', start)];
+  const { tab } = await open('page', null, { events, address: '/calendar?view=day&date=2027-03-10&event=event-a', timezoneId: 'UTC' });
+  await tab.getByRole('group', { name: 'Your answer to First' }).getByRole('button', { name: 'Yes', exact: true }).click();
+  await tab.waitForFunction(() => document.querySelector('[role=group] button[aria-pressed=true]') !== null);
+  await tab.evaluate(() => (window as any).goTo('/calendar?view=day&date=2027-03-10&event=event-b'));
+  await tab.getByRole('group', { name: 'Your answer to Second' }).waitFor();
+  assert.deepEqual(await pressed(tab), []);
   await tab.close();
 });

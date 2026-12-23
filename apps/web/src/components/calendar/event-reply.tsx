@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { asksForAnswer, EVENT_ANSWERS, eventAnswer, eventNoticeRow, sendEventAnswer, type EventAnswer } from '@/lib/event-reply';
+import { meetingButton } from '@/lib/meeting-link';
+import { MeetingLinkButton } from './meeting-link-button';
 import type { AttentionItem } from '@/hooks/use-attention';
 
 /** Yes, Maybe and No to an event, for the reader alone. The chosen one stays pressed and can be changed. */
@@ -41,16 +43,19 @@ export function EventReply({ eventId, title, answer, onAnswered }: {
   );
 }
 
-/** What an event's inbox row shows beside its stored text: its time in the reader's zone, and the three answers while they count. */
+/** What an event's inbox row shows beside its stored text: its time in the reader's zone, and the three answers while they count, with a guest's way into the meeting. */
 export function eventRowParts(item: AttentionItem, onDone: () => void) {
   const display = eventNoticeRow(item);
   if (!display) return {};
   const { event_title: title, reply } = item.metadata;
+  const place = item.meeting;
+  const meeting = place && meetingButton('url' in place ? { metadata: { hangoutLink: place.url } } : { metadata: {}, meeting_channel: place.channel });
   return {
     display,
     actions: asksForAnswer(item) ? (
       <div className="mt-1.5 pb-1">
         <EventReply eventId={item.source_id} title={typeof title === 'string' ? title : item.title} answer={eventAnswer(reply)} onAnswered={onDone} />
+        {meeting && <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2.5"><MeetingLinkButton meeting={meeting} /></div>}
       </div>
     ) : undefined,
   };

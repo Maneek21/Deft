@@ -22,6 +22,9 @@ test('a channel is named only when it came with its name', () => {
   assert.deepEqual(button('/chat?space=s1', { id: 's1', name: 'design' }), { kind: 'channel', href: '/chat?space=s1', label: 'Open #design' });
   assert.deepEqual(button('/chat?space=s1', null), { kind: 'closed' });
   assert.deepEqual(button('/chat?space=s1'), { kind: 'closed' });
+  // Somebody who can't open it is given no link at all.
+  assert.deepEqual(button(undefined, null), { kind: 'closed' });
+  assert.deepEqual(button(undefined, { id: 's1', name: 'design' }), { kind: 'channel', href: '/chat?space=s1', label: 'Open #design' });
 });
 
 test('a location is a link only when it is one web address and nothing else', () => {

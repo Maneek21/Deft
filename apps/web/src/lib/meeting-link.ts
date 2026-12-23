@@ -29,6 +29,9 @@ export const channelIdOf = (link: unknown): string | null => {
   }
 };
 
+/** The form's place for a channel the person can't open: its id is not known to them, so it is kept or replaced, never sent. */
+export const CLOSED_CHANNEL = 'closed';
+
 export type MeetingButton =
   | { kind: 'web'; href: string; label: string; site: string | null }
   | { kind: 'channel'; href: string; label: string }
@@ -37,7 +40,8 @@ export type MeetingButton =
 /** What the event shows for its meeting link; null when it has none that can be opened. */
 export function meetingButton(event: Pick<CalEvent, 'metadata' | 'meeting_channel'>): MeetingButton | null {
   const link: unknown = event.metadata?.hangoutLink;
-  if (channelIdOf(link)) {
+  // The answer names the channel, or says with null that the viewer can't open it (then it has no link).
+  if (event.meeting_channel !== undefined || channelIdOf(link)) {
     const channel = event.meeting_channel;
     return channel ? { kind: 'channel', href: `/chat?space=${encodeURIComponent(channel.id)}`, label: `Open #${channel.name || 'channel'}` } : { kind: 'closed' };
   }
