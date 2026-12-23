@@ -20,6 +20,7 @@
     "./storage-warnings": "./src/storage-warning-schema.ts",
     "./agent-schedules": "./src/agent-schedule-schema.ts",
     "./task-imports": "./src/task-import-schema.ts",
+    "./space-sections": "./src/space-section-schema.ts",
     "./project-updates": "./src/project-update-schema.ts"
   },
   "scripts": {

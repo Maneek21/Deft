@@ -99,6 +99,7 @@ import { taskTemplateLibraryRoutes } from './routes/task-template-library.js';
 import { workIntentRoutes } from './routes/work-intents.js';
 import { workRecordRoutes } from './routes/work-records.js';
 import { moduleRoutes } from './routes/modules.js';
+import { spaceSectionRoutes } from './routes/space-sections.js';
 import { resourceRoutes } from './routes/resources.js';
 import { appRoutes } from './routes/apps.js';
 import { appActionRoutes } from './routes/app-actions.js';
@@ -460,6 +461,7 @@ app.route('/api/task-templates', taskTemplateRoutes);
 app.route('/api/work-intents', workIntentRoutes);
 app.route('/api/work-records', workRecordRoutes);
 app.route('/api/modules', moduleRoutes);
+app.route('/api/space-sections', spaceSectionRoutes);
 if (APPS_ENABLED) {
   app.route('/api/resources', resourceRoutes);
   app.route('/api/apps/public', appPublicManagementRoutes);

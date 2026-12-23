@@ -20,6 +20,7 @@ import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
+import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
@@ -506,6 +507,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // Whichever list read brings the room back (this one, or a later one
       // that supersedes it) triggers the reopen in the effect below.
       void loadSpaces().catch(() => undefined);
+      void swrMutate(isSpaceSectionsKey).catch(() => undefined);
     });
   }, [user?.id, loadSpaces]);
 
@@ -567,6 +569,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // read again; their reads filter through the record above.
       void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
         .catch(() => undefined);
+      void swrMutate(isSpaceSectionsKey, (current: SpaceSection[] | undefined) => current && withChannelIn(current, spaceId, null)).catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');

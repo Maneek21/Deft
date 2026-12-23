@@ -456,6 +456,8 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['project_updates', 'author_id'],
   ['project_updates', 'deleted_by'],
   ['drive_file_link_settings', 'updated_by'],
+  ['space_sections', 'user_id'],
+  ['space_section_channels', 'user_id'],
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
   // A hook's sender is a users.kind = system row with no org_members row by

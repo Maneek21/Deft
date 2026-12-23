@@ -34,6 +34,18 @@ To use a template, choose **New task**, then **from template**, or apply it from
 Settings. Pick the start date and check the due dates before you apply it.
 Deleting a template leaves the tasks made from it in place.
 
+## Sort your channels into sections
+
+In the side menu you can sort your channels into sections of your own. Only you see them, on every device you sign in on. Guests can have them too.
+
+1. Choose **New section** beside **Spaces** and give it a name.
+2. Drag a channel onto the section, or open the channel's options (**…**) and pick the section under **Move to section**. On a phone, use the options. **No section** puts the channel back in **Spaces**.
+3. Choose the section's name to close or open it.
+
+A closed section shows how many messages are unread. A channel with something unread, a channel with a running huddle and the channel you have open stay visible under it.
+
+A section's options rename it, move it up or down, or delete it. Deleting one puts its channels back in **Spaces**. You can have up to 20 sections, with names of up to 40 characters. Channels you join later start in **Spaces**; direct messages and agents keep their own places.
+
 ## Say how a project is doing
 
 The line under a project's name shows its latest update: **On track**, **At risk** or **Off track**, a note, who wrote it and when. The project lists show the same word beside each name. After 14 days the word turns grey and says how old the update is.
