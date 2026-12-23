@@ -19,7 +19,8 @@
     "./account-mail": "./src/account-mail-schema.ts",
     "./storage-warnings": "./src/storage-warning-schema.ts",
     "./agent-schedules": "./src/agent-schedule-schema.ts",
-    "./task-imports": "./src/task-import-schema.ts"
+    "./task-imports": "./src/task-import-schema.ts",
+    "./event-reminders": "./src/event-reminder-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",
