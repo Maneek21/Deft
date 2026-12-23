@@ -10,6 +10,7 @@
  *    again after people lose access.
  * 2. Same sources, compared one by one for every reader, without the list's own filter in front.
  * 3. Fewer statements.
+ * 4. A target named by more sources than one read takes: the same list, and no more than one group of texts at a time.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/native-mention-backlinks-db.test.ts
  */
@@ -267,6 +268,10 @@ before(async () => {
   add('documentGuest', 'document', await fx.insertDocument({ driveId: privateDrive, title: 'For the guest', json }));
   add('documentTeam', 'document', await fx.insertDocument({ driveId: privateDrive, title: 'For the team', json }));
   add('documentDeleted', 'document', await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Deleted', json }));
+  const otherDrive = randomUUID();
+  await q(`INSERT INTO drives (id, org_id, name, kind, default_role, created_by) VALUES ($1, $2, 'Elsewhere', 'open', 'edit', $3)`,
+    [otherDrive, other, people.outsider]);
+  add('documentOtherOrg', 'document', await fx.insertDocument({ driveId: otherDrive, title: 'Elsewhere', json }));
   await fx.share(sources.documentGuest!.id, { user: people.guest }, 'view');
   await fx.share(sources.documentTeam!.id, { space: spaces.team }, 'view');
 
@@ -274,6 +279,8 @@ before(async () => {
   // A document comment is never recorded; one that were must stay out of the list.
   add('documentComment', 'document_comment', randomUUID());
   await db.insert(nativeReferenceStates).values({ org_id: org, source_kind: 'document_comment', source_id: sources.documentComment!.id, content_hash: 'x', current_refs: all });
+  // Nor may a row of this workspace that names a document of another one bring it in.
+  await db.insert(nativeReferenceStates).values({ org_id: org, source_kind: 'document', source_id: sources.documentOtherOrg!.id, content_hash: 'x', current_refs: all });
   // Changed since their mentions were recorded.
   await q('UPDATE messages SET is_deleted = true WHERE id = $1', [sources.messageDeleted!.id]);
   await q(`UPDATE messages SET content = 'no mention now' WHERE id = $1`, [sources.messageEdited!.id]);
@@ -328,7 +335,12 @@ async function compare(when: string) {
       assert.deepStrictEqual(fresh, old, `${when}, ${viewer}: where the ${target} is mentioned`);
       if (target === 'task') seen[viewer] = typeof fresh === 'string' ? [fresh] : fresh.backlinks.map((row) => nameOf(row.source)).sort();
     }
-    const together = await loadNativeSources(ctx, [...list, ...list]);
+    const together = new Map<string, unknown>();
+    await loadNativeSources(ctx, [...list, ...list], (source, row) => {
+      const key = `${source.kind}:${source.id}`;
+      assert.ok(!together.has(key), `${key} handed over once`);
+      together.set(key, row);
+    });
     for (const [name, source] of Object.entries(sources)) {
       assert.deepStrictEqual(together.get(`${source.kind}:${source.id}`) ?? null, await baseLoadNativeSource(ctx, source), `${when}, ${viewer}: ${name}`);
     }
@@ -344,7 +356,7 @@ test('the same list and the same sources as one by one, for every reader and kin
   assert.deepEqual(kinds(seen.guest!), ['document', 'message', 'task', 'task_comment', 'wiki_page']);
   for (const name of ['messageTeam', 'messageReply', 'messageDm', 'taskA', 'taskB', 'pageMine', 'documentOpen', 'documentPersonal', 'documentTeam', 'pageCapturedTeam']) assert.ok(seen.member!.includes(name), `member: ${name}`);
   for (const name of ['messagePrivate', 'messageDeleted', 'messageEdited', 'messageTooMany', 'messageOtherOrg', 'taskRestricted', 'taskRestrictedComment', 'taskDeleted',
-    'taskInDeletedProject', 'taskCommentDeletedComment', 'taskOtherOrg', 'pagePrivate', 'pageCapturedOrg', 'pageDeleted', 'documentPrivate', 'documentGuest', 'documentDeleted', 'documentComment']) {
+    'taskInDeletedProject', 'taskCommentDeletedComment', 'taskOtherOrg', 'pagePrivate', 'pageCapturedOrg', 'pageDeleted', 'documentPrivate', 'documentGuest', 'documentDeleted', 'documentOtherOrg', 'documentComment']) {
     assert.ok(!seen.member!.includes(name), `not the member: ${name}`);
   }
   for (const name of ['messagePrivate', 'taskRestricted', 'pagePrivate']) assert.ok(seen.member2!.includes(name), `member2: ${name}`);
@@ -367,17 +379,71 @@ test('the same list and the same sources as one by one, for every reader and kin
   assert.deepEqual(later.admin, ['404 NOT_FOUND']);
 });
 
-test('the list takes far fewer statements', { skip }, async () => {
+/** Runs `work`; answers the rows each statement brought, in order. `log` can also hold what `work` notes. */
+async function recorded(work: (log: Array<number | string>) => Promise<unknown>) {
   const pool = (db as typeof db & { $client: pg.Pool }).$client;
   const query = pool.query;
-  let statements = 0;
-  pool.query = function counted(this: pg.Pool, ...args: unknown[]) { statements += 1; return (query as (...a: unknown[]) => unknown).apply(this, args); } as typeof pool.query;
-  try {
-    const list = await baseBacklinks(viewers.owner!, targets.task!);
-    const old = statements;
-    statements = 0;
-    await nativeMentionBacklinks(viewers.owner!, targets.task!);
-    console.log(`# [mention-backlinks] ${list.count} listed: ${old} statements one by one, ${statements} together`);
-    assert.ok(old > 3 * list.count && statements <= 10, `${old} and ${statements}`);
-  } finally { pool.query = query; }
+  const log: Array<number | string> = [];
+  pool.query = async function counted(this: pg.Pool, ...args: unknown[]) {
+    const result = await (query as (...a: unknown[]) => Promise<{ rows: unknown[] }>).apply(this, args);
+    log.push(result.rows.length);
+    return result;
+  } as typeof pool.query;
+  try { await work(log); } finally { pool.query = query; }
+  return log;
+}
+
+test('the list takes far fewer statements', { skip }, async () => {
+  let listed = 0;
+  const old = (await recorded(async () => { listed = (await baseBacklinks(viewers.owner!, targets.task!)).count; })).length;
+  const statements = (await recorded(() => nativeMentionBacklinks(viewers.owner!, targets.task!))).length;
+  console.log(`# [mention-backlinks] ${listed} listed: ${old} statements one by one, ${statements} together`);
+  assert.ok(old > 3 * listed && statements <= 12, `${old} and ${statements}`);
+});
+
+test('a target named by many: the same list, and one group of texts at a time', { skip }, async () => {
+  const { orgId: org, people, spaces } = fx;
+  const target = nativeMentionRef('task', randomUUID());
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by)
+    SELECT $1, org_id, project_id, 400, 'Named by many', 'todo', 'p2', created_by FROM tasks WHERE id = $2`, [target.resource_id, sources.taskB!.id]);
+  const token = nativeMentionToken(target);
+  const json = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'nativeMention', attrs: { kind: 'task', id: target.resource_id } }] }] } as never;
+  const many: NativeMentionSource[] = [];
+  for (let n = 0; n < 30; n += 1) {
+    const id = randomUUID();
+    await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [id, org, spaces.team, people.owner, `${n} ${token}`]);
+    many.push({ kind: 'message', id });
+  }
+  for (let n = 0; n < 12; n += 1) {
+    const id = randomUUID();
+    await q(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content) VALUES ($1, $2, 'org', $3, 'fact', $4, $5, $6)`,
+      [id, org, people.owner, `Many ${n}`, `mb-many-${n}-${run}`, token]);
+    many.push({ kind: 'wiki_page', id });
+    if (n < 7) many.push({ kind: 'document', id: await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `Many ${n}`, json }) });
+  }
+  for (const source of many) await reconcileNativeMentions(org, source);
+  // The kinds mixed in one order, no two at the same moment.
+  await q(`UPDATE native_reference_states s SET updated_at = now() - (o.n || ' minutes')::interval
+    FROM (SELECT id, row_number() OVER (ORDER BY md5(source_id)) AS n FROM native_reference_states WHERE org_id = $1 AND source_id = ANY($2::text[])) o
+    WHERE o.id = s.id`, [org, many.map((source) => source.id)]);
+
+  for (const viewer of ['owner', 'member'] as const) {
+    const old = await baseBacklinks(viewers[viewer]!, target);
+    assert.equal(old.count, 49);
+    assert.deepStrictEqual(await nativeMentionBacklinks(viewers[viewer]!, target), old, viewer);
+  }
+
+  const log = await recorded((notes) => loadNativeSources(viewers.owner!, many, (source) => { notes.push(source.kind); }));
+  // Each group's sources come before the next group is read: the reader first, then rows and as many hand-overs.
+  const groups: Record<string, number[]> = {};
+  let at = 1;
+  while (at < log.length) {
+    const size = log[at] as number;
+    const handed = log.slice(at + 1, at + 1 + size);
+    assert.equal(typeof size, 'number');
+    assert.deepEqual([handed.length, new Set(handed).size, typeof handed[0]], [size, 1, 'string'], `handed over as read: ${log.join(' ')}`);
+    (groups[handed[0] as string] ??= []).push(size);
+    at += 1 + size;
+  }
+  assert.deepEqual(groups, { message: [25, 5], wiki_page: [5, 5, 2], document: [5, 2] });
 });

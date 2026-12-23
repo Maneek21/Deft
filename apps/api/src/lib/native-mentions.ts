@@ -210,32 +210,34 @@ export async function loadNativeSource(
   return visible.length && await employeeBoundary(ctx, row, executor) ? row : null;
 }
 
-/** How many sources one statement reads: a document or a page can be large. */
-const SOURCES_PER_READ = 25;
+/** How many sources one statement reads: fewer documents and wiki pages, which can be large. */
+const sourcesPerRead = (kind: NativeMentionSource['kind']) => (kind === 'document' || kind === 'wiki_page' ? 5 : 25);
 
 /**
- * loadNativeSource for many sources, by `kind:id`: the same rows, access rule and agent boundary, with one read of
- * the reader and one statement for up to SOURCES_PER_READ sources of a kind. A source the reader may not see is absent.
+ * loadNativeSource for many sources: the same rows, access rule and agent boundary, with one read of the reader and one
+ * statement for up to sourcesPerRead sources of a kind. Each source goes to `use` once, as its group is read, so that
+ * no more than one group of texts is held; the groups come in no promised order. A source the reader may not see is left out.
  */
-export async function loadNativeSources(ctx: NativeMentionContext, sources: NativeMentionSource[]): Promise<Map<string, NativeSourceRow>> {
-  const found = new Map<string, NativeSourceRow>();
+export async function loadNativeSources(
+  ctx: NativeMentionContext, sources: NativeMentionSource[], use: (source: NativeMentionSource, row: NativeSourceRow) => void,
+): Promise<void> {
   const byKind = new Map<NativeMentionSource['kind'], Set<string>>();
   for (const source of sources) byKind.set(source.kind, (byKind.get(source.kind) ?? new Set()).add(source.id));
-  if (byKind.size === 0) return found;
+  if (byKind.size === 0) return;
   const actor = await activeActor(ctx);
-  if (!actor) return found;
+  if (!actor) return;
   for (const [kind, wanted] of byKind) {
     const ids = [...wanted];
-    for (let start = 0; start < ids.length; start += SOURCES_PER_READ) {
-      const stored = nativeSourceRowsSql(ctx.orgId, kind, ids.slice(start, start + SOURCES_PER_READ));
+    const size = sourcesPerRead(kind);
+    for (let start = 0; start < ids.length; start += size) {
+      const stored = nativeSourceRowsSql(ctx.orgId, kind, ids.slice(start, start + size));
       if (!stored) break;
       // `native_source` is no alias of the access rule's own lookups, so its id reaches them.
       const visible = rows<NativeSourceRow>(await db.execute(sql`SELECT native_source.* FROM (${stored}) native_source
         WHERE ${nativeSourceAccessSql(ctx.userId, sql`${kind}`, sql`native_source.id`, sql`${ctx.orgId}`)}`));
-      for (const row of visible) if (actorAllows(ctx, actor, row)) found.set(`${kind}:${row.id}`, sourceRow(kind, row));
+      for (const row of visible) if (actorAllows(ctx, actor, row)) use({ kind, id: row.id }, sourceRow(kind, row));
     }
   }
-  return found;
 }
 
 /**
@@ -873,14 +875,18 @@ export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: 
   )).orderBy(desc(nativeReferenceStates.updated_at)).limit(200);
   const backlinks: Array<{ source: NativeMentionSource; label: string; href: string }> = [];
   const sources = states.map(state => NativeMentionSourceSchema.parse({ kind: state.source_kind, id: state.source_id }));
-  const loaded = await loadNativeSources(ctx, sources);
-  for (const source of sources) {
-    const current = loaded.get(`${source.kind}:${source.id}`);
+  // Of each source that still names the target, only what the list shows is kept.
+  const naming = new Map<string, { label: string; href: string }>();
+  await loadNativeSources(ctx, sources, (source, current) => {
     let references: NativeMentionRef[] = [];
-    try { if (current) references = sourceReferences(source.kind, current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
-    if (current && references.some(ref => nativeMentionKey(ref) === nativeMentionKey(target))) {
-      backlinks.push({ source, label: current.label || 'Untitled', href: current.href });
+    try { references = sourceReferences(source.kind, current.content); } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+    if (references.some(ref => nativeMentionKey(ref) === nativeMentionKey(target))) {
+      naming.set(`${source.kind}:${source.id}`, { label: current.label || 'Untitled', href: current.href });
     }
+  });
+  for (const source of sources) {
+    const shown = naming.get(`${source.kind}:${source.id}`);
+    if (shown) backlinks.push({ source, ...shown });
   }
   return { backlinks, count: backlinks.length, limited: backlinks.length === 200 };
 }
