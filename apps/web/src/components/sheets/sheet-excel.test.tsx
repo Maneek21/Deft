@@ -37,8 +37,8 @@ test('someone who can only read a sheet can export it as Excel and has no import
   assert.doesNotMatch(html, /Import Excel/);
 });
 
-async function mounted(t: TestContext, answer: (path: string) => Response, run: (ui: {
-  choose: (name?: string, size?: number) => Promise<void>; click: (text: string) => Promise<void>; dialog: () => HTMLElement | null; calls: () => string[];
+async function mounted(t: TestContext, answer: (path: string, signal?: AbortSignal | null) => Response | Promise<Response>, run: (ui: {
+  choose: (name?: string, size?: number) => Promise<void>; click: (text: string, times?: number) => Promise<void>; dialog: () => HTMLElement | null; calls: () => string[];
   press: (label: string) => Promise<void>; imported: () => number; root: Document;
 }) => Promise<void>) {
   const docSchema = createRequire(new URL('../../../../../packages/doc-schema/package.json', import.meta.url));
@@ -52,7 +52,7 @@ async function mounted(t: TestContext, answer: (path: string) => Response, run: 
   const ydoc = snapshotToYDoc(createEmptySnapshot(2, 2));
   const paths: string[] = [];
   let imported = 0;
-  t.mock.method(api, 'fetch', async (path: string) => { paths.push(path); return answer(path); });
+  t.mock.method(api, 'fetch', async (path: string, options?: RequestInit) => { paths.push(path); return answer(path, options?.signal); });
   Object.assign(globalThis, globals);
   const root = createRoot(win.document.body.appendChild(win.document.createElement('div')));
   const dialog = () => win.document.querySelector<HTMLElement>('[role=dialog]');
@@ -71,8 +71,9 @@ async function mounted(t: TestContext, answer: (path: string) => Response, run: 
         input.dispatchEvent(new win.Event('change', { bubbles: true }));
         await new Promise((resolve) => setTimeout(resolve, 5));
       }),
-      click: (text) => act(async () => {
-        [...dialog()!.querySelectorAll('button')].find((button) => button.textContent === text)!.click();
+      click: (text, times = 1) => act(async () => {
+        const button = [...dialog()!.querySelectorAll('button')].find((found) => found.textContent === text)!;
+        for (let n = 0; n < times; n += 1) button.click();
         await new Promise((resolve) => setTimeout(resolve, 5));
       }),
       press: (label) => act(async () => { win.document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); }),
@@ -139,5 +140,54 @@ test('the export window says that formulas become results, and a failed export s
     await ui.click('Export');
     assert.deepEqual(ui.calls(), ['/api/documents/example/sheet/export.xlsx']);
     assert.match(ui.dialog()!.querySelector('[role=alert]')!.textContent!, /Document not found/);
+  });
+});
+
+/** An answer that never comes, unless the request is stopped. */
+const waiting = (signal?: AbortSignal | null) => new Promise<Response>((_, reject) => {
+  signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+});
+
+test('two quick clicks on Export start one download, and Cancel stops it', async (t) => {
+  let stopped = 0;
+  await mounted(t, (_, signal) => { signal?.addEventListener('abort', () => { stopped += 1; }); return waiting(signal); }, async (ui) => {
+    await ui.press('Export Excel');
+    await ui.click('Export', 2);
+    assert.equal(ui.calls().length, 1);
+    assert.equal(stopped, 0);
+    await ui.click('Cancel');
+    assert.equal(ui.dialog(), null);
+    assert.equal(stopped, 1);
+    await ui.press('Export Excel');
+    assert.equal(ui.dialog()!.querySelector('[role=alert]'), null);
+    await ui.click('Export');
+    assert.equal(ui.calls().length, 2);
+  });
+});
+
+test('an export that failed can be tried again', async (t) => {
+  await mounted(t, () => Response.json({ error: 'Busy' }, { status: 503 }), async (ui) => {
+    await ui.press('Export Excel');
+    await ui.click('Export');
+    await ui.click('Export');
+    assert.equal(ui.calls().length, 2);
+  });
+});
+
+test('Cancel stops a preview that is running, and another file is read at once', async (t) => {
+  const signals: Array<AbortSignal | null | undefined> = [];
+  await mounted(t, (_, signal) => {
+    signals.push(signal);
+    return signals.length === 1 ? waiting(signal) : Response.json({ preview });
+  }, async (ui) => {
+    await ui.choose('large.xlsx');
+    assert.match(ui.dialog()!.textContent!, /Reading large\.xlsx/);
+    assert.equal(signals[0]?.aborted, false);
+    await ui.click('Cancel');
+    assert.equal(ui.dialog(), null);
+    assert.equal(signals[0]?.aborted, true);
+    await ui.choose('small.xlsx');
+    assert.match(ui.dialog()!.textContent!, /Importing small\.xlsx/);
+    assert.equal(signals[1]?.aborted, false);
   });
 });

@@ -44,6 +44,7 @@ function ImportDialog({ documentId, file, onClose, onImported }: { documentId: s
 
   useEffect(() => {
     let current = true;
+    const stop = new AbortController();
     void (async () => {
       if (file.size > EXCEL_MAX_BYTES) { setError('This file is larger than 10 MB.'); return; }
       let read: ArrayBuffer;
@@ -52,14 +53,14 @@ function ImportDialog({ documentId, file, onClose, onImported }: { documentId: s
         return;
       }
       if (!current) return;
-      const result = await previewExcelImport(documentId, read);
+      const result = await previewExcelImport(documentId, read, stop.signal);
       if (!current) return;
       if (!result.ok) { setError(result.message); return; }
       bytes.current = read;
       setHasHeader(!('error' in result.value.with_header));
       setPreview(result.value);
     })();
-    return () => { current = false; };
+    return () => { current = false; stop.abort(); };
   }, [documentId, file]);
 
   const layout = preview && (hasHeader ? preview.with_header : preview.without_header);
@@ -129,12 +130,19 @@ function ImportDialog({ documentId, file, onClose, onImported }: { documentId: s
 function ExportDialog({ documentId, onClose }: { documentId: string; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const running = useRef<AbortController | null>(null);
+  // Closing the window, by Cancel or any other way, stops the download.
+  useEffect(() => () => running.current?.abort(), []);
 
   async function run() {
-    if (busy) return;
+    if (running.current) return;
+    const stop = new AbortController();
+    running.current = stop;
     setBusy(true);
     setError(null);
-    const result = await exportExcel(documentId);
+    const result = await exportExcel(documentId, stop.signal);
+    if (stop.signal.aborted) return;
+    running.current = null;
     setBusy(false);
     if (result.ok) onClose();
     else setError(result.message);

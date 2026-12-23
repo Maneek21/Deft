@@ -53,12 +53,12 @@ export function excelImportNotes({ tab, left_out: left, hidden_included, percent
 }
 
 const sheetPath = (documentId: string) => `/api/documents/${encodeURIComponent(documentId)}/sheet`;
-const upload = (bytes: ArrayBuffer): RequestInit & { once: boolean } =>
-  ({ method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes, once: true });
+const upload = (bytes: ArrayBuffer, signal?: AbortSignal): RequestInit & { once: boolean } =>
+  ({ method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes, once: true, signal });
 
-export async function previewExcelImport(documentId: string, bytes: ArrayBuffer): Promise<Result<ExcelPreview>> {
+export async function previewExcelImport(documentId: string, bytes: ArrayBuffer, signal?: AbortSignal): Promise<Result<ExcelPreview>> {
   try {
-    const res = await api.fetch(`${sheetPath(documentId)}/import-xlsx/preview`, upload(bytes));
+    const res = await api.fetch(`${sheetPath(documentId)}/import-xlsx/preview`, upload(bytes, signal));
     if (!res.ok) return await refusal(res, 'Could not read this file right now.');
     return { ok: true, value: (await res.json() as { preview: ExcelPreview }).preview };
   } catch {
@@ -76,14 +76,14 @@ export async function importExcel(documentId: string, bytes: ArrayBuffer, hasHea
   }
 }
 
-export async function exportExcel(documentId: string): Promise<Result<null>> {
+export async function exportExcel(documentId: string, signal?: AbortSignal): Promise<Result<null>> {
   const session = api.getAccessToken();
   try {
-    const res = await api.fetch(`${sheetPath(documentId)}/export.xlsx`);
+    const res = await api.fetch(`${sheetPath(documentId)}/export.xlsx`, { signal });
     if (!res.ok) return await refusal(res, 'Could not export this sheet right now.');
     const file = await res.blob();
-    // Not for the next person who signs in here.
-    if (!isSameWebSession(session, api.getAccessToken())) return { ok: true, value: null };
+    // Not after Cancel, nor for the next person who signs in here.
+    if (signal?.aborted || !isSameWebSession(session, api.getAccessToken())) return { ok: true, value: null };
     saveBlob(file, parseExportFilename(res.headers.get('Content-Disposition'), 'Spreadsheet', 'xlsx'));
     return { ok: true, value: null };
   } catch {
