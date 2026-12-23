@@ -29,7 +29,7 @@ import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-
 import { localDeliveryTime } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
-import { RichComposer } from './rich-composer';
+import { RichComposer, type GoesWith } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -663,9 +663,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, text: string) => {
+  const handleRichSend = async (html: string, text: string, goesWith: GoesWith) => {
     const requestMessageId = messageId;
-    const pendingFilesToSend = [...pendingFiles];
+    // What it was sent with, less what was removed while it waited. Anything added since is for the next reply.
+    const pendingFilesToSend = pendingFiles.filter((file) => goesWith.files.includes(file.id));
     const body = {
       content: html || '(attached files)',
       parent_id: requestMessageId,

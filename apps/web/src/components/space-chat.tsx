@@ -64,7 +64,7 @@ import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
-import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
+import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type GoesWith } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { TaskFromChat } from './task-from-chat';
 import { PinnedBar } from './pinned-messages';
@@ -126,7 +126,7 @@ import {
 import { stripHtml } from '@/lib/strip-html';
 import { messageTaskText } from '@/lib/message-task-text';
 import { resolveNativeReference } from '@/lib/native-mentions';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage, type QuotedMessage } from '@/lib/message-presentation';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { NativeMention } from '@/lib/editor/native-mention-extension';
@@ -628,7 +628,9 @@ export function SpaceChat({
   const [pinsOpen, setPinsOpen] = useState(false);
   const pinsButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (pins.length === 0) setPinsOpen(false); }, [pins.length]);
-  const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
+  const [quotedMessage, setQuotedMessage] = useState<QuotedMessage | null>(null);
+  // Quotes taken away by hand, so that a message still waiting to leave goes without the one it was sent with.
+  const removedQuotesRef = useRef(new WeakSet<QuotedMessage>());
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
   const currentSpace = spaces.find(space => space.id === spaceId);
@@ -1426,11 +1428,12 @@ export function SpaceChat({
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
   };
 
-  const handleRichSend = async (html: string, text: string) => {
+  const handleRichSend = async (html: string, text: string, goesWith: GoesWith) => {
     const requestSpaceId = spaceId;
-    const quotedMessageToSend = quotedMessage;
-    const pendingFilesToSend = [...pendingFiles];
-    const pendingDocumentsToSend = [...pendingDocuments];
+    // What it was sent with, less what was removed while it waited. Anything added since is for the next message.
+    const quotedMessageToSend = goesWith.quote && !removedQuotesRef.current.has(goesWith.quote) ? goesWith.quote : null;
+    const pendingFilesToSend = pendingFiles.filter((file) => goesWith.files.includes(file.id));
+    const pendingDocumentsToSend = pendingDocuments.filter((doc) => goesWith.documents.includes(doc.id));
     let content = serializeMentions(html);
     // Prepend quoted message if present
     if (quotedMessageToSend) {
@@ -2465,7 +2468,7 @@ export function SpaceChat({
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
               <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
-            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+            <button type="button" onClick={() => { removedQuotesRef.current.add(quotedMessage); setQuotedMessage(null); }} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
             </button>
           </div>
@@ -2487,7 +2490,8 @@ export function SpaceChat({
           onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
           onFileSelect={() => fileInputRef.current?.click()}
           onAttachDocument={() => setDocumentPickerOpen(true)}
-          pendingDocumentCount={pendingDocuments.length}
+          pendingDocuments={pendingDocuments}
+          quote={quotedMessage}
           onPaste={handlePaste}
           uploading={uploading}
           uploadProgress={progress}
