@@ -1,0 +1,96 @@
+{
+  "version": "c344e46",
+  "about": "What one open tab of the web app asks for. browser.mts explains the fields; sources are under apps/web/src.",
+  "badge": "GET /api/attention?",
+  "load": [
+    { "request": "GET /api/auth/me", "id": "me", "source": "lib/auth-context.tsx" },
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "after": "me", "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/modules", "after": "me", "source": "hooks/use-modules.ts" },
+    { "request": "GET /api/members", "after": "me", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/support/config", "after": "me", "source": "components/report-problem-dialog.tsx" },
+    { "request": "GET /api/spaces", "id": "spaces", "after": "me", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/spaces/unread", "after": "spaces", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/native-mentions/capabilities", "after": "spaces", "source": "lib/native-mentions.ts" }
+  ],
+  "openRoom": [
+    { "request": "GET /api/agent-employees?expand=sidebar", "from": "elsewhere", "source": "components/sidebar.tsx" },
+    { "request": "GET /api/bookmarks", "from": "elsewhere", "source": "components/space-chat.tsx" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "from": "room", "source": "hooks/use-message-knowledge.ts, the new room with the ids still on screen" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "from": "room", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/spaces/{room}/pins", "source": "hooks/use-pins.ts" },
+    { "request": "GET /api/spaces/{room}/members", "source": "components/space-chat.tsx" },
+    { "request": "POST /api/spaces/{room}/read", "source": "app/(app)/layout.tsx" },
+    { "request": "GET /api/messages/{room}", "id": "history", "history": true, "shows": true, "source": "components/space-chat.tsx, first read" },
+    { "request": "GET /api/spaces/{room}/pins", "after": "joined", "source": "components/space-chat.tsx, catch-up" },
+    { "request": "GET /api/messages/{room}?limit=100", "id": "catch-up", "history": true, "after": "joined", "source": "components/space-chat.tsx, catch-up" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "after": "joined", "source": "components/space-chat.tsx, catch-up" },
+    { "request": "POST /api/spaces/{room}/read", "body": { "through": "{newest}" }, "after": "catch-up", "source": "lib/chat-read-while-open.ts" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "after": "catch-up", "source": "hooks/use-message-knowledge.ts" }
+  ],
+  "openBoard": [
+    { "request": "GET /api/linked-documents/capabilities", "source": "components/documents/linked-docs.tsx" },
+    { "request": "GET /api/projects", "source": "components/sidebar.tsx" },
+    { "request": "GET /api/projects", "id": "projects", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/members", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/tasks/labels", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/members", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/tasks/labels", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/tasks/saved-views", "after": "projects", "source": "components/task-filters.tsx" },
+    { "request": "GET /api/projects/{project}/velocity", "after": "projects", "source": "app/(app)/tasks/page.tsx" },
+    { "request": "GET /api/projects/{project}/tasks", "after": "projects", "shows": true, "source": "app/(app)/tasks/page.tsx" }
+  ],
+  "focus": [
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/modules", "source": "hooks/use-modules.ts" },
+    { "request": "GET /api/members", "source": "app/(app)/layout.tsx, the cache's own read on focus" },
+    { "request": "GET /api/agent-employees?expand=sidebar", "view": "room", "source": "hooks/use-agent-status-poll.ts" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "view": "room", "source": "hooks/use-message-knowledge.ts" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "view": "room", "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "view": "room", "source": "hooks/use-room-receipts.ts" }
+  ],
+  "timers": [
+    { "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "everyMs": 90000, "source": "hooks/use-inbox-count.ts" },
+    { "request": "GET /api/agent-employees?expand=sidebar", "view": "room", "everyMs": 30000, "source": "components/sidebar.tsx" },
+    { "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "view": "room", "everyMs": 30000, "source": "hooks/use-message-knowledge.ts" },
+    { "request": "GET /api/agent/actions/pending-by-space?space_id={room}", "view": "room", "everyMs": 30000, "source": "hooks/use-room-receipts.ts" },
+    { "request": "GET /api/agent/actions/settled-by-space?space_id={room}", "view": "room", "everyMs": 30000, "source": "hooks/use-room-receipts.ts" }
+  ],
+  "events": [
+    {
+      "on": "message:new", "where": { "space_id": "{room}", "parent_id": null },
+      "request": "GET /api/spaces/{room}/knowledge/sources?ids={messageIds}", "view": "room",
+      "source": "hooks/use-message-knowledge.ts, the ids shown are part of its key"
+    },
+    {
+      "on": "message:new", "where": { "space_id": "{room}", "parent_id": null }, "not": { "user_id": "{me}" },
+      "request": "POST /api/spaces/{room}/read", "body": { "through": "{newest}" }, "view": "room", "hidden": "wait", "rateMs": 1000,
+      "source": "lib/chat-read-while-open.ts"
+    },
+    {
+      "on": "notification:new", "not": { "type": "message", "metadata.space_id": "{room}" },
+      "request": "POST /api/notifications/{event.id}/shown", "hidden": "skip",
+      "source": "app/(app)/layout.tsx"
+    },
+    {
+      "on": "notification:new", "not": { "type": "message", "metadata.is_direct_message": false },
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "attention:new", "not": { "lane": "updates" },
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "attention:updated",
+      "request": "GET /api/attention?lane=needs_you&limit=1&count_only=1", "joinMs": 400,
+      "source": "hooks/use-inbox-count.ts"
+    },
+    {
+      "on": "task:updated", "where": { "project_id": "{project}" },
+      "request": "GET /api/projects/{project}/tasks", "view": "board", "pauseMs": 250, "maxMs": 2000,
+      "source": "lib/task-event-refetch.ts"
+    }
+  ]
+}
