@@ -27,6 +27,10 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { sheetsEnabled } from './sheets-flag.js';
+import { acquireImpexUploadSlot, withImpexProcessingSlot } from './impex-admission.js';
+import { sheetToXlsx } from './sheet-xlsx-export.js';
+import { previewXlsx, tabToSnapshot, type XlsxPreview } from './sheet-xlsx-import.js';
+import { readXlsxTab, XLSX_IMPORT_LIMITS, XlsxError, xlsxFileTooLarge } from './xlsx-reader.js';
 
 type Reader = Pick<typeof db, 'select'>;
 
@@ -276,16 +280,11 @@ function safeCsvFilename(title: string): string {
   return `${cleaned || 'spreadsheet'}.csv`;
 }
 
-/**
- * Exports a spreadsheet's current live evaluated values as RFC 4180 CSV with
- * mandatory CWE-1236 formula-injection neutralization (spec §9.2).
- */
-export async function exportSheetAsCsv(i: {
-  orgId: string;
-  userId: string;
-  documentId: string;
-  strictNeutralize?: boolean;
-}): Promise<{ csv: string; filename: string }> {
+/** The spreadsheet's title and current values, for anyone who can open it. */
+async function readSheetForExport(
+  i: { orgId: string; userId: string; documentId: string },
+  format: 'CSV' | 'Excel',
+): Promise<{ title: string; sheet: CurrentSheetState }> {
   if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
@@ -296,7 +295,7 @@ export async function exportSheetAsCsv(i: {
     .limit(1);
   if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   if (docRow.kind !== 'spreadsheet') {
-    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets can be exported as CSV');
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets can be exported as ${format}`);
   }
 
   const sheet = await readCurrentSheet(i.orgId, i.documentId);
@@ -305,9 +304,28 @@ export async function exportSheetAsCsv(i: {
   // M8 post-live-read access recheck before returning live cells.
   const roleNow = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!roleNow) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  return { title: docRow.title, sheet };
+}
 
+/**
+ * Exports a spreadsheet's current live evaluated values as RFC 4180 CSV with
+ * mandatory CWE-1236 formula-injection neutralization (spec §9.2).
+ */
+export async function exportSheetAsCsv(i: {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  strictNeutralize?: boolean;
+}): Promise<{ csv: string; filename: string }> {
+  const { title, sheet } = await readSheetForExport(i, 'CSV');
   const csv = sheetToCsv(sheet.snapshot, sheet.computed, { strictNeutralize: i.strictNeutralize === true });
-  return { csv, filename: safeCsvFilename(docRow.title) };
+  return { csv, filename: safeCsvFilename(title) };
+}
+
+/** Exports a spreadsheet's current values as an Excel file: results, never formulas. */
+export async function exportSheetAsXlsx(i: { orgId: string; userId: string; documentId: string }): Promise<{ bytes: Uint8Array; title: string }> {
+  const { title, sheet } = await readSheetForExport(i, 'Excel');
+  return { bytes: sheetToXlsx(title, sheet.snapshot, sheet.computed), title };
 }
 
 function mapCsvErrorToRefusal(error: unknown): never {
@@ -316,6 +334,29 @@ function mapCsvErrorToRefusal(error: unknown): never {
     throw new DocumentRefusal(status, error.code, error.message);
   }
   throw error;
+}
+
+/** Refuses anyone who can't edit this spreadsheet. */
+async function requireSheetImportAccess(
+  i: { orgId: string; userId: string; documentId: string },
+  format: 'CSV' | 'Excel',
+): Promise<void> {
+  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
+  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (!roleAtLeast(role, 'edit')) {
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', format === 'CSV'
+      ? 'You need edit access to import CSV into this spreadsheet'
+      : 'You need edit access to import an Excel file into this spreadsheet');
+  }
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+    .from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
+    .limit(1);
+  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (docRow.kind !== 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets accept ${format} import`);
+  }
 }
 
 /**
@@ -334,20 +375,7 @@ export async function importCsvIntoSheet(i: {
   importFormulas?: boolean;
   expectedRevision?: number;
 }): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
-  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
-  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  if (!roleAtLeast(role, 'edit')) {
-    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to import CSV into this spreadsheet');
-  }
-  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
-    .from(documents)
-    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
-    .limit(1);
-  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  if (docRow.kind !== 'spreadsheet') {
-    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets accept CSV import');
-  }
+  await requireSheetImportAccess(i, 'CSV');
 
   let imported: SheetSnapshotV1;
   try {
@@ -359,7 +387,20 @@ export async function importCsvIntoSheet(i: {
   } catch (error) {
     mapCsvErrorToRefusal(error);
   }
+  return writeImportedSheet({ ...i, format: 'CSV', imported });
+}
 
+/** Puts an imported sheet in the place of the current one, or below it, with a version from before and after. */
+async function writeImportedSheet(i: {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  format: 'CSV' | 'Excel';
+  imported: SheetSnapshotV1;
+  mode?: 'replace' | 'append';
+  expectedRevision?: number;
+}): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
+  const { imported } = i;
   const mode = i.mode ?? 'replace';
   let rowCount = 0;
   let colCount = 0;
@@ -387,7 +428,7 @@ export async function importCsvIntoSheet(i: {
       const nextColMeta = { ...current.colMeta };
       while (nextCols.length < imported.cols.length) {
         if (nextCols.length >= SHEET_LIMITS.maxCols) {
-          throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxCols} columns`);
+          throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending ${i.format} exceeds ${SHEET_LIMITS.maxCols} columns`);
         }
         const newColId = generateColId(existingColSet);
         existingColSet.add(newColId);
@@ -397,7 +438,7 @@ export async function importCsvIntoSheet(i: {
       }
 
       if (current.rows.length + imported.rows.length > SHEET_LIMITS.maxRows) {
-        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxRows} rows`);
+        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending ${i.format} exceeds ${SHEET_LIMITS.maxRows} rows`);
       }
 
       const existingRowSet = new Set(current.rows);
@@ -418,7 +459,7 @@ export async function importCsvIntoSheet(i: {
       const existingPopulated = Object.keys(current.cells).length;
       const importedEntries = Object.entries(imported.cells);
       if (existingPopulated + importedEntries.length > SHEET_LIMITS.maxPopulatedCells) {
-        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxPopulatedCells} populated cells`);
+        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending ${i.format} exceeds ${SHEET_LIMITS.maxPopulatedCells} populated cells`);
       }
 
       ydoc.transact(() => {
@@ -459,7 +500,7 @@ export async function importCsvIntoSheet(i: {
           orgId: i.orgId,
           documentId: i.documentId,
           kind: 'import',
-          name: 'Before CSV import',
+          name: `Before ${i.format} import`,
           createdBy: i.userId,
           json: beforeEnv as unknown as JSONContent,
           createdAt: new Date(now.getTime() - 1),
@@ -471,7 +512,7 @@ export async function importCsvIntoSheet(i: {
           orgId: i.orgId,
           documentId: i.documentId,
           kind: 'import',
-          name: mode === 'append' ? 'CSV import (appended)' : 'CSV import',
+          name: mode === 'append' ? `${i.format} import (appended)` : `${i.format} import`,
           createdBy: i.userId,
           json: afterEnv as unknown as JSONContent,
           createdAt: now,
@@ -481,4 +522,65 @@ export async function importCsvIntoSheet(i: {
   }));
 
   return { revision: written.revision, rowCount, colCount, populatedCellCount };
+}
+
+/** The bytes of an uploaded file, read only as far as the size limit. One upload at a time for each person. */
+async function readXlsxUpload(userId: string, body: ReadableStream<Uint8Array> | null, contentLength: number | null): Promise<Uint8Array> {
+  if (contentLength !== null && contentLength > XLSX_IMPORT_LIMITS.maxFileBytes) throw xlsxFileTooLarge();
+  if (!body) return new Uint8Array(0);
+  const release = acquireImpexUploadSlot(userId);
+  const reader = body.getReader();
+  try {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > XLSX_IMPORT_LIMITS.maxFileBytes) throw xlsxFileTooLarge();
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    release();
+  }
+}
+
+type XlsxUpload = {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  body: ReadableStream<Uint8Array> | null;
+  contentLength: number | null;
+};
+
+async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array) => Promise<T>): Promise<T> {
+  await requireSheetImportAccess(i, 'Excel');
+  try {
+    const bytes = await readXlsxUpload(i.userId, i.body, i.contentLength);
+    return await withImpexProcessingSlot(1, () => use(bytes));
+  } catch (error) {
+    if (error instanceof XlsxError) throw new DocumentRefusal(error.status, error.code, error.message);
+    throw error;
+  }
+}
+
+/** What importing this Excel file would give. Writes nothing. */
+export async function previewXlsxImport(i: XlsxUpload): Promise<XlsxPreview> {
+  return withXlsxUpload(i, previewXlsx);
+}
+
+/** Imports the first visible tab of an Excel file into an existing spreadsheet (replace or append), as the CSV import does. */
+export async function importXlsxIntoSheet(i: XlsxUpload & {
+  mode?: 'replace' | 'append';
+  hasHeader?: boolean;
+  expectedRevision?: number;
+}): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
+  return withXlsxUpload(i, async (bytes) => {
+    const imported = tabToSnapshot(await readXlsxTab(bytes), i.hasHeader ?? true);
+    // The upload and the reading take time: access lost meanwhile refuses the import.
+    await requireSheetImportAccess(i, 'Excel');
+    return writeImportedSheet({ ...i, format: 'Excel', imported });
+  });
 }
