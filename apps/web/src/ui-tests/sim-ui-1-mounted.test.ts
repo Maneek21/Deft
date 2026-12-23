@@ -657,3 +657,43 @@ test('U3: a timed-out import says nothing was added and to try again, keeps the 
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+test('importing a zip: a second try asks first, and the report names what was skipped and left out in a list that can be copied', async () => {
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(Page.DocumentImportDialog, {
+    open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {},
+  })`);
+  let imports = 0;
+  const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+    if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+    if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
+    if (method !== 'POST' || p !== '/api/documents/import') return undefined;
+    imports += 1;
+    if (imports === 1) return { status: 409, body: { error: 'You already imported this zip into this drive on 3 December 2026. 18 docs from it are still here. Nothing was added now.', code: 'ALREADY_IMPORTED' } };
+    const doc = (id: number) => ({ id: `doc-${id}`, title: `Doc ${id}`, drive_id: 'drive-1', folder_id: null, parent_document_id: null, version_id: 'v' });
+    return { status: 201, body: { import: {
+      format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: 'folder', documents: Array.from({ length: 18 }, (_, i) => doc(i + 1)),
+      folders_created: 1, images_imported: 2, skipped_csvs: ['People.csv'], skipped_other_files: ['Budget.xlsx', 'Offer.pdf'],
+      skipped: [{ name: 'Budget.xlsx', reason: 'spreadsheet', detail: 'Excel or other spreadsheet file' }, { name: 'Offer.pdf', reason: 'pdf', detail: 'PDF file' }, { name: 'People.csv', reason: 'csv', detail: 'CSV file' }],
+      notes: [{ name: 'Plan.docx', detail: 'Left out: 2 comments' }],
+      dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+    } } };
+  });
+  const urls: string[] = [];
+  tab.on('request', (request: any) => { if (request.method() === 'POST') urls.push(request.url()); });
+  await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__copied = text; } } })`);
+  await tab.getByText('How to get a zip of your docs', { exact: true }).click();
+  await tab.getByText('In Google Drive, choose the files or a folder, then Download. Google makes a zip of Word files.', { exact: true }).waitFor();
+  await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await tab.getByRole('button', { name: 'Import', exact: true }).click();
+  await tab.getByRole('alert').getByText(/already imported this zip/).waitFor();
+  await tab.getByRole('button', { name: 'Import a second copy', exact: true }).click();
+  await tab.getByText('18 docs imported, 3 files skipped.', { exact: true }).waitFor();
+  assert.deepEqual(urls.map((url) => new URL(url).searchParams.get('again')), [null, '1']);
+  const list = tab.getByRole('group', { name: 'Files and reasons' });
+  for (const line of ['Budget.xlsx', 'PDF file', 'People.csv', 'Left out: 2 comments']) assert.equal(await list.getByText(line, { exact: false }).count(), 1, line);
+  await tab.getByRole('button', { name: 'Copy list', exact: true }).click();
+  await tab.getByText('List copied.', { exact: true }).waitFor();
+  assert.equal(await tab.evaluate(() => (window as any).__copied), 'Budget.xlsx: Excel or other spreadsheet file\nOffer.pdf: PDF file\nPeople.csv: CSV file\nPlan.docx: Left out: 2 comments');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
