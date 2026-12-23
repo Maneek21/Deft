@@ -87,10 +87,14 @@ export async function personalAgentLine(orgId: string, personId: string, agentUs
 /**
  * The line for someone who has just mentioned, messaged or assigned these
  * agents: "Robin won’t respond. Ask Dana for access.", or "Robin answers only
- * Dana.", for each they may not use. Null when there is nothing to say. Never throws: what they sent stands.
+ * Dana.", for each they may not use. `cannotOpen`: the agents they asked in a comment on a file those agents cannot
+ * open ("everyone in the workspace" is its people), who hear nothing until it is shared with them.
+ * Null when there is nothing to say. Never throws: what they sent stands.
  */
-export async function agentAccessNotice(orgId: string, senderId: string, agentUserIds: readonly string[]): Promise<string | null> {
-  const ids = [...new Set(agentUserIds)];
+export async function agentAccessNotice(
+  orgId: string, senderId: string, agentUserIds: readonly string[], cannotOpen: readonly string[] = [],
+): Promise<string | null> {
+  const ids = [...new Set([...agentUserIds, ...cannotOpen])];
   if (ids.length === 0) return null;
   try {
     const viewer = await peopleViewer(orgId, senderId);
@@ -101,8 +105,8 @@ export async function agentAccessNotice(orgId: string, senderId: string, agentUs
     const lines = agents.flatMap((agent) => {
       if (!agent.is_active) return activeUsers.has(agent.user_id) ? [] : [`${agent.name} is paused.`];
       const hint = hints.get(agent.id);
-      if (hint === undefined) return [];
-      return [agentAccessLine(agent.name, hint)];
+      if (hint !== undefined) return [agentAccessLine(agent.name, hint)];
+      return cannotOpen.includes(agent.user_id) ? [`${agent.name} can’t open this yet. Share it with ${agent.name}, then ask again.`] : [];
     });
     return lines.length > 0 ? lines.join(' ') : null;
   } catch {
