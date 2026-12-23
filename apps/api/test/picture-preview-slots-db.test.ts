@@ -55,6 +55,9 @@ test('two previews at most are claimed; the rest wait untouched, other jobs run,
     running.delete(String(job.data.file_id));
   } };
   try {
+    // Jobs that earlier test files left due would take the worker's five places first.
+    await db.execute(sql`UPDATE job_queue SET run_at = now() + interval '1 hour'
+      WHERE queue = ${QUEUE} AND status = 'pending' AND run_at <= now() AND org_id IS DISTINCT FROM ${org}`);
     for (let i = 0; i < 6; i += 1) await enqueuePicturePreview(org, `picture-${i}`);
     for (let turn = 0; turn < 3; turn += 1) {
       await enqueue(QUEUE, 'embed-content', { n: turn }, { orgId: org });
