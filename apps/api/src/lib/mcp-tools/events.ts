@@ -13,13 +13,13 @@
  *
  * Scoping is strict: every query is filtered by current owner and org. There is no
  * `is_deleted` column on `events`, so no soft-delete filter. Results are
- * capped at 200 rows and default to 50.
+ * capped at 200 rows and default to 50: the ones nearest to now, latest first.
  */
 import { and, eq, gte, lte, inArray, desc } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { db } from '../db.js';
 import { events } from '@deft/db/schema';
-import { liveEmployeeCalendarEventCondition } from '../calendar-event-visibility.js';
+import { eventDistanceSql, liveEmployeeCalendarEventCondition } from '../calendar-event-visibility.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 
@@ -99,10 +99,10 @@ export async function eventsQuery(
       })
       .from(events)
       .where(and(...conditions))
-      .orderBy(desc(events.timestamp))
+      .orderBy(eventDistanceSql, desc(events.timestamp))
       .limit(limit);
 
-    return textResult(rows);
+    return textResult(rows.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return errorResult(`events_query failed: ${msg}`);

@@ -8,8 +8,8 @@ const message = (id: string, content = 'Hello'): Message => ({ id, user_id: 'me'
 const room = (id: string, scope = 'mine') => roomOutbox<Message>(scope, id);
 const file = (id: string) => ({ id, url: `/${id}`, name: id, type: 'text/plain', size: 1 });
 const quote = (content: string) => ({ userName: 'Mia', content });
-const box = (id: string, scope?: string) => { const { quotes, files, documents, returned } = room(id, scope).read(); return { quotes: quotes.map((one) => one.content), files: files.map((one) => one.id), documents: documents.map((one) => one.id), returned }; };
-const NOTHING = { quotes: [], files: [], documents: [], returned: null };
+const box = (id: string, scope?: string) => { const { quotes, files, documents } = room(id, scope).read(); return { quotes: quotes.map((one) => one.content), files: files.map((one) => one.id), documents: documents.map((one) => one.id) }; };
+const NOTHING = { quotes: [], files: [], documents: [] };
 
 beforeEach(clearSessionLocalData);
 
@@ -18,18 +18,18 @@ test('what goes with a message leaves its own room\'s box, and comes back before
   room('b').change(() => ({ files: [file('other')] }));
   const a = room('a');
   a.change(() => ({ quotes: [first], files: [plan], documents: [spec] }));
-  a.begin(message('p'), 'body', { quote: first, files: [plan], documents: [spec] }, []);
+  a.begin(message('p'), 'body', { quote: first, files: [plan], documents: [spec] }, [], 1);
   assert.deepEqual(box('a'), NOTHING);
   a.change((state) => ({ quotes: [quote('Second')], files: [...state.files, file('late')], documents: [{ id: 'more', title: '' }] }));
   room('a').fail('p');
-  assert.deepEqual(box('a'), { quotes: ['First', 'Second'], files: ['plan', 'late'], documents: ['spec', 'more'], returned: null });
+  assert.deepEqual(box('a'), { quotes: ['First', 'Second'], files: ['plan', 'late'], documents: ['spec', 'more'] });
   assert.deepEqual(box('b'), { ...NOTHING, files: ['other'] });
 });
 
 test('accepted: told once with its documents to the room that shows it, and nothing comes back', () => {
   const heard: unknown[] = [];
   const stop = [room('a'), room('b')].map((one, i) => one.listen(() => {}, (saved, documents) => heard.push([i, saved.id, documents])));
-  room('a').begin(message('p'), 'body', { quote: null, files: [], documents: [{ id: 'spec', title: '' }] }, []);
+  room('a').begin(message('p'), 'body', { quote: null, files: [], documents: [{ id: 'spec', title: '' }] }, [], 1);
   room('a').accept('p', message('saved'));
   room('a').accept('p', message('saved'));
   room('a').fail('p');
@@ -39,25 +39,45 @@ test('accepted: told once with its documents to the room that shows it, and noth
   assert.deepEqual(room('a').read().sends, []);
 });
 
-test('only the same message sent again remembers the first try', () => {
+const nothing = { quote: null, files: [], documents: [] };
+
+test('only the same message sent again remembers the first try, and the key it was sent under', () => {
   const a = room('a');
-  const nothing = { quote: null, files: [], documents: [] };
-  a.begin(message('p1'), 'same', nothing, []);
-  a.fail('p1');
-  a.begin(message('p2'), 'same', nothing, [message('saved')]);
+  assert.equal(a.begin(message('p1'), 'same', nothing, [], 1), undefined);
+  a.fail('p1', 'key-1');
+  assert.equal(a.begin(message('p2'), 'same', nothing, [message('saved')], 2), 'key-1');
   assert.equal(a.read().sends[0]!.known.has('saved'), false);
-  a.fail('p2');
-  a.begin(message('p3'), 'changed', nothing, [message('saved')]);
+  a.fail('p2', 'key-1');
+  assert.equal(a.begin(message('p3'), 'changed', nothing, [message('saved')], 3), undefined);
   assert.equal(a.read().sends[0]!.known.has('saved'), true);
+  a.fail('p3', 'key-3');
+  assert.equal(a.begin(message('p4'), 'same', nothing, [], 4), undefined, 'what was changed since is another message');
+});
+
+test('two on their way: the one that failed is still known after the other was saved, whose message is not taken for it', () => {
+  const a = room('a');
+  a.begin(message('p1'), 'same', nothing, [], 1);
+  a.begin(message('p2'), 'other', nothing, [], 2);
+  a.fail('p1', 'key-1', 'stood');
+  assert.equal(a.read().sends[0]!.known.has('stood'), true);
+  a.accept('p2', message('saved'));
+  assert.equal(a.begin(message('p3'), 'same', nothing, [], 3), 'key-1');
+  assert.deepEqual([...a.read().sends[0]!.known], ['saved']);
+});
+
+test('a message sent earlier that begins later stands above', () => {
+  const a = room('a');
+  for (const at of [1, 3, 2]) a.begin(message(`p${at}`), `${at}`, nothing, [], at);
+  assert.deepEqual(a.read().sends.map((send) => send.message.id), ['p1', 'p2', 'p3']);
 });
 
 test('another session finds nothing, and what the last one left running puts nothing back', () => {
   const a = room('a');
   a.change(() => ({ files: [file('plan')] }));
   assert.deepEqual(box('a', 'theirs'), NOTHING);
-  a.begin(message('p'), 'body', { quote: quote('First'), files: [file('plan')], documents: [] }, []);
+  a.begin(message('p'), 'body', { quote: quote('First'), files: [file('plan')], documents: [] }, [], 1);
   clearSessionLocalData();
   a.fail('p');
-  a.change(() => ({ files: [file('plan')], returned: { doc: { type: 'doc' }, error: 'No' } }));
+  a.change(() => ({ files: [file('plan')] }));
   assert.deepEqual(box('a'), NOTHING);
 });

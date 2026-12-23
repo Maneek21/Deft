@@ -38,6 +38,9 @@ import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibl
 const canonicalDeftySql = sql`(ae.runtime_kind = ${DEFTY_SYSTEM_RUNTIME_KIND} AND ae.slug = ${DEFTY_SYSTEM_EMPLOYEE_SLUG} AND ae.is_byoa = false)`;
 
 export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENABLED === 'true';
+/** The people named by a native mention: the durable native publication owns their notice. */
+export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
+  .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
 export type NativeMentionContext = {
   orgId: string; userId: string; employeeId?: string;
   /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */

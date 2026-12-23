@@ -64,7 +64,7 @@ import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
-import { RichComposer, SCHEDULE_WITH_DOCUMENTS } from './rich-composer';
+import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
@@ -564,7 +564,7 @@ export function SpaceChat({
   const [messages, setMessages] = useState<Message[]>([]);
   // The person's messages on their way to this room, and what is in its message box beside the text (lib/room-outbox.ts).
   const outbox = useRoomOutbox<Message>(sessionCacheScope, spaceId);
-  const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments, returned: returnedText } = outbox.read();
+  const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments } = outbox.read();
   const quotedMessage = outbox.read().quotes[0] ?? null;
   const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
   const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
@@ -640,7 +640,8 @@ export function SpaceChat({
   // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
   const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
   const previousSpaceIdRef = useRef(spaceId);
-  const messageIntentRef = useRef<{ spaceId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
+  // One per room: a message can leave for a room after it was left.
+  const messageIntents = useRef(new Map<string, ReturnType<typeof createNativeCreateIntent>>());
   const taskRequest = useRef(0);
   const [createTaskMsg, setCreateTaskMsg] = useState<{ title: string; description: string; messageId: string } | null>(null);
   const [taskFormAwaited, setTaskFormAwaited] = useState(false);
@@ -1515,9 +1516,13 @@ export function SpaceChat({
     setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
   }), [outbox]);
 
-  const handleRichSend = async (html: string, text: string) => {
+  // From the box of the room as it was drawn last. A message that waited in it can leave after another room took the
+  // screen: then what is on screen, its rows and its scrolling are not this message's.
+  const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
     if (!user) throw new Error('Failed to send message');
     const requestSpaceId = spaceId;
+    const onScreen = () => activeSpaceIdRef.current === requestSpaceId;
+    const shown = (onScreen() ? messagesRef.current : messages).filter((message) => !message.space_id || message.space_id === requestSpaceId);
     const attached = { quote: quotedMessage, files: pendingFiles, documents: pendingDocuments };
     let content = serializeMentions(html);
     // Prepend quoted message if present
@@ -1530,24 +1535,24 @@ export function SpaceChat({
       file_ids: attached.files.map((file) => file.id),
       ...(attached.documents.length > 0 ? { document_ids: attached.documents.map((doc) => doc.id) } : {}),
     };
-    if (messageIntentRef.current?.spaceId !== requestSpaceId) {
-      messageIntentRef.current = { spaceId: requestSpaceId, intent: createNativeCreateIntent(`message:${requestSpaceId}`) };
-    }
-    const intent = messageIntentRef.current.intent;
+    const intent = messageIntents.current.get(requestSpaceId) ?? createNativeCreateIntent(`message:${requestSpaceId}`);
+    messageIntents.current.set(requestSpaceId, intent);
     const sentAs = `sending:${crypto.randomUUID()}`;
-    noteArrival(sentAs);
-    outbox.begin(normalizeLiveMessage({
+    if (onScreen()) noteArrival(sentAs);
+    let intentKey = outbox.begin(normalizeLiveMessage({
       id: sentAs, space_id: requestSpaceId, parent_id: null, content: body.content,
       user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
       is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
       file_ids: body.file_ids, files: [...attached.files],
       metadata: attached.documents.length > 0 ? { documents: attached.documents.map((doc) => ({ id: doc.id })) } : null,
-    }), JSON.stringify(body), attached, messagesRef.current);
-    setTimeout(scrollToBottom, 50);
+    }), JSON.stringify(body), attached, shown, turn.at);
+    if (onScreen()) setTimeout(() => { if (onScreen()) scrollToBottom(); }, 50);
     let createdMessage: Message;
-    let intentKey: string;
     try {
-      intentKey = await intent.keyFor(body);
+      // One post per room at a time, in the order they were sent.
+      await turn.come();
+      // One that failed meanwhile keeps the room's stored key, also over a reload: it may be sent again unchanged.
+      intentKey ??= outbox.read().tried.length > 0 ? crypto.randomUUID() : await intent.keyFor(body);
       const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
         headers: { 'Idempotency-Key': intentKey },
       });
@@ -1557,11 +1562,11 @@ export function SpaceChat({
       createdMessage = await response.json() as Message;
     } catch (error) {
       // Not sent: the row goes, and the room's box has the words and attachments again.
-      outbox.fail(sentAs);
+      outbox.fail(sentAs, intentKey, rowSavedAs(sentAs));
       goOnAs(sentAs, rowSavedAs(sentAs));
       throw error;
     }
-    if (!rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
+    if (onScreen() && !rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
     outbox.accept(sentAs, createdMessage);
     goOnAs(sentAs, rowSavedAs(sentAs) ?? createdMessage.id);
     intent.acknowledgeSuccess(intentKey);
@@ -1571,6 +1576,8 @@ export function SpaceChat({
   };
 
   const handleEditLastMessage = useCallback(() => {
+    // The last message is still on its way, also from an earlier box of this room: the one shown last is an older one.
+    if (outbox.read().sends.length > 0) return;
     // Find last message sent by current user
     const myMessages = messages.filter(m => m.user_id === user?.id && !m.is_deleted);
     const lastMsg = myMessages[myMessages.length - 1];
@@ -1583,7 +1590,7 @@ export function SpaceChat({
         if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }, 50);
     }
-  }, [messages, user?.id]);
+  }, [messages, outbox, user?.id]);
 
   const handleEdit = async (id: string) => {
     if (!editContent.trim()) return;
@@ -2059,12 +2066,6 @@ export function SpaceChat({
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
-          outbox={{
-            sending: sendsHere.length > 0,
-            returned: returnedText,
-            giveBack: (words) => outbox.change(() => ({ returned: words })),
-            onReturnedShown: () => outbox.change(() => ({ returned: null })),
-          }}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}

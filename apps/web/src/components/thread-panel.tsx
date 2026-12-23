@@ -29,7 +29,7 @@ import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-
 import { localDeliveryTime } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
-import { RichComposer } from './rich-composer';
+import { RichComposer, type SendTurn } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -666,7 +666,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, text: string) => {
+  const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
     const requestMessageId = messageId;
     const pendingFilesToSend = [...pendingFiles];
     const body = {
@@ -677,6 +677,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const scope = `message:${spaceId}:thread:${requestMessageId}`;
     if (replyIntentRef.current?.scope !== scope) replyIntentRef.current = { scope, intent: createNativeCreateIntent(scope) };
     const intent = replyIntentRef.current.intent;
+    await turn.come();
     const intentKey = await intent.keyFor(body);
     const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey } });
     if (!response.ok) {

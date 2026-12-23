@@ -17,6 +17,7 @@ const ENTRY = `import { createElement, startTransition, use } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { useSetPageContext } from '@/components/app-header-context';
 import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
@@ -27,6 +28,7 @@ setActiveSessionCacheScope('mounted-session');
 window.__deftKept = (id) => visitRoomHistory('mounted-session', id).kept.length;
 window.__deftKeep = (id) => visitRoomHistory('mounted-session', id).keep([{ id: 'm-' + id, space_id: id }]);
 window.__deftBoards = boards;
+keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);
@@ -95,10 +97,11 @@ export const SERVER = `(() => { return (method, bare) => {
   if (bare.startsWith('/api/')) return { body: [] };
   return undefined; }; })()`;
 
-/** The script to run in a page that has a #root. */
-export async function frameScript(): Promise<string> {
+/** The script to run in a page that has a #root. `page` is a page's file under src/app, in place of the empty one. */
+export async function frameScript(page?: string): Promise<string> {
+  const entry = page ? `import RealPage from ${JSON.stringify(path.join(web, 'src/app', page))};\n${ENTRY.replace('createElement(Page, ', 'createElement(RealPage, ')}` : ENTRY;
   const result = await build({
-    stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
+    stdin: { contents: entry, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } }; window.__deftLiveUser = true;' },
     define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },

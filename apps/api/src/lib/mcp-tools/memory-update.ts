@@ -23,7 +23,7 @@
 import { sql, eq, and } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
-import { wikiPages, agentActions, agentEmployees } from '@deft/db/schema';
+import { wikiPages, wikiPageVersions, agentActions, agentEmployees } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import {
@@ -131,6 +131,7 @@ export async function executeMemoryUpdate(
           user_id: wikiPages.user_id,
           title: wikiPages.title,
           content: wikiPages.content,
+          summary: wikiPages.summary,
           scope: wikiPages.scope,
           space_id: wikiPages.space_id,
           version: wikiPages.version,
@@ -209,6 +210,18 @@ export async function executeMemoryUpdate(
         UPDATE wiki_pages SET ${setClause}
         WHERE id = ${page.id}
       `);
+      // A page everyone reads keeps the version before. A private or room page does not: made
+      // workspace-wide later, it would bring its earlier text with it.
+      if (page.scope === 'org') {
+        await tx.insert(wikiPageVersions).values({
+          page_id: page.id,
+          version: page.version,
+          title: page.title,
+          content: page.content,
+          summary: page.summary,
+          edited_by: shadowUserId,
+        }).onConflictDoNothing();
+      }
 
       // Refresh search_vector so memory_recall sees the edit.
       await tx.execute(sql`

@@ -9,6 +9,7 @@ import { actionContentVisibleSql, canonicalDeftyActionSql, visibleModuleActionSq
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { draftTextOmittedFromMetadata } from './document-draft-params.js';
+import { sendUnreadSignals } from './unread-signal.js';
 
 /**
  * Run details in chat message metadata follow the Defty action audience.
@@ -433,6 +434,7 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   };
   const source = await liveSnapshot();
   if (!source) return;
+  if (input.event === 'message:new') sendUnreadSignals(source);
   input = { ...input, message: { ...input.message, ...source } };
   // Per-viewer metadata resolution below can itself outlive a delete or edit.
   const unchanged = async () => {

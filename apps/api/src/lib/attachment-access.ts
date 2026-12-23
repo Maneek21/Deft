@@ -57,8 +57,9 @@ export async function canAccessAttachmentTask(
   taskId: string,
   orgId: string,
   userId: string,
+  reader: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
-  const [row] = await db.select({ id: tasks.id })
+  const [row] = await reader.select({ id: tasks.id })
     .from(tasks)
     .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, orgId)))
     .where(and(

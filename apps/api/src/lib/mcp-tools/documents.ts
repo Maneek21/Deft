@@ -72,6 +72,7 @@ import { stoppedAgentMessage } from '../agent-tool-policy.js';
 import { ASKER_INACTIVE_ERROR, runDocumentReadTool, searchDocumentsForAgent } from '../agent-document-tools.js';
 import { readSheetRangeForAgent, visibleDocumentSummaryForAgent } from '../sheet-agent-tools.js';
 import { canHoldDocumentAccess } from '../document-access.js';
+import { employeeReader, personReader } from '../document-agent-reads.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
   CREATE_DOCUMENT_ACTION, DocumentWriteStopped, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
@@ -157,6 +158,8 @@ async function readFor(
   tool: DocumentReadToolName, args: unknown, orgId: string, readerId: string,
   /** An employee's readers (ctx.room). Only visible rows reach MCP. */
   audience?: DeftyAudience,
+  /** Who a document read is kept for (lib/document-agent-reads.ts). */
+  reader?: string,
 ): Promise<ToolResult> {
   const params = isRecord(args) ? args : {};
   const missing = () => tool === 'drive_list'
@@ -173,7 +176,7 @@ async function readFor(
   const name = tool === 'sheet_read_range' ? 'read_sheet_range' : READ_TOOL[tool];
   const response = tool === 'sheet_read_range'
     ? await readSheetRangeForAgent(orgId, readerId, params)
-    : await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId, audience);
+    : await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId, audience, reader);
   const result = audience ? (await holdDocumentToolResponse({
     orgId, askerId: audience.askerId, conversationId: audience.conversationId, toolName: name, response, audience,
   })).result : response.result;
@@ -239,7 +242,7 @@ function humanRead(tool: DocumentReadToolName) {
   return async function humanDocumentRead(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
     const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (refused) return refused;
-    return readFor(tool, args, ctx.org_id, ctx.user_id);
+    return readFor(tool, args, ctx.org_id, ctx.user_id, undefined, readerOf(ctx));
   };
 }
 
@@ -293,6 +296,9 @@ export const IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_edit needs an idempotency
 /** The person's MCP client, as their request keys name it. */
 const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
 
+/** The person's client, as a reader of documents (lib/document-agent-reads.ts). */
+const readerOf = (ctx: HumanToolContext) => personReader(ctx.user_id, clientOf(ctx));
+
 /** A trimmed idempotency_key from the call, or null. */
 function idempotencyKeyOf(args: unknown): string | null {
   const record = isRecord(args) ? args : {};
@@ -313,7 +319,7 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -416,7 +422,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
   if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
@@ -457,7 +463,7 @@ export async function noteGetAdapter(args: unknown, ctx: HumanToolContext): Prom
   if (refused) return refused;
   const record = isRecord(args) ? args : {};
   if (typeof record.note_id !== 'string' || !record.note_id) return errorResult('note_id is required');
-  const { result } = await runDocumentReadTool('read_document', { document_id: record.note_id }, ctx.org_id, ctx.user_id);
+  const { result } = await runDocumentReadTool('read_document', { document_id: record.note_id }, ctx.org_id, ctx.user_id, undefined, readerOf(ctx));
   if (!isRecord(result) || typeof result.error === 'string') return errorResult('Note not found or not visible');
   const markdown = typeof result.markdown === 'string' ? result.markdown.replace(BLOCK_MARKER, '') : '';
   return textResult({ id: result.id, document_id: result.id, title: result.title, content: markdown, url: result.url, role: result.role });
@@ -500,7 +506,7 @@ function employeeRead(tool: DocumentReadToolName) {
   return async function employeeDocumentRead(args: unknown, ctx: ToolContext): Promise<ToolResult> {
     const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES[tool]);
     if (!isActor(actor)) return actor;
-    return readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience);
+    return readFor(tool, args, ctx.org_id, actor.userId, ctx.room?.audience, employeeReader(ctx.employee_id));
   };
 }
 
@@ -1081,7 +1087,7 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
-    executeDirect: executeActionDirect, executeExisting: executeAction,
+    reader: employeeReader(ctx.employee_id), executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome, Boolean(path.replayOnly));
 }
@@ -1263,6 +1269,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
           ...callerSlug,
           document_id: { type: 'string', description: 'The document to edit' },
           ops: EDIT_OPS_SCHEMA,
+          read_id: { type: 'string', description: 'The read_id of the document_get this edit is made from. What people changed since that read is kept.' },
           summary: { type: 'string', description: 'A short summary of the change, shown in the document history' },
           mode: {
             type: 'string',

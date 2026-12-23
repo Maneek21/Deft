@@ -149,8 +149,12 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
   assert.deepEqual(entryReads.map((text) => text.startsWith('select distinct ') ? 'what they name' : 'who may see them'), ['what they name', 'who may see them']);
   assert.doesNotMatch(entryReads[1]!, /wiki_pages|native_mention_deliveries|document_shares|jsonb_each_text/);
 
-  // An agent's reply: the message twice, the members once, then at most two statements for each of the four roles online.
-  assert.ok(cost['an agent reply to 5 people']! <= 3 + 2 * 4, String(cost['an agent reply to 5 people']));
+  // The unread signal (unread-signal.ts) reads the room's members once, however many they are.
+  for (const name of ['a message, answered', 'an agent reply to 5 people']) {
+    assert.equal(texts[name]!.filter((text) => /from "space_members" inner join "spaces" .*inner join "org_members" .*inner join "users"/s.test(text)).length, 1, name);
+  }
+  // An agent's reply: that read, the message twice, the members once, then at most two statements for each of the four roles online.
+  assert.ok(cost['an agent reply to 5 people']! <= 1 + 3 + 2 * 4, String(cost['an agent reply to 5 people']));
 
   // The room is read once: archived, sealed for private context or not.
   const roomReads = texts['a message, answered']!.filter((text) => /select "is_archived"/.test(text));

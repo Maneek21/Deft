@@ -67,7 +67,7 @@ w.__deftApiOverride = (method, bare, full) => {
   return undefined;
 };
 w.__posts = []; w.__sources = []; w.__signOut = clearSessionLocalData;
-w.__keepDrafts = () => keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
+keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' }); // as the sign-in does once /me confirms the person
 // The list of names, and the key a message is sent again with, belong to a session that can be told apart.
 const token = 'x.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' })) + '.x';
 api.getAccessToken = () => token;
@@ -662,23 +662,21 @@ test('not sent: the mention and the document are back too', async (t) => {
   await allBack(page);
 });
 
-test('back in a room whose message is still being sent: its box is locked, and has everything again if that fails', async (t) => {
+test('back in a room whose message is still being sent: its box is free, and has everything again, before what is newer, if that fails', async (t) => {
   const page = await open(t);
   await sendFull(page);
   await leaveAndChange(page);
   await emptyBox(page);
   await select(page, 's1');
   await sending(page).waitFor();
-  assert.equal(await box(page).getAttribute('contenteditable'), 'false');
-  await page.evaluate(() => (document.querySelector('.deft-editor') as any).editor.chain().insertContent('🎉').run());
-  assert.equal((await box(page).innerText()).trim(), '', 'no command writes in it either');
+  assert.equal(await box(page).getAttribute('contenteditable'), 'true');
+  assert.equal((await box(page).innerText()).trim(), '');
   await fail(page, 0);
   await allBack(page);
 });
 
-for (const [name, drafts] of [['', false], [', with drafts kept in the tab', true]] as const) test(`not sent while another room is open: that room gets none of it, its own has everything on return${name}`, async (t) => {
+test('not sent while another room is open: that room gets none of it, its own has everything and the reason on return', async (t) => {
   const page = await open(t);
-  if (drafts) await page.evaluate(() => (window as any).__keepDrafts());
   await sendFull(page);
   await leaveAndChange(page);
   await fail(page, 0);
@@ -709,12 +707,12 @@ test('accepted after another page and back: the message shows without a live eve
   await page.getByText('Another page').waitFor();
   await page.evaluate(() => (window as any).__away(false));
   await sending(page).waitFor();
-  assert.equal(await box(page).getAttribute('contenteditable'), 'false');
+  assert.equal(await box(page).getAttribute('contenteditable'), 'true');
   await settled(page);
   await accept(page, 0, 'm10');
   await row(page, 'm10').waitFor();
   assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Still here']);
-  await page.locator('.deft-editor[contenteditable="true"]').waitFor();
+  await emptyBox(page);
 });
 
 test('a file whose upload ends after its room was left goes to that room', async (t) => {
@@ -858,6 +856,312 @@ test('the pointer over a sending row brings the tools when it is saved, without 
   await sending(page).dispatchEvent('mouseover');
   await accept(page, 0, 'm10');
   await row(page, 'm10').getByRole('toolbar', { name: 'Message actions' }).waitFor({ timeout: 2000 });
+});
+
+/** Writes `words` and presses Enter, without waiting for a post. */
+const press = async (page: any, words: string) => {
+  await box(page).click();
+  await page.keyboard.type(words);
+  await page.keyboard.press('Enter');
+};
+const posted = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__posts.map((post: any) => `${post.room} ${post.body.content.replace(/<[^>]*>/g, '')}`));
+const posts = (page: any, count: number) => page.waitForFunction((n: number) => (window as any).__posts.length >= n, count);
+/** Longer than a post that did not wait would take. */
+const quiet = (page: any) => page.waitForTimeout(150);
+const lines = async (page: any) => (await box(page).innerText()).trim().split(/\n+/);
+const inBox = (page: any) => box(page).evaluate((el: Element) => el === document.activeElement);
+const backAgain = async (page: any) => {
+  await leaveAndChange(page);
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+};
+
+test('two messages sent fast one after the other: both arrive once, in order, and the box can be typed in all along', async (t) => {
+  const page = await open(t);
+  await watchList(page);
+  await press(page, 'One');
+  await page.keyboard.type('Two');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Three');
+  assert.deepEqual([await texts(page), await posted(page)], [['Text a1', 'Text a2', 'One'], ['s1 One']]);
+  await echo(page, 0, 'm10');
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  await sending(page).waitFor();
+  await page.keyboard.type(' more');
+  await accept(page, 1, 'm11');
+  await echo(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two']);
+  assert.deepEqual(await lists(page), ['Text a1|Text a2', 'Text a1|Text a2|One', 'Text a1|Text a2|One|Two']);
+  assert.deepEqual([await lines(page), await inBox(page)], [['Three more'], true]);
+});
+
+test('sent from the room\'s next box while one is still on its way: shown at once, and posted after it', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await sending(page).waitFor();
+  await watchList(page);
+  await press(page, 'Two');
+  await sending(page).nth(1).waitFor();
+  await quiet(page);
+  assert.deepEqual([await texts(page), await posted(page)], [['Text a1', 'Text a2', 'One', 'Two'], ['s1 One']]);
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two']);
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+  assert.deepEqual(await lists(page), ['Text a1|Text a2|One', 'Text a1|Text a2|One|Two']);
+});
+
+test('one that waited in a box that was closed still goes before what the next box sends', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await press(page, 'Two');
+  await backAgain(page);
+  await sending(page).waitFor();
+  await press(page, 'Three');
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One']);
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two']);
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'One', 'Two', 'Three']);
+  await accept(page, 1, 'm11');
+  await posts(page, 3);
+  await accept(page, 2, 'm12');
+  await row(page, 'm12').waitFor();
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two', 's1 Three']);
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11', 'm12']);
+});
+
+test('the first is not sent: its text comes back before anything newer, with the reason, and the second still goes', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await page.keyboard.type('Newer');
+  await fail(page, 0);
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  assert.deepEqual(await lines(page), ['One', 'Newer']);
+  await posts(page, 2);
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Two']);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.deepEqual([await posted(page), await lines(page)], [['s1 One', 's1 Two'], ['One', 'Newer']]);
+});
+
+for (const open2 of [true, false]) test(`neither is sent: both come back in the order they were written (${open2 ? 'the box is open' : 'every box was closed'})`, async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await page.keyboard.type('Newer');
+  if (!open2) await leaveAndChange(page);
+  await fail(page, 0);
+  await posts(page, 2);
+  await fail(page, 1, { status: 413, body: { error: 'Message is too long', code: 'X' } });
+  await quiet(page);
+  if (!open2) await select(page, 's1');
+  await page.getByRole('alert').filter({ hasText: 'Message is too long' }).waitFor();
+  assert.deepEqual(await lines(page), ['One', 'Two', 'Newer']);
+  await page.keyboard.press('Escape');
+  await backAgain(page);
+  assert.equal(await page.getByRole('alert').count(), 0, 'the reason is said once');
+  assert.deepEqual(await lines(page), ['One', 'Two', 'Newer']);
+});
+
+test('files alone, not sent while another room was open: they are back, and so is the reason', async (t) => {
+  const page = await open(t);
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await posts(page, 1);
+  await leaveAndChange(page);
+  await fail(page, 0);
+  await quiet(page);
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await select(page, 's1');
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  await page.getByText('plan.txt').waitFor();
+});
+
+test('the reason a message was not sent is gone once the session ends', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await leaveAndChange(page);
+  await fail(page, 0);
+  await quiet(page);
+  await page.evaluate(() => (window as any).__signOut());
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(await lines(page), ['']);
+});
+
+test('a message waiting for another box\'s is not posted once the session has ended', async (t) => {
+  const page = await open(t);
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await sending(page).nth(1).waitFor();
+  await page.evaluate(() => (window as any).__signOut());
+  await accept(page, 0, 'm10');
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One']);
+});
+
+test('a message waiting for another box\'s is in the kept draft until it leaves', async (t) => {
+  const page = await open(t);
+  const kept = (): Promise<string> => page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith('deft-chat-draft')).map((key) => sessionStorage.getItem(key)).join());
+  await send(page, 'One');
+  await backAgain(page);
+  await press(page, 'Two');
+  await quiet(page);
+  assert.match(await kept(), /Two/);
+  assert.doesNotMatch(await kept(), /One/);
+  // Its box is closed too: on its way it is no draft, and it is one again when the page goes.
+  await backAgain(page);
+  assert.deepEqual([await lines(page), await kept()], [[''], '']);
+  await leaveAndChange(page);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  assert.match(await kept(), /Two/);
+  await accept(page, 0, 'm10');
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One'], 'kept, so it does not go as well');
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  assert.deepEqual(await lines(page), ['Two']);
+});
+
+test('a room does not wait for another room\'s message', async (t) => {
+  const page = await open(t);
+  await send(page, 'Here');
+  await leaveAndChange(page);
+  await send(page, 'There', 2);
+  assert.deepEqual(await posted(page), ['s1 Here', 's2 There']);
+});
+
+test('a message that waited leaves after its room was left: it goes there, and the room on screen is not touched', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const w = window as any;
+    // A long room, of another year: nothing of it may show in the message.
+    w.__rooms.s2 = Array.from({ length: 40 }, (_, i) => w.__message(`b${i + 1}`, 's2', { created_at: new Date(Date.UTC(2031, 0, 1, 9, i)).toISOString() }));
+  });
+  await send(page, 'One');
+  await press(page, 'Two');
+  await select(page, 's2');
+  await row(page, 'b40').waitFor();
+  await settled(page);
+  const list = () => row(page, 'b1').evaluate((el: Element) => { let at: any = el; while (at && !(at.scrollHeight > at.clientHeight + 5 && /auto|scroll/.test(getComputedStyle(at).overflowY))) at = at.parentElement; return at.scrollTop; });
+  await row(page, 'b3').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  const at = await list();
+  await box(page).click();
+  await watchList(page);
+  await accept(page, 0, 'm10');
+  await posts(page, 2);
+  await quiet(page);
+  assert.deepEqual(await posted(page), ['s1 One', 's1 Two']);
+  assert.equal(await list(), at, 'the list did not move');
+  assert.equal((await lists(page)).length, 1);
+  assert.equal(await inBox(page), true);
+  await select(page, 's1');
+  await sending(page).waitFor();
+  assert.deepEqual((await texts(page)).at(-1), 'Two');
+  assert.doesNotMatch(await page.locator('body').innerText(), /2031|January/);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.equal((await texts(page)).filter((text) => text === 'Two').length, 1);
+});
+
+test('edit last message does nothing while a message of an earlier box is on its way', async (t) => {
+  const page = await open(t);
+  await send(page, 'Mine before');
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  await page.evaluate(() => { const w = window as any; w.__rooms.s1.push(w.__saved(0, 'm10')); });
+  await send(page, 'Mine now', 2);
+  await backAgain(page);
+  await row(page, 'm10').waitFor();
+  await box(page).click();
+  await page.keyboard.press('ArrowUp');
+  await quiet(page);
+  assert.equal(await page.getByText('Editing').count(), 0);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  await box(page).click();
+  await page.keyboard.press('ArrowUp');
+  await row(page, 'm11').getByText('Editing').waitFor();
+});
+
+test('sent again after its answer was lost and another went after it: the same key, one message, the same row', async (t) => {
+  const page = await open(t);
+  await send(page, 'Once only');
+  await backAgain(page);
+  await sending(page).waitFor();
+  await press(page, 'Another');
+  await sending(page).nth(1).waitFor();
+  await echo(page, 0, 'm10');
+  await mark(page, await page.locator('[data-message-id^="sending:"]').first().getAttribute('data-message-id'));
+  await fail(page, 0, 'network-error');
+  await page.getByRole('alert').waitFor();
+  await posts(page, 2);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.deepEqual(await lines(page), ['Once only']);
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await posts(page, 3);
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Once only', 'Another']);
+  await accept(page, 2, 'm10');
+  await page.waitForFunction(() => document.querySelectorAll('[data-sending]').length === 0);
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+  assert.equal(await marked(page, 'm10'), true);
+  const keys = await page.evaluate(() => (window as any).__posts.map((post: any) => post.key));
+  assert.equal(keys[2], keys[0]);
+  assert.notEqual(keys[1], keys[0]);
+});
+
+test('the same words sent twice are two messages, also when the answer to the first is lost', async (t) => {
+  const page = await open(t);
+  await send(page, 'Ok');
+  await backAgain(page);
+  await press(page, 'Ok');
+  await sending(page).nth(1).waitFor();
+  await fail(page, 0, 'network-error');
+  await posts(page, 2);
+  const keys = await page.evaluate(() => (window as any).__posts.map((post: any) => post.key));
+  assert.ok(keys[0] && keys[1]);
+  assert.notEqual(keys[0], keys[1]);
+});
+
+test('the quote, file and document of one that failed are back with its text while a newer one goes', async (t) => {
+  const page = await open(t);
+  await sendFull(page);
+  await backAgain(page);
+  await sending(page).waitFor();
+  await press(page, 'Newer');
+  await sending(page).nth(1).waitFor();
+  await fail(page, 0);
+  await posts(page, 2);
+  const [first, newer] = await page.evaluate(() => (window as any).__posts.map(({ body, key }: any) => ({ body, key })));
+  assert.deepEqual([newer.body.file_ids, newer.body.document_ids, /Text a1/.test(newer.body.content)], [[], undefined, false]);
+  await accept(page, 1, 'm11');
+  await row(page, 'm11').waitFor();
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+  assert.equal(await page.getByText('plan.txt').count(), 1);
+  assert.equal(await page.getByText('Launch spec').count(), 1);
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await posts(page, 3);
+  assert.deepEqual(await page.evaluate(() => { const { body, key } = (window as any).__posts[2]; return { body, key }; }), first);
 });
 
 /** Opens s1 with its read held: what it shows is what was kept. */

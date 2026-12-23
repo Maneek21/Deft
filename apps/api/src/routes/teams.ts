@@ -57,6 +57,7 @@ const RESOURCE_TYPES = [
 ] as const;
 
 const teamRoleSchema = z.enum(TEAM_ROLES);
+const teamTypeSchema = z.string().trim().min(1).max(64);
 const teamVisibilitySchema = z.enum(TEAM_VISIBILITIES);
 const resourceTypeSchema = z.enum(RESOURCE_TYPES);
 
@@ -64,7 +65,7 @@ const createTeamSchema = z.object({
   name: z.string().trim().min(1).max(120),
   handle: z.string().trim().min(1).max(64).optional(),
   description: z.string().trim().max(2000).nullable().optional(),
-  type: z.string().trim().min(1).max(64).default('functional'),
+  type: teamTypeSchema.default('functional'),
   visibility: teamVisibilitySchema.default('org'),
   avatar_url: z.string().trim().max(2048).nullable().optional(),
   color: z.string().trim().max(64).nullable().optional(),
@@ -73,7 +74,11 @@ const createTeamSchema = z.object({
   member_ids: z.array(z.string().trim().min(1)).max(100).optional(),
 });
 
+// `.partial()` keeps the defaults of a new team, so the fields that have one are
+// named again without it: a change writes only the settings it names.
 const updateTeamSchema = createTeamSchema.omit({ member_ids: true }).partial().extend({
+  type: teamTypeSchema.optional(),
+  visibility: teamVisibilitySchema.optional(),
   is_archived: z.boolean().optional(),
 }).strict();
 

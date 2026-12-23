@@ -14,8 +14,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
-import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
-import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
+import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
@@ -27,6 +26,7 @@ import { plainMentionMarkers, refreshMessageNoticeText } from '../lib/message-no
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { announcingMessage, enqueueMessageAlerts } from '../lib/message-alerts.js';
+import { announceChatMessage, getReplyStats } from '../lib/announce-chat-message.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -40,6 +40,8 @@ import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
+
+export { storeLinkPreviews } from '../lib/announce-chat-message.js';
 
 export const messageRoutes = new Hono();
 
@@ -157,62 +159,6 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
 
   // Raw metadata: a caller that returns it must project it with projectMessagesForViewer.
   return msg ?? null;
-}
-
-/**
- * Stores fetched link previews on a message and tells the space. The previews
- * are fetched after the response, so the message may have been deleted in the
- * meantime: then nothing is written and nothing is sent. Returns whether the
- * previews were stored.
- */
-export async function storeLinkPreviews(
-  io: { to(room: string): { emit(event: string, payload: unknown): unknown } },
-  spaceId: string,
-  messageId: string,
-  previews: LinkPreview[],
-): Promise<boolean> {
-  // Merged into the metadata already there, in this one statement, so what
-  // the message carries (its documents, F13) is kept.
-  const stored = await db.update(messages)
-    .set({ metadata: sql`(CASE WHEN jsonb_typeof(${messages.metadata}) = 'object' THEN ${messages.metadata} ELSE '{}'::jsonb END)
-      || jsonb_build_object('link_previews', ${JSON.stringify(previews)}::jsonb)` })
-    .where(and(eq(messages.id, messageId), eq(messages.is_deleted, false)))
-    .returning({ id: messages.id });
-  if (stored.length === 0) return false;
-  io.to(`space:${spaceId}`).emit('message:link_previews', { message_id: messageId, previews });
-  return true;
-}
-
-// Helper: get reply counts and latest_reply_at for a set of message IDs
-async function getReplyStats(messageIds: string[]) {
-  if (messageIds.length === 0) return new Map();
-
-  const rows = await db.select({
-    parent_id: messages.parent_id,
-    count: sql<number>`count(*)::int`,
-    latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-  })
-    .from(messages)
-    .where(
-      and(
-        inArray(messages.parent_id, messageIds),
-        eq(messages.is_deleted, false),
-        isConversationMessageSql(messages.metadata),
-      )
-    )
-    .groupBy(messages.parent_id);
-
-  const result = new Map<string, { reply_count: number; latest_reply_at: string | null }>();
-  for (const row of rows) {
-    if (row.parent_id) {
-      result.set(row.parent_id, {
-        reply_count: row.count,
-        latest_reply_at: row.latest,
-      });
-    }
-  }
-
-  return result;
 }
 
 /**
@@ -571,8 +517,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     });
 
     // Named by a native mention: the durable native publication owns their notice.
-    const nativeRecipientIds = nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
-      .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : [];
+    const nativeRecipientIds = nativeMentionRecipients(normalizedContent);
 
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
@@ -680,43 +625,11 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     if (replayed) return c.json(answer, 201);
 
-    // Broadcast via Socket.io
-    const io = getIO();
-    if (io) {
-      await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', messageWithUser);
-      if (parsed.data.parent_id) {
-        try {
-          const stats = (await getReplyStats([parsed.data.parent_id])).get(parsed.data.parent_id);
-          io.to(`space:${spaceId}`).emit('thread:updated', {
-            parent_id: parsed.data.parent_id,
-            reply_count: stats?.reply_count ?? 1,
-            latest_reply_at: stats?.latest_reply_at ?? message!.created_at,
-          });
-        } catch {
-          console.error('Failed to update the thread:');
-        }
-      }
-    }
+    await announceChatMessage({
+      spaceId, message: messageWithUser, typedContent: parsed.data.content, parentId: parsed.data.parent_id ?? null,
+    });
     // The people to tell are told by the job queued with the message (message-alerts.ts), from now on.
     announced?.();
-
-    // Async link preview fetch — don't block the response
-    const urls = extractUrls(parsed.data.content);
-    if (urls.length > 0 && io) {
-      // Fire and forget — fetch previews and update message metadata
-      (async () => {
-        try {
-          const previews: LinkPreview[] = [];
-          for (const url of urls.slice(0, 3)) { // Max 3 previews per message
-            const preview = await fetchLinkPreview(url);
-            if (preview) previews.push(preview);
-          }
-          if (previews.length > 0) await storeLinkPreviews(io, spaceId, message!.id, previews);
-        } catch (err) {
-          console.error('Link preview fetch failed:');
-        }
-      })();
-    }
 
     // Defty is the only agent that fires agent-reply. BYOA agent mentions are
     // handled separately (agent-employee-message); we must NOT fire

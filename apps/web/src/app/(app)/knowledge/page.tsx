@@ -43,6 +43,8 @@ import { useNativeMentionsCapability } from '@/lib/native-mentions';
 const TOUCH_LINK = 'max-[720px]:min-h-11 pointer-coarse:min-h-11';
 const TOUCH_SLIDER = 'h-8 max-[720px]:h-11 pointer-coarse:h-11';
 
+/** How a page's text is set, on the page and in the dialog with a newer version of it. */
+const PAGE_BODY = 'text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:rounded-[var(--radius-md)] [&_blockquote]:bg-[var(--quote-bg)] [&_blockquote]:px-3 [&_blockquote]:py-2 [&_blockquote]:my-4 [&_blockquote]:text-[var(--on-surface-variant)] [&_blockquote_p:last-child]:mb-0 [&_blockquote_p:first-child]:mt-0 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]';
 
 const VIEWS: ReadonlyArray<{ id: KnowledgeView; label: string }> = [
   { id: 'pages', label: 'Pages' },
@@ -308,6 +310,61 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   );
 }
 
+/**
+ * The page as someone else saved it, over the editor: the draft stays where it is underneath. `onLoaded` is told which
+ * version is shown, since it may be newer than the one that refused the save.
+ */
+function NewerVersionDialog({ slug, saving, onLoaded, onClose, onSaveMine }: {
+  slug: string; saving: boolean; onLoaded: (version: number) => void; onClose: () => void; onSaveMine: () => void;
+}) {
+  const [snapshot, setSnapshot] = useState<WikiDetailSnapshot<WikiPageDetail> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const loaded = useRef(onLoaded);
+  loaded.current = onLoaded;
+  useEffect(() => loadWikiDetail<WikiPageDetail>({
+    slug,
+    request: (at, signal) => api.fetch(`/api/wiki/${encodeURIComponent(at)}`, { method: 'GET', signal }),
+    publish: (next) => {
+      setSnapshot(next);
+      if (next.status === 'ready') loaded.current(next.detail.version);
+    },
+  }).dispose, [slug, attempt]);
+  const newer = snapshot?.status === 'ready' ? snapshot.detail : null;
+  const failed = snapshot?.status === 'error' || snapshot?.status === 'not_found';
+  return (
+    <AppDialog
+      title="The new version"
+      description="Your draft is still in the editor."
+      width={640}
+      onClose={onClose}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">Back to my draft</button>
+          <button type="button" onClick={onSaveMine} disabled={saving || !newer} className="deft-btn deft-btn-primary">Save mine anyway</button>
+        </div>
+      }
+    >
+      {newer ? (
+        <div>
+          <h3 className="deft-section-title mb-1 text-[var(--on-surface)] [overflow-wrap:anywhere]">{newer.title}</h3>
+          <p className="deft-label deft-num mb-3">v{newer.version} &middot; Updated {formatRelative(newer.updated_at)}</p>
+          {newer.summary && <p className="mb-3 text-[14px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>{newer.summary}</p>}
+          <div className={PAGE_BODY} style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={newer.content} /></div>
+        </div>
+      ) : failed ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-[13px]" style={{ color: 'var(--error)' }}>
+          The new version could not be loaded.
+          <button type="button" onClick={() => setAttempt((n) => n + 1)} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
+        </div>
+      ) : (
+        <div className="flex justify-center py-8" role="status" aria-label="Loading the new version">
+          <Loader2 size={20} className="animate-spin" style={{ color: 'var(--outline)' }} />
+        </div>
+      )}
+    </AppDialog>
+  );
+}
+
 export default function KnowledgePage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -357,6 +414,11 @@ export default function KnowledgePage() {
     title: '', content: '', summary: '', type: 'concept', confidence: 1.0, tags: '',
   });
   const [saving, setSaving] = useState(false);
+  /** The version the open draft was started from. */
+  const [baseVersion, setBaseVersion] = useState(1);
+  /** Someone else saved the page under the open draft: the version that is there now. */
+  const [conflict, setConflict] = useState<number | null>(null);
+  const [showNewer, setShowNewer] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -710,14 +772,26 @@ export default function KnowledgePage() {
       confidence: detail.confidence,
       tags: (detail.tags ?? []).join(', '),
     });
+    setBaseVersion(detail.version);
+    setConflict(null);
+    setShowNewer(false);
     setEditing(true);
   };
 
-  const saveEdit = async () => {
+  const cancelEditing = () => {
+    setEditing(false);
+    // The page under the draft is not the newest one: read it again.
+    if (conflict !== null) setDetailReloadToken((n) => n + 1);
+  };
+
+  /** `base` is the version this save may replace: the one the draft started from, or a newer one the person was told of. */
+  const saveEdit = async (base: number) => {
     if (!detail) return;
     const savedSlug = detail.slug;
     setSaving(true);
     setSaveError(null);
+    // Whatever the answer, it is told beside the draft.
+    setShowNewer(false);
     try {
       const parsedTags = editForm.tags
         .split(',')
@@ -731,10 +805,15 @@ export default function KnowledgePage() {
         type: editForm.type,
         confidence: editForm.confidence,
         tags: parsedTags,
+        base_version: base,
       });
-      if (res.ok) {
+      const refused = res.status === 409 ? await res.json().catch(() => null) : null;
+      if (refused?.code === 'PAGE_CHANGED' && typeof refused.current_version === 'number') {
+        if (activeSlug.current === savedSlug) setConflict(refused.current_version);
+      } else if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
+        setConflict(null);
         refreshPages();
         // A new mention draws a new line.
         if (shown.current.graph) refreshGraph();
@@ -1057,10 +1136,10 @@ export default function KnowledgePage() {
           )}
           {editing && (
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setEditing(false)} className="deft-btn deft-btn-secondary deft-btn-sm">
+              <button type="button" onClick={cancelEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <X size={12} aria-hidden="true" /> Cancel
               </button>
-              <button type="button" onClick={saveEdit} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary deft-btn-sm">
+              <button type="button" onClick={() => void saveEdit(baseVersion)} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary deft-btn-sm">
                 {saving ? <Loader2 size={12} className="animate-spin" aria-label="Saving" /> : <><Check size={12} aria-hidden="true" /> Save</>}
               </button>
             </div>
@@ -1082,6 +1161,25 @@ export default function KnowledgePage() {
               </button>
             </div>
             {deleteError && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--danger)' }}>This page could not be deleted.</p>}
+          </div>
+        )}
+
+        {editing && detail && conflict !== null && (
+          <div className="mb-4 flex-shrink-0">
+            <Callout tone="warn" urgent>
+              <p>
+                Someone else saved this page while you were editing. Your text is still here, but it is not saved yet.
+                If you save yours anyway, their text stays in Version History.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" onClick={() => setShowNewer(true)} className="deft-btn deft-btn-secondary deft-btn-sm">See the new version</button>
+                <button type="button" onClick={() => void saveEdit(conflict)} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-secondary deft-btn-sm">Save mine anyway</button>
+              </div>
+            </Callout>
+            {showNewer && (
+              <NewerVersionDialog slug={detail.slug} saving={saving} onLoaded={setConflict}
+                onClose={() => setShowNewer(false)} onSaveMine={() => void saveEdit(conflict)} />
+            )}
           </div>
         )}
 
@@ -1183,7 +1281,7 @@ export default function KnowledgePage() {
                     rows={12} aria-label="Content"
                     className="deft-input resize-y !text-[16px] !leading-[26px]" />
                 ) : (
-                  <div className="text-[16px] leading-[26px] max-w-none min-w-0 overflow-x-auto break-words [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_h3]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_p]:mb-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-4 [&_li]:mb-1 [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2 [&_table]:w-full [&_table]:min-w-[680px] [&_table]:mb-4 [&_th]:text-left [&_th]:p-3 [&_td]:p-3 [&_td]:align-top [&_tr]:border-b [&_tr]:border-[var(--ghost-border)] [&_blockquote]:rounded-[var(--radius-md)] [&_blockquote]:bg-[var(--quote-bg)] [&_blockquote]:px-3 [&_blockquote]:py-2 [&_blockquote]:my-4 [&_blockquote]:text-[var(--on-surface-variant)] [&_blockquote_p:last-child]:mb-0 [&_blockquote_p:first-child]:mt-0 [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-[var(--surface-container-low)]" style={{ color: 'var(--on-surface)' }}>
+                  <div className={PAGE_BODY} style={{ color: 'var(--on-surface)' }}>
                     <NativeMentionMarkdown content={detail.content} />
                   </div>
                 )}

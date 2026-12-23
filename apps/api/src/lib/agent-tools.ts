@@ -900,6 +900,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
             required: ['op'],
           },
         },
+        read_id: { type: 'string', description: 'The read_id of the read_document this edit is made from. What people changed since that read is kept.' },
         summary: { type: 'string', description: 'A short summary of the change, shown in the document history' },
         mode: {
           type: 'string',

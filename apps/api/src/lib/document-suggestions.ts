@@ -121,7 +121,7 @@ import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType, EXPIRED_SUGGESTION_SUBTYPE } from './notification-types.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { DOCUMENT_ACCESS_LOST_RESOLUTION, onAccessLossInTx, type DocumentAccessChange } from './document-access-change.js';
-import { applyDocumentEditDirect, applyOpsToJson, DocumentEditRefused, type DocumentEditOp } from './document-edit.js';
+import { applyDocumentEditDirect, applyOpsToJson, CHANGED_SINCE_READ_COPY, DocumentEditRefused, type DocumentEditOp } from './document-edit.js';
 import {
   applySheetEditDirect,
   applySheetOpsToSnapshot,
@@ -273,7 +273,7 @@ function blocksById(json: unknown): Map<string, JSONContent> {
   return new Map(topLevelBlocks(json as JSONContent).map((block) => [block.id, block.node]));
 }
 
-/** `ops` when every entry is a well-formed operation (M4's DocumentEditOp), else VALIDATION_ERROR. */
+/** `ops` when every entry is a well-formed operation (M4's DocumentEditOp, with what the agent read), else VALIDATION_ERROR. */
 function checkedOps(ops: unknown): DocumentEditOp[] {
   const fail = () => new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit holds an operation that is not valid');
   if (!Array.isArray(ops) || ops.length === 0) throw fail();
@@ -282,9 +282,11 @@ function checkedOps(ops: unknown): DocumentEditOp[] {
     const kind = op.op;
     const blockId = typeof op.block_id === 'string' && op.block_id.length > 0 ? op.block_id : null;
     const markdown = typeof op.markdown === 'string' ? op.markdown : null;
+    const read = op.read === undefined ? {} : { read: op.read as JSONContent | null };
     if (kind === 'append' && markdown !== null) return { op: 'append', markdown };
-    if (kind === 'delete' && blockId !== null) return { op: 'delete', block_id: blockId };
-    if ((kind === 'replace' || kind === 'insert_after') && blockId !== null && markdown !== null) return { op: kind, block_id: blockId, markdown };
+    if (kind === 'delete' && blockId !== null) return { op: 'delete', block_id: blockId, ...read };
+    if (kind === 'replace' && blockId !== null && markdown !== null) return { op: 'replace', block_id: blockId, markdown, ...read };
+    if (kind === 'insert_after' && blockId !== null && markdown !== null) return { op: 'insert_after', block_id: blockId, markdown };
     throw fail();
   });
 }
@@ -304,11 +306,18 @@ function summaryOf(params: unknown): string {
  * document (M5 refuses an edit for someone who can't make it). An operation
  * naming a block that isn't there refuses the whole suggestion
  * (DocumentEditRefused, BLOCK_NOT_FOUND), as a direct edit does. The action's
- * params gain `suggestion_id`.
+ * params gain `suggestion_id`. What changed since the agent read the document
+ * stays in the proposal; where both changed the same words it shows the
+ * agent's text, for the asker to compare with the document's.
  */
 export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId: string; actionId: string; askerId: string;
   agentUserId: string; ops: DocumentEditOp[] }): Promise<{ suggestionId: string }> {
-  const ops = checkedOps(i.ops);
+  const readOps = checkedOps(i.ops);
+  // Stored without what the agent read.
+  const ops = readOps.map((op) => {
+    const { read: _read, ...plain } = op as DocumentEditOp & { read?: unknown };
+    return plain as DocumentEditOp;
+  });
   const [action] = await tx.select({
     action: agentActions.action, status: agentActions.approval_status, params: agentActions.params,
     source: agentActions.source, agent_employee_id: agentActions.agent_employee_id, user_id: agentActions.user_id,
@@ -335,7 +344,8 @@ export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId
   if (doc.kind === 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
   const base = await currentContent(tx, i.orgId, i.documentId);
   if (!base) throw new DocumentWriteRefused('INVALID_CONTENT');
-  const preview = applyOpsToJson(base, ops, { idSeed: i.actionId });
+  const merged = applyOpsToJson(base, readOps, { idSeed: i.actionId });
+  const preview = merged.conflictBlockIds.length > 0 ? applyOpsToJson(base, ops, { idSeed: i.actionId }) : merged;
   if (preview.missingBlockIds.length > 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', preview.missingBlockIds);
   if (preview.changedBlockIds.length === 0) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit changes nothing');
 
@@ -898,6 +908,8 @@ export type DirectDocumentEdit = {
    * and every outcome stamped on the action go on only while it does.
    */
   owner: string;
+  /** Called once the edit is in, with its blocks as the agent wrote them (lib/document-agent-reads.ts). */
+  onWritten?: (agentBlocks: ReadonlyMap<string, JSONContent>) => void;
 };
 
 /** A direct edit whose call no longer owns its action (consult confirm 2, S-F3): another call for the same request took it over, and nothing was written. */
@@ -931,6 +943,11 @@ function recheckRefusal(landing: DirectEditLanding): string {
 function refusalOutcome(landing: DirectEditLanding): { success: false; result: Record<string, unknown>; error: string } {
   const error = recheckRefusal(landing);
   return { success: false, result: { landing: 'refuse', reply: { landing: 'refuse', reason: landing.reason, error } }, error };
+}
+
+/** What an agent is told when people changed the words its edit changes, or a block it deletes. */
+export function changedSinceReadReply(blockIds: string[]): Record<string, unknown> {
+  return { error: CHANGED_SINCE_READ_COPY, code: 'CHANGED_SINCE_READ', block_ids: blockIds };
 }
 
 /** True for a refusal outcome (refusalOutcome). */
@@ -1051,6 +1068,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
             const landing = await direct.recheck(tx);
             if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
           },
+          onWritten: direct.onWritten,
         });
     return settle({ success: true, result: { document_id: documentId, landing: 'direct', changed_block_ids: applied.changedBlockIds, version_id: applied.versionId } });
   } catch (error) {
@@ -1061,6 +1079,10 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
     if (error instanceof NoLongerDirect) {
       if (error.landing.landing === 'refuse') return refusedOrReleased(error.landing);
       return asSuggestion(error.landing);
+    }
+    // A refusal, so the same request may be made again once the agent has read the document.
+    if (error instanceof DocumentEditRefused && error.code === 'CHANGED_SINCE_READ') {
+      return settle({ success: false, result: { landing: 'refuse', reply: changedSinceReadReply(error.blockIds) }, error: CHANGED_SINCE_READ_COPY });
     }
     if (error instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');
     if (error instanceof SheetEditRefused) return failed(error.message);

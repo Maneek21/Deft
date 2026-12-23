@@ -108,6 +108,7 @@ const { executeAction, executeActionDirect } = await import('../src/lib/agent-ac
 const { createPlanInputForStorage } = await import('../src/lib/agent-plans.js');
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
 const writeTools = await import('../src/lib/agent-document-write-tools.js') as Record<string, any>;
+const readTools = await import('../src/lib/agent-document-tools.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -2505,4 +2506,34 @@ test('A1: edit_document on the canvas document follows the asker\'s setting: wit
   assert.equal(suggestion.status, 'pending');
   assert.equal(suggestion.asker_user_id, member);
   assert.deepEqual(await blocks(canvas.id), [[canvas.a, 'Alpha intro'], [canvas.b, 'Beta body']], 'nothing went in');
+});
+
+test('Defty\'s direct edit keeps what a person typed after it read the document, in the middle and at the end', { skip }, async (t) => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('late'), 'Late plan', 'The call is on Thursday.');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const colleague = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(member2, fx.orgId) });
+  t.after(() => colleague.destroy());
+  await colleague.waitSynced();
+  const type = async (typed: string, at: (length: number) => number, expected: string) => {
+    const run = (colleague.ydoc.getXmlFragment('default').get(1) as Y.XmlElement).get(0) as Y.XmlText;
+    run.insert(at(run.length), typed);
+    await pollUntil(async () => (await blocks(doc.id))[1]![1] === expected, 'the words arrived');
+  };
+  let reads = 0;
+  readTools._setAfterLiveDocumentReadHookForTest(async (id) => {
+    if (id === doc.id && ++reads === 1) await type(' with Ada', () => 8, 'The call with Ada is on Thursday.');
+  });
+  writeTools._setBeforeDirectEditWriteHookForTest(() => type(' Bring notes', (length) => length, 'The call with Ada is on Thursday. Bring notes'));
+  t.after(() => { readTools._setAfterLiveDocumentReadHookForTest(null); writeTools._setBeforeDirectEditWriteHookForTest(null); });
+
+  const read: Call = { id: `toolu_m7_lateread_${run}`, name: 'read_document', input: { document_id: doc.id } };
+  const call = { ...edit(doc.id, doc.b, 'Our call is on Friday.'), id: `toolu_m7_late_${run}` };
+  const { results } = await askDefty({ asker: member, spaceId: dm, content: 'Move the call to Friday', turns: [[read], [call]] });
+  assert.equal(results.get(call.id)?.content.landing, 'direct', text(results.get(call.id)));
+  const expected = 'Our call with Ada is on Friday. Bring notes';
+  assert.equal((await blocks(doc.id))[1]![1], expected);
+  await pollUntil(() => colleague.ydoc.getXmlFragment('default').toString().includes(expected), 'the colleague has it');
 });
