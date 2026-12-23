@@ -1199,6 +1199,17 @@ jobs:
               ) THEN
                 RAISE EXCEPTION 'pending agent actions index missing or different after upgrade';
               END IF;
+              -- Same definitions as apps/api/test/read-indexes-db.test.ts (fresh install).
+              IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i
+                  JOIN pg_class c ON c.oid = i.indexrelid
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = 'public' AND i.indisvalid AND i.indisready
+                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
+                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
+              THEN
+                RAISE EXCEPTION 'read indexes missing or different after upgrade';
+              END IF;
               -- Same definitions as apps/api/test/ics-feed-workspace-db.test.ts (fresh install).
               IF (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY ordinal_position)
                   FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ics_publish_tokens')
