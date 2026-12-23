@@ -32,7 +32,7 @@ import {
   mustLeaveLostSpace,
   onSpaceAccessLost,
 } from '@/lib/space-access';
-import { forgetRoomHistory } from '@/lib/room-history-cache';
+import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -242,6 +242,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
+    forgetUnlistedRooms(loadedSpaceIds);
     setSpaces(loadedSpaces);
     setActiveSpaceId((prev) => {
       if (prev && loadedSpaceIds.has(prev)) return prev;

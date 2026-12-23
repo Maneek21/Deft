@@ -6,6 +6,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
+import type { ReturnedText } from '@/lib/room-outbox';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -110,7 +111,7 @@ type Props = {
   placeholder: string;
   onSend: (html: string, text: string) => Promise<void>;
   onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
-  pendingFiles: PendingFile[];
+  pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
   /** "Attach document" in the + menu (F13): opens the chat's document picker. */
@@ -136,7 +137,17 @@ type Props = {
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
   draftKey?: string | null;
   /** The page shows the message while it is sent: the box is empty meanwhile, and has the text again if the send fails. */
-  emptyWhileSending?: boolean;
+  outbox?: ComposerOutbox;
+};
+
+/** A send goes on when its box leaves the screen (another room), and the box that opens there next takes it over. */
+export type ComposerOutbox = {
+  /** A message is being sent from here: nothing else can be written. */
+  sending: boolean;
+  /** Text whose send failed while its box was gone, for this one. */
+  returned: ReturnedText | null;
+  giveBack: (text: ReturnedText) => void;
+  onReturnedShown: () => void;
 };
 
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
@@ -175,7 +186,7 @@ export function RichComposer({
   broadcasts = true,
   mentionReach = null,
   draftKey = null,
-  emptyWhileSending = false,
+  outbox,
 }: Props) {
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
@@ -247,7 +258,12 @@ export function RichComposer({
   const [showTaskAutocomplete, setShowTaskAutocomplete] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [showMentions, setShowMentions] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [sendingHere, setSending] = useState(false);
+  const sending = sendingHere || outbox?.sending === true;
+  const emptyWhileSending = outbox !== undefined;
+  // Locked for a send that another box began.
+  const lockedRef = useRef(false);
+  lockedRef.current = sending && !sendingHere;
   const [sendError, setSendError] = useState('');
   const sendErrorRef = useRef<(message: string) => void>(() => {});
   sendErrorRef.current = setSendError;
@@ -322,7 +338,7 @@ export function RichComposer({
       // format toggles), so what is cleared or kept is exactly what was sent.
       Extension.create({
         name: 'chatSendLock',
-        addProseMirrorPlugins: () => [new Plugin({ filterTransaction: (tr) => !(tr.docChanged && sendInFlightRef.current) })],
+        addProseMirrorPlugins: () => [new Plugin({ filterTransaction: (tr) => !(tr.docChanged && (sendInFlightRef.current || lockedRef.current)) })],
       }),
     ],
     editorProps: {
@@ -400,7 +416,7 @@ export function RichComposer({
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
       // In flight: nothing is saved (locking the box for the send fires an update too).
-      if (draftKeyRef.current && !sendInFlightRef.current) {
+      if (draftKeyRef.current && !sendInFlightRef.current && !lockedRef.current) {
         pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON() };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
@@ -482,7 +498,9 @@ export function RichComposer({
     pendingDraftRef.current = null;
     writeChatDraft(sent.key, null);
   }, []);
-  const settleSend = useCallback((html: string, sent: { key: string | null; doc: JSONContent }, accepted: boolean) => {
+  const giveBackRef = useRef(outbox?.giveBack);
+  giveBackRef.current = outbox?.giveBack;
+  const settleSend = useCallback((html: string, sent: { key: string | null; doc: JSONContent }, accepted: boolean, error = '') => {
     sendInFlightRef.current = false;
     if (!editor) return;
     const here = mountedRef.current && !editor.isDestroyed;
@@ -493,8 +511,25 @@ export function RichComposer({
     } else if (!accepted && here && sent.key) {
       pendingDraftRef.current = { key: sent.key, doc: editor.isEmpty ? null : editor.getJSON() };
       flushDraft();
-    } else if (!accepted && !readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
+    } else if (!accepted) {
+      if (!readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
+      if (!here) giveBackRef.current?.({ doc: sent.doc, error });
+    }
   }, [editor, emptyWhileSending, flushDraft]);
+
+  // After the kept draft above, which is this same text when it could be stored.
+  const returned = outbox?.returned ?? null;
+  const onReturnedShown = outbox?.onReturnedShown;
+  useEffect(() => {
+    if (!editor || !returned || sending) return;
+    if (editor.isEmpty) editor.commands.setContent(returned.doc);
+    else if (JSON.stringify(editor.getJSON()) !== JSON.stringify(returned.doc)) {
+      // Written here while a scheduled message or a command, which lock no other box, was still running.
+      editor.commands.setContent({ type: 'doc', content: [...(returned.doc.content ?? []), ...(editor.getJSON().content ?? [])] });
+    }
+    setSendError(returned.error);
+    onReturnedShown?.();
+  }, [editor, returned, sending, onReturnedShown]);
 
   const handleSend = useCallback(async () => {
     if (!editor || sending || disabled) return;
@@ -517,8 +552,9 @@ export function RichComposer({
           await onSlashCommand(cmdName, args);
           settleSend(html, sent, true);
         } catch (error) {
-          settleSend(html, sent, false);
-          setSendError(error instanceof Error ? error.message : 'Failed to run command');
+          const words = error instanceof Error ? error.message : 'Failed to run command';
+          settleSend(html, sent, false, words);
+          setSendError(words);
         } finally {
           setSending(false);
         }
@@ -539,8 +575,9 @@ export function RichComposer({
           await onSlashCommand(cmdName, '');
           settleSend(html, sent, true);
         } catch (error) {
-          settleSend(html, sent, false);
-          setSendError(error instanceof Error ? error.message : 'Failed to run command');
+          const words = error instanceof Error ? error.message : 'Failed to run command';
+          settleSend(html, sent, false, words);
+          setSendError(words);
         } finally {
           setSending(false);
         }
@@ -557,8 +594,9 @@ export function RichComposer({
       await onSend(html, text);
       settleSend(html, sent, true);
     } catch (error) {
-      settleSend(html, sent, false);
-      setSendError(error instanceof Error ? error.message : 'Failed to send message');
+      const words = error instanceof Error ? error.message : 'Failed to send message';
+      settleSend(html, sent, false, words);
+      setSendError(words);
     } finally {
       setSending(false);
     }
@@ -587,8 +625,9 @@ export function RichComposer({
       const at = document.activeElement;
       if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
     } catch (error) {
-      settleSend(html, sent, false);
-      setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
+      const words = error instanceof Error ? error.message : 'Failed to schedule message';
+      settleSend(html, sent, false, words);
+      setSendError(words);
     } finally {
       setSending(false);
     }

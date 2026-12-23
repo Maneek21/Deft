@@ -56,7 +56,7 @@ import {
   Forward,
   ScrollText,
 } from 'lucide-react';
-import { dateKeyInUserTimezone, formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -114,13 +114,15 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
-import { beginSend, endSend, withPendingSends, type PendingSend } from '@/lib/pending-sends';
+import { savedForSends, withPendingSends } from '@/lib/pending-sends';
+import type { BoxQuote } from '@/lib/room-outbox';
+import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { MESSAGE_TEXT } from './message-text';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
-import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
+import { DocumentPicker, PendingDocuments } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
   approvalContinuationGate,
@@ -190,9 +192,6 @@ type Message = {
   files?: FileAttachment[];
   metadata?: Record<string, unknown> | null;
 };
-
-/** A message being sent, and what it takes out of the message box meanwhile. */
-type OwnSend = PendingSend<Message> & { fileIds: ReadonlySet<string>; documentIds: ReadonlySet<string>; quoted: object | null };
 
 /** A new message as the live list holds it, whether it came from a socket `message:new` or a post's answer. */
 function normalizeLiveMessage(msg: Message): Message {
@@ -520,6 +519,11 @@ function ApprovalContinuationControl({
   );
 }
 
+/** A refused read says the room is not this person's to read (any more), also when they have gone on to another. */
+function forgetIfRefused(spaceId: string, status: number) {
+  if (historyRefused(status)) forgetRoomHistory(spaceId);
+}
+
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
 
@@ -555,17 +559,23 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
-  // The person's messages on their way to the server (lib/pending-sends.ts), in whichever room they were sent.
-  const [sends, setSends] = useState<OwnSend[]>([]);
-  const sendsRef = useRef<OwnSend[]>(sends);
-  const changeSends = useCallback((change: (current: OwnSend[]) => OwnSend[]) => {
-    sendsRef.current = change(sendsRef.current);
-    setSends(sendsRef.current);
-  }, []);
-  const sendsHere = useMemo(() => sends.filter((send) => send.spaceId === spaceId && send.scope === sessionCacheScope), [sends, spaceId, sessionCacheScope]);
+  // The person's messages on their way to this room, and what is in its message box beside the text (lib/room-outbox.ts).
+  const outbox = useRoomOutbox<Message>(sessionCacheScope, spaceId);
+  const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments, returned: returnedText } = outbox.read();
+  const quotedMessage = outbox.read().quotes[0] ?? null;
+  const setQuotedMessage = (quote: BoxQuote | null) => outbox.change(({ quotes }) => ({ quotes: [...(quote ? [quote] : []), ...quotes.slice(1)] }));
   const drawnMessages = useMemo(() => withPendingSends(messages, sendsHere).filter((m) => isDrawnChatMessage(m as { metadata?: unknown })), [messages, sendsHere]);
-  // A saved message goes on in the row it was sent in.
+  // A saved message goes on in the row it was sent in: the id it was sent under, by the saved message's.
   const rowKeys = useRef(new Map<string, string>());
+  const shownRowIds = useRef<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    shownRowIds.current = new Set(drawnMessages.map((message) => message.id));
+    for (const [savedId, send] of savedForSends(messages, sendsHere)) {
+      if (send.shown.has(savedId) || rowKeys.current.get(savedId) === send.message.id) continue;
+      for (const [id, sentAs] of rowKeys.current) if (sentAs === send.message.id) rowKeys.current.delete(id);
+      rowKeys.current.set(savedId, send.message.id);
+    }
+  }, [drawnMessages, messages, sendsHere]);
   const deftyUserId = org?.defty_user_id ?? null;
   // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
   const connectedAgentShown = messages.some((message) => {
@@ -601,7 +611,6 @@ export function SpaceChat({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
-  const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
   const activeSpaceIdRef = useRef(spaceId);
   activeSpaceIdRef.current = spaceId;
   const [linkPreviews, setLinkPreviews] = useState<Map<string, LinkPreview[]>>(new Map());
@@ -651,7 +660,6 @@ export function SpaceChat({
   const [pinsOpen, setPinsOpen] = useState(false);
   const pinsButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (pins.length === 0) setPinsOpen(false); }, [pins.length]);
-  const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const levels = React.useMemo(() => notificationLevels ?? new NotificationLevels(), [notificationLevels]);
   const currentSpace = spaces.find(space => space.id === spaceId);
@@ -678,7 +686,6 @@ export function SpaceChat({
     setRoomListShown(window, spaceId, activeTab === 'chat');
     return () => setRoomListShown(window, spaceId, false);
   }, [spaceId, activeTab]);
-  const [pendingDocuments, setPendingDocuments] = useState<PickedDocument[]>([]);
   const [documentPickerOpen, setDocumentPickerOpen] = useState(false);
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
   useDocumentCardsRefresh(sessionCacheScope);
@@ -955,14 +962,11 @@ export function SpaceChat({
     setShowMembers(false);
     setShowScheduled(false);
     setCreateTaskMsg(null);
-    setQuotedMessage(null);
-    setPendingFiles([]);
     setMoreMenuId(null);
     setMobileActionMsg(null);
     setEmojiPickerMsgId(null);
     setReminderMenuId(null);
     setActiveTab('chat');
-    setPendingDocuments([]);
     setDocumentPickerOpen(false);
     setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
@@ -1054,18 +1058,15 @@ export function SpaceChat({
   const historyReadsRef = useRef(new ConversationReads<MessageEvent<Message>>());
   // This visit's kept messages (lib/room-history-cache.ts): shown at once, and until a read says what the room holds
   // now they count for nothing else. `ids` are the ones still waiting for that read.
-  const keptRef = useRef<{ ids: ReadonlySet<string>; forget: () => void }>({ ids: new Set(), forget: () => {} });
+  const keptRef = useRef<{ ids: ReadonlySet<string> }>({ ids: new Set() });
   /** What is shown without the kept messages, which the read being applied replaces. Call once per applied read. */
   const takeKept = useCallback(() => {
     const { ids } = keptRef.current;
     keptRef.current.ids = new Set();
     return (shown: Message[]) => (ids.size > 0 ? shown.filter((message) => !ids.has(message.id)) : shown);
   }, []);
-  /** The server refused to show this room: nothing kept of it stays, on screen or for later. */
-  const dropKept = useCallback(() => {
-    keptRef.current.forget();
-    setMessages(takeKept());
-  }, [takeKept]);
+  /** The server refused to show this room: nothing kept of it stays on screen (nor for later: forgetIfRefused). */
+  const dropKept = useCallback(() => { setMessages(takeKept()); }, [takeKept]);
   const messagesRef = useRef<Message[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   // A message that arrives live rises into the list once (motion 170): from the socket or a post's answer, once the
@@ -1137,7 +1138,8 @@ export function SpaceChat({
       if (!visit.isCurrent() || reads !== historyReadsRef.current || !reads.isLatest(ticket)) return;
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
-    } catch {
+    } catch (error) {
+      if (error instanceof HistoryReadError) forgetIfRefused(spaceId, error.status);
       if (visit.isCurrent() && reads.isLatest(ticket)) sayFailed('Could not load earlier messages. Try again.');
     } finally {
       reads.settle(ticket);
@@ -1155,7 +1157,7 @@ export function SpaceChat({
     // A room opened a moment ago shows what it last showed while it is read. A link to one message waits for the read.
     const history = visitRoomHistory<Message>(sessionCacheScope, spaceId);
     const kept = highlightMessageId ? [] : history.kept;
-    keptRef.current = { ids: new Set(kept.map((message) => message.id)), forget: () => forgetRoomHistory(spaceId) };
+    keptRef.current = { ids: new Set(kept.map((message) => message.id)) };
     if (kept.length > 0) listEnd.open(true);
     let answered = false;
     setMessages(kept);
@@ -1188,6 +1190,7 @@ export function SpaceChat({
       ticket = reads.begin();
       reads.settle(waited);
       const res = await api.get(`/api/messages/${spaceId}`);
+      forgetIfRefused(spaceId, res.status);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
         if (historyRefused(res.status)) dropKept();
@@ -1254,6 +1257,7 @@ export function SpaceChat({
     setHistoryRetrying(true);
     try {
       const res = await api.get(`/api/messages/${spaceId}`);
+      forgetIfRefused(spaceId, res.status);
       if (!visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
         if (historyRefused(res.status)) dropKept();
@@ -1310,7 +1314,7 @@ export function SpaceChat({
       if (!msg.parent_id && visit.accepts(msg.space_id)) {
         historyReadsRef.current.record({ type: 'new', message: normalizeLiveMessage(msg) });
         // The person's own message on its way is on screen already.
-        const sending = msg.user_id === user?.id && sendsRef.current.some((send) => send.spaceId === spaceId);
+        const sending = msg.user_id === user?.id && outbox.read().sends.length > 0;
         if (visit.isCurrent() && !sending) noteArrival(msg.id);
       }
       onNew(msg);
@@ -1411,6 +1415,7 @@ export function SpaceChat({
         return 'ok';
       } catch (error) {
         reads.settle(ticket);
+        if (error instanceof HistoryReadError) forgetIfRefused(spaceId, error.status);
         if (!visit.isCurrent() || !reads.isLatest(ticket)) return 'superseded';
         if (error instanceof HistoryReadError && historyRefused(error.status)) dropKept();
         // This read superseded any initial read still loading. If nothing
@@ -1453,7 +1458,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1484,46 +1489,53 @@ export function SpaceChat({
     if (!response.ok) {
       throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
     }
-    if (activeSpaceIdRef.current !== requestSpaceId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
+    outbox.change(({ files }) => ({ files: files.filter((file) => !sentFileIds.has(file.id)) }));
   };
 
+  // A sent row that ends goes on as the saved message, with the keyboard and the pointer where they are.
+  const goOnAs = (sentAs: string, savedId: string | undefined) => {
+    const move = (current: string | null) => (current === sentAs ? savedId ?? null : current);
+    setFocusedId(move);
+    setHoveredId(move);
+  };
+  const rowSavedAs = (sentAs: string) => [...rowKeys.current].find(([, id]) => id === sentAs)?.[0];
+
+  // The server accepted a message of this room, wherever the person was meanwhile.
+  useEffect(() => outbox.listen(() => {}, (created, documentIds) => {
+    if (documentIds.length > 0) setPostingPrompts((current) => ({ ...current, [created.id]: documentIds }));
+    setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
+  }), [outbox]);
+
   const handleRichSend = async (html: string, text: string) => {
+    if (!user) throw new Error('Failed to send message');
     const requestSpaceId = spaceId;
-    const quotedMessageToSend = quotedMessage;
-    const pendingFilesToSend = [...pendingFiles];
-    const pendingDocumentsToSend = [...pendingDocuments];
+    const attached = { quote: quotedMessage, files: pendingFiles, documents: pendingDocuments };
     let content = serializeMentions(html);
     // Prepend quoted message if present
-    if (quotedMessageToSend) {
-      const quoteHtml = serializeQuotedMessage(quotedMessageToSend);
+    if (attached.quote) {
+      const quoteHtml = serializeQuotedMessage(attached.quote);
       content = quoteHtml + content;
     }
     const body = {
       content: content || '(attached files)',
-      file_ids: pendingFilesToSend.map((file) => file.id),
-      ...(pendingDocumentsToSend.length > 0 ? { document_ids: pendingDocumentsToSend.map((doc) => doc.id) } : {}),
+      file_ids: attached.files.map((file) => file.id),
+      ...(attached.documents.length > 0 ? { document_ids: attached.documents.map((doc) => doc.id) } : {}),
     };
     if (messageIntentRef.current?.spaceId !== requestSpaceId) {
       messageIntentRef.current = { spaceId: requestSpaceId, intent: createNativeCreateIntent(`message:${requestSpaceId}`) };
     }
     const intent = messageIntentRef.current.intent;
-    const send: OwnSend | null = user ? {
-      ...beginSend<Message>(normalizeLiveMessage({
-        id: `sending:${crypto.randomUUID()}`, space_id: requestSpaceId, parent_id: null, content: body.content,
-        user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
-        is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
-        file_ids: body.file_ids, files: pendingFilesToSend,
-        metadata: pendingDocumentsToSend.length > 0 ? { documents: pendingDocumentsToSend.map((doc) => ({ id: doc.id })) } : null,
-      }), messagesRef.current, { spaceId: requestSpaceId, scope: sessionCacheScope }),
-      fileIds: new Set(body.file_ids), documentIds: new Set(pendingDocumentsToSend.map((doc) => doc.id)), quoted: quotedMessageToSend,
-    } : null;
-    if (send) {
-      noteArrival(send.message.id);
-      changeSends((current) => [...current, send]);
-      setTimeout(scrollToBottom, 50);
-    }
+    const sentAs = `sending:${crypto.randomUUID()}`;
+    noteArrival(sentAs);
+    outbox.begin(normalizeLiveMessage({
+      id: sentAs, space_id: requestSpaceId, parent_id: null, content: body.content,
+      user_id: user.id, user_name: user.name, user_avatar: user.avatar_url ?? null, user_kind: 'human',
+      is_deleted: false, edited_at: null, created_at: new Date().toISOString(), reactions: [], reply_count: 0, latest_reply_at: null,
+      file_ids: body.file_ids, files: [...attached.files],
+      metadata: attached.documents.length > 0 ? { documents: attached.documents.map((doc) => ({ id: doc.id })) } : null,
+    }), JSON.stringify(body), attached, messagesRef.current);
+    setTimeout(scrollToBottom, 50);
     let createdMessage: Message;
     let intentKey: string;
     try {
@@ -1536,42 +1548,18 @@ export function SpaceChat({
       }
       createdMessage = await response.json() as Message;
     } catch (error) {
-      // Not sent: the row goes, and the box has the words and attachments again.
-      if (send) changeSends((current) => endSend(current, send.message.id) as OwnSend[]);
+      // Not sent: the row goes, and the room's box has the words and attachments again.
+      outbox.fail(sentAs);
+      goOnAs(sentAs, rowSavedAs(sentAs));
       throw error;
     }
-    if (send) {
-      rowKeys.current.set(createdMessage.id, send.message.id);
-      changeSends((current) => endSend(current, send.message.id, createdMessage.id) as OwnSend[]);
-    }
+    if (!rowSavedAs(sentAs) && !shownRowIds.current.has(createdMessage.id)) rowKeys.current.set(createdMessage.id, sentAs);
+    outbox.accept(sentAs, createdMessage);
+    goOnAs(sentAs, rowSavedAs(sentAs) ?? createdMessage.id);
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdMessage);
     if (accessLine) sayFailed(accessLine);
     void sayAgentsNotInRoom(createdMessage, requestSpaceId, toast, { text, html, members: orgMembers });
-    if (activeSpaceIdRef.current !== requestSpaceId) return;
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
-    if (pendingDocumentsToSend.length > 0) {
-      const sentDocumentIds = new Set(pendingDocumentsToSend.map((doc) => doc.id));
-      setPendingDocuments((current) => current.filter((doc) => !sentDocumentIds.has(doc.id)));
-      setPostingPrompts((current) => ({ ...current, [createdMessage.id]: [...sentDocumentIds] }));
-    }
-    if (quotedMessageToSend) {
-      setQuotedMessage((current) => current === quotedMessageToSend ? null : current);
-    }
-    if (!send) noteArrival(createdMessage.id);
-    setMessages((prev) => (
-      prev.some((message) => message.id === createdMessage.id)
-        ? prev
-        : [...prev, {
-            ...createdMessage,
-            reactions: createdMessage.reactions ?? [],
-            reply_count: createdMessage.reply_count ?? 0,
-            latest_reply_at: createdMessage.latest_reply_at ?? null,
-            file_ids: createdMessage.file_ids ?? [],
-          }]
-    ));
-    if (!send) setTimeout(scrollToBottom, 50);
   };
 
   const handleEditLastMessage = useCallback(() => {
@@ -1642,12 +1630,12 @@ export function SpaceChat({
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFileUploadComplete = async (result: { id: string; url: string; name: string; type: string; size: number }) => {
-    setPendingFiles((prev) => [...prev, result]);
+    outbox.change(({ files }) => ({ files: [...files, result] }));
   };
 
   const handlePaste = async (e: React.ClipboardEvent) => {
@@ -1659,13 +1647,8 @@ export function SpaceChat({
     }
     if (files.length === 0) return;
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
   };
-
-  // What is being sent is in the list, not in the message box.
-  const boxFiles = pendingFiles.filter((file) => !sendsHere.some((send) => send.fileIds.has(file.id)));
-  const boxDocuments = pendingDocuments.filter((doc) => !sendsHere.some((send) => send.documentIds.has(doc.id)));
-  const boxQuote = quotedMessage && !sendsHere.some((send) => send.quoted === quotedMessage) ? quotedMessage : null;
 
   const typingText = Array.from(typingUsers.values());
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
@@ -1703,8 +1686,12 @@ export function SpaceChat({
     togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   });
-  // The words for a day and a time change at midnight.
-  const today = dateKeyInUserTimezone(new Date());
+  // The words for a day and a time change at midnight, and with the person's time zone.
+  const today = `${dateKeyInUserTimezone(new Date())} ${getUserTimezone()}`;
+  const rowKey = (id: string) => {
+    const sentAs = rowKeys.current.get(id);
+    return sentAs && !sendsHere.some((send) => send.message.id === sentAs) ? sentAs : id;
+  };
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
@@ -1947,7 +1934,7 @@ export function SpaceChat({
 
             return (
               <MessageRow
-                key={rowKeys.current.get(msg.id) ?? msg.id}
+                key={rowKey(msg.id)}
                 act={rowActions}
                 msg={msg}
                 sender={sender}
@@ -2039,12 +2026,12 @@ export function SpaceChat({
         )}
 
         {/* Quote preview */}
-        {boxQuote && (
+        {quotedMessage && (
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]"
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
-              <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{boxQuote.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{boxQuote.content}</span>
+              <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -2052,7 +2039,7 @@ export function SpaceChat({
           </div>
         )}
 
-        <PendingDocuments documents={boxDocuments} onRemove={(id) => setPendingDocuments((current) => current.filter((doc) => doc.id !== id))} />
+        <PendingDocuments documents={pendingDocuments} onRemove={(id) => outbox.change(({ documents }) => ({ documents: documents.filter((doc) => doc.id !== id) }))} />
 
         {/* Rich text composer — hidden while recording so the recorder
             owns the input area (single focused interaction). */}
@@ -2064,12 +2051,17 @@ export function SpaceChat({
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
-          emptyWhileSending
-          pendingFiles={boxFiles}
-          onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
+          outbox={{
+            sending: sendsHere.length > 0,
+            returned: returnedText,
+            giveBack: (words) => outbox.change(() => ({ returned: words })),
+            onReturnedShown: () => outbox.change(() => ({ returned: null })),
+          }}
+          pendingFiles={pendingFiles}
+          onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}
           onAttachDocument={() => setDocumentPickerOpen(true)}
-          pendingDocumentCount={boxDocuments.length}
+          pendingDocumentCount={pendingDocuments.length}
           onPaste={handlePaste}
           uploading={uploading}
           uploadProgress={progress}
@@ -2183,7 +2175,7 @@ export function SpaceChat({
           <DocumentPicker
             sessionScope={sessionCacheScope}
             alreadyPicked={pendingDocuments}
-            onPick={(picked) => setPendingDocuments((current) => [...current, ...picked.filter((doc) => !current.some((item) => item.id === doc.id))])}
+            onPick={(picked) => outbox.change(({ documents }) => ({ documents: [...documents, ...picked.filter((doc) => !documents.some((item) => item.id === doc.id))] }))}
             onClose={() => setDocumentPickerOpen(false)}
           />
         )}
@@ -2433,7 +2425,7 @@ type MessageRowProps = {
   sender: ReturnType<typeof messageSender>;
   /** The message as it reads now: an agent's changes when its approval is settled. */
   words: string;
-  /** Today's date where the person is; the row's day and time words follow it. */
+  /** Today's date where the person is, and their time zone; the row's day and time words follow them. */
   today: string;
   first: boolean;
   grouped: boolean;

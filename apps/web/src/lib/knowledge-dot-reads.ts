@@ -62,7 +62,7 @@ export class KnowledgeDotReads {
         for (const id of batch) {
           if (this.asked.get(id) !== question) continue;
           const now = sources.filter((source) => source?.message_id === id);
-          if (now.length === 0 && !this.found.has(id)) continue;
+          if (JSON.stringify(now) === JSON.stringify(this.found.get(id) ?? [])) continue;
           if (now.length > 0) this.found.set(id, now); else this.found.delete(id);
           changed = true;
         }

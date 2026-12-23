@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 import { getSocket } from '@/lib/socket';
 import { leaveSpacePath, onMemberJoined } from '@/lib/public-spaces';
+import { forgetRoomHistory } from '@/lib/room-history-cache';
 import { useAuth } from '@/lib/auth-context';
 import { X, Plus, UserMinus, Search, Users, LogOut } from 'lucide-react';
 import { AIBadge } from './ai-badge';
@@ -177,6 +178,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
         if (mountedRef.current) setLeaveError(data.error || 'Could not leave this space.');
         return;
       }
+      forgetRoomHistory(spaceId);
       refreshSpaces();
       // A dismissed panel does not navigate later.
       if (!mountedRef.current) return;

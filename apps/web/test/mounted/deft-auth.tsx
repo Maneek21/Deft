@@ -49,7 +49,8 @@ export function useAuth(): ReturnType<typeof realUseAuth> {
     org: { id: 'org-1', name: 'Deft', slug: 'deft' },
     paused: null,
     loading: false,
-    sessionCacheScope: 'mounted-session',
+    // A test that has another person sign in names their session.
+    sessionCacheScope: (typeof window === 'undefined' ? undefined : (window as { __deftSessionScope?: string }).__deftSessionScope) ?? 'mounted-session',
     login: async () => {},
     verifyTwoStep: async () => {},
     signup: async () => {},

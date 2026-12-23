@@ -20,6 +20,8 @@ import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
 import { ChatContext } from '@/lib/chat-context';
 import { api } from '@/lib/api';
+import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
+import { clearSessionLocalData } from '@/lib/session-local-data';
 import { SPACES } from './test/mounted/deft-chat-fixtures';
 import './test/mounted/toasts';
 
@@ -45,19 +47,29 @@ w.__deftApiOverride = (method, bare, full) => {
     const answer = { body: { messages: rows, next_cursor: rows.length === limit ? rows[0].created_at + '|' + rows[0].id : null } };
     return w.__holdReads ? new Promise((resolve) => w.__heldReads.push(() => resolve(answer))) : answer;
   }
+  if (bare === '/api/scheduled-messages' && method === 'POST') return new Promise((resolve) => { w.__scheduled = resolve; });
   // A post waits for the test, which answers with w.__answer(status or 'offline', what the message is saved as).
   const post = /^\\/api\\/messages\\/(s\\d)$/.exec(bare);
   if (post && method === 'POST') {
     const body = w.__deftLastPost;
     return new Promise((resolve) => w.__posts.push({ room: post[1], body, key: w.__lastKey, answer: resolve }));
   }
-  if (bare === '/api/upload' && method === 'POST') return { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 } };
+  if (bare === '/api/upload' && method === 'POST') {
+    const answer = { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 } };
+    return w.__holdUpload ? new Promise((resolve) => { w.__heldUpload = () => resolve(answer); }) : answer;
+  }
+  if (bare === '/api/documents/recent') return { body: { documents: [{ id: 'd1', title: 'Launch spec', icon: null }] } };
+  if (bare === '/api/drives') return { body: { drives: [] } };
   if (bare.endsWith('/knowledge/sources')) return { body: { sources: w.__sources.filter((one) => full.split('?ids=')[1].split(',').includes(one.message_id)) } };
   const part = /^\\/api\\/spaces\\/(s\\d)\\/(members|pins|documents)$/.exec(bare);
   if (part) return { body: part[2] === 'documents' ? { linked_drive: null, can_link: false, shared: [], next_cursor: null } : [] };
   return undefined;
 };
-w.__posts = []; w.__sources = [];
+w.__posts = []; w.__sources = []; w.__signOut = clearSessionLocalData;
+w.__keepDrafts = () => keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'u-priya' });
+// The list of names, and the key a message is sent again with, belong to a session that can be told apart.
+const token = 'x.' + btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's' })) + '.x';
+api.getAccessToken = () => token;
 const plainPost = api.post;
 api.post = (path, body, options) => { w.__lastKey = options && options.headers && options.headers['Idempotency-Key']; return plainPost(path, body, options); };
 w.__saved = (at, id, extra = {}) => w.__message(id, w.__posts[at].room, { content: w.__posts[at].body.content, user_id: 'u-priya', user_name: 'Priya Shah', ...extra });
@@ -75,19 +87,22 @@ const none = new Map();
 // Where the person had read to in a room, as the space list says it.
 w.__lastRead = {};
 const spaces = [...SPACES, { ...SPACES[0], id: 's2', name: 'yard', is_default: false }, { ...SPACES[0], id: 's3', name: 'quiet', is_default: false }]
-  .map((space) => Object.defineProperty({ ...space }, 'last_read_message_id', { get: () => w.__lastRead[space.id] ?? null }));
+  .map((space) => Object.defineProperty({ ...space, type: 'public' }, 'last_read_message_id', { get: () => w.__lastRead[space.id] ?? null }));
 function Shell() {
   const [activeSpaceId, setActiveSpaceId] = useState(new URLSearchParams(location.search).get('space') || 's1');
   const [threadMessage, setThreadMessage] = useState(null);
+  // Another page of the app, without the chat.
+  const [away, setAway] = useState(false);
+  w.__away = setAway;
   w.__select = (id) => { setActiveSpaceId(id); w.__deftRouter.push('/chat?space=' + id); };
   const chat = useMemo(() => ({
     spaces, activeSpaceId, setActiveSpaceId, syncActiveSpaceIdFromUrl: setActiveSpaceId, presence: none, threadMessage, setThreadMessage,
     unreadCounts: none, mentionCounts: none, markSpaceRead: noop, refreshSpaces: noop, orgMembers: [], openDmWith: async () => false,
     startHuddle: async () => {}, joinHuddleBySpace: async () => {}, huddleSpaceId: null, huddleBusy: false, huddleError: null,
     clearHuddleError: noop, activeHuddles: none }), [activeSpaceId, threadMessage]);
-  return <ChatContext.Provider value={chat}><div className="h-dvh"><ChatPage /></div></ChatContext.Provider>;
+  return <ChatContext.Provider value={chat}><div className="h-dvh">{away ? <p>Another page</p> : <ChatPage />}</div></ChatContext.Provider>;
 }
-localStorage.setItem('deft-access-token', 'mounted-test-token');
+localStorage.setItem('deft-access-token', token);
 createRoot(document.getElementById('root')).render(<Shell />);
 `;
 
@@ -579,4 +594,331 @@ test('a page removed while the person was in another room leaves no dot on retur
   await row(page, 'a1').waitFor();
   await settled(page);
   assert.equal(await dot.count(), 0);
+});
+
+const quoteRow = async (page: any, id: string) => {
+  await row(page, id).hover();
+  await row(page, id).getByRole('button', { name: 'More message actions' }).click();
+  await page.getByRole('menuitem', { name: 'Quote' }).click();
+};
+const boxQuote = (page: any) => page.getByRole('button', { name: 'Remove quote' }).locator('xpath=..');
+const attachFile = (page: any) => page.locator('input[type=file]').first().setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan here') });
+const attachDocument = async (page: any) => {
+  await page.getByRole('button', { name: 'Open compose actions' }).click();
+  await page.getByRole('button', { name: 'Attach document' }).click();
+  await page.getByRole('dialog').getByText('Launch spec').click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Attach/ }).click();
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+};
+/** Writes and sends a message with a mention, a quote, a file and a document. */
+const sendFull = async (page: any) => {
+  await quoteRow(page, 'a1');
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await attachDocument(page);
+  await box(page).click();
+  await page.keyboard.type('See this @Ra');
+  await page.locator('[data-dock-popup]').getByText('Rahul Mehta').click();
+  await box(page).locator('[data-mention-name="Rahul Mehta"]').waitFor();
+  await page.keyboard.type('please');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 1);
+};
+const fail = (page: any, at: number, how: unknown = { status: 429, body: { error: 'Too many requests', code: 'X' } }) =>
+  page.evaluate(([i, answer]: [number, unknown]) => (window as any).__posts[i].answer(answer), [at, how] as [number, unknown]);
+/** The box has everything `sendFull` sent, once, and Send sends the same again. */
+const allBack = async (page: any) => {
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  assert.match((await box(page).innerText()).replace(/\s+/g, ' ').trim(), /^See this @Rahul Mehta please$/);
+  assert.equal(await box(page).locator('[data-mention-name="Rahul Mehta"]').count(), 1);
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+  assert.equal(await page.getByText('plan.txt').count(), 1);
+  assert.equal(await page.getByText('Launch spec').count(), 1);
+  assert.deepEqual(await ids(page), ['a1', 'a2']);
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 2);
+  const [first, again] = await page.evaluate(() => (window as any).__posts.map(({ room, body, key }: any) => ({ room, body, key })));
+  assert.deepEqual(again, first);
+  assert.deepEqual([first.room, first.body.file_ids, first.body.document_ids], ['s1', ['f1'], ['d1']]);
+  assert.match(first.body.content, /<@u-rahul\|Rahul Mehta>/);
+};
+const emptyBox = async (page: any) => {
+  assert.equal((await box(page).innerText()).trim(), '');
+  assert.equal(await page.getByRole('button', { name: 'Remove quote' }).count(), 0);
+  assert.equal(await page.getByText('plan.txt').count(), 0);
+  assert.equal(await page.getByText('Launch spec').count(), 0);
+  assert.equal(await page.getByRole('alert').count(), 0);
+};
+
+test('not sent: the mention and the document are back too', async (t) => {
+  const page = await open(t);
+  await sendFull(page);
+  assert.equal(await box(page).locator('[data-mention-name]').count(), 0);
+  await fail(page, 0);
+  await allBack(page);
+});
+
+test('back in a room whose message is still being sent: its box is locked, and has everything again if that fails', async (t) => {
+  const page = await open(t);
+  await sendFull(page);
+  await leaveAndChange(page);
+  await emptyBox(page);
+  await select(page, 's1');
+  await sending(page).waitFor();
+  assert.equal(await box(page).getAttribute('contenteditable'), 'false');
+  await page.evaluate(() => (document.querySelector('.deft-editor') as any).editor.chain().insertContent('🎉').run());
+  assert.equal((await box(page).innerText()).trim(), '', 'no command writes in it either');
+  await fail(page, 0);
+  await allBack(page);
+});
+
+for (const [name, drafts] of [['', false], [', with drafts kept in the tab', true]] as const) test(`not sent while another room is open: that room gets none of it, its own has everything on return${name}`, async (t) => {
+  const page = await open(t);
+  if (drafts) await page.evaluate(() => (window as any).__keepDrafts());
+  await sendFull(page);
+  await leaveAndChange(page);
+  await fail(page, 0);
+  await page.waitForTimeout(100);
+  await emptyBox(page);
+  assert.equal(await box(page).getAttribute('contenteditable'), 'true');
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  await allBack(page);
+});
+
+test('not sent while another page of the app is open: everything is there on return', async (t) => {
+  const page = await open(t);
+  await sendFull(page);
+  await page.evaluate(() => (window as any).__away(true));
+  await page.getByText('Another page').waitFor();
+  await fail(page, 0);
+  await page.waitForTimeout(100);
+  await page.evaluate(() => (window as any).__away(false));
+  await row(page, 'a1').waitFor();
+  await allBack(page);
+});
+
+test('accepted after another page and back: the message shows without a live event, and the box is free', async (t) => {
+  const page = await open(t);
+  await send(page, 'Still here');
+  await page.evaluate(() => (window as any).__away(true));
+  await page.getByText('Another page').waitFor();
+  await page.evaluate(() => (window as any).__away(false));
+  await sending(page).waitFor();
+  assert.equal(await box(page).getAttribute('contenteditable'), 'false');
+  await settled(page);
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'Still here']);
+  await page.locator('.deft-editor[contenteditable="true"]').waitFor();
+});
+
+test('a file whose upload ends after its room was left goes to that room', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => { (window as any).__holdUpload = true; });
+  await attachFile(page);
+  await page.waitForFunction(() => (window as any).__heldUpload);
+  await leaveAndChange(page);
+  await page.evaluate(() => (window as any).__heldUpload());
+  await page.waitForTimeout(150);
+  assert.equal(await page.getByText('plan.txt').count(), 0);
+  await select(page, 's1');
+  await page.getByText('plan.txt').waitFor();
+});
+
+const schedule = async (page: any) => {
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await box(page).click();
+  await page.keyboard.type('For later');
+  await page.getByTitle('Schedule send').click();
+  await page.getByRole('button', { name: 'In 1 hour' }).click();
+  await page.waitForFunction(() => (window as any).__scheduled);
+  await leaveAndChange(page);
+};
+
+test('a message scheduled after its room was left takes its file along', async (t) => {
+  const page = await open(t);
+  await schedule(page);
+  await page.evaluate(() => (window as any).__scheduled({ status: 201, body: {} }));
+  await page.waitForTimeout(100);
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  await emptyBox(page);
+});
+
+test('a message not scheduled comes back above what was written in its room meanwhile', async (t) => {
+  const page = await open(t);
+  await schedule(page);
+  await select(page, 's1');
+  await box(page).click();
+  await page.keyboard.type('Written since');
+  await page.evaluate(() => (window as any).__scheduled({ status: 429, body: { error: 'Too many requests', code: 'X' } }));
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  assert.deepEqual((await box(page).innerText()).split(/\n+/), ['For later', 'Written since']);
+  assert.equal(await page.getByText('plan.txt').count(), 1);
+});
+
+test('a quote chosen while a quoted message is being sent does not take the place of the first when that fails', async (t) => {
+  const page = await open(t);
+  await quoteRow(page, 'a1');
+  await send(page, 'About the first');
+  await quoteRow(page, 'a2');
+  assert.match(await boxQuote(page).innerText(), /Text a2/);
+  await fail(page, 0);
+  await page.getByRole('alert').filter({ hasText: 'Too many requests' }).waitFor();
+  assert.match(await boxQuote(page).innerText(), /Text a1/);
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 2);
+  const posts = await page.evaluate(() => (window as any).__posts.map((post: any) => [post.key, post.body.content]));
+  assert.deepEqual(posts[1], posts[0]);
+  await accept(page, 1, 'm10');
+  await row(page, 'm10').waitFor();
+  assert.match(await boxQuote(page).innerText(), /Text a2/, 'the second is next');
+});
+
+test('my message from another tab shows while one is being sent here', async (t) => {
+  const page = await open(t);
+  await send(page, 'From here');
+  await page.evaluate(() => { const w = window as any; w.__deftDeliver('message:new', w.__message('a15', 's1', { user_id: 'u-priya', user_name: 'Priya Shah', content: 'From my phone' })); });
+  await row(page, 'a15').waitFor({ timeout: 2000 });
+  assert.deepEqual((await texts(page)).sort(), ['From here', 'From my phone', 'Text a1', 'Text a2']);
+  await echo(page, 0, 'm16');
+  await accept(page, 0, 'm16');
+  await row(page, 'm16').waitFor();
+  assert.deepEqual(await texts(page), ['Text a1', 'Text a2', 'From my phone', 'From here']);
+});
+
+const mark = (page: any, id: string) => row(page, id).evaluate((el: any) => { el.__same = true; });
+const marked = (page: any, id: string) => row(page, id).evaluate((el: any) => el.__same === true);
+
+test('sent again after its answer was lost: never twice, and the row on screen stays the same one', async (t) => {
+  const page = await open(t);
+  await watchList(page);
+  await send(page, 'Once only');
+  await page.locator('[data-message-id^="sending:"]').evaluate((el: any) => { el.__same = true; });
+  await echo(page, 0, 'm10');
+  await fail(page, 0, 'network-error');
+  await page.getByRole('alert').waitFor();
+  assert.equal(await marked(page, 'm10'), true, 'the saved message goes on in the row');
+  await box(page).click();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 2);
+  assert.equal(await marked(page, 'm10'), true, 'while it is sent again');
+  await accept(page, 1, 'm10');
+  await page.locator('.deft-editor[contenteditable="true"]').waitFor();
+  assert.equal(await marked(page, 'm10'), true, 'and after');
+  assert.deepEqual(await lists(page), ['Text a1|Text a2', 'Text a1|Text a2|Once only']);
+  assert.equal(await page.evaluate(() => { const [a, b] = (window as any).__posts; return a.key === b.key; }), true);
+});
+
+test('a row that stood for the same words from another tab keeps its place and key when the answer names a later one', async (t) => {
+  const page = await open(t);
+  await send(page, 'Same');
+  await page.locator('[data-message-id^="sending:"]').evaluate((el: any) => { el.__same = true; });
+  await echo(page, 0, 'm10');
+  await echo(page, 0, 'm11');
+  await row(page, 'm11').waitFor();
+  await mark(page, 'm11');
+  await accept(page, 0, 'm11');
+  await row(page, 'm10').waitFor();
+  assert.deepEqual(await ids(page), ['a1', 'a2', 'm10', 'm11']);
+  assert.deepEqual([await marked(page, 'm10'), await marked(page, 'm11')], [true, true]);
+});
+
+const sendLink = async (page: any) => {
+  await box(page).click();
+  await page.keyboard.type('Read https://example.com/plan now');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => (window as any).__posts.length === 1);
+};
+
+test('the keyboard in a sending row stays there when it is saved, with the message\'s tools', async (t) => {
+  const page = await open(t);
+  await sendLink(page);
+  await page.mouse.move(5, 5);
+  await page.keyboard.press('Tab');
+  await sending(page).locator('a').focus();
+  assert.equal(await sending(page).locator('a').evaluate((el: Element) => el.matches(':focus-visible')), true);
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').getByRole('toolbar', { name: 'Message actions' }).waitFor({ timeout: 2000 });
+  assert.equal(await row(page, 'm10').locator('a').first().evaluate((el: Element) => el === document.activeElement), true);
+});
+
+test('the pointer over a sending row brings the tools when it is saved, without moving', async (t) => {
+  const page = await open(t);
+  await send(page, 'Under the pointer');
+  // As the pointer entering does, with no pointer there that a change of the page would move again.
+  await page.mouse.move(5, 5);
+  await sending(page).dispatchEvent('mouseover');
+  await accept(page, 0, 'm10');
+  await row(page, 'm10').getByRole('toolbar', { name: 'Message actions' }).waitFor({ timeout: 2000 });
+});
+
+/** Opens s1 with its read held: what it shows is what was kept. */
+const keptOf = async (page: any, room: string) => {
+  await hold(page);
+  await select(page, room);
+  await settled(page);
+  return ids(page);
+};
+
+test('Leave space forgets the room, with no word from the server', async (t) => {
+  const page = await open(t);
+  await page.getByTitle('View members').click();
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((call: any) => call.method === 'DELETE' && call.path === '/api/spaces/s1/members/me'));
+  await leaveAndChange(page);
+  assert.deepEqual(await keptOf(page, 's1'), []);
+});
+
+test('a refused Leave space forgets nothing', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => { const w = window as any; const real = w.__deftApiOverride; w.__deftApiOverride = (method: string, bare: string, full: string) => (method === 'DELETE' ? { status: 409, body: { error: 'Not now' } } : real(method, bare, full)); });
+  await page.getByTitle('View members').click();
+  await page.getByRole('button', { name: 'Leave space' }).click();
+  await page.getByText('Not now').waitFor();
+  await leaveAndChange(page);
+  assert.deepEqual(await keptOf(page, 's1'), ['a1', 'a2']);
+});
+
+for (const [status, socket] of [[403, 'connect'], [404, 'disconnect']] as const) test(`a read refused with ${status} (${socket}ed) after the room was left forgets it too`, async (t) => {
+  const page = await open(t);
+  await leaveAndChange(page);
+  await page.evaluate((event: string) => (window as any).__deftDeliver(event), socket);
+  await page.evaluate((how: number) => {
+    const w = window as any;
+    const real = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (bare === '/api/messages/s1' && method === 'GET'
+      ? new Promise((resolve) => { w.__refuseNow = () => { w.__deftApiOverride = real; resolve({ status: how, body: { error: 'Refused', code: 'X' } }); }; })
+      : real(method, bare, full));
+  }, status);
+  await select(page, 's1');
+  await page.waitForFunction(() => (window as any).__refuseNow);
+  await leaveAndChange(page);
+  await page.evaluate(() => (window as any).__refuseNow());
+  await page.waitForTimeout(100);
+  assert.deepEqual(await keptOf(page, 's1'), []);
+});
+
+test('sign-out clears the kept rooms and the message boxes', async (t) => {
+  const page = await open(t);
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await leaveAndChange(page);
+  await page.evaluate(() => (window as any).__signOut());
+  assert.deepEqual(await keptOf(page, 's1'), []);
+  assert.equal(await page.getByText('plan.txt').count(), 0);
+});
+
+test('another session finds no room and no message box of the last one', async (t) => {
+  const page = await open(t);
+  await attachFile(page);
+  await page.getByText('plan.txt').waitFor();
+  await leaveAndChange(page);
+  await page.evaluate(() => { (window as any).__deftSessionScope = 'another-session'; });
+  assert.deepEqual(await keptOf(page, 's1'), []);
+  assert.equal(await page.getByText('plan.txt').count(), 0);
 });

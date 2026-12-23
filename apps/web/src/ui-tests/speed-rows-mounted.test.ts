@@ -16,11 +16,12 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const HARNESS = `
-import { useMemo, useState } from 'react';
+import { Profiler, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPage from '@/app/(app)/chat/page';
 import { ChatContext } from '@/lib/chat-context';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { setUserTimezone } from '@/lib/time';
 import { SPACES } from './test/mounted/deft-chat-fixtures';
 import './test/mounted/toasts';
 
@@ -35,10 +36,11 @@ w.__message = (n, extra = {}) => ({
 w.__room = Array.from({ length: 50 }, (_, i) => w.__message(i + 1));
 w.__pending = [{ id: 'act-1', message_id: 'm49', action: 'create_task', params: { title: 'Pack the crates', description: 'For Friday.' },
   approval_status: 'pending', approval_tier: 'quick', created_at: w.__at(49), proposer: 'defty', review_level: 'card', connected_tool: false, content_withheld: false, content_redacted: false, target: null }];
-w.__writes = [];
+w.__writes = []; w.__sources = { sources: [] }; w.__commits = 0;
 w.__deftApiOverride = (method, bare) => {
   if (method !== 'GET') w.__writes.push(method + ' ' + bare);
   if (bare === '/api/messages/s1' && method === 'GET') return { body: { messages: w.__room, next_cursor: null } };
+  if (bare.endsWith('/knowledge/sources')) return { body: w.__sources };
   if (bare === '/api/agent/actions/pending-by-space') return { body: w.__pending };
   if (bare === '/api/agent/actions/act-1/approve') { w.__pending = []; return { body: { status: 'approved' } }; }
   if (/^\\/api\\/messages\\/m\\d+\\/thread$/.test(bare)) return { body: { parent: w.__room.find((m) => bare.includes('/' + m.id + '/')), replies: [] } };
@@ -50,14 +52,16 @@ const members = [{ id: 'u-rahul', name: 'Rahul Mehta', avatar_url: null, kind: '
 function Shell() {
   const [threadMessage, setThreadMessage] = useState(null);
   const [presence, setPresence] = useState(none);
+  const [zone, setZone] = useState('UTC');
+  w.__setZone = (next) => { setUserTimezone(next); setZone(next); };
   w.__setPresence = (id, state) => setPresence((now) => new Map(now).set(id, state));
   // As the layout gives it: a new value, with new functions, whenever anything in it changes.
   const chat = useMemo(() => ({
     spaces: SPACES, activeSpaceId: 's1', setActiveSpaceId: noop, syncActiveSpaceIdFromUrl: noop, presence, threadMessage, setThreadMessage: (next) => setThreadMessage(next),
     unreadCounts: none, mentionCounts: none, markSpaceRead: noop, refreshSpaces: noop, orgMembers: members, openDmWith: async () => false,
     startHuddle: async () => {}, joinHuddleBySpace: async () => {}, huddleSpaceId: null, huddleBusy: false, huddleError: null,
-    clearHuddleError: noop, activeHuddles: none }), [threadMessage, presence]);
-  return <ChatContext.Provider value={chat}><div className="h-dvh"><ChatPage /></div></ChatContext.Provider>;
+    clearHuddleError: noop, activeHuddles: none }), [threadMessage, presence, zone]);
+  return <ChatContext.Provider value={chat}><div className="h-dvh"><Profiler id="room" onRender={() => { w.__commits += 1; }}><ChatPage /></Profiler></div></ChatContext.Provider>;
 }
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 createRoot(document.getElementById('root')).render(<Shell />);
@@ -282,4 +286,53 @@ test('Knowledge marks: read again every 2 minutes, every 30 seconds without a co
   assert.equal(await reads(), begin + 3, 'shown again: at once, since it is due');
   await deliver(page, 'connect', undefined);
   assert.equal(await reads(), begin + 4, 'connected again: what was said meanwhile was not heard');
+});
+
+test('a time zone change on the same day draws the times again', async (t) => {
+  const page = await open(t, true);
+  await page.evaluate(() => (window as any).__setZone('UTC'));
+  await row(page, 'm48').getByText('11:00 AM').waitFor();
+  await page.evaluate(() => (window as any).__setZone('Asia/Kolkata'));
+  await row(page, 'm48').getByText('4:30 PM').waitFor({ timeout: 2000 });
+});
+
+const back = (page: any) => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+const dot = (page: any, id: string) => row(page, id).locator('[data-knowledge-dot]').first();
+const PLAN = { sources: [{ message_id: 'm48', page_id: 'p1', slug: 'plan', title: 'Plan' }] };
+
+test('Knowledge marks: coming back to the window reads them again when the last read is older than 15 seconds', async (t) => {
+  const page = await open(t, true);
+  const reads = async () => { await page.clock.runFor(50); return (await marksAsked(page)).length; };
+  await deliver(page, 'knowledge:created', { id: 'p1', space_id: 's1', source_message_id: 'm48' });
+  const begin = await reads();
+  await page.clock.runFor(10_000);
+  await back(page);
+  assert.equal(await reads(), begin, 'read 10 seconds ago');
+  await page.clock.runFor(6_000);
+  await page.evaluate((plan: unknown) => { (window as any).__sources = plan; }, PLAN);
+  await back(page);
+  assert.equal(await reads(), begin + 1);
+  await dot(page, 'm48').waitFor({ state: 'attached' });
+  await back(page);
+  assert.equal(await reads(), begin + 1, 'once');
+});
+
+test('Knowledge marks: a read that changes nothing draws nothing, and a broken answer keeps the dots', async (t) => {
+  const page = await open(t);
+  await page.waitForTimeout(1500); // what draws once after the opening has done so
+  const again = async (answer: unknown) => {
+    await page.evaluate((body: unknown) => { const w = window as any; w.__sources = body; w.__commits = 0; }, answer);
+    await deliver(page, 'knowledge:updated', { id: 'p1', space_id: 's1', source_message_id: 'm48' });
+    await page.waitForTimeout(150);
+    return page.evaluate(() => (window as any).__commits);
+  };
+  assert.ok(await again(PLAN) > 0);
+  await dot(page, 'm48').waitFor({ state: 'attached' });
+  assert.equal(await again(PLAN), 0);
+  for (const broken of [{}, { sources: 'no list' }, { sources: [null] }, { sources: [{ page_id: 'p1' }] }]) {
+    assert.equal(await again(broken), 0, JSON.stringify(broken));
+    assert.equal(await dot(page, 'm48').count(), 1, JSON.stringify(broken));
+  }
+  await again({ sources: [] });
+  assert.equal(await dot(page, 'm48').count(), 0, 'an answer that says there is none takes it away');
 });

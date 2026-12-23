@@ -15,7 +15,8 @@
 // chat id and message id only). A notice about this chat reads the sources
 // again; a removed page's dot goes at once. Notices from other chats are
 // ignored. Not every way of making a page sends one, so all are also read
-// again on a timer: rarely while connected, and never in a hidden tab.
+// again on a timer (rarely while connected, and never in a hidden tab) and when
+// the person comes back to the window.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
@@ -32,6 +33,8 @@ import { KnowledgeDotReads } from '@/lib/knowledge-dot-reads';
 
 const CONNECTED_REFRESH_MS = 120_000;
 const REFRESH_MS = 30_000;
+/** Coming back to the window reads them again, unless they were read this recently. */
+const FOCUS_REFRESH_MS = 15_000;
 
 type Marks = Record<string, KnowledgeMark>;
 const NO_MARKS: Marks = {};
@@ -46,7 +49,9 @@ async function readSources(spaceId: string, ids: string[]): Promise<KnowledgeSou
   if (res.status === 403 || res.status === 404) return [];
   if (!res.ok) return null;
   const data = await res.json().catch(() => null);
-  return Array.isArray(data?.sources) ? data.sources as KnowledgeSource[] : [];
+  // Not a list of sources: it says nothing about them either.
+  const sources: unknown = data?.sources;
+  return Array.isArray(sources) && sources.every((source) => typeof source?.message_id === 'string') ? sources as KnowledgeSource[] : null;
 }
 
 export function useMessageKnowledge(spaceId: string | null | undefined, messageIds: readonly string[]): {
@@ -96,7 +101,12 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
     };
     // Notices sent while the connection was down were not heard.
     const onConnect = () => { readAt = 0; wait(); };
-    document.addEventListener('visibilitychange', wait);
+    const onReturn = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - readAt > FOCUS_REFRESH_MS) refreshNow();
+      else wait();
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
     if (socket) {
       socket.on('connect', onConnect);
       socket.on('disconnect', wait);
@@ -114,7 +124,8 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
       clearInterval(check);
       chats.delete(refreshNow);
       if (chats.size === 0) openChats.delete(spaceId);
-      document.removeEventListener('visibilitychange', wait);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
       if (socket) {
         socket.off('connect', onConnect);
         socket.off('disconnect', wait);

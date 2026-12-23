@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
-import { KEPT_ROOMS, forgetAllRoomHistory, forgetRoomHistory, visitRoomHistory } from '../lib/room-history-cache';
+import { KEPT_ROOMS, forgetAllRoomHistory, forgetRoomHistory, forgetUnlistedRooms, visitRoomHistory } from '../lib/room-history-cache';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
 const row = (id: string, space_id: string) => ({ id, space_id });
@@ -50,4 +50,13 @@ test('a room forgotten during a visit is not kept when the visit ends', () => {
   assert.deepEqual(kept('me', 'b'), ['b-0']);
   keep('me', 'a'); // added back: a new visit keeps again
   assert.deepEqual(kept('me', 'a'), ['a-0']);
+});
+
+test('rooms a list no longer has are forgotten, the open one too when its visit ends', () => {
+  keep('me', 'a');
+  keep('me', 'b');
+  const open = visitRoomHistory('me', 'c');
+  forgetUnlistedRooms(new Set(['a']));
+  open.keep([row('c-1', 'c')]);
+  assert.deepEqual([kept('me', 'a'), kept('me', 'b'), kept('me', 'c')], [['a-0'], [], []]);
 });
