@@ -570,6 +570,7 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT w.source_id FROM wiki_citations w JOIN mine ON mine.id = w.source_id WHERE w.org_id = ${org} AND w.source_type = 'task'
       UNION SELECT x.source_id FROM cross_references x JOIN mine ON mine.id = x.source_id WHERE x.org_id = ${org} AND x.source_type = 'task'
       UNION SELECT x.target_id FROM cross_references x JOIN mine ON mine.id = x.target_id WHERE x.org_id = ${org} AND x.target_type = 'task'
+      UNION SELECT h.task_id FROM task_time_entries h JOIN mine ON mine.id = h.task_id WHERE h.org_id = ${org} AND h.is_deleted = false
       UNION SELECT e.entity_id FROM entity_tags e JOIN mine ON mine.id = e.entity_id WHERE e.org_id = ${org} AND e.entity_type = 'task'
       UNION SELECT c.context_id FROM clips c JOIN mine ON mine.id = c.context_id WHERE c.org_id = ${org} AND c.context_type = 'task' AND c.is_deleted = false
       UNION SELECT e.target_resource_id FROM resource_relation_edges e JOIN mine ON mine.id = e.target_resource_id

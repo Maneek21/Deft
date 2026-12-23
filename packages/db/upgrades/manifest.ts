@@ -353,6 +353,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.172.9',file:'0.3.0-preview.172.9-drive-file-links.sql',description:'Add download links for files in drives, with org-qualified file and version keys, a hashed token, an end date and a workspace check on who made or turned off each one, and the workspace switch for them'},
     {version:'0.3.0-preview.172.10',file:'0.3.0-preview.172.10-space-sections.sql',description:'Add the sections a person sorts their channels into and the channels in them, removed when the person leaves the channel, with org-qualified keys and a workspace check on the person'},
     {version:'0.3.0-preview.172.12',file:'0.3.0-preview.172.12-project-updates.sql',description:'Add updates on how a project is doing, with a workspace check on the project and on who wrote or deleted each one'},
+    {version:'0.3.0-preview.172.13',file:'0.3.0-preview.172.13-task-time-entries.sql',description:'Add the hours people write down on tasks, with a workspace check on the task and the person'},
   ] satisfies UpgradeMigration[],
 } as const;
 

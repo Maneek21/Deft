@@ -39,6 +39,7 @@ Choose Light, Dark or Match system and one of six highlight colours in **Setting
 - Inline Table editing, sorting, column controls, and persistent per-user view preferences
 - Drag and resize scheduling in Timeline, calendar placement, and board drag-and-drop
 - Subtasks, dependencies, task relationships, comments, reactions, watchers, and activity diffs
+- Hours written down on tasks, with totals for each project, person and task, and a CSV download
 - Bulk selection and bulk status, priority, assignment, move, and delete operations
 - Task creation from chat and agent-drafted task plans with approval
 - Project archive and soft delete with recovery support

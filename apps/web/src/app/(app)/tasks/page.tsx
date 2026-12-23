@@ -23,6 +23,7 @@ import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
 import { TASK_VIEW_PANEL_ID, TaskViewPills } from '@/components/documents/task-view-pills';
+import { HoursLink } from '@/components/hours-link';
 import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -37,6 +38,7 @@ import {
   MousePointerSquareDashed,
   GanttChartSquare,
   CalendarDays,
+  Clock,
   FileText,
   FileUp,
   FileStack,
@@ -1476,8 +1478,11 @@ export default function TasksPage() {
           viewConfig={currentViewConfig}
           onApplyViewConfig={handleApplyViewConfig}
           viewSwitcher={
-            <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-              onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+            <div className="flex min-w-0 items-center gap-1.5">
+              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+              <HoursLink />
+            </div>
           }
           viewMenu={
             <>
@@ -1513,6 +1518,11 @@ export default function TasksPage() {
                     setQuery({ view: 'docs' });
                     setUserSelectedView(true);
                   },
+                }] : []), ...(user && user.role !== 'guest' ? [{
+                  label: 'Hours',
+                  icon: <Clock size={14} />,
+                  separatorBefore: true,
+                  onSelect: () => router.push('/tasks/hours'),
                 }] : [])]}
               />
             </>

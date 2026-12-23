@@ -174,6 +174,8 @@ after switching them off.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
   note it was moved from, once the document is deleted.
+- Hours people wrote down on tasks. An owner or admin can download them from the
+  **Hours** page.
 - Notifications, agent actions and approvals, agent run history, AI memory,
   generated briefings and standups.
 - Every credential and secret Deft stores: passwords, sessions, tokens, API

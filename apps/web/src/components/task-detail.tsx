@@ -36,6 +36,7 @@ import { LabelPicker } from './label-picker';
 import { PriorityTag } from './priority-tag';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskFieldMenu } from './task-field-menu';
+import { TaskTime } from './task-time';
 import ConfirmDialog from './confirm-dialog';
 import { EmptyState } from './empty-state';
 import { AppMenu } from './overlay-primitives';
@@ -59,6 +60,7 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDot,
+  Clock,
   Copy,
   ExternalLink,
   Hash,
@@ -1947,6 +1949,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                 </button>
               )}
             </div>
+
+            <TaskTime
+              key={taskId}
+              taskId={taskId}
+              taskName={`${task.project_prefix}-${task.number} ${task.title}`}
+              label={<FieldLabel icon={<Clock size={13} aria-hidden="true" />}>Time</FieldLabel>}
+            />
 
             {/* Secondary fields — hidden on mobile until expanded */}
             {(!isMobile || metadataExpanded) && (

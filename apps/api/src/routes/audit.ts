@@ -171,13 +171,15 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
 }
 
 /**
- * An export of tasks (lib/task-csv-export.ts) is about a project or a person, kinds that are not on the list above.
+ * An export of tasks (lib/task-csv-export.ts) or of hours (lib/task-time-export.ts) is about a project or a person,
+ * kinds that are not on the list above.
  * Its number of rows and which list it was name nothing in the workspace, so these two are shown, and only these.
  */
 function taskExportDetails(event: AuditEvent): Record<string, unknown> | null {
-  if (event.action !== 'tasks.exported' || !['project', 'user'].includes(event.entity_type)) return null;
+  const lists: Record<string, string[]> = { 'tasks.exported': ['project', 'my_tasks'], 'hours.exported': ['mine', 'project', 'everyone'] };
+  if (!Object.hasOwn(lists, event.action) || !['project', 'user'].includes(event.entity_type)) return null;
   const details = pickFields(event.metadata, ['rows', 'list']);
-  return typeof details?.rows === 'number' && (details.list === 'project' || details.list === 'my_tasks') ? details : null;
+  return typeof details?.rows === 'number' && lists[event.action]!.includes(String(details.list)) ? details : null;
 }
 
 /**
