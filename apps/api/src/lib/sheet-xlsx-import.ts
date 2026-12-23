@@ -63,7 +63,7 @@ export function tabToSnapshot(tab: XlsxTab, hasHeader: boolean): SheetSnapshotV1
   const first = hasHeader ? 1 : 0;
   const body = tab.cells.filter((c) => c.row >= first);
   const rowCount = tab.rowCount - first;
-  const cellCount = tab.cellCount - (tab.cells.length - body.length);
+  const cellCount = tab.cellCount - (hasHeader ? tab.headerCount : 0);
   if (rowCount > SHEET_LIMITS.maxRows || tab.colCount > SHEET_LIMITS.maxCols || cellCount > SHEET_LIMITS.maxPopulatedCells) {
     throw overLimit(
       `The tab ${tab.name} has ${counted(rowCount, 'row')}, ${counted(tab.colCount, 'column')} and ${counted(cellCount, 'filled cell')}. `
@@ -145,8 +145,8 @@ function firstRows(snapshot: SheetSnapshotV1): XlsxLayoutPreview {
 }
 
 /** What importing the file would give. Writes nothing. */
-export async function previewXlsx(bytes: Uint8Array): Promise<XlsxPreview> {
-  const tab = await readXlsxTab(bytes);
+export async function previewXlsx(bytes: Uint8Array, signal?: AbortSignal): Promise<XlsxPreview> {
+  const tab = await readXlsxTab(bytes, signal);
   let failure: XlsxError | null = null;
   let measured = false;
   const layout = (hasHeader: boolean): XlsxLayoutPreview => {

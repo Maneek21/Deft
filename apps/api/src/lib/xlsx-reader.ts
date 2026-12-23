@@ -32,7 +32,7 @@ const GRID_COLS = SHEET_LIMITS.maxCols;
 
 export type XlsxErrorCode =
   | 'PAYLOAD_TOO_LARGE' | 'FILE_TOO_COMPLEX' | 'OLD_EXCEL_FILE' | 'PASSWORD_PROTECTED'
-  | 'NOT_AN_EXCEL_FILE' | 'DAMAGED_FILE' | 'EMPTY_TAB' | 'SHEET_LIMIT_EXCEEDED';
+  | 'NOT_AN_EXCEL_FILE' | 'DAMAGED_FILE' | 'EMPTY_TAB' | 'SHEET_LIMIT_EXCEEDED' | 'CANCELLED';
 
 export class XlsxError extends Error {
   readonly status: 400 | 413;
@@ -66,6 +66,8 @@ export type XlsxTab = {
   rowCount: number;
   colCount: number;
   cellCount: number;
+  /** The filled cells of the first row. */
+  headerCount: number;
   otherTabs: number;
   formulas: number;
   formulasWithoutResult: number;
@@ -210,10 +212,11 @@ class XmlReader {
 // ---------------------------------------------------------------- the parts of the file
 
 class Package {
-  private unpacked = 0;
-  private constructor(private readonly zip: ZipFile, private readonly entries: ReadonlyMap<string, Entry>) {}
+  /** The unpacked size of each part that was read. One read again counts once. */
+  private readonly sizes = new Map<string, number>();
+  private constructor(private readonly zip: ZipFile, private readonly entries: ReadonlyMap<string, Entry>, private readonly signal?: AbortSignal) {}
 
-  static async open(bytes: Uint8Array): Promise<Package> {
+  static async open(bytes: Uint8Array, signal?: AbortSignal): Promise<Package> {
     const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const zip = await new Promise<ZipFile>((resolve, reject) => {
       yauzl.fromBuffer(buffer, { lazyEntries: true, validateEntrySizes: true }, (error, file) => (error || !file ? reject(damaged()) : resolve(file)));
@@ -232,7 +235,7 @@ class Package {
       });
       zip.readEntry();
     });
-    return new Package(zip, entries);
+    return new Package(zip, entries, signal);
   }
 
   names(): string[] { return [...this.entries.keys()]; }
@@ -247,18 +250,23 @@ class Package {
     const step = (fn: () => void) => {
       try { fn(); } catch (error) { failure = error instanceof XlsxError ? error : damaged(); throw failure; }
     };
-    const left = XLSX_IMPORT_LIMITS.maxUnpackedBytes - this.unpacked;
+    let unpacked = 0;
+    for (const [name, size] of this.sizes) if (name !== entry.fileName) unpacked += size;
+    const left = XLSX_IMPORT_LIMITS.maxUnpackedBytes - unpacked;
     try {
       const { actualBytes } = await streamValidatedEntry(this.zip, entry, {
         entryMaxBytes: left,
         remainingTotalBytes: left,
         // A tab full of empty rows packs very well, so the unpacked bytes are the limit, not the ratio.
         maxCompressionRatio: Number.POSITIVE_INFINITY,
-        totalUncompressedSoFar: this.unpacked,
+        totalUncompressedSoFar: unpacked,
         checkXmlSafety: true,
-        onChunk: (chunk) => step(() => reader.write(decoder.decode(chunk, { stream: true }))),
+        onChunk: (chunk) => step(() => {
+          if (this.signal?.aborted) throw new XlsxError('CANCELLED', 'This request was cancelled.');
+          reader.write(decoder.decode(chunk, { stream: true }));
+        }),
       });
-      this.unpacked += actualBytes;
+      this.sizes.set(entry.fileName, actualBytes);
       step(() => { reader.write(decoder.decode()); reader.end(); });
     } catch (error) {
       if (failure) throw failure;
@@ -305,7 +313,7 @@ export const wellFormed = (text: string) => text.replace(/[\ud800-\udbff](?![\ud
 export function cleanText(text: string): string {
   const read = text.includes('_x') ? text.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))) : text;
   // eslint-disable-next-line no-control-regex
-  return wellFormed(read.replace(/\r\n?/g, (end) => (end === '\r\n' ? '\n' : '')).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, ''));
+  return wellFormed(read.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, ''));
 }
 
 /** A copy that doesn't keep the piece of the file it was cut from in memory. */
@@ -324,16 +332,20 @@ function clock(seconds: number, hours = Math.floor(seconds / 3600)): string {
   return `${two(hours)}:${two(Math.floor(seconds / 60) % 60)}${rest ? `:${two(rest)}` : ''}`;
 }
 
+/** The day after 9999-12-31, the last one Excel has. */
+const DAYS_END = 2_958_466;
+
 /** A date or time as Excel shows it, or null when the number isn't one. A sheet has no times, so a value with one is text. */
 function dateValue(serial: number, format: NumberFormat, date1904: boolean): XlsxValue | null {
   const kind = format.date;
-  if (!kind || serial < 0 || serial >= 2_958_466) return null;
+  if (!kind || serial < 0 || serial >= DAYS_END) return null;
   let days = Math.floor(serial);
   let seconds = Math.round((serial - days) * 86_400);
   if (seconds === 86_400) { days += 1; seconds = 0; }
   if (kind === 'duration') return { t: 'text', v: clock(seconds, days * 24 + Math.floor(seconds / 3600)) };
   if (kind === 'time') return { t: 'text', v: clock(seconds) };
   if (date1904) days += 1_462;
+  if (days >= DAYS_END) return null;
   if (days === 0) return kind === 'datetime' ? { t: 'text', v: clock(seconds) } : null;
   // Excel counts a 29 February 1900 that never was, so the days before it are one off.
   const day = days === 60 ? '1900-02-29' : excelSerialToUtcDate(days < 60 ? days + 1 : days).toISOString().slice(0, 10);
@@ -392,32 +404,14 @@ function checkKind(bytes: Uint8Array): void {
   if (buffer.subarray(0, 4).toString('latin1') !== 'PK\u0003\u0004') throw notExcel();
 }
 
-export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
-  checkKind(bytes);
-  const pack = await Package.open(bytes);
-  if (pack.has('xl/workbook.bin')) {
-    throw new XlsxError('NOT_AN_EXCEL_FILE', 'This is a binary Excel file (.xlsb). Open it in Excel, save it as .xlsx and try again.');
-  }
-  if (!pack.names().some((name) => name.startsWith('xl/'))) throw notExcel();
+/** What is known of a tab after it was read once. */
+type KnownTab = { covered: Uint8Array; blank: Uint8Array };
 
-  const workbookPath = (pack.has('_rels/.rels') ? partOfType(await relationships(pack, ''), 'officeDocument') : null) ?? 'xl/workbook.xml';
-  const tabs: Array<{ name: string; id: string; hidden: boolean }> = [];
-  let date1904 = false;
-  await pack.read(workbookPath, {
-    open: (name, tag) => {
-      if (name === 'workbookPr') date1904 = /^(?:1|true)$/.test(attributes(tag).get('date1904') ?? '');
-      if (name !== 'sheet') return;
-      if (tabs.length >= XLSX_IMPORT_LIMITS.maxParts) throw tooComplex();
-      const at = attributes(tag);
-      tabs.push({ name: cleanText(at.get('name') ?? '').slice(0, 100), id: at.get('id') ?? '', hidden: (at.get('state') ?? 'visible') !== 'visible' });
-    },
-  });
-  const rels = await relationships(pack, workbookPath);
-  const tab = tabs.find((t) => !t.hidden && rels.get(t.id)?.type === 'worksheet');
-  if (!tab) throw damaged();
-
-  // The tab: every filled cell is counted, and those a sheet can hold are kept.
+/** Reads a tab: every filled cell is counted, and those of a tab that a sheet can hold are kept. */
+async function scanTab(pack: Package, path: string, tabName: string, known?: KnownTab) {
   const kept: RawCell[] = [];
+  /** For each place of the grid, one more than where its cell is in `kept`, or 0. A cell written twice counts once. */
+  const filled = new Int32Array(GRID_ROWS * GRID_COLS);
   let keptChars = 0;
   const needed = new Set<number>();
   const hiddenCols: Array<[number, number]> = [];
@@ -426,7 +420,14 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
   let rowCount = 0;
   let colCount = 0;
   let cellCount = 0;
+  let headerCount = 0;
+  /** Filled cells in the places of a sheet, without the first row. */
+  let inside = 0;
+  /** A filled cell where a sheet has none. */
   let outside = false;
+  /** More filled cells than a sheet holds: from here on they are only counted. */
+  let tooMany = false;
+  let usesStrings = false;
   let formulas = 0;
   let formulasWithoutResult = 0;
   let merged = 0;
@@ -437,36 +438,53 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
   let rowHidden = false;
   let cell: RawCell | null = null;
   let formula = false;
+  let hasResult = false;
   let reading = false;
   let phonetic = 0;
 
   const finishCell = (done: RawCell) => {
     if (formula) {
       formulas += 1;
-      if (done.raw === '' && done.type !== 'str') formulasWithoutResult += 1;
+      // An empty text is a result too.
+      if (done.raw === '' && !(done.type === 'str' && hasResult)) formulasWithoutResult += 1;
     }
     if (done.raw === '') return;
+    const inGrid = done.row < GRID_ROWS && done.col < GRID_COLS;
+    const place = done.row * GRID_COLS + done.col;
+    if (rowHidden || hiddenCols.some(([from, to]) => done.col >= from && done.col <= to)) hasHidden = true;
+    if (inGrid && known) {
+      if (known.covered[place]) return;
+      // Over a cell that has a value it takes that value away, further down.
+      if (done.type === 's' && known.blank[Number(done.raw)] && !filled[place]) return;
+    }
     cellCount += 1;
+    if (done.row === 0) headerCount += 1;
     rowCount = Math.max(rowCount, done.row + 1);
     colCount = Math.max(colCount, done.col + 1);
-    if (rowHidden || hiddenCols.some(([from, to]) => done.col >= from && done.col <= to)) hasHidden = true;
-    if (done.row >= GRID_ROWS || done.col >= GRID_COLS || kept.length >= GRID_ROWS * GRID_COLS) {
-      outside = true;
+    if (done.type === 's') usesStrings = true;
+    const again = inGrid ? filled[place]! : 0;
+    if (inGrid && !again) {
+      filled[place] = tooMany || outside ? 1 : kept.length + 1;
+      if (done.row > 0) inside += 1;
+    }
+    outside ||= !inGrid;
+    tooMany ||= inside > SHEET_LIMITS.maxPopulatedCells;
+    if (outside || tooMany) {
       kept.length = 0;
       needed.clear();
+      return;
     }
-    if (outside) return;
     if (done.type === 's') {
       const index = Number(done.raw);
       if (!Number.isSafeInteger(index) || index < 0) throw damaged();
       needed.add(index);
     }
-    if ((keptChars += done.raw.length) > MAX_KEPT_CHARS) throw tooMuchText(tab.name);
+    if ((keptChars += done.raw.length) > MAX_KEPT_CHARS) throw tooMuchText(tabName);
     done.raw = detached(done.raw);
-    kept.push(done);
+    if (again) kept[again - 1] = done; else kept.push(done);
   };
 
-  await pack.read(rels.get(tab.id)!.path, {
+  await pack.read(path, {
     open: (name, tag) => {
       switch (name) {
         case 'row': {
@@ -485,11 +503,12 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
           col = place.col;
           cell = { ...place, type: at.get('t') ?? 'n', style: Number(at.get('s') ?? 0), raw: '' };
           formula = false;
+          hasResult = false;
           break;
         }
         case 'f': if (cell) formula = true; break;
         case 'rPh': phonetic += 1; break;
-        case 'v': reading = cell !== null && cell.type !== 'inlineStr'; break;
+        case 'v': hasResult = true; reading = cell !== null && cell.type !== 'inlineStr'; break;
         case 't': reading = cell?.type === 'inlineStr' && phonetic === 0; break;
         case 'col': {
           const at = attributes(tag);
@@ -514,7 +533,7 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
     text: (text) => {
       if (!reading || !cell) return;
       cell.raw += text;
-      if (cell.raw.length > MAX_KEPT_CHARS) throw tooMuchText(tab.name);
+      if (cell.raw.length > MAX_KEPT_CHARS) throw tooMuchText(tabName);
     },
     close: (name) => {
       if (name === 'v' || name === 't') reading = false;
@@ -522,6 +541,82 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
       else if (name === 'c' && cell) { finishCell(cell); cell = null; }
     },
   });
+
+  if (tooMany && !outside) {
+    rowCount = 0;
+    colCount = 0;
+    cellCount = 0;
+    headerCount = 0;
+    filled.forEach((at, place) => {
+      if (!at) return;
+      const r = Math.floor(place / GRID_COLS);
+      cellCount += 1;
+      if (r === 0) headerCount += 1;
+      rowCount = r + 1;
+      colCount = Math.max(colCount, (place % GRID_COLS) + 1);
+    });
+  }
+  return { kept, keptChars, needed, covered, coveredCells, usesStrings, rowCount, colCount, cellCount, headerCount, outside, tooMany, formulas, formulasWithoutResult, merged, hasHidden };
+}
+
+/** Which of the shared texts are empty. One past the end of the list counts as a text. */
+async function blankStrings(pack: Package, path: string): Promise<Uint8Array> {
+  const blank = new Uint8Array(EXCEL_MAX_ROWS);
+  let index = -1;
+  let empty = true;
+  let inText = false;
+  let sounds = 0;
+  await pack.read(path, {
+    open: (name) => {
+      if (name === 'si') { index += 1; empty = true; }
+      else if (name === 'rPh') sounds += 1;
+      else if (name === 't') inText = sounds === 0;
+    },
+    text: (part) => { if (inText && empty) empty = cleanText(part) === ''; },
+    close: (name) => {
+      if (name === 't') inText = false;
+      else if (name === 'rPh') sounds -= 1;
+      else if (name === 'si' && empty && index < blank.length) blank[index] = 1;
+    },
+  });
+  return blank;
+}
+
+export async function readXlsxTab(bytes: Uint8Array, signal?: AbortSignal): Promise<XlsxTab> {
+  checkKind(bytes);
+  const pack = await Package.open(bytes, signal);
+  if (pack.has('xl/workbook.bin')) {
+    throw new XlsxError('NOT_AN_EXCEL_FILE', 'This is a binary Excel file (.xlsb). Open it in Excel, save it as .xlsx and try again.');
+  }
+  if (!pack.names().some((name) => name.startsWith('xl/'))) throw notExcel();
+
+  const workbookPath = (pack.has('_rels/.rels') ? partOfType(await relationships(pack, ''), 'officeDocument') : null) ?? 'xl/workbook.xml';
+  const tabs: Array<{ name: string; id: string; hidden: boolean }> = [];
+  let date1904 = false;
+  await pack.read(workbookPath, {
+    open: (name, tag) => {
+      if (name === 'workbookPr') date1904 = /^(?:1|true)$/.test(attributes(tag).get('date1904') ?? '');
+      if (name !== 'sheet') return;
+      if (tabs.length >= XLSX_IMPORT_LIMITS.maxParts) throw tooComplex();
+      const at = attributes(tag);
+      tabs.push({ name: cleanText(at.get('name') ?? '').slice(0, 100), id: at.get('id') ?? '', hidden: (at.get('state') ?? 'visible') !== 'visible' });
+    },
+  });
+  const rels = await relationships(pack, workbookPath);
+  const tab = tabs.find((t) => !t.hidden && rels.get(t.id)?.type === 'worksheet');
+  if (!tab) throw damaged();
+
+  const path = rels.get(tab.id)!.path;
+  const stringsPath = partOfType(rels, 'sharedStrings');
+  let scan = await scanTab(pack, path, tab.name);
+  // Merged areas come after the cells in the file, so only now is it known which cells they cover. When those,
+  // or cells with an empty text, may be what made the tab too big, it is read again without them.
+  if (scan.tooMany && !scan.outside) {
+    const blank = scan.usesStrings && stringsPath ? await blankStrings(pack, stringsPath) : new Uint8Array(0);
+    if (scan.coveredCells > scan.merged || blank.includes(1)) scan = await scanTab(pack, path, tab.name, { covered: scan.covered, blank });
+  }
+  const { kept, needed, covered, formulas, formulasWithoutResult, merged, hasHidden } = scan;
+  let { keptChars, rowCount, colCount, cellCount, headerCount } = scan;
 
   // The number formats, by cell style.
   const styles: NumberFormat[] = [];
@@ -550,14 +645,13 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
   // The shared texts these cells use.
   const strings = new Map<number, XlsxValue>();
   if (needed.size > 0) {
-    const path = partOfType(rels, 'sharedStrings');
-    if (!path) throw damaged();
+    if (!stringsPath) throw damaged();
     let index = -1;
     let text = '';
     let wanted = false;
     let inText = false;
     let sounds = 0;
-    await pack.read(path, {
+    await pack.read(stringsPath, {
       open: (name) => {
         if (name === 'si') { index += 1; text = ''; wanted = needed.has(index); }
         else if (name === 'rPh') sounds += 1;
@@ -590,26 +684,26 @@ export async function readXlsxTab(bytes: Uint8Array): Promise<XlsxTab> {
       default: return textValue(c.raw);
     }
   };
-  // By place, so a cell written twice counts once.
-  const byPlace = new Map<number, XlsxTab['cells'][number]>();
-  for (const c of kept) {
-    const place = c.row * GRID_COLS + c.col;
-    if (covered[place]) continue;
+  const cells: XlsxTab['cells'] = [];
+  for (let n = 0; n < kept.length; n += 1) {
+    const c = kept[n]!;
+    // Used up: the file's own text of a cell is not held next to its value.
+    kept[n] = undefined!;
+    if (covered[c.row * GRID_COLS + c.col]) continue;
     const value = valueOf(c);
-    if (value.t === 'text' && value.v === '') byPlace.delete(place);
-    else byPlace.set(place, { row: c.row, col: c.col, value });
+    if (value.t !== 'text' || value.v !== '') cells.push({ row: c.row, col: c.col, value });
   }
-  const cells = [...byPlace.values()];
-  if (!outside) {
+  if (!scan.outside && !scan.tooMany) {
     rowCount = cells.reduce((most, c) => Math.max(most, c.row + 1), 0);
     colCount = cells.reduce((most, c) => Math.max(most, c.col + 1), 0);
     cellCount = cells.length;
+    headerCount = cells.filter((c) => c.row === 0).length;
   }
   if (cellCount === 0) throw new XlsxError('EMPTY_TAB', `The first tab, ${tab.name}, is empty.`);
 
   const count = (pattern: RegExp) => pack.names().filter((name) => pattern.test(name)).length;
   return {
-    name: tab.name, cells, rowCount, colCount, cellCount,
+    name: tab.name, cells, rowCount, colCount, cellCount, headerCount,
     otherTabs: tabs.length - 1,
     formulas, formulasWithoutResult, merged, hasHidden,
     charts: count(/^xl\/charts\/chart(?:ex)?\d*\.xml$/),

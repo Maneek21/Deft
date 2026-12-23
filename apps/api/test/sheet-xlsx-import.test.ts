@@ -59,6 +59,14 @@ test('dates: the 1904 calendar, times, durations, ISO dates and days before Marc
   assert.equal(metas(s)[6]!.format?.dateFormat, 'MMM D, YYYY');
   const old = await load(oneTab(xlsxRow(1, num('A1', 0, 1), num('B1', 44619, 1)), { styles: [14], date1904: true }), false);
   assert.deepEqual(grid(old)[0], ['1904-01-01', '2026-02-28']);
+  const last = await load(oneTab(xlsxRow(1, num('A1', 2957003, 1), num('B1', 2957004, 1)), { styles: [14], date1904: true }), false);
+  assert.deepEqual(grid(last)[0], ['9999-12-31', 2957004]);
+});
+
+test('money and units written with letters are amounts, not dates', async () => {
+  const s = await load(oneTab(xlsxRow(1, num('A1', 1500, 1), num('B1', 1500, 2), num('C1', 1500, 3)), { styles: ['USD #,##0.00', 'SEK 0', '#,##0 days'] }), false);
+  assert.deepEqual(grid(s)[0], [1500, 1500, 1500]);
+  assert.deepEqual(shown(s)[0], ['$1,500.00', '1500', '1,500']);
 });
 
 test('money keeps a currency a sheet has, and is a plain number otherwise', async () => {
@@ -88,6 +96,8 @@ test('a formula gives its stored result, and one without a result is empty and c
   const s = p.with_header;
   assert.ok('rows' in s);
   assert.deepEqual(s.rows, [['3', 'a', ''], ['#DIV/0!', '', '']]);
+  const word = await previewXlsx(oneTab(xlsxRow(1, inline('A1', 'Word'), '<c r="B1" t="str"><f>A1</f></c>')));
+  assert.deepEqual([word.left_out.formulas, word.left_out.formulas_without_result], [1, 1], 'a text formula that was never calculated');
 });
 
 test('merged cells are one value in the first cell', async () => {
@@ -132,6 +142,42 @@ test('empty rows cost nothing, and a tab bigger than a sheet is refused with its
   await refused(oneTab(wide), 'SHEET_LIMIT_EXCEEDED', /filled cells/);
 });
 
+const letters = (c: number) => `${c > 25 ? 'A' : ''}${String.fromCharCode(65 + (c % 26))}`;
+const block = (rows: number, cols: number, cell: (ref: string, r: number, c: number) => string) =>
+  Array.from({ length: rows }, (_, r) => xlsxRow(r + 1, ...Array.from({ length: cols }, (_, c) => cell(`${letters(c)}${r + 1}`, r, c)))).join('');
+
+test('a tab with too many filled cells is only counted, and refused with its exact numbers', async () => {
+  const most = oneTab(block(5_000, 50, (ref) => num(ref, 1)));
+  const tab = await readXlsxTab(most);
+  assert.equal(tab.cells.length, 0, 'none of its cells is kept');
+  assert.deepEqual([tab.rowCount, tab.colCount, tab.cellCount], [5_000, 50, 250_000]);
+  await refused(most, 'SHEET_LIMIT_EXCEEDED', /^The tab Budget has 5,000 rows, 50 columns and 250,000 filled cells\./);
+  assert.throws(() => tabToSnapshot(tab, true), /4,999 rows, 50 columns and 249,950 filled cells/);
+  await refused(oneTab(block(1_001, 41, (ref) => num(ref, 1)), {}, '<mergeCells><mergeCell ref="A1:B2"/></mergeCells>'),
+    'SHEET_LIMIT_EXCEEDED', /1,001 rows, 41 columns and 41,038 filled cells/);
+});
+
+test('cells written twice, covered by a merge or without text do not count towards the limit', async () => {
+  const fits = async (bytes: Uint8Array, cells: number) => {
+    const tab = await readXlsxTab(bytes);
+    assert.equal(tab.cellCount, cells);
+    assert.equal(tab.cells.length, cells);
+    return tab;
+  };
+  // 801 rows of 50: the column names and exactly the 40,000 filled cells a sheet holds.
+  const twice = await fits(oneTab(block(801, 50, (ref, r) => num(ref, 1) + num(ref, r))), 40_050);
+  assert.deepEqual(twice.cells.at(-1), { row: 800, col: 49, value: { t: 'number', v: 800, format: {} } });
+  tabToSnapshot(twice, true);
+  assert.throws(() => tabToSnapshot(twice, false), /801 rows, 50 columns and 40,050 filled cells/);
+
+  const merges = Array.from({ length: 1_000 }, (_, r) => `<mergeCell ref="A${r + 1}:L${r + 1}"/>`).join('');
+  const formulas = await fits(oneTab(block(1_000, 50, (ref, r) => (r === 0 ? `<c r="${ref}"><f>1</f><v>1</v></c>` : num(ref, 1))), {}, `<mergeCells>${merges}</mergeCells>`), 39_000);
+  assert.deepEqual([formulas.formulas, formulas.merged], [50, 1_000], 'nothing is counted twice');
+
+  const blank = await fits(oneTab(block(1_000, 50, (ref, _r, c) => `<c r="${ref}" t="s"><v>${c < 30 ? 1 : 0}</v></c>`), { strings: ['', 'x'] }), 30_000);
+  assert.equal(blank.colCount, 30);
+});
+
 test('text that is too long is refused with its cell, and a long first row can still be data', async () => {
   await refused(oneTab(xlsxRow(3, inline('C3', 'x'.repeat(4_097)))), 'SHEET_LIMIT_EXCEEDED', /Cell C3 has 4,097 characters.*4,096/);
   const p = await previewXlsx(oneTab(xlsxRow(1, inline('A1', 'y'.repeat(81))) + xlsxRow(2, inline('A2', 'z'))));
@@ -146,6 +192,7 @@ test('text that is too long is refused with its cell, and a long first row can s
 test('characters a database cannot hold are dropped, and written escapes are read', async () => {
   const s = await load(oneTab(xlsxRow(1, inline('A1', 'a_x000D_&#10;b&#0;&#xD800;c_x0007_&#x1F600;<![CDATA[<d>]]><!-- > -->'))), false);
   assert.equal(grid(s)[0]![0], 'a\nbc😀<d>');
+  assert.equal(grid(await load(oneTab(xlsxRow(1, inline('A1', 'a_x000D_b&#13;c&#13;&#10;d'))), false))[0]![0], 'a\nb\nc\nd', 'a return on its own is a new line too');
 });
 
 test('old, password protected, damaged and other files each get a clear message', async () => {
