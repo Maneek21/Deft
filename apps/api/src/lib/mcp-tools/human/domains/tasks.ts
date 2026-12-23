@@ -10,6 +10,7 @@ import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } f
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
+import { latestProjectUpdateText } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -300,7 +301,8 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
       AND s.is_archived = false
     ORDER BY s.name ASC
   `);
-  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [] });
+  const latest_update = await latestProjectUpdateText({ orgId: ctx.org_id, userId: ctx.user_id }, args.project_id);
+  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [], latest_update });
 }
 
 type HumanTaskCreateArgs = {
@@ -900,7 +902,7 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
 
   if (hasSpecificProject) {
     if (!result[0]) return errorResult('project_progress: project not found');
-    return textResult(result[0]);
+    return textResult({ ...result[0], latest_update: await latestProjectUpdateText({ orgId: ctx.org_id, userId: ctx.user_id }, result[0].project.id) });
   }
 
   return textResult({ projects: result });

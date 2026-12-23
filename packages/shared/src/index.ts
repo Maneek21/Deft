@@ -14,3 +14,4 @@ export * from './slack-payload';
 export * from './task-view-config';
 export * from './appearance';
 export * from './memory-scope';
+export * from './project-health';

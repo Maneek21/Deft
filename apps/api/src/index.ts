@@ -80,6 +80,7 @@ import { eventRoutes } from './routes/events.js';
 import { wikiRoutes } from './routes/wiki.js';
 import { agentEmployeeRoutes } from './routes/agent-employees.js';
 import { personalAgentRoutes } from './routes/personal-agents.js';
+import { projectHealthRoutes, projectUpdateRoutes } from './routes/project-updates.js';
 import { mcpConnectionRoutes } from './routes/mcp-connections.js';
 import { mcpAccessRoutes } from './routes/mcp-access.js';
 import { agentChannelRoutes } from './routes/agent-channel.js';
@@ -450,6 +451,9 @@ app.route('/api/agent-plans', agentPlanRoutes);
 app.route('/api/skills', skillsRoutes);
 // Task 4.11 — /api/projects/:id/apply-template (template bulk-create)
 app.route('/api/projects', taskTemplateRoutes);
+// How a project is doing: /api/projects/:id/updates, and the mark of each project
+app.route('/api/projects', projectUpdateRoutes);
+app.route('/api/project-health', projectHealthRoutes);
 // /api/task-templates — the workspace's own templates (make, change, delete), then list + detail
 app.route('/api/task-templates', taskTemplateLibraryRoutes);
 app.route('/api/task-templates', taskTemplateRoutes);
