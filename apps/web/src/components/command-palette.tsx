@@ -160,8 +160,9 @@ export function CommandPalette() {
   const writeQuery = useCallback((text: string, at: number) => {
     setQuery(text);
     setCaret(at);
-    caretAfterRef.current = at;
-    inputRef.current?.focus();
+    const field = inputRef.current;
+    field?.focus();
+    if (field?.value === text) field.setSelectionRange(at, at); else caretAfterRef.current = at;
   }, []);
   // The caret goes where writeQuery asked, once the field holds its text.
   useLayoutEffect(() => {
@@ -181,9 +182,11 @@ export function CommandPalette() {
     setFilter({ key: step.token.key, value: item.id, label: item.kind === 'day' ? item.id : item.name });
   }, [step, setFilter]);
   const startFilter = useCallback((key: FilterKey) => {
-    const text = `${query.trim() ? `${query.trimEnd()} ` : ''}${key}:`;
+    // A filter still being typed gives way to this one.
+    const words = (step.kind === 'search' ? query : removeToken(query, step.token).text).trimEnd();
+    const text = `${words ? `${words} ` : ''}${key}:`;
     writeQuery(text, text.length);
-  }, [query, writeQuery]);
+  }, [step, query, writeQuery]);
   const removeFilter = useCallback((key: FilterKey) => {
     setFilters((current) => current.filter((filter) => filter.key !== key));
     inputRef.current?.focus();
@@ -192,8 +195,9 @@ export function CommandPalette() {
   const me = useMemo(() => (user ? { id: user.id, name: user.name } : null), [user?.id, user?.name]);
   const choices = useFilterChoices(step, query, me, setFilter);
   // What the search routes are asked: the words, then the filters. Null while a filter is being typed or chosen.
-  const searchParams = mode === 'search' && step.kind === 'search' && (query || filters.length > 0)
-    ? `q=${encodeURIComponent(query)}${filterParams(filters, getUserTimezone())}` : null;
+  const words = query.trim();
+  const searchParams = mode === 'search' && step.kind === 'search' && (words || filters.length > 0)
+    ? `q=${encodeURIComponent(words)}${filterParams(filters, getUserTimezone())}` : null;
 
   const COMMANDS: Command[] = useMemo(() => [
     {
@@ -563,7 +567,7 @@ export function CommandPalette() {
   const hasResults = flatItems.length > 0;
   // The messages group's rows: its messages, and "Show more messages" while more match.
   const messageRows = results.messages.length + (messagesCursor && results.messages.length > 0 ? 1 : 0);
-  const hasQuery = query.length > 0 || filters.length > 0;
+  const hasQuery = words.length > 0 || filters.length > 0;
   const choosing = step.kind !== 'search';
 
   return (
@@ -1011,7 +1015,7 @@ export function CommandPalette() {
           ) : hasQuery && !hasResults ? (
             <div className="py-8 text-center">
               <p className="text-[13px]" style={{ color: 'var(--outline)' }}>
-                {searching ? 'Searching…' : searchNotice || (filters.length > 0 ? 'No messages match.' : <>No results for &ldquo;{query}&rdquo;</>)}
+                {searching ? 'Searching…' : searchNotice || (filters.length > 0 ? 'No messages match.' : <>No results for &ldquo;{words}&rdquo;</>)}
               </p>
             </div>
           ) : (

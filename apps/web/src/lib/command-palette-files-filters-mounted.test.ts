@@ -78,6 +78,7 @@ const SERVER = `(() => {
     const params = new URL(full, 'http://x').searchParams;
     if (bare === '/api/search/suggestions') {
       if (window.__failSuggestions) return { status: 500, body: { error: 'Suggestions failed', code: 'INTERNAL_ERROR' } };
+      if (window.__noSuggestions) return { body: { items: [] } };
       const q = params.get('q').toLowerCase();
       const items = (params.get('kind') === 'from' ? people : spaces).filter((one) => one.name.toLowerCase().includes(q)).map((one) => ({ ...one, match: matchOf(one.name, q) }));
       return { body: { items } };
@@ -112,7 +113,8 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-async function openPalette() {
+/** `signedOut`: nobody is on the screen, so From has no "Me" to offer. */
+async function openPalette({ signedOut = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -123,9 +125,11 @@ async function openPalette() {
     ? route.fulfill({ contentType: 'text/html', body: html })
     : route.abort());
   await page.goto(`${ORIGIN}/dashboard`);
+  if (signedOut) await page.evaluate(() => { (window as any).__deftLiveUser = true; });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   await page.waitForFunction(() => document.getElementById('root')?.childElementCount !== undefined);
+  if (signedOut) await page.evaluate(() => (window as any).__deftSignOut());
   await page.evaluate(() => document.dispatchEvent(new Event('deft:open-command-palette')));
   const input = page.getByPlaceholder('Search anything...');
   await input.waitFor();
@@ -171,13 +175,13 @@ test('typing from: suggests people; the arrows and Enter choose one, and only me
     await pill(page, 'Remove filter From: Asha Rao').waitFor();
     assert.equal(await input.inputValue(), 'launch ');
     await page.getByText('Note 10', { exact: true }).waitFor();
-    assert.deepEqual(await lastSearch(page), { q: 'launch ', author_id: 'u-asha-2' });
+    assert.deepEqual(await lastSearch(page), { q: 'launch', author_id: 'u-asha-2' });
     assert.equal(await page.getByText('Lease.pdf').count(), 0);
     // More results keep the filter.
     await page.getByRole('button', { name: 'Show more messages' }).click();
     await page.getByText('Note 15', { exact: true }).waitFor();
     const more = await lastSearch(page);
-    assert.deepEqual([more.author_id, more.cursor, more.q], ['u-asha-2', 'c10', 'launch ']);
+    assert.deepEqual([more.author_id, more.cursor, more.q], ['u-asha-2', 'c10', 'launch']);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -263,6 +267,68 @@ test('a pill starts its filter; Backspace, Delete and Enter remove one and keep 
     await input.press('Escape');
     await page.evaluate(() => document.dispatchEvent(new Event('deft:open-command-palette')));
     await pill(page, 'Filter messages: From').waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('another filter’s pill takes the place of the one being typed', async () => {
+  const { page, errors, input } = await openPalette();
+  const list = page.getByRole('listbox');
+  try {
+    await input.fill('plan ');
+    for (const [name, key] of [['From', 'from'], ['In', 'in'], ['From', 'from'], ['Before', 'before'], ['In', 'in']]) {
+      await pill(page, `Filter messages: ${name}`).click();
+      assert.equal(await input.inputValue(), `plan ${key}:`);
+    }
+    await list.getByRole('option', { name: /general/ }).click();
+    await pill(page, 'Remove filter In: general').waitFor();
+    assert.equal(await input.inputValue(), 'plan ');
+    await page.getByText('Note 1', { exact: true }).waitFor();
+    assert.deepEqual(await lastSearch(page), { q: 'plan', space_id: 's1' });
+    // The same one twice, and typing goes on where it was.
+    await pill(page, 'Filter messages: From').click();
+    await pill(page, 'Filter messages: From').click();
+    assert.equal(await input.inputValue(), 'plan from:');
+    await input.pressSequentially('ben');
+    assert.equal(await input.inputValue(), 'plan from:ben');
+    await list.getByRole('option', { name: /Ben Ode/ }).click();
+    await pill(page, 'Remove filter From: Ben Ode').waitFor();
+    assert.equal(await input.inputValue(), 'plan ');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('spaces around the words are left out of a search, and alone search nothing', async () => {
+  const { page, errors, input } = await openPalette();
+  try {
+    await input.fill('lease ');
+    await page.getByText('Lease.pdf', { exact: true }).waitFor();
+    assert.deepEqual(await lastSearch(page), { q: 'lease' });
+    const before = await searches(page);
+    await input.fill('   ');
+    await page.getByText('Start typing to search...').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await searches(page), before);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('with nothing typed and nothing to offer, the message says so', async () => {
+  const { page, errors, input } = await openPalette({ signedOut: true });
+  try {
+    await page.evaluate(() => { (window as any).__noSuggestions = true; });
+    await input.fill('in:');
+    await page.getByText('No spaces to filter by.').waitFor();
+    await input.fill('from:');
+    await page.getByText('No people to filter by.').waitFor();
+    await input.fill('in:attic');
+    await page.getByText('No space is called “attic”.').waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

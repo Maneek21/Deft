@@ -20,8 +20,9 @@ const NONE: FilterChoices = { items: [], message: null, loading: false, ambiguou
 
 const isMe = (value: string) => 'me'.startsWith(value.trim().toLowerCase());
 
-/** What to say over the list when a name was typed in full but not taken. */
+/** What to say over the list when a name was typed in full but not taken, or there is nothing to choose. */
 function question(key: FilterKey, value: string, items: FilterSuggestion[]): string {
+  if (items.length === 0 && !value) return key === 'from' ? 'No people to filter by.' : 'No spaces to filter by.';
   if (items.length === 0) return key === 'from' ? `No one is called “${value}”.` : `No space is called “${value}”.`;
   if (items.some((item) => item.match !== 'part')) {
     return key === 'from' ? `Several people fit “${value}”. Choose one.` : `Several spaces fit “${value}”. Choose one.`;
