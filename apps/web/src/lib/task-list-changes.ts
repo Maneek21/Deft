@@ -88,7 +88,8 @@ export function createTaskMarks() {
 
 /**
  * Runs `run` soon after the first `schedule()`, and then at most once per window, counted from the start of the last
- * run. Never two runs at once: a schedule during a run is followed by one more after it. A failed run is ignored.
+ * run. Never two runs at once: a schedule during a run is followed by one more after it. A failed run is ignored, and
+ * one that answers false had nothing to do: it does not count.
  */
 function createPacedRuns(run: () => Promise<unknown>, windowMs: number, clock: RefetchClock) {
   let timer: unknown = null;
@@ -100,8 +101,9 @@ function createPacedRuns(run: () => Promise<unknown>, windowMs: number, clock: R
   const begin = async () => {
     timer = null;
     running = true;
+    const before = lastBegan;
     lastBegan = clock.now();
-    await run().catch(() => undefined);
+    if (await run().catch(() => undefined) === false) lastBegan = before;
     running = false;
     if (again) schedule();
   };
@@ -145,9 +147,10 @@ export function createTaskListChanges(
     const whole = everything || ids.length > TASK_CHANGES_MAX;
     changed = new Set();
     everything = false;
-    if (!whole && ids.length === 0) return;
-    if (!whole && await readChanged(ids)) return;
+    if (!whole && ids.length === 0) return false;
+    if (!whole && await readChanged(ids)) return true;
     if (!cancelled) await readAll();
+    return true;
   }, windowMs, clock);
   return {
     changed(ids: readonly string[]) {

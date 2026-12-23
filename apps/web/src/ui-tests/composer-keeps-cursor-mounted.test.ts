@@ -559,3 +559,62 @@ test('a box that is off stays off through a send, and a waiting message comes ba
   assert.equal(await b.text(), 'two');
   assert.equal((await b.w('calls')).length, 1);
 });
+
+test('a command in a box that was closed and opened again waits for the message still on its way, and comes back when its box closes', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  const send = async (words: string) => { await b.write(words); await b.page.keyboard.press('Enter'); };
+  await send('one');
+  await b.show('b');
+  await b.show('a');
+  await send('/remind 5m tea');
+  await b.page.waitForTimeout(100);
+  assert.equal((await b.w('calls')).length, 1, 'it waits');
+  await b.show('b');
+  await b.show('a');
+  assert.equal(await b.text(), '/remind 5m tea');
+  await b.page.keyboard.press('Control+End');
+  await b.box.press('Enter');
+  await b.settle();
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', command: 'remind', args: '5m tea' }]);
+  assert.equal(await b.text(), '');
+});
+
+test('a command without an answer holds nothing once its box is closed; refused later, it alone comes back', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  const send = async (words: string) => { await b.write(words); await b.page.keyboard.press('Enter'); };
+  await send('/remind 5m tea');
+  await send('two');
+  assert.equal((await b.w('calls')).length, 1);
+  await b.show('b');
+  await b.calls(2);
+  await b.show('a');
+  await send('three');
+  await b.page.waitForTimeout(100);
+  assert.equal((await b.w('calls')).length, 2, 'the messages still go one after the other');
+  await b.page.evaluate(() => (window as any).held.splice(1, 1)[0]());
+  await b.calls(3);
+  await b.page.keyboard.type('half');
+  await b.settle('Failed to set reminder');
+  await b.page.getByRole('alert').filter({ hasText: 'Failed to set reminder' }).waitFor();
+  assert.equal(await b.text(), '/remind 5m tea|half');
+  await b.settle();
+  assert.deepEqual(await b.texts(), ['two', 'three']);
+});
+
+test('a command that ran in a closed box puts nothing in the box of the next session', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  await b.write('/remind 5m tea');
+  await b.page.keyboard.press('Enter');
+  await b.calls(1);
+  await b.show('b');
+  await b.page.evaluate(() => (window as any).signOut());
+  await b.settle('Failed to set reminder');
+  await b.show('a');
+  assert.equal(await b.text(), '');
+  assert.equal(await b.page.getByRole('alert').count(), 0);
+});

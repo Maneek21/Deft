@@ -54,6 +54,11 @@ function putBack<I extends object>(list: readonly I[], items: readonly I[], at: 
   return newer < 0 ? [...list, ...items] : [...list.slice(0, newer), ...items, ...list.slice(newer)];
 }
 
+/** The files of a message of place `at` that was not scheduled, in the box again. */
+export const filesBack = (files: readonly BoxFile[], at: number) => (state: { files: readonly BoxFile[] }) => (
+  { files: putBack(state.files, files, at) }
+);
+
 onSessionEnd(() => {
   session += 1;
   rooms.clear();
