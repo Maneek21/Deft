@@ -32,6 +32,8 @@ export type MessageAlertsJob = {
   mentionedUserIds: string[];
   /** Those told by the native mention publication instead (native-mentions.ts). */
   nativeRecipientIds: string[];
+  /** @all, @here and @channel in it are plain text. */
+  plainBroadcasts?: true;
   /** For an @here at the top level (a reply tells its thread only): who was online when it was posted. */
   onlineUserIds?: string[];
 };
@@ -42,7 +44,7 @@ export type MessageAlertsJob = {
  */
 export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'onlineUserIds'> & { content: string; parentId: string | null }): Promise<void> {
   const { content, parentId, ...data } = input;
-  const { here, all } = parseBroadcast(content);
+  const { here, all } = data.plainBroadcasts ? { here: false, all: false } : parseBroadcast(content);
   const job: MessageAlertsJob = here && !all && !parentId
     ? { ...data, onlineUserIds: getOnlineUserIds(input.orgId).filter((id) => getUserStatus(input.orgId, id) === 'online') }
     : data;
@@ -171,7 +173,7 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
   // (the room notice below). A keyword watcher it matches gets the keyword
   // alert instead, which is also a mention: nobody gets two notices. Null: not known in this attempt.
   const online = new Set(job.onlineUserIds);
-  const promoted = parentId ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
+  const promoted = parentId || job.plainBroadcasts ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
     (_org, userId) => online.has(userId) ? 'online' : 'offline')
     .catch(() => { failed = true; console.error('[message-alerts] the people of a broadcast could not be read'); return null; });
 

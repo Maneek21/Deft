@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { OwnAgentSchedules } from '@/components/agent-schedules';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
 import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
@@ -1228,6 +1229,8 @@ export default function McpAccessPage() {
                 </div>
               )}
             </section>
+
+            <OwnAgentSchedules />
 
             <section className="border-t pt-5" style={border}>
               <button
