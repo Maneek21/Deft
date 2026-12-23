@@ -71,7 +71,7 @@ function judge(address: string, allowed: AnswerAddresses): Verdict {
   return /^(?:[a-z][a-z0-9+.-]*:|\/\/)|:\/\/|www\.|\]/iu.test(address) ? other : OWN;
 }
 
-const ADDRESS = /(?:[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\p{L}\p{N}])www\.)[\p{L}\p{M}\p{N}.\-:@%_~![\]$&'()*+,;=]*(?:[/?#][!#-;=?-[\]_a-z~]*)?/giu;
+const ADDRESS = /(?:[a-z][a-z0-9+.-]{0,31}:\/\/|(?<![\p{L}\p{N}])www\.)[\p{L}\p{M}\p{N}.\-:@%_~![\]$&'()*+,;=]*(?:[/?#][!#$%&'()*+,\-./0-9:;=?@[\]_a-z~]*)?/giu;
 
 /** An address without the punctuation that follows it in a sentence. */
 function trimmed(run: string): string {

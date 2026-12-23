@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -420,10 +421,11 @@ test('saving a feed on a hosted workspace at its outside-request limit is refuse
 });
 
 test('a post tries the second address only when the first never had a secure connection', async (t) => {
-  // TLS without a certificate, so that the test needs none.
-  const open = { ciphers: 'AECDH-AES256-SHA:@SECLEVEL=0', maxVersion: 'TLSv1.2' as const };
+  // TLS with a key both sides know, so that the test needs no certificate.
+  const shared = { ciphers: 'PSK-AES256-GCM-SHA384:@SECLEVEL=0', maxVersion: 'TLSv1.2' as const };
+  const psk = Buffer.from(randomUUID());
   const received: string[] = [];
-  const secure = (name: string, answer: string | null) => createTlsServer(open, (socket) => {
+  const secure = (name: string, answer: string | null) => createTlsServer({ ...shared, pskCallback: () => psk }, (socket) => {
     socket.on('error', () => undefined);
     let text = '';
     socket.on('data', (chunk) => {
@@ -449,7 +451,10 @@ test('a post tries the second address only when the first never had a secure con
   let first = '';
   publicFetchDeps.request = (protocol, options) => {
     requests.push({ protocol, ...options });
-    return httpsRequest({ ...options, ...open, rejectUnauthorized: false, hostname: '127.0.0.1', family: 4, port: ports[options.hostname === PUBLIC_DOWN ? first : 'answers'] });
+    return httpsRequest({
+      ...options, ...shared, pskCallback: () => ({ psk, identity: 'test' }), checkServerIdentity: () => undefined,
+      hostname: '127.0.0.1', family: 4, port: ports[options.hostname === PUBLIC_DOWN ? first : 'answers'],
+    });
   };
   const post = () => postPublicHttps('https://multi.test/hook', { body: '{"n":1}', headers: {}, timeoutMs: 5_000, userAgent: 'test' });
   for (first of ['refuses the connection', 'hangs up before TLS']) {
