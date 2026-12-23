@@ -1,0 +1,237 @@
+export const title = 'Share a doc with someone who has no account';
+export const hosted = false;
+// An ended link is opened on purpose: the API answers 404 and the page says that the link does not work any more.
+export const expected = [/^404 POST \/api\/file-links\/document$/, /^console: Failed to load resource: .*404.*\/api\/file-links\/document$/];
+
+const text = (value, ...marks) => ({ type: 'text', text: value, ...(marks.length ? { marks } : {}) });
+const p = (...content) => ({ type: 'paragraph', content });
+const heading = (value) => ({ type: 'heading', attrs: { level: 2 }, content: [text(value)] });
+const row = (type, ...values) => ({ type: 'tableRow', content: values.map((value) => ({ type, content: [p(text(value))] })) });
+
+/** A drawn plan of the hall, as a picture file. */
+const PLAN = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" font-family="Liberation Sans, sans-serif" font-size="24" text-anchor="middle">
+  <rect width="960" height="440" fill="#f8fafc"/><rect x="24" y="24" width="912" height="392" fill="#fff" stroke="#334155" stroke-width="6"/>
+  <rect x="60" y="60" width="250" height="130" rx="8" fill="#99f6e4"/><text x="185" y="133">Workshops</text>
+  <rect x="355" y="60" width="250" height="130" rx="8" fill="#fde68a"/><text x="480" y="133">Food</text>
+  <rect x="650" y="60" width="250" height="130" rx="8" fill="#bfdbfe"/><text x="775" y="133">Stage</text>
+  <rect x="60" y="250" width="545" height="110" rx="8" fill="#e2e8f0"/><text x="332" y="313">Makers’ stands</text>
+  <rect x="700" y="404" width="130" height="24" fill="#f8fafc"/><text x="765" y="380">Entrance</text></svg>`;
+
+const fair = {};
+
+export async function setup({ api, company, db, visitor }) {
+  const { drive } = await api('member', 'POST', '/api/drives', { name: 'Fair handbook', kind: 'private' });
+  for (const [person, role] of [['member2', 'view'], ['guest', 'edit']]) {
+    await api('member', 'POST', `/api/drives/${drive.id}/members`, { principal_type: 'user', principal_id: company.people[person].id, role });
+  }
+  const { document: budget } = await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: 'Budget, not final' });
+  const { document } = await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: 'Autumn fair: for our visitors' });
+  Object.assign(fair, { drive: drive.id, id: document.id, page: `/d/${document.id}`, links: `/api/documents/${document.id}/outside-links` });
+
+  const drawing = await visitor();
+  await drawing.setContent(`<body style="margin:0">${PLAN}</body>`);
+  const form = new FormData();
+  form.append('file', new Blob([await drawing.locator('svg').screenshot()], { type: 'image/png' }), 'hall-plan.png');
+  const picture = await api('member', 'POST', `/api/upload?document_id=${document.id}`, form);
+
+  const content = { type: 'doc', content: [
+    heading('Opening day'),
+    p(text('The doors open at ten. Entry is free, and '), { type: 'nativeMention', attrs: { kind: 'person', id: company.people.member2.id } }, text(' answers questions at the entrance.')),
+    { type: 'table', content: [
+      row('tableHeader', 'Time', 'What', 'Where'), row('tableCell', '10:30', 'Paper lantern workshop', 'Workshops'), row('tableCell', '12:00', 'Soup and bread', 'Food'), row('tableCell', '15:00', 'Brass band', 'Stage'),
+    ] },
+    heading('How to get here'),
+    p(text('Take tram 4 to Mill Lane and follow the yellow signs. There is room for bicycles behind the hall, and two parking places near the entrance for people who need them.')),
+    p(text('Bring a bag for what you buy, and a jumper: the hall is cool in the morning.')),
+    heading('Where things are'),
+    { type: 'image', attrs: { fileId: picture.id, alt: 'Plan of the hall' } },
+    heading('Still open'),
+    p(text('Name badges: '), text('Order the name badges', { type: 'link', attrs: { href: `/tasks?task=${company.tasks['Order the name badges']}` } })),
+    p(text('Costs: '), text('Budget, not final', { type: 'link', attrs: { href: `/d/${budget.id}` } })),
+  ] };
+  // As the editor stores it. A doc nobody has opened yet is read from here.
+  await db('UPDATE documents SET content_json = $2::jsonb, ydoc_state = NULL WHERE id = $1', [document.id, JSON.stringify(content)]);
+  await db('UPDATE document_attachments SET in_current = true WHERE document_id = $1', [document.id]);
+}
+
+export async function run({ open, visitor, photo, video, step, check, seen, api, until, sleep, company }) {
+  const body = (page) => page.getByLabel('Document body');
+  const outside = (page) => page.locator('main article');
+  const dialog = (page) => page.getByRole('dialog');
+  const bring = async (locator, block = 'center') => { await locator.evaluate((node, at) => node.scrollIntoView({ behavior: 'smooth', block: at }), block); await sleep(900); };
+  const openDoc = async (page) => { await page.goto(fair.page); await body(page).getByText('The doors open at').waitFor(); await body(page).getByRole('img', { name: 'Plan of the hall' }).waitFor(); };
+  const openShare = async (page) => { await page.getByRole('button', { name: 'Share', exact: true }).click(); await dialog(page).waitFor(); };
+  const openPreview = async (page) => { await openShare(page); await dialog(page).getByRole('button', { name: 'Share outside' }).click(); await dialog(page).locator('[data-outside-preview] article img').waitFor(); };
+  const makeLink = async () => {
+    const { fingerprint } = await api('member', 'POST', `${fair.links}/preview`);
+    return (await api('member', 'POST', fair.links, { days: 7, fingerprint })).path;
+  };
+  const refused = (call, status) => call.then(() => false, (error) => error.status === status);
+  const secrets = ['Order the name badges', 'Budget, not final', 'Fair handbook'];
+
+  await video('From a doc to a page anyone can read', ['member', { person: 'visitor', phone: true, name: 'Ines, no account' }], async (priya, ines) => {
+    let address;
+    await openDoc(priya);
+    await ines.goto('about:blank');
+
+    await step(priya, 'Priya has a doc for visitors, with a table and the name of a colleague');
+    await body(priya).locator('table').hover();
+    await check('The table and the colleague are in the doc', async () => { await seen(priya, 'Paper lantern workshop'); await seen(priya, /Tomas Lindqvist/); });
+
+    await step(priya, 'Further down are a picture and links to a task and to another doc');
+    await bring(body(priya).getByText('Order the name badges'));
+    await check('The task and the other doc are named', async () => { await seen(priya, 'Order the name badges'); await seen(priya, 'Budget, not final'); });
+
+    await step(priya, 'Priya opens Share. At the end are the links for people outside');
+    await openShare(priya);
+    await bring(dialog(priya).getByRole('button', { name: 'Share outside' }));
+    await check('No link exists yet', () => dialog(priya).getByText('No links.', { exact: false }).waitFor());
+
+    await step(priya, 'Share outside shows the page first, and says what is left out');
+    await dialog(priya).getByRole('button', { name: 'Share outside' }).click();
+    await dialog(priya).locator('[data-outside-preview] article img').waitFor();
+    await check('The list says 1 task and 1 doc', async () => (await dialog(priya).locator('[data-left-out-list] li').allInnerTexts()).join() === '1 task,1 doc');
+
+    await step(priya, 'In the copy, the task and the other doc are only “Not part of this copy”');
+    await bring(dialog(priya).locator('[data-outside-preview] [data-left-out]').first());
+    await check('Neither name is in the preview', async () => {
+      const shown = await dialog(priya).locator('[data-outside-preview]').innerText();
+      return shown.split('Not part of this copy').length === 3 && !secrets.some((secret) => shown.includes(secret));
+    });
+
+    await step(priya, 'Priya makes the link and sends it to Ines');
+    await dialog(priya).getByRole('button', { name: 'Make link' }).click();
+    await check('The link is ready', async () => {
+      await seen(priya, 'Your link is ready');
+      address = await priya.getByRole('textbox', { name: 'Link' }).inputValue();
+      return address.includes('/d-shared#');
+    });
+
+    await step(ines, 'Ines, on the right, has no account. Ines opens the link on a phone');
+    await ines.goto(address);
+    await outside(ines).locator('img').waitFor();
+    await check('Ines reads the doc without signing in', () => seen(ines, /The doors open at ten/));
+
+    await step(ines, 'Ines reads down to the plan of the hall');
+    await bring(outside(ines).locator('img'), 'end');
+    await check('The picture is there', () => outside(ines).locator('img').evaluate((image) => image.complete && image.naturalWidth > 0));
+
+    await step(ines, 'At the end: the gaps, and the day the link ends');
+    await bring(outside(ines).locator('footer'));
+    await check('Nothing of the workspace is on the page', async () => {
+      await seen(ines, 'This is a copy. The link ends on');
+      const shown = await ines.content();
+      return !secrets.some((secret) => shown.includes(secret)) && !shown.includes(company.tasks['Order the name badges']);
+    });
+  });
+
+  // The link made in the first video goes, so the next one starts with one link.
+  for (const link of (await api('member', 'GET', fair.links)).links) await api('member', 'DELETE', `${fair.links}/${link.id}`);
+  const address = await makeLink();
+
+  await video('The doc changes, the copy waits, the link ends', ['member', { person: 'visitor', phone: true, theme: 'dark', name: 'Ines, no account' }], async (priya, ines) => {
+    const sees = (page, words) => outside(page).getByText(words).waitFor();
+    await openDoc(priya);
+    await ines.goto(address);
+    await sees(ines, /The doors open at ten/);
+
+    await step(priya, 'Ines, on the right, has the link open. Priya changes the hour in the doc');
+    const line = body(priya).getByText('The doors open at ten.');
+    await line.click({ position: { x: 4, y: 8 } });
+    await priya.keyboard.press('Home');
+    for (let n = 0; n < 'The doors open at '.length; n += 1) await priya.keyboard.press('ArrowRight');
+    for (let n = 0; n < 'ten'.length; n += 1) await priya.keyboard.press('Shift+ArrowRight');
+    await priya.keyboard.type('nine', { delay: 120 });
+    await check('The doc says nine', () => body(priya).getByText('The doors open at nine.').waitFor());
+
+    await step(ines, 'Ines loads the page again. It still says ten');
+    await ines.reload();
+    await check('The page outside has the old text', () => sees(ines, /The doors open at ten/));
+
+    await step(priya, 'Priya opens Share and chooses Update the copy');
+    await openShare(priya);
+    const update = dialog(priya).getByRole('button', { name: /^Update the copy behind/ });
+    await bring(update);
+    await update.click();
+    await dialog(priya).locator('[data-outside-preview] article img').waitFor();
+    await bring(dialog(priya).locator('[data-outside-preview]').getByText('The doors open at nine.'));
+    await check('The preview has the new text', () => dialog(priya).locator('[data-outside-preview]').getByText('The doors open at nine.').waitFor());
+
+    await step(priya, 'Priya puts the new copy in place of the old one');
+    await dialog(priya).getByRole('button', { name: 'Update the copy' }).click();
+    await check('Deft says that the copy is updated', () => seen(priya, 'People with the link see the new copy now.'));
+
+    await step(ines, 'Ines loads the same link again. Now it says nine');
+    await ines.reload();
+    await check('The page outside has the new text', () => sees(ines, /The doors open at nine/));
+
+    await step(priya, 'Priya turns the link off');
+    await dialog(priya).getByRole('button', { name: 'Done' }).click();
+    const off = dialog(priya).getByRole('button', { name: /^Turn off the link/ });
+    await bring(off);
+    await off.click();
+    await priya.getByRole('dialog', { name: 'Turn off this link?' }).getByRole('button', { name: 'Turn off', exact: true }).click();
+    await check('The link is gone from the list', () => seen(priya, 'Link turned off.'));
+
+    await step(ines, 'Ines loads the page once more. The link does not work any more');
+    await ines.reload();
+    await check('Ines is told so', () => seen(ines, 'This link doesn’t work any more'));
+  });
+
+  const live = await makeLink();
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
+    const page = await open('member', screen);
+    await openDoc(page);
+    if (!screen.theme && !screen.phone) await photo(page, 'The doc in the workspace', { whole: true });
+    await openPreview(page);
+    await photo(page, 'The preview, with what is left out');
+    if (!screen.theme) { await bring(dialog(page).locator('[data-outside-preview] [data-left-out]').first()); await photo(page, 'The preview, where the task was'); }
+  }
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
+    const page = await visitor(screen);
+    await page.goto(live);
+    await outside(page).locator('img').waitFor();
+    await photo(page, screen.phone && screen.theme ? 'The page outside, dark' : 'The page outside');
+  }
+
+  const member = await open('member');
+  await openDoc(member);
+  await openShare(member);
+  await dialog(member).locator('[data-document-link]').waitFor();
+  await photo(member, 'The links of a doc in Share');
+  for (const screen of [{}, { phone: true }]) {
+    const owner = await open('owner', screen);
+    await owner.goto('/settings/links');
+    await owner.locator('[data-workspace-link]').waitFor();
+    await check('An owner who cannot open the doc sees that a link exists, without the title', async () => {
+      const shown = await owner.locator('[data-workspace-link]').innerText();
+      return shown.includes('A doc you can’t open') && !shown.includes('Autumn fair');
+    });
+    await photo(owner, 'Every link of the workspace, in Settings');
+  }
+
+  const guest = await open('guest');
+  await openDoc(guest);
+  await openShare(guest);
+  await check('A guest who may edit the doc is not offered Share outside', async () => {
+    await seen(guest, 'Hana Mori');
+    return await dialog(guest).getByText('People outside').count() === 0 && await dialog(guest).getByRole('button', { name: 'Share outside' }).count() === 0;
+  });
+  await photo(guest, 'Share, for a guest who may edit: no Share outside');
+
+  for (const [who, person, status] of [['A guest who may edit the doc', 'guest', 403], ['A member who may only read it', 'member2', 403], ['Someone in another workspace', 'outsider', 404]]) {
+    await check(`${who} is refused the preview by the API`, () => refused(api(person, 'POST', `${fair.links}/preview`), status));
+    await check(`${who} is refused a new link by the API`, () => refused(api(person, 'POST', fair.links, { days: 7, fingerprint: '0'.repeat(64) }), status));
+    await check(`${who} is refused the list of links by the API`, () => refused(api(person, 'GET', fair.links), status));
+  }
+  const links = (await api('member', 'GET', fair.links)).links;
+  await check('Someone in another workspace cannot turn the link off', () => refused(api('outsider', 'DELETE', `${fair.links}/${links[0].id}`), 404));
+
+  await api('member', 'DELETE', `${fair.links}/${links[0].id}`);
+  for (const screen of [{}, { phone: true }]) {
+    const page = await visitor(screen);
+    await page.goto(live);
+    await check('A link that was turned off shows nothing of the doc', async () => { await seen(page, 'This link doesn’t work any more'); return !(await page.content()).includes('Autumn fair'); });
+    await photo(page, 'A link that was turned off');
+  }
+}
