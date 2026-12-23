@@ -6,7 +6,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
-import { isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
+import { isListedInSideMenu, isListedUnderAgentEmployees, type EmployeeListState } from '@/lib/sidebar-agents';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
 import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
@@ -96,6 +96,8 @@ type AgentEmployee = AgentEmployeeHealth & {
   is_active: boolean;
   daily_cost_cents?: number;
   daily_budget_cents?: number;
+  personal_agent?: string | null;
+  access_profile?: { owner_user_id?: string | null } | null;
 };
 
 type Space = {
@@ -215,7 +217,8 @@ function ChatSidebarContent({
   useAgentListPoll(loadAgentEmployees, setAgentEmployees, 30_000);
 
   const agentStates = agentStatesByUser(agentEmployees);
-  const employeeUserIds = new Set(agentEmployees.map((employee) => employee.user_id));
+  const listedEmployees = agentEmployees.filter((employee) => isListedInSideMenu(employee, user?.id));
+  const employeeUserIds = new Set(listedEmployees.map((employee) => employee.user_id));
 
   const publicSpaces = spaces.filter((s) => s.type === 'public' || s.type === 'private');
   const dmSpaces = spaces.filter((s) => s.type === 'dm' || s.type === 'group_dm');
@@ -399,10 +402,10 @@ function ChatSidebarContent({
       </div>
 
       {/* Agent Employees */}
-      {agentEmployees.length > 0 && (
+      {listedEmployees.length > 0 && (
         <div className="flex flex-col gap-px px-2 pb-1.5">
           <GroupLabel>Agent employees</GroupLabel>
-          {agentEmployees.map((employee) => {
+          {listedEmployees.map((employee) => {
             const agentState = agentStates.get(employee.user_id);
             // Its conversation is not listed under Direct messages, so what is new in it shows here.
             const conversation = dmSpaces.find((space) => space.type === 'dm' && (space.member_ids ?? []).includes(employee.user_id));

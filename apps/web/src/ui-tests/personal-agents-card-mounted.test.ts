@@ -3,6 +3,7 @@ import test, { after, afterEach, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appStyles } from '../../test/mounted/app-styles';
 
 // The card for a person's own Claude and Codex, and the switch of the workspace, mounted in Chromium with the network
 // replaced. Made-up names only.
@@ -132,4 +133,21 @@ test('the switch asks before off, not before on', async () => {
   await control.click();
   await tab.waitForFunction(() => document.querySelector('[role=switch]')?.getAttribute('aria-checked') === 'true');
   assert.deepEqual(server.calls, [['PUT', '/api/personal-agents/setting', { enabled: false }], ['PUT', '/api/personal-agents/setting', { enabled: true }]]);
+});
+
+test('a long name without a space wraps inside the card on a phone', async () => {
+  const name = `Claude (${'W'.repeat(60)})`;
+  const tab = await mount({ view: view({ agents: [claude({ name, status: { ...ready, title: `${name} is connected` } })] }), calls: [] });
+  await tab.addStyleTag({ content: await appStyles(['src/components/personal-agents-card.tsx', 'src/components/agent-bridge-setup.tsx']) });
+  await tab.getByRole('button', { name: 'Say hello' }).waitFor();
+  assert.deepEqual(await tab.evaluate(() => {
+    const card = document.querySelector('[data-personal-agents]')!;
+    const edge = card.getBoundingClientRect().right;
+    return [...card.querySelectorAll('p, span')].filter((each) => {
+      const text = document.createRange();
+      text.selectNodeContents(each);
+      return text.getBoundingClientRect().right > edge;
+    }).map((each) => each.textContent);
+  }), []);
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390));
 });

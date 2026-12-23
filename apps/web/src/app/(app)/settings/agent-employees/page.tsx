@@ -367,13 +367,13 @@ export default function AgentEmployeesPage() {
                       <span className="w-1.5 h-1.5 rounded-full" style={{ background: lifecycleTone.color }} />
                       {lifecycle.label}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    <span className="min-w-0 text-[11px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                       {listAdvice(emp, canOpenDeveloper && !membersOwn, lifecycle.detail)}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                     {emp.access_profile?.owner_name && (
-                      <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+                      <span className="min-w-0 text-[11px] font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
                         Owner: {emp.access_profile.owner_name}
                       </span>
                     )}
@@ -389,9 +389,9 @@ export default function AgentEmployeesPage() {
                     {!membersOwn && <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
                       {ROLE_LABELS[emp.role] || emp.role}
                     </span>}
-                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {emp.trust_level && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
-                    </span>
+                    </span>}
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {runtimeLabel(emp.runtime_kind)}{!emp.program_status && ` / ${emp.wake_mode}`}
                     </span>
@@ -405,7 +405,7 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {(emp.viewer_can_use !== false || membersOwn) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {(membersOwn ? typeof emp.max_daily_actions === 'number' : emp.viewer_can_use !== false) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}
                     {membersOwn && canOpenDeveloper && (
