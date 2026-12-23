@@ -61,7 +61,8 @@ export async function openSeat(browser, { label, session = null, theme = 'light'
     page.on('pageerror', (error) => problem(`page error: ${error.message}`));
     page.on('console', (message) => { if (message.type() === 'error') problem(`console: ${message.text()} ${message.location().url.split(/[?#]/)[0].replace(API, '')}`); });
     page.on('response', (response) => { if (response.status() >= 400) problem(`${response.status()} ${address(response.request())}`); });
-    page.on('request', (request) => { if (!request.url().includes('/socket.io/')) seat.busy.add(request); });
+    // A player keeps the request for a file in memory open while it plays.
+    page.on('request', (request) => { if (!/\/socket\.io\/|^blob:/.test(request.url())) seat.busy.add(request); });
     page.on('requestfinished', (request) => seat.busy.delete(request));
     page.on('requestfailed', (request) => {
       seat.busy.delete(request);
