@@ -1092,6 +1092,10 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
       AND a.action NOT IN (${sql.join(QUEUED_WORK_ACTIONS.map((name) => sql`${name}`), sql`, `)})
     OFFSET 0
   ) placed`;
+  const settledInTime = since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`;
+  // Most rooms have none, and the access rules below take long to plan: they are asked only when there is one.
+  const settled = await db.execute(sql`SELECT 1 FROM ${settledInRoom} WHERE ${settledInTime} LIMIT 1`);
+  if (settled.rows.length === 0) return c.json([]);
   const rows = await db
     .select({
       id: agentActions.id,
@@ -1123,7 +1127,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     ))
     .where(and(
       eq(agentActions.org_id, user.org_id),
-      since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`,
+      settledInTime,
       visibleActionSql(user),
     ))
     .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))

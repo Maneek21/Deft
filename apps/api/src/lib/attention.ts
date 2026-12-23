@@ -20,7 +20,9 @@ import { db } from './db.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
-import { nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving } from './native-mention-visibility.js';
+import {
+  EVERY_NOTICE, nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving, noticeShapeColumns, noticeShapeOf, type NoticeShape,
+} from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
@@ -187,6 +189,8 @@ export type AttentionReadScope = Readonly<{
   approvals: ReviewGateScope;
   [reviewedItems]?: readonly string[];
   noLegacyNotices?: true;
+  /** What the notices the rows came from name (NoticeShape); the whole notice rule when absent. */
+  notices?: NoticeShape;
 }>;
 
 /**
@@ -211,7 +215,8 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
  * asked for is not visible (fail closed), so name every type the statement
  * can meet; on rows of the named types and of types with no rule the result
  * is exactly the `'all'` result. A read's scope (`AttentionReadScope`) narrows
- * the approval rule the same way, by the kinds of the items' actions. A task
+ * the approval rule the same way, by the kinds of the items' actions, and the
+ * notice rule by what the notices name. A task
  * item, an agent's help request naming a task, and a notice (legacy
  * notification) naming a task in its metadata or link, are hidden from a guest
  * who may not see that task (task-visibility.ts).
@@ -239,7 +244,8 @@ export function visibleAttentionCondition(userId: string | SQL, sourceTypes: Att
   const documentItems = planned.filter((type) => type === 'document' || type === 'document_access_request');
   const guestTaskItems = planned.includes('task') && planned.includes('agent_channel_event');
   const notice = nativeNotificationAccessSqlLeaving(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`,
-    sql`${attentionItems.link}`, sql`${attentionItems.kind}`, { delivery: deliveryItems.length > 0, document: documentItems.length > 0 });
+    sql`${attentionItems.link}`, sql`${attentionItems.kind}`, { delivery: deliveryItems.length > 0, document: documentItems.length > 0 },
+    isReadScope(sourceTypes) ? sourceTypes.notices : EVERY_NOTICE);
   const fromNotice = sql`(${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL)`;
   const branches = planned.map((type) => {
     const rule = SOURCE_TYPE_ACCESS[type]!;
@@ -335,6 +341,9 @@ export function attentionSourceTypesOf(rows: ReadonlyArray<{ source_type: string
 
 export type AttentionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/** What the notice an item came from names. */
+const itemNoticeColumns = noticeShapeColumns(sql`${attentionItems.metadata}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`);
+
 /**
  * For a read that cannot know its rows' types in advance (a list, a count, a
  * lookup by id): reads the source types of the items `where` selects and runs
@@ -345,7 +354,8 @@ export type AttentionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  *
  * When approval items are among them it also reads the kinds of their actions
  * (`AttentionReadScope.approvals`), so the approval rule plans only the
- * checks those actions need (release 152).
+ * checks those actions need (release 152). What the items' notices name is
+ * read with the types, so the notice rule plans only the checks they need.
  */
 export async function readAttentionWithSourceTypes<T>(
   where: SQL | undefined,
@@ -358,8 +368,10 @@ export async function readAttentionWithSourceTypes<T>(
     const rows = await tx.selectDistinct({
       source_type: attentionItems.source_type,
       legacy: sql<boolean>`${attentionItems.metadata}->>'legacy_notification_id' IS NOT NULL`,
+      ...itemNoticeColumns,
     }).from(attentionItems).where(where);
     const types = attentionSourceTypesOf(rows);
+    const notices = noticeShapeOf(rows.filter((row) => row.legacy));
     const approvals = types.includes('agent_action')
       ? await readReviewGateScope(tx, sql`FROM ${attentionItems}
         JOIN ${agentActions} approval_action
@@ -367,13 +379,13 @@ export async function readAttentionWithSourceTypes<T>(
         WHERE ${where} AND ${attentionItems.source_type} = 'agent_action'`, 'approval_action')
       : EVERY_REVIEW_GATE_ACTION;
     if (!types.includes('agent_action') || !approvals.employeeActions) {
-      return read(tx, Object.freeze({ types, approvals }));
+      return read(tx, Object.freeze({ types, approvals, notices }));
     }
     // Counts and other unbounded reads keep the gate inside SQL. Never send
     // the viewer's entire set of approval ids to the app and back. A legacy
     // notice can independently hide an approval, so keep those checks in the
     // same filter when any approval here comes from a notice.
-    const scope = rows.some(row => row.legacy) ? { types, approvals } : { types, approvals, noLegacyNotices: true as const };
+    const scope = rows.some(row => row.legacy) ? { types, approvals, notices } : { types, approvals, notices, noLegacyNotices: true as const };
     if (!pageSize || rows.some(row => row.source_type === 'agent_action' && row.legacy)) {
       return read(tx, Object.freeze(scope));
     }
@@ -1238,12 +1250,13 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   });
 }
 
-async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version: number; source_type: string }) {
-  const [row] = await db.select().from(attentionItems).where(and(
+async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version: number }) {
+  const thisVersion = and(
     eq(attentionItems.id, item.id), eq(attentionItems.org_id, item.org_id), eq(attentionItems.user_id, item.user_id),
     eq(attentionItems.version, item.version),
-    visibleAttentionCondition(item.user_id, [item.source_type]),
-  )).limit(1);
+  );
+  const [row] = await readAttentionWithSourceTypes(thisVersion, (tx, sourceTypes) => tx.select().from(attentionItems)
+    .where(and(thisVersion, visibleAttentionCondition(item.user_id, sourceTypes))).limit(1));
   return row;
 }
 

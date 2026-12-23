@@ -190,9 +190,71 @@ export function planOnceSql(condition: SQL): SQL {
  */
 export function nativeNotificationAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL = sql`${notifications.link}`,
-  type: SQL = sql`${notifications.type}`,
+  type: SQL = sql`${notifications.type}`, shape: NoticeShape = EVERY_NOTICE,
 ): SQL {
-  return noticeAccessSql(userId, metadata, orgId, link, type, { delivery: false, document: false }).condition;
+  return noticeAccessSql(userId, metadata, orgId, link, type, { delivery: false, document: false }, shape).condition;
+}
+
+/**
+ * What the notices a statement can meet name, so that it plans only the checks they need (PostgreSQL plans every
+ * branch of the rule whatever the row). A rule given a shape answers exactly as the whole rule on a notice that
+ * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
+ * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
+ */
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work', boolean>>;
+
+/** Any notice: the whole rule. */
+export const EVERY_NOTICE: NoticeShape = Object.freeze({
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true,
+});
+
+/** What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql). */
+export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<keyof NoticeShape, SQL<boolean>> {
+  const named = noticeReferences(metadata, link);
+  return {
+    wiki: sql<boolean>`(${type} IS NOT DISTINCT FROM 'wiki_update')`,
+    delivery: sql<boolean>`(${named.deliveryId} IS NOT NULL)`,
+    space: sql<boolean>`(${named.spaceId} IS NOT NULL)`,
+    message: sql<boolean>`(${named.messageId} IS NOT NULL)`,
+    document: sql<boolean>`(${named.documentId} IS NOT NULL)`,
+    drive: sql<boolean>`(${named.driveId} IS NOT NULL)`,
+    work: sql<boolean>`(COALESCE(${link} LIKE '/tasks?%', false) OR COALESCE((
+      SELECT bool_or(right(noticed_key, 7) = 'task_id' OR right(noticed_key, 10) = 'project_id'
+        OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
+      FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
+  };
+}
+
+/** The shape covering every one of `rows`, read with `noticeShapeColumns`. */
+export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unknown>>): NoticeShape {
+  const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
+  return Object.freeze({
+    wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
+    document: names('document'), drive: names('drive'), work: names('work'),
+  });
+}
+
+/** `noticeShapeColumns` of the notifications table. */
+export const notificationShapeColumns = noticeShapeColumns(
+  sql`${notifications.metadata}`, sql`${notifications.link}`, sql`${notifications.type}`,
+);
+
+/** The place, mention delivery, document and drive a notice names; each null when it names none. */
+function noticeReferences(metadata: SQL, link: SQL) {
+  return {
+    spaceId: sql`coalesce(${metadata}->>'space_id',
+    substring(${link} from '^/chat\\?(?:[^#]*&)?space=([^&#]+)'),
+    substring(${link} from '^/spaces/([^/?#]+)$'))`,
+    messageId: sql`coalesce(${metadata}->>'message_id',
+    substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`,
+    driveId: sql`(${metadata}->>'drive_id')`,
+    documentId: sql`(${metadata}->>'document_id')`,
+    deliveryId: sql`${metadata}->>'native_mention_delivery_id'`,
+  };
+}
+
+function noticeObjectSql(metadata: SQL): SQL {
+  return sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} ELSE '{}'::jsonb END`;
 }
 
 /**
@@ -217,20 +279,16 @@ export type NoticeLeftChecks = Readonly<{ deliveryId: SQL; documentId: SQL; docu
  */
 export function nativeNotificationAccessSqlLeaving(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
+  shape: NoticeShape = EVERY_NOTICE,
 ): { condition: SQL; left: NoticeLeftChecks } {
-  return noticeAccessSql(userId, metadata, orgId, link, type, leave);
+  return noticeAccessSql(userId, metadata, orgId, link, type, leave, shape);
 }
 
 function noticeAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
+  shape: NoticeShape,
 ): { condition: SQL; left: NoticeLeftChecks } {
-  const spaceId = sql`coalesce(${metadata}->>'space_id',
-    substring(${link} from '^/chat\\?(?:[^#]*&)?space=([^&#]+)'),
-    substring(${link} from '^/spaces/([^/?#]+)$'))`;
-  const messageId = sql`coalesce(${metadata}->>'message_id',
-    substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`;
-  const driveId = sql`(${metadata}->>'drive_id')`;
-  const documentId = sql`(${metadata}->>'document_id')`;
+  const { spaceId, messageId, driveId, documentId, deliveryId } = noticeReferences(metadata, link);
   // A reviewer's notice of a request for access (owner review (c)); never null.
   const accessRequest = sql`COALESCE(${type}::text = 'document_access_request' AND ${metadata}->>'subtype' = 'access_request', false)`;
   const requestPending = sql`COALESCE((SELECT notice_request.status = 'pending' FROM document_access_requests notice_request
@@ -247,22 +305,37 @@ function noticeAccessSql(
       AND ${visibleWikiPageCondition(userId)}
       AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
         AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
-  const deliveryId = sql`${metadata}->>'native_mention_delivery_id'`;
   const documentViewSuffices = sql`NOT ${accessRequest}`;
   const deliveryCheck = leave.delivery ? sql`true` : nativeDeliveryAccessSql(userId, deliveryId, orgId, { planOnce: true });
   const documentCheck = leave.document ? sql`` : sql`
         AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, documentViewSuffices)}`;
-  const condition = sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${deliveryId} IS NOT NULL
-    THEN ${deliveryCheck}
-    ELSE (${spaceId} IS NULL OR ${planOnceSql(readableSpaceSql(userId, spaceId, orgId))})
-      AND (${messageId} IS NULL OR EXISTS (
+  // Each check is left out when the shape says no row needs it. `outside` then hides a row that names it after all.
+  const placeChecks = [
+    ...(shape.space ? [sql`(${spaceId} IS NULL OR ${planOnceSql(readableSpaceSql(userId, spaceId, orgId))})`] : []),
+    ...(shape.message ? [sql`(${messageId} IS NULL OR EXISTS (
         SELECT 1 FROM messages nlm WHERE nlm.id = ${messageId} AND nlm.org_id = ${orgId}
-          AND nlm.is_deleted = false AND ${planOnceSql(readableSpaceSql(userId, sql`nlm.space_id`, orgId))}))
-    END)
-    AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})${documentCheck}
-      WHEN ${driveId} IS NOT NULL THEN ${visibleDriveIdSql(userId, orgId, driveId)}
-      ELSE true END)
-    AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)})`;
+          AND nlm.is_deleted = false AND ${planOnceSql(readableSpaceSql(userId, sql`nlm.space_id`, orgId))}))`] : []),
+  ];
+  const place = placeChecks.length ? sql.join(placeChecks, sql`
+      AND `) : sql`true`;
+  const documentWhens = [
+    ...(shape.document ? [sql`WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})${documentCheck}`] : []),
+    ...(shape.drive ? [sql`WHEN ${driveId} IS NOT NULL THEN ${visibleDriveIdSql(userId, orgId, driveId)}`] : []),
+  ];
+  const names = noticeShapeColumns(metadata, link, type);
+  const outside = (Object.keys(names) as Array<keyof NoticeShape>).filter((part) => !shape[part]).map((part) => names[part]);
+  const placeAndDelivery = shape.delivery ? sql`(CASE WHEN ${deliveryId} IS NOT NULL
+    THEN ${deliveryCheck}
+    ELSE ${place}
+    END)` : sql`(${place})`;
+  const condition = sql`(${outside.length ? sql`NOT (${sql.join(outside, sql` OR `)}) AND ` : sql``}${
+    shape.wiki ? sql`(${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND ` : sql``}${placeAndDelivery}${
+    documentWhens.length ? sql`
+    AND (CASE ${sql.join(documentWhens, sql`
+      `)}
+      ELSE true END)` : sql``}${
+    shape.work ? sql`
+    AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
   return {
     condition,
     left: {
@@ -287,7 +360,7 @@ function noticeAccessSql(
  * every Inbox read (lib/attention.ts), and plans an IN or EXISTS twice.
  */
 export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL): SQL {
-  const object = sql`CASE WHEN jsonb_typeof(${metadata}) = 'object' THEN ${metadata} ELSE '{}'::jsonb END`;
+  const object = noticeObjectSql(metadata);
   const taskIds = sql`CASE WHEN jsonb_typeof(${metadata}->'task_ids') = 'array' THEN ${metadata}->'task_ids' ELSE '[]'::jsonb END
     || CASE WHEN jsonb_typeof(${metadata}->'blocking_deps') = 'array' THEN ${metadata}->'blocking_deps' ELSE '[]'::jsonb END`;
   // The link's task reference, URL-decoded only for the separators a key or id may hold.
