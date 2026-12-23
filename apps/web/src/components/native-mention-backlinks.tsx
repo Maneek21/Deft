@@ -1,14 +1,16 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
+import { nativeMentionKey, nativeMentionRef, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { api } from '@/lib/api';
 import { nativeMentionSessionKey } from '@/lib/native-mentions';
 import { getSocket } from '@/lib/socket';
 import { groupReloads, refreshWhileVisible } from '@/lib/visible-refresh';
 
 const REFRESH_MS = 60_000;
-/** The live events that can add or remove a mention. A chat message, a page or a document sends none: the clock finds those. */
+/** Sent to whoever may read a text when what it names changes (apps/api/src/lib/native-mentions.ts), with the keys of that. */
+const REFERENCES_CHANGED = 'native-mention:changed';
+/** The task events that can add or remove a mention. The clock finds what no event tells of, as a deleted message. */
 const MENTION_EVENTS = ['task:created', 'task:description_changed', 'task:deleted'] as const;
 /** A description saves itself while someone types, so its events reload the list at most this often. */
 const EVENT_REFRESH_MS = 10_000;
@@ -45,11 +47,15 @@ export function NativeMentionBacklinks({ kind, id }: { kind: NativeMentionKind; 
     const token = localStorage.getItem('deft-access-token');
     const socket = token ? getSocket(token) : null;
     for (const event of MENTION_EVENTS) socket?.on(event, events.ask);
+    const own = nativeMentionKey(nativeMentionRef(kind, id));
+    const onReferences = (change?: { keys?: unknown }) => { if (Array.isArray(change?.keys) && change.keys.includes(own)) events.ask(); };
+    socket?.on(REFERENCES_CHANGED, onReferences);
     return () => {
       live = false;
       clock.stop();
       events.stop();
       for (const event of MENTION_EVENTS) socket?.off(event, events.ask);
+      socket?.off(REFERENCES_CHANGED, onReferences);
     };
   }, [kind, id]);
   if (!state || state.key !== nativeMentionSessionKey()) return null;

@@ -29,6 +29,7 @@ import {
   documentVisibleToAudienceSql, personVisibleToAudienceSql, taskVisibleToAudienceSql, wikiPageVisibleToAudienceSql,
   documentsVisibleToAudience, peopleVisibleToAudience, tasksVisibleToAudience, wikiPagesVisibleToAudience, type DeftyAudience,
 } from './defty-audience.js';
+import { emitToUser, getOnlineUserIds } from '../socket.js';
 import { upsertAttentionItem } from './attention.js';
 import { markDeliveredMentionSeenIfRead } from './chat-mention-seen.js';
 import { storedMessagePreview } from './preview-cut.js';
@@ -400,9 +401,39 @@ async function queueMentionDelivery(
     { orgId, dedupeKey: `native-mention:${delivery.id}`, executor: tx, maxAttempts: 5 });
 }
 
-export async function reconcileNativeMentions(orgId: string, source: NativeMentionSource, save?: MentionSave) {
+/** `changed`: the text did change, though a save or its publication may have recorded its references already. */
+export async function reconcileNativeMentions(orgId: string, source: NativeMentionSource, save?: MentionSave, changed = false) {
   NativeMentionSourceSchema.parse(source);
-  return db.transaction(tx => reconcileWithin(tx, orgId, source, save));
+  const { reconciled, before } = await db.transaction(async tx => {
+    const [recorded] = await tx.select({ refs: nativeReferenceStates.current_refs }).from(nativeReferenceStates).where(and(
+      eq(nativeReferenceStates.org_id, orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id)));
+    return { before: recorded?.refs ?? [], reconciled: await reconcileWithin(tx, orgId, source, save) };
+  });
+  if (reconciled) await tellReferencesChanged(orgId, source, before, reconciled.refs, changed);
+  return reconciled;
+}
+
+/** Sent when a text that names tasks, pages or documents changed: their keys (nativeMentionKey), nothing of the text. */
+export const REFERENCES_CHANGED_EVENT = 'native-mention:changed';
+
+/**
+ * Open "Mentioned in" lists read again when what they show changed. Told to the connected people who may read the text
+ * itself, by the rule the list has. Best effort: a list that hears nothing is right again on its next read.
+ */
+async function tellReferencesChanged(orgId: string, source: NativeMentionSource, before: StoredMentionRef[], after: StoredMentionRef[], changed: boolean) {
+  const keysOf = (refs: StoredMentionRef[]) => new Set(refs.filter(ref => ref.resource_type !== 'person').map(nativeMentionKey));
+  const [had, has] = [keysOf(before), keysOf(after)];
+  const keys = [...new Set([...had, ...has])].filter(key => changed || had.has(key) !== has.has(key));
+  if (keys.length === 0) return;
+  try {
+    const online = getOnlineUserIds(orgId);
+    if (online.length === 0) return;
+    const readers = rows<{ user_id: string }>(await db.execute(sql`SELECT viewer.user_id FROM unnest(${sql.param(online)}::text[]) AS viewer(user_id)
+      WHERE ${nativeSourceAccessSql(sql`viewer.user_id`, sql`${source.kind}`, sql`${source.id}`, sql`${orgId}`)}`));
+    for (const { user_id } of readers) emitToUser(orgId, user_id, REFERENCES_CHANGED_EVENT, { keys });
+  } catch {
+    console.warn('[native-mentions] open reference lists could not be told of a change');
+  }
 }
 
 /**
@@ -571,7 +602,7 @@ async function refreshMessageMentionText(tx: CoreDatabaseTransaction, orgId: str
 
 export async function handleNativeMentionReconciliation(data: { orgId: string; source: NativeMentionSource; publishOnCreate?: boolean }) {
   const parsed = NativeMentionSourceSchema.parse(data.source);
-  await reconcileNativeMentions(data.orgId, parsed);
+  await reconcileNativeMentions(data.orgId, parsed, undefined, true);
 }
 
 /**

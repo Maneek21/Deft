@@ -16,6 +16,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb, db } from '../src/lib/db.js';
 import { emitCurrentMessageToSpaceViewers, emitMessageToSpaceViewers } from '../src/lib/agent-message-run-details.js';
+import { handleNativeMentionReconciliation } from '../src/lib/native-mentions.js';
 import { bumpRealtimeAccessGeneration, setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -87,13 +88,15 @@ async function harness() {
     clients.push(socket);
     const signals: any[] = [];
     const roomEvents: any[] = [];
+    const references: any[] = [];
+    socket.on('native-mention:changed', (data: unknown) => references.push(data));
     socket.on('message:unread', (data: unknown) => signals.push(data));
     socket.on('message:new', (data: unknown) => roomEvents.push(data));
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('presence:init timed out')), 5_000);
       socket.once('presence:init', () => { clearTimeout(timer); resolve(); });
     });
-    return { socket, signals, roomEvents };
+    return { socket, signals, roomEvents, references };
   };
   return {
     io,
@@ -240,4 +243,37 @@ test('no code sends message:new past the shared sender', () => {
   const raw = readdirSync(src, { recursive: true, encoding: 'utf8' })
     .filter((file) => file.endsWith('.ts') && /\.emit\(\s*['"]message:new/.test(readFileSync(new URL(file, src), 'utf8')));
   assert.deepEqual(raw, []);
+});
+
+test('a message that names a task tells its readers which one, so an open list of mentions reads again; nobody else hears', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  const [task, page] = [randomUUID(), randomUUID()];
+  const names = (...tokens: string[]) => `${CANARY} see ${tokens.map((token) => `[[deft:${token}]]`).join(' ')}`;
+  try {
+    const [member, guest, outsider, inactive, otherOrg] = await Promise.all([
+      realtime.open(U.member), realtime.open(U.guest), realtime.open(U.outsider), realtime.open(U.inactive), realtime.open(U.member, OTHER_ORG),
+    ]);
+    const parent = await store('A thread');
+    const reply = await store(names(`person:${U.member}`, `task:${task}`), { parent });
+    const follow = () => handleNativeMentionReconciliation({ orgId: ORG, source: { kind: 'message', id: reply } });
+    await follow();
+    await waitFor(() => [member, guest].every((tab) => tab.references.length === 1), 'the readers of the room hear of it');
+    assert.deepEqual([member.references[0], guest.references[0]], [{ keys: [`task:${task}`] }, { keys: [`task:${task}`] }], 'its key only: no person, nothing of the text');
+
+    // An edit tells of what it took out as well as of what it put in.
+    await q('UPDATE messages SET content = $2 WHERE id = $1', [reply, names(`wiki_page:${page}`)]);
+    await follow();
+    await waitFor(() => member.references.length === 2, 'the edit is heard');
+    assert.deepEqual([...member.references[1].keys].sort(), [`task:${task}`, `wiki_page:${page}`]);
+
+    const plain = await store(names(`person:${U.guest}`));
+    await handleNativeMentionReconciliation({ orgId: ORG, source: { kind: 'message', id: plain } });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(member.references.length, 2, 'a person alone is no entry of such a list');
+    for (const tab of [outsider, inactive, otherOrg]) assert.deepEqual(tab.references, []);
+  } finally {
+    await q('DELETE FROM native_reference_states WHERE org_id = $1', [ORG]);
+    await realtime.close();
+  }
 });

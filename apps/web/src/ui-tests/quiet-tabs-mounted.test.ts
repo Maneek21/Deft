@@ -223,6 +223,23 @@ test('the "Mentioned in" panel asks every 60 seconds while visible, on focus and
   assert.deepEqual(errors, []);
 });
 
+test('the "Mentioned in" panel shows a mention in a message at once, and asks nothing for one of another task', async (t) => {
+  const { tab, server, reads, errors, pass, deliver } = await open(t, 'panel');
+  await tab.getByText('Weekly plan').waitFor();
+  await pass(5000);
+  const before = reads.panel;
+  await deliver('native-mention:changed', { keys: ['task:t2', 'wiki_page:t1'] });
+  await deliver('native-mention:changed');
+  await pass(5000);
+  assert.equal(reads.panel, before);
+  server.panel = ['Weekly plan', 'Chat message'];
+  for (let n = 0; n < 5; n += 1) await deliver('native-mention:changed', { keys: ['document:d1', 'task:t1'] });
+  await pass(2000);
+  assert.equal(await tab.getByText('Chat message').count(), 1, 'without waiting for the clock');
+  assert.equal(reads.panel, before + 1, 'five together are one read');
+  assert.deepEqual(errors, []);
+});
+
 test('the open Inbox reloads at once for the first live notice, then every 3 seconds, and once after the last', async (t) => {
   const { tab, server, reads, errors, pass, hide, deliver, settle } = await open(t, 'inbox');
   await tab.getByRole('button', { name: 'First' }).waitFor();
