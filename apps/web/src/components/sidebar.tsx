@@ -87,6 +87,7 @@ import { PersonAvatar } from './person-avatar';
 import { SearchButton } from './search-button';
 import { NotificationBell } from './notification-bell';
 import { DoNotDisturbSign } from './app-header';
+import { SpaceSections } from './space-sections';
 
 type AgentEmployee = AgentEmployeeHealth & {
   id: string;
@@ -232,10 +233,15 @@ function ChatSidebarContent({
 
   return (
     <>
-      {/* Spaces */}
-      <div className="flex flex-col gap-px px-2 pb-1.5">
+      {/* The person's own sections, then Spaces */}
+      <SpaceSections spaces={publicSpaces} onFailed={onChatOpened} news={(space) => {
+        const unread = Math.max(unreadCounts.get(space.id) || 0, mentionCounts.get(space.id) || 0);
+        const open = activeSpaceId === space.id && pathname.startsWith('/chat');
+        return { unread, stays: open || unread > 0 || (HUDDLES_ENABLED && activeHuddles.has(space.id)) };
+      }} header={(newSection) => (
         <GroupLabel actions={(
           <>
+            {newSection}
             {canBrowsePublicSpaces(user?.role) && (
               <button
                 onClick={() => setBrowseSpacesOpen(true)}
@@ -251,20 +257,20 @@ function ChatSidebarContent({
             </button>
           </>
         )}>Spaces</GroupLabel>
-        {publicSpaces.map((space) => {
+      )} renderSpace={(space, options) => {
           const active = activeSpaceId === space.id && pathname.startsWith('/chat');
           const unread = unreadCounts.get(space.id) || 0;
           const mentions = mentionCounts.get(space.id) || 0;
           const hasUnread = unread > 0 || mentions > 0;
 
           return (
-            <div key={space.id} className="relative">
+            <>
               <Link
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`deft-nav-row ${rowWeight(hasUnread)}`}
-                style={{ paddingRight: HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined }}
+                style={{ paddingRight: `calc(${HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : '10px'} + var(--row-options, 0px))` }}
               >
                 {space.type === 'private'
                   ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />
@@ -290,10 +296,10 @@ function ChatSidebarContent({
                   {activeHuddles.get(space.id)!.participants.length}
                 </button>
               )}
-            </div>
+              {options(HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined)}
+            </>
           );
-        })}
-      </div>
+        }} />
 
       {/* DMs */}
       <div className="flex flex-col gap-px px-2 pb-1.5">
