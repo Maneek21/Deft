@@ -550,6 +550,8 @@ test('edits to an open sheet are checked without copying it, and a refused one l
   if (!fx || !srv) return t.skip(SKIP);
 
   await withSheetsFlag('true', async () => {
+    // The budget below holds this sheet only: one that an earlier test left open would take its room.
+    await collabStateForTest().unloadIdle(5000);
     const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
       drive_id: fx!.workspaceDriveId,
       kind: 'spreadsheet',
