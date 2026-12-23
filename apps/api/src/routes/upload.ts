@@ -5,7 +5,7 @@ import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
 import { documentAttachments } from '@deft/db/documents';
 import { basename } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   canAccessAttachmentMessage,
   canAccessAttachmentTask,
@@ -13,7 +13,9 @@ import {
   authorizeAttachmentDownload,
   AttachmentDownloadAuthorityError,
 } from '../lib/attachment-access.js';
-import { localFileStore } from '../lib/file-store.js';
+import { deliverWithRelease } from '../lib/drive-file-store.js';
+import { localFileStore, StoredFileChangedError } from '../lib/file-store.js';
+import { logId } from '../lib/log-metadata.js';
 import { MAX_ATTACHMENT_BYTES, processAttachment } from '../lib/attachment-processor.js';
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
@@ -267,16 +269,27 @@ fileServingRoutes.get('/:id', async (c) => {
     try {
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
       if (fileRecord.size_bytes < 0 || fileRecord.size_bytes > MAX_ATTACHMENT_BYTES) throw new Error('Invalid file size');
-      const data = await localFileStore.get(fileRecord.storage_key, { signal, maxBytes: MAX_ATTACHMENT_BYTES });
-      if (data.length !== fileRecord.size_bytes || (fileRecord.content_sha256
-        && fileRecord.content_sha256 !== `sha256:${createHash('sha256').update(data).digest('hex')}`)) throw new Error('Stored file changed');
-      const delivery = await authorizeAttachmentDownload({ org_id: user.org_id, user_id: user.id, sid: user.sid,
-        jwt_expires_at: current.exp * 1000, file: fileRecord, signal });
-      signal.throwIfAborted();
-      if (delivery.expires_at <= Date.now()) throw new AttachmentDownloadAuthorityError('INVALID_TOKEN', 401);
-      return new Response(new Uint8Array(data), {
+      // The size and hash are checked before anything is sent, holding one small
+      // piece at a time, and checked again as the pieces go out.
+      const stream = await localFileStore.openVerified(fileRecord.storage_key, fileRecord.size_bytes, fileRecord.content_sha256, signal);
+      let delivery: Awaited<ReturnType<typeof authorizeAttachmentDownload>>;
+      try {
+        delivery = await authorizeAttachmentDownload({ org_id: user.org_id, user_id: user.id, sid: user.sid,
+          jwt_expires_at: current.exp * 1000, file: fileRecord, signal });
+        signal.throwIfAborted();
+        if (delivery.expires_at <= Date.now()) throw new AttachmentDownloadAuthorityError('INVALID_TOKEN', 401);
+      } catch (error) {
+        await stream.cancel().catch(() => undefined);
+        throw error;
+      }
+      // Ends the transfer if the bytes changed after the first check, or the reader goes away or stops reading.
+      const body = deliverWithRelease(stream, () => undefined, { signal: c.req.raw.signal, onFailure: (error) => {
+        if (error instanceof StoredFileChangedError) console.error(`[files] ${logId(fileRecord.id)} changed while it was being sent; the transfer was ended`);
+      } });
+      return new Response(body, {
         headers: {
           'Content-Type': delivery.file.detected_mime_type || 'application/octet-stream',
+          'Content-Length': String(delivery.file.size_bytes),
           'Content-Disposition': `attachment; filename="${encodeURIComponent(delivery.file.filename)}"`,
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
@@ -284,6 +297,7 @@ fileServingRoutes.get('/:id', async (c) => {
       });
     } catch (error) {
       if (error instanceof AttachmentDownloadAuthorityError) return c.json({ error: error.message, code: error.code }, error.status);
+      if (error instanceof StoredFileChangedError) console.error(`[files] ${logId(fileRecord.id)} is missing or not the file that was uploaded; nothing was sent`);
       return c.json({ error: 'File not found on disk', code: 'FILE_MISSING' }, 404);
     }
   } catch (err) {

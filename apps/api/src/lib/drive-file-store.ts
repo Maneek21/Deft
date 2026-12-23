@@ -19,9 +19,9 @@
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
+export { StoredFileChangedError as DriveFileChangedError } from './file-store.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 /** Where part files live: a folder of the uploads volume no key can name (a key is one plain file name starting with a UUID). */
@@ -227,79 +227,10 @@ export async function storedDriveFileSize(key: string): Promise<number | null> {
 // ---------------------------------------------------------------------------
 // Reading
 
-/** The stored bytes are not the ones recorded: missing, another size or another hash. */
-export class DriveFileChangedError extends Error {
-  constructor() { super('Stored file changed'); this.name = 'DriveFileChangedError'; }
-}
-
-/**
- * Opens `key` and checks, before any byte is sent, that it is exactly
- * `expectedBytes` long and hashes to `expectedSha256` (one bounded pass over
- * the open file); then answers a web stream of the same open file from its
- * start, which checks again as it goes (holding back its last chunk until
- * the check passes) and errors, cutting the response short, if the bytes
- * changed meanwhile. DriveFileChangedError when the
- * first check fails or the file is missing.
- */
-export async function openVerifiedDriveFile(key: string, expectedBytes: number, expectedSha256: string | null,
+/** Opens a stored drive file, checked before and while it is sent (LocalFileStore.openVerified). */
+export function openVerifiedDriveFile(key: string, expectedBytes: number, expectedSha256: string | null,
   signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
-  let handle: Awaited<ReturnType<typeof open>>;
-  try {
-    handle = await open(pathFor(key), 'r');
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'ENOENT') throw new DriveFileChangedError();
-    throw error;
-  }
-  try {
-    const info = await handle.stat();
-    if (info.size !== expectedBytes) throw new DriveFileChangedError();
-    if (expectedSha256 !== null) {
-      const hash = createHash('sha256');
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      let position = 0;
-      for (;;) {
-        signal?.throwIfAborted();
-        const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, position);
-        if (bytesRead === 0) break;
-        hash.update(buffer.subarray(0, bytesRead));
-        position += bytesRead;
-        if (position > expectedBytes) break;
-      }
-      if (position !== expectedBytes || `sha256:${hash.digest('hex')}` !== expectedSha256) throw new DriveFileChangedError();
-    }
-  } catch (error) {
-    await handle.close().catch(() => undefined);
-    throw error;
-  }
-  // Buffered by bytes (64 KiB), not by chunks: a reader that stops reading never makes the whole file sit in memory.
-  const source = Readable.toWeb(handle.createReadStream({ start: 0, highWaterMark: 64 * 1024, autoClose: true }), {
-    strategy: new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }),
-  }) as unknown as ReadableStream<Uint8Array>;
-  const hash = createHash('sha256');
-  let size = 0;
-  // The last chunk is held back until every byte is checked, so a file that
-  // changed after the first pass never reaches its full length: the response
-  // is cut short instead of completing.
-  let held: Uint8Array | null = null;
-  return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > expectedBytes) {
-        controller.error(new DriveFileChangedError());
-        return;
-      }
-      hash.update(chunk);
-      if (held) controller.enqueue(held);
-      held = chunk;
-    },
-    flush(controller) {
-      if (size !== expectedBytes || (expectedSha256 !== null && `sha256:${hash.digest('hex')}` !== expectedSha256)) {
-        controller.error(new DriveFileChangedError());
-        return;
-      }
-      if (held) controller.enqueue(held);
-    },
-  }));
+  return localFileStore.openVerified(key, expectedBytes, expectedSha256, signal);
 }
 
 /** A download whose reader takes nothing for this long is ended, and its slot freed. */
@@ -316,6 +247,8 @@ export const MAX_DELIVERY_MS = 30 * 60_000;
 export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: () => void, options: {
   /** The request's signal: the client going away ends the download. */
   signal?: AbortSignal; stallMs?: number; maxMs?: number;
+  /** Told once why a download ended before its last byte. */
+  onFailure?: (error: unknown) => void;
 } = {}): ReadableStream<Uint8Array> {
   const limits = { stallMs: options.stallMs ?? DELIVERY_STALL_MS, maxMs: options.maxMs ?? MAX_DELIVERY_MS };
   const reader = source.getReader();
@@ -334,6 +267,7 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   };
   const fail = (error: unknown) => {
     if (finished) return;
+    options.onFailure?.(error);
     try { out?.error(error); } catch { /* already closed */ }
     void reader.cancel(error).catch(() => undefined);
     finish();
