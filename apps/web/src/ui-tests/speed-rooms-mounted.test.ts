@@ -52,11 +52,12 @@ w.__deftApiOverride = (method, bare, full) => {
     return new Promise((resolve) => w.__posts.push({ room: post[1], body, key: w.__lastKey, answer: resolve }));
   }
   if (bare === '/api/upload' && method === 'POST') return { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'plan.txt', type: 'text/plain', size: 12 } };
+  if (bare.endsWith('/knowledge/sources')) return { body: { sources: w.__sources.filter((one) => full.split('?ids=')[1].split(',').includes(one.message_id)) } };
   const part = /^\\/api\\/spaces\\/(s\\d)\\/(members|pins|documents)$/.exec(bare);
   if (part) return { body: part[2] === 'documents' ? { linked_drive: null, can_link: false, shared: [], next_cursor: null } : [] };
   return undefined;
 };
-w.__posts = [];
+w.__posts = []; w.__sources = [];
 const plainPost = api.post;
 api.post = (path, body, options) => { w.__lastKey = options && options.headers && options.headers['Idempotency-Key']; return plainPost(path, body, options); };
 w.__saved = (at, id, extra = {}) => w.__message(id, w.__posts[at].room, { content: w.__posts[at].body.content, user_id: 'u-priya', user_name: 'Priya Shah', ...extra });
@@ -565,4 +566,17 @@ test('the first message of an empty room replaces its opening words at once', as
   assert.equal(await page.getByText('This is the start of #quiet').count(), 0);
   await accept(page, 0, 'm10');
   await row(page, 'm10').waitFor();
+});
+
+test('a page removed while the person was in another room leaves no dot on return', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => { const w = window as any; w.__sources = [{ message_id: 'a1', page_id: 'p1', slug: 'plan', title: 'Plan' }]; w.__deftDeliver('knowledge:created', { id: 'p1', space_id: 's1', source_message_id: 'a1' }); });
+  const dot = row(page, 'a1').locator('[data-knowledge-dot]').first();
+  await dot.waitFor({ state: 'attached' });
+  await leaveAndChange(page);
+  await page.evaluate(() => { (window as any).__sources = []; });
+  await select(page, 's1');
+  await row(page, 'a1').waitFor();
+  await settled(page);
+  assert.equal(await dot.count(), 0);
 });

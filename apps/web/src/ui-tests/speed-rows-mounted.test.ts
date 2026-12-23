@@ -87,7 +87,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function open(t: any) {
+async function open(t: any, clock = false) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   t.after(() => context.close());
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -96,6 +96,7 @@ async function open(t: any) {
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
+  if (clock) await page.clock.install({ time: new Date('2026-10-22T12:00:00.000Z') });
   await page.goto('http://127.0.0.1/chat?space=s1');
   await page.addScriptTag({ content: js });
   t.after(() => assert.deepEqual(errors, []));
@@ -235,4 +236,50 @@ test('a link to a message still lights it up after the rows were drawn', async (
   await page.locator('[data-message-id="m20"] .message-highlight').waitFor({ state: 'detached' });
   await page.evaluate(() => (window as any).__deftRouter.push('/chat?space=s1&message=m22'));
   await page.locator('[data-message-id="m22"] .message-highlight').waitFor();
+});
+
+/** The messages each Knowledge read asked about. */
+const marksAsked = (page: any): Promise<number[]> => page.evaluate(() => (window as any).__deftApiCalls
+  .filter((call: { path: string }) => call.path.startsWith('/api/spaces/s1/knowledge/sources?ids='))
+  .map((call: { path: string }) => call.path.split('?ids=')[1]!.split(',').length));
+
+test('Knowledge marks: opening asks about the 50 messages once, and a new message about itself only', async (t) => {
+  const page = await open(t);
+  assert.deepEqual(await marksAsked(page), [50]);
+  await arrive(page, 51);
+  await row(page, 'm51').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual(await marksAsked(page), [50, 1]);
+  // What the room hears about a page still reads them all, and only that room's.
+  await deliver(page, 'knowledge:created', { id: 'p1', space_id: 's1', source_message_id: 'm51' });
+  await page.waitForTimeout(200);
+  assert.deepEqual(await marksAsked(page), [50, 1, 51]);
+  await deliver(page, 'knowledge:created', { id: 'p2', space_id: 's2', source_message_id: 'x' });
+  await page.waitForTimeout(200);
+  assert.equal((await marksAsked(page)).length, 3);
+});
+
+test('Knowledge marks: read again every 2 minutes, every 30 seconds without a connection, and not in a hidden tab', async (t) => {
+  const page = await open(t, true);
+  const reads = async () => { await page.clock.runFor(50); return (await marksAsked(page)).length; };
+  const begin = await reads();
+  await page.clock.runFor(100_000);
+  assert.equal(await reads(), begin, 'connected: not yet');
+  await page.clock.runFor(21_000);
+  assert.equal(await reads(), begin + 1);
+  await deliver(page, 'disconnect', undefined);
+  await page.clock.runFor(31_000);
+  assert.equal(await reads(), begin + 2);
+  const hide = (hidden: boolean) => page.evaluate((now: boolean) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (now ? 'hidden' : 'visible') });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await hide(true);
+  await page.clock.runFor(300_000);
+  assert.equal(await reads(), begin + 2, 'hidden: none');
+  await hide(false);
+  assert.equal(await reads(), begin + 3, 'shown again: at once, since it is due');
+  await deliver(page, 'connect', undefined);
+  assert.equal(await reads(), begin + 4, 'connected again: what was said meanwhile was not heard');
 });
