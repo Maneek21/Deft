@@ -49,6 +49,17 @@ To search only messages, choose **From**, **In**, **Before** or **After** under 
 
 Days are in your time zone. Choose a suggestion while you type, or put a name with spaces in quotes. If a name fits several people or spaces, Deft asks which one. A filter works without other words: it lists the matching messages, newest first. To remove a filter, choose it again, or press Backspace at the start of the search box. Direct messages are searched too, but `in:` takes only spaces.
 
+## Play video and audio in a drive
+
+Open an MP4, MOV, WebM, MP3, M4A, WAV or OGG file in a drive and choose **Play**.
+The button shows the size, because the whole file is loaded before it plays.
+Nothing is loaded until you choose it, and **Stop** ends the loading. Everyone
+who can download the file can play it.
+
+What plays depends on your browser. If it can't play a file, download it. On a
+phone, Deft suggests downloading files over 25 MB, but you can still play them.
+To play an older version, download it from **Versions**.
+
 ## Connect an AI client
 
 Start a workspace first. Sign in as the person whose permissions the client should use, open **Settings → Personal AI connections**, and choose your client. For a token connection, select the smallest set of permissions you need. Copy the generated endpoint (`https://<your-api-host>/api/mcp/v1`) and token into a client that supports streamable HTTP MCP and bearer headers.
