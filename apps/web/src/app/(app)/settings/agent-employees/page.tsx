@@ -143,6 +143,8 @@ function AgentDetails({ href, children }: { href: string | null; children: React
 function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
   const state = emp.program_status?.state;
   if (!state) return detail;
+  // On, and still paused: the workspace has members' own agents off.
+  if (state === 'paused' && emp.is_active) return detail;
   if (!canOpen) {
     const person = emp.access_profile?.owner_name || 'a workspace owner or admin';
     if (state === 'stopped' && !emp.is_active) return `It is also paused. Ask ${person} to have it restarted, then resumed.`;

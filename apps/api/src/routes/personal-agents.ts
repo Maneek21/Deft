@@ -17,8 +17,8 @@ const connectSchema = z.strictObject({ program: z.enum(PERSONAL_PROGRAMS) });
 const settingSchema = z.strictObject({ enabled: z.boolean() });
 
 const invalid = (c: Context) => c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-const failed = (c: Context, what: string) => {
-  console.error(`[personal-agents] could not ${what}`);
+const failed = (c: Context) => {
+  console.error('[personal-agents] a request failed');
   return c.json({ error: 'Something went wrong. Try again.', code: 'INTERNAL_ERROR' }, 500);
 };
 
@@ -62,7 +62,7 @@ personalAgentRoutes.get('/', async (c) => {
       channel_url: agentChannelEndpointUrl(),
     });
   } catch {
-    return failed(c, 'list a person’s own agents');
+    return failed(c);
   }
 });
 
@@ -77,7 +77,7 @@ personalAgentRoutes.post('/', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({ agent: (await ownAgents(user)).find((agent) => agent.id === made.id), keys: made.keys }, 201);
   } catch {
-    return failed(c, 'connect an agent');
+    return failed(c);
   }
 });
 
@@ -90,7 +90,7 @@ personalAgentRoutes.post('/:id/setup-code', async (c) => {
     c.header('Cache-Control', 'no-store');
     return c.json({ keys: renewed.value });
   } catch {
-    return failed(c, 'make a setup code');
+    return failed(c);
   }
 });
 
@@ -105,6 +105,6 @@ personalAgentRoutes.put('/setting', async (c) => {
     }
     return c.json({ enabled: body.data.enabled });
   } catch {
-    return failed(c, 'change the workspace setting');
+    return failed(c);
   }
 });

@@ -145,13 +145,16 @@ test('the switch ends a wait in an open connection at once and deletes nothing; 
   const listed = async () => {
     const people = (await web(person, 'GET', '/members')).body as unknown as Array<Record<string, any>>;
     const agent = people.find((each) => each.id === own.user_id || each.user_id === own.user_id)!;
-    return [(await web(admin, 'GET', '/personal')).body.enabled, (await web(person, 'GET', '/personal')).body.enabled, agent.agent_can_invoke];
+    // The side menu and the page of all agents read this list.
+    const states = await Promise.all([[person, '?expand=sidebar'], [admin, '?expand=sidebar'], [admin, '?expand=stats']].map(async ([actor, query]) =>
+      ((await web(actor!, 'GET', `/agents${query}`)).body as unknown as Array<Record<string, any>>).find((each) => each.id === own.id)!.program_status.state === 'paused'));
+    return [(await web(admin, 'GET', '/personal')).body.enabled, (await web(person, 'GET', '/personal')).body.enabled, agent.agent_can_invoke, ...states];
   };
-  assert.deepEqual(await listed(), [false, false, false]);
+  assert.deepEqual(await listed(), [false, false, false, true, true, true]);
   assert.deepEqual(await count(), had);
   assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
   assert.deepEqual([await ping(own), (await channel(own, 'connect')).status], [200, 200]);
-  assert.deepEqual(await listed(), [true, true, true]);
+  assert.deepEqual(await listed(), [true, true, true, false, false, false]);
   assert.deepEqual(await count(), had);
 });
 
