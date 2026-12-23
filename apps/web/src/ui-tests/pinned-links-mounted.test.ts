@@ -307,6 +307,8 @@ test('on a phone every link takes a finger, and the bar is at most two lines abo
     const row = bar.locator('[data-pinned-links] > *');
     assert.equal(await row.count(), 4);
     assert.deepEqual(await tapFaults(row), []);
+    // The address is cut, the words are not.
+    assert.deepEqual(await row.locator('.truncate').evaluateAll((all: HTMLElement[]) => all.map((el) => el.scrollWidth > el.clientWidth)), [false, true, false]);
     for (const control of [...await row.all(), all]) {
       const size = await tapSize(control);
       assert.ok(size.width >= 43.5 && size.height >= 43.5, JSON.stringify(size));
@@ -327,6 +329,22 @@ test('on a phone every link takes a finger, and the bar is at most two lines abo
     await page.evaluate(() => (window as any).__deftDeliver('pins:updated', { space_id: 's1' }));
     await bar.getByText('No links here').waitFor();
     assert.ok((await bar.boundingBox()).height <= 45, 'without links it stays one line');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('on a phone every site named in brackets can be read', async () => {
+  const other = (n: number) => `<a href="https://elsewhere${n}.example/x">docs.company.example</a>`;
+  const { page, bar, errors, close } = await open({ m50: `<p>${other(1)} ${other(2)} ${other(3)}</p>` }, { width: 390, phone: true });
+  try {
+    const boxes = [];
+    for (const n of [1, 2, 3]) boxes.push(await bar.getByText(`(elsewhere${n}.example)`).boundingBox());
+    const links = await bar.locator('[data-pinned-links] a').evaluateAll((all: HTMLElement[]) => all.map((a) => { const { left, right, top, bottom } = a.getBoundingClientRect(); return { left, right, top, bottom }; }));
+    boxes.forEach((box, n) => {
+      assert.ok(box.x + box.width <= 390 && box.x + box.width <= links[n].right + 0.5, 'inside its link');
+      links.forEach((link, m) => assert.ok(m === n || link.left >= box.x + box.width || link.right <= box.x || link.top >= box.y + box.height || link.bottom <= box.y, 'not over another link'));
+    });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });
