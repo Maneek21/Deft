@@ -2219,3 +2219,108 @@ test('Discard then Retry keeps the description read-only until the deleted proje
   assert.equal(await panel.getByText(error).count(), 0);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
 });
+
+// ── Removing a file from a task ──────────────────────────────────────────────
+
+const FILES = 'GET /api/tasks/t4/attachments';
+const REMOVE = 'DELETE /api/tasks/t4/attachments/f1';
+const attached = (id: string, filename: string, can_remove: boolean) => ({ id, filename, mime_type: 'application/pdf', size_bytes: 12, storage_key: id, created_at: '2026-12-01T09:00:00.000Z', can_remove });
+const MINE = attached('f1', 'proof.pdf', true);
+const THEIRS = attached('f2', 'quote.pdf', false);
+const openFiles = async (t: any, options: Options = {}) => {
+  const opened = await open(t, { at: AT_T4, answers: { [FILES]: [MINE, THEIRS] }, ...options });
+  await panelOf(opened.page).getByRole('tab', { name: /^Attachments/ }).click();
+  await panelOf(opened.page).getByRole('button', { name: 'quote.pdf', exact: true }).waitFor();
+  return opened;
+};
+const fileRow = (page: any, name: string) => panelOf(page).getByRole('listitem').filter({ hasText: name });
+const askToRemove = async (page: any) => {
+  await panelOf(page).getByRole('button', { name: 'Remove proof.pdf' }).click();
+  const ask = page.getByRole('dialog', { name: 'Remove this file?' }).or(page.getByRole('alertdialog', { name: 'Remove this file?' }));
+  await ask.getByText('"proof.pdf" will be removed from this task. This can\'t be undone.').waitFor();
+  return ask;
+};
+const filesNow = (page: any, files: unknown[]) => page.evaluate(([key, rows]: any[]) => { (window as any).__deftTestData.answers[key] = rows; }, [FILES, files]);
+
+test('the bin is only beside a file this person may remove, it asks first, and the file goes once the server said yes', async (t) => {
+  const { page, errors } = await openFiles(t);
+  assert.equal(await panelOf(page).getByRole('button', { name: /^Remove / }).count(), 1);
+  await (await askToRemove(page)).getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/t4/attachments/f1'), 0);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 1);
+
+  await hold(page, REMOVE);
+  await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'DELETE'));
+  await page.waitForTimeout(100);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 1, 'it stays until the server answers');
+  await filesNow(page, [THEIRS]);
+  await letGo(page);
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/t4/attachments/f1'), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a file that could not be removed stays, and a message says so', async (t) => {
+  const refusals: Array<[unknown, string]> = [
+    [{ status: 500, body: { error: 'Failed to remove file' } }, '"proof.pdf" could not be removed. Try again.'],
+    [{ status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }, '"proof.pdf" could not be removed. It may be gone already, or you may no longer be allowed to remove it.'],
+    [{ status: 409, body: { error: 'This project has been deleted.', code: 'PROJECT_DELETED' } }, 'This project has been deleted.'],
+    ['network-error', '"proof.pdf" could not be removed. Check your connection and try again.'],
+  ];
+  for (const [answer, words] of refusals) {
+    const { page, errors } = await openFiles(t, { refused: { [REMOVE]: answer } });
+    await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+    await page.getByText(words, { exact: true }).waitFor();
+    assert.equal(await fileRow(page, 'proof.pdf').count(), 1, words);
+    await works(page);
+    await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+    await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a file removed on another screen leaves this one, and an older answer does not bring it back', async (t) => {
+  const { page, errors } = await openFiles(t);
+  const removedElsewhere = () => page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['attachments'] }));
+  // A read that is slow, and still holds both files.
+  await page.evaluate(([key, rows]: any[]) => {
+    const { __deftApiOverride: answer } = window as any;
+    let first = true;
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (`${method} ${bare}` !== key || !first) return answer(method, bare, full);
+      first = false;
+      return new Promise((resolve) => { (window as any).__oldAnswer = () => resolve({ body: rows }); });
+    };
+  }, [FILES, [MINE, THEIRS]]);
+  await removedElsewhere();
+  await page.waitForFunction(() => (window as any).__oldAnswer);
+  await filesNow(page, [THEIRS]);
+  await removedElsewhere();
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  await page.evaluate(() => (window as any).__oldAnswer());
+  await page.waitForTimeout(100);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 0);
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+  // A change to something else in the task does not read the files again.
+  const reads = await sent(page, 'GET', '/api/tasks/t4/attachments');
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['status'] }));
+  await page.waitForTimeout(100);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4/attachments'), reads);
+  assert.deepEqual(errors, []);
+});
+
+test('a file just added can be removed at once, and stays while the list is read again', async (t) => {
+  const { page } = await openFiles(t, { answers: { [FILES]: [THEIRS] } });
+  await page.route(/\/api\/upload\?/, (route: any) => route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'f1', name: 'proof.pdf', type: 'application/pdf', size: 12, url: 'proof' }) }));
+  await hold(page, FILES);
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', changed_fields: ['attachments'] }));
+  await panelOf(page).locator('input[type="file"]').setInputFiles({ name: 'proof.pdf', mimeType: 'application/pdf', buffer: Buffer.from('twelve bytes') });
+  await panelOf(page).getByRole('button', { name: 'Remove proof.pdf' }).waitFor();
+  await letGo(page);
+  await page.waitForTimeout(100);
+  await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+});
