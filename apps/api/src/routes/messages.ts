@@ -10,6 +10,7 @@ import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardE
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
@@ -125,9 +126,10 @@ async function getReactionsForMessages(messageIds: string[]) {
 /**
  * Loads a message for a caller who is a member of its space. With
  * `access: 'read'` the caller may instead be reading a public space before
- * joining it (never a guest); every write keeps the default.
+ * joining it (never a guest); every write keeps the default. `photo` is the
+ * sender's photo to select, the stored one unless given.
  */
-async function getVisibleMessage(messageId: string, orgId: string, userId: string, access: 'member' | 'read' = 'member') {
+async function getVisibleMessage(messageId: string, orgId: string, userId: string, access: 'member' | 'read' = 'member', photo: ReturnType<typeof avatarInRows> = users.avatar_url) {
   const [msg] = await db.select({
     id: messages.id,
     org_id: messages.org_id,
@@ -140,7 +142,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
     created_at: messages.created_at,
     edited_at: messages.edited_at,
     user_name: users.name,
-    user_avatar: users.avatar_url,
+    user_avatar: photo,
     user_timezone: users.timezone,
     user_kind: users.kind,
   })
@@ -330,7 +332,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarInRows(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -340,7 +342,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarInRows(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -357,7 +359,7 @@ messageRoutes.get('/:spaceId', async (c) => {
         getReplyStats(messageIds),
         getMessageAttachments(messageIds, user.org_id),
       ]);
-      const projected = await projectMessagesForViewer(user, unique);
+      const projected = await withAvatars(c, await projectMessagesForViewer(user, unique), 'user_id', 'user_avatar');
       // A deleted message stays in the list as a placeholder, without what it said.
       const result = projected.map(msg => withoutDeletedContent({
         ...msg,
@@ -404,7 +406,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarInRows(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -443,7 +445,7 @@ messageRoutes.get('/:spaceId', async (c) => {
     }
 
     // Merge reactions, reply stats, and thread unread state
-    const messagesWithExtras = (await projectMessagesForViewer(user, result)).map((msg) => {
+    const messagesWithExtras = (await withAvatars(c, await projectMessagesForViewer(user, result), 'user_id', 'user_avatar')).map((msg) => {
       const replyStats = replyStatsMap.get(msg.id);
       const replyCount = replyStats?.reply_count ?? 0;
       const latestReplyAt = replyStats?.latest_reply_at ?? null;
@@ -664,7 +666,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
     const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
     const answer = {
-      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+      ...messageWithUser, user_avatar: avatarFor(c, user.id, userData?.avatar_url), ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
     };
 
     if (replayed) return c.json(answer, 201);
@@ -1104,7 +1106,7 @@ messageRoutes.get('/:id/thread', async (c) => {
     const user = c.get('user');
     const messageId = c.req.param('id');
 
-    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read');
+    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read', avatarInRows(c));
     if (!parentMsg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1121,7 +1123,7 @@ messageRoutes.get('/:id/thread', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarInRows(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -1144,7 +1146,9 @@ messageRoutes.get('/:id/thread', async (c) => {
       getReactionsForMessages(attachmentMessageIds),
       getMessageAttachments(attachmentMessageIds, user.org_id),
     ]);
-    const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(user, [parentMsg, ...replies]);
+    const [projectedParent, ...projectedReplies] = await withAvatars(
+      c, await projectMessagesForViewer(user, [parentMsg, ...replies]), 'user_id', 'user_avatar',
+    );
     const parentWithReactions = {
       ...projectedParent!,
       reactions: reactionsMap.get(parentMsg.id) ?? [],
@@ -1263,7 +1267,7 @@ messageRoutes.get('/:spaceId/read-receipts', async (c) => {
     const receipts = await db.select({
       user_id: spaceMembers.user_id,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       last_read_at: spaceMembers.last_read_at,
       last_read_message_id: spaceMembers.last_read_message_id,
       show_read_receipts: users.show_read_receipts,

@@ -297,6 +297,7 @@ jobs:
           src/lib/invite-two-step-mounted.test.ts
           src/lib/members-admin-actions-mounted.test.ts
           src/lib/members-buy-seats-mounted.test.ts
+          src/lib/avatar-image-mounted.test.ts
           src/lib/ai-key-check-mounted.test.ts
           src/lib/members-remove-personal-drive-mounted.test.ts
           src/lib/chat-documents-mounted.test.ts

@@ -3,6 +3,12 @@ import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+/**
+ * Asks lists for a short photo address instead of the photo itself
+ * (lib/avatar-photos.ts). An API that does not know it answers as before, and
+ * Accept needs no cross-origin permission of its own.
+ */
+const ACCEPT = 'application/json;avatars=address, */*';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
   '/api/auth/signup',
@@ -339,6 +345,7 @@ class ApiClient {
       this.refreshToken = localStorage.getItem('deft-refresh-token');
     }
     const headers = new Headers(options.headers);
+    if (!headers.has('Accept')) headers.set('Accept', ACCEPT);
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
 
     // Proactive refresh: if we have a refresh token but no access token

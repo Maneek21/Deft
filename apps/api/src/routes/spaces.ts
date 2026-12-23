@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
@@ -654,7 +655,7 @@ spaceRoutes.get('/:id/members', async (c) => {
       id: users.id,
       name: users.name,
       email: users.email,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       kind: users.kind,
       last_seen_at: users.last_seen_at,
       status_emoji: users.status_emoji,

@@ -18,6 +18,7 @@ import {
   type TaskAgentProgressPayload,
 } from './lib/task-realtime.js';
 import { taskAliasColumns, visibleTaskSql } from './lib/task-visibility.js';
+import { AVATAR_ADDRESS_SOCKETS, AVATAR_STORED_SOCKETS } from './lib/avatar-address.js';
 import { socketAllowedWebOrigins, socketOriginAllowed } from './lib/web-origins.js';
 
 export type SocketUser = {
@@ -1021,6 +1022,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         `org:${user.org_id}`,
         `org-user:${user.org_id}:${user.id}`,
       ];
+      dataRooms.push(socket.handshake.query.avatars === 'address' ? AVATAR_ADDRESS_SOCKETS : AVATAR_STORED_SOCKETS);
       if (user.role !== 'guest') dataRooms.push(`org-members:${user.org_id}`);
       await socket.join(dataRooms);
     } catch (error) {
