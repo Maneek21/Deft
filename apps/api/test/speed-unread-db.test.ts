@@ -1,6 +1,7 @@
 /**
- * The unread chats of GET /api/dashboard read each joined room through message_top_level_org_space_created_idx,
- * counting after its read marker only. The answers are compared with the statement the route ran before, on random rooms: ties in time, markers on the microsecond, no marker, replies, deleted
+ * The unread chats of GET /api/dashboard and the badges of GET /api/spaces/unread read each joined room through
+ * message_top_level_org_space_created_idx, after its read marker only. The answers are compared with the statements
+ * the two routes ran before, on random rooms: ties in time, markers on the microsecond, no marker, replies, deleted
  * messages, notes and the reader's own messages.
  *
  * Run: pnpm --filter @deft/api test test/speed-unread-db.test.ts
@@ -31,6 +32,7 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
 
 const { closeDb } = await import('../src/lib/db.js');
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
+const { spaceRoutes } = await import('../src/routes/spaces.js');
 
 async function get(userId: string, path: string) {
   const app = new Hono();
@@ -39,6 +41,7 @@ async function get(userId: string, path: string) {
     await next();
   });
   app.route('/api/dashboard', dashboardRoutes);
+  app.route('/api/spaces', spaceRoutes);
   seen.length = 0;
   recording = true;
   try {
@@ -62,6 +65,14 @@ const HOME_BEFORE = `with counted as (
     where m.space_id = counted.space_id and m.created_at = counted.last_at and m.is_deleted = false and m.parent_id is null
     order by m.created_at desc, m.id desc limit 1) latest on true
   where counted.unread_count > 0`;
+
+/** The badges as their earlier statement gave them. */
+const BADGES_BEFORE = `select sm.space_id, count(*)::int as unread from space_members sm
+  join spaces s on s.id = sm.space_id join messages m on m.space_id = s.id
+  where sm.user_id = $1 and s.org_id = $2 and s.is_archived = false
+    and m.created_at > coalesce(sm.last_read_at, 'epoch'::timestamp) and m.is_deleted = false
+    and m.metadata->>'kind' is distinct from 'system_note' and m.user_id != $1 and m.parent_id is null
+  group by sm.space_id`;
 
 before(async () => {
   if (skip) return;
@@ -146,9 +157,25 @@ test('Home lists the same unread chats, counts and last messages as before', { s
   assert.ok(listed > ROOMS, `${listed} unread chats compared`);
 });
 
-test('Home\'s count enters the index at the read marker', { skip }, async () => {
+test('the badges are the same as before', { skip }, async () => {
+  const order = (a: any, b: any) => a.space_id.localeCompare(b.space_id);
+  let rooms = 0;
+  for (const id of people) {
+    const expected = (await client.query(BADGES_BEFORE, [id, org])).rows.sort(order);
+    assert.deepEqual((await get(id, '/api/spaces/unread')).sort(order), expected);
+    assert.equal(seen.length, 1);
+    rooms += expected.length;
+  }
+  assert.ok(rooms > ROOMS, `${rooms} badges compared`);
+});
+
+test('both reads enter the index at the read marker', { skip }, async () => {
   await get(people[0]!, '/api/dashboard?tz=UTC');
   const home = await indexConditions(seen.find(({ text }) => /inner join lateral/.test(text))!);
   assert.equal(home.length, 2, 'the count and the last message');
   assert.equal(home.filter((condition) => /created_at > COALESCE\(space_members\.last_read_at/.test(condition)).length, 1);
+  await get(people[0]!, '/api/spaces/unread');
+  const badges = await indexConditions(seen[0]!);
+  assert.equal(badges.length, 1);
+  assert.match(badges[0]!, /org_id = .*space_id = .*created_at > COALESCE\(space_members\.last_read_at/);
 });

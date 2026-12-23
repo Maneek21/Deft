@@ -325,17 +325,14 @@ spaceRoutes.get('/unread', async (c) => {
   try {
     const user = c.get('user');
 
-    const counts = await db.select({
-      space_id: spaceMembers.space_id,
-      unread: sql<number>`count(*)::int`,
-    })
-      .from(spaceMembers)
-      .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
-      .innerJoin(messages, eq(messages.space_id, spaces.id))
+    // One count per joined room, of the messages after its marker only. A
+    // message carries its room's workspace, which leads the index this reads
+    // (message_top_level_org_space_created_idx).
+    const unread = db.select({ count: sql<number>`count(*)::int`.as('unread_count') })
+      .from(messages)
       .where(and(
-        eq(spaceMembers.user_id, user.id),
-        eq(spaces.org_id, user.org_id),
-        eq(spaces.is_archived, false),
+        eq(messages.org_id, user.org_id),
+        eq(messages.space_id, spaceMembers.space_id),
         // Compare the joined marker in PostgreSQL to preserve microseconds.
         sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
         eq(messages.is_deleted, false),
@@ -343,7 +340,19 @@ spaceRoutes.get('/unread', async (c) => {
         sql`${messages.user_id} != ${user.id}`,
         isNull(messages.parent_id),
       ))
-      .groupBy(spaceMembers.space_id);
+      .as('unread');
+    const counts = await db.select({
+      space_id: spaceMembers.space_id,
+      unread: unread.count,
+    })
+      .from(spaceMembers)
+      .innerJoin(spaces, eq(spaceMembers.space_id, spaces.id))
+      .innerJoinLateral(unread, sql`${unread.count} > 0`)
+      .where(and(
+        eq(spaceMembers.user_id, user.id),
+        eq(spaces.org_id, user.org_id),
+        eq(spaces.is_archived, false),
+      ));
 
     return c.json(counts);
   } catch (err) {
