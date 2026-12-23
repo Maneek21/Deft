@@ -36,6 +36,8 @@ type DeveloperPayload = {
     owner_left?: boolean;
     is_active: boolean;
     runtime_kind?: string | null;
+    /** False for a member's own Claude or Codex. */
+    can_have_schedules?: boolean;
     job_title?: string | null;
     wake_mode?: string | null;
     certification_status?: string | null;
@@ -666,7 +668,7 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      {!needsOwner && !ownAgent && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
+      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field

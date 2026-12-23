@@ -14,7 +14,7 @@ import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
 import { bringIntoView, read, send } from '@/lib/settings-request';
 import { useAuth } from '@/lib/auth-context';
-import { ownAgentKind, type AgentContact } from '@/lib/agent-bridge-setup';
+import type { AgentContact } from '@/lib/agent-bridge-setup';
 import { useSetupCodeNote } from '@/hooks/use-agent-states';
 import { Copy, Loader2, Plus, Trash2, Webhook, AlertCircle } from 'lucide-react';
 
@@ -132,7 +132,7 @@ export default function WebhooksPage() {
           <code className="mx-1">x-deft-webhook-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>,
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
           Requests without a valid signature are refused.
-          {agent && !ownAgentKind(agent.runtime_kind) && <> A webhook chosen in one of the agent&apos;s schedules starts that schedule instead.</>}
+          {agent && agent.can_have_schedules !== false && <> A webhook chosen in one of the agent&apos;s schedules starts that schedule instead.</>}
         </p>
         {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
       </div>
