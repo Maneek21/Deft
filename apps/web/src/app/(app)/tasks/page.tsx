@@ -611,8 +611,8 @@ export default function TasksPage() {
   };
 
   // Socket: live updates for the task list. Task events carry ids only; the
-  // changed rows are read through the audience-checked list endpoint, those of
-  // one second together. The table reads its page again: its order, filters and
+  // changed rows are read through the audience-checked list endpoint: a single
+  // change at once, more of them once a second. The table reads its page again: its order, filters and
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
