@@ -2091,7 +2091,7 @@ export function SpaceChat({
             switch (command) {
               case 'task': {
                 const request = ++taskRequest.current;
-                // The composer lets go of the typed title only when this is over, so the form has to be there first.
+                // The composer has the typed title again if this fails, so the form has to be there first.
                 setTaskFormAwaited(true);
                 try {
                   await TaskFromChat.load();
