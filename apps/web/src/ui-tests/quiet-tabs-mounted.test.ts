@@ -110,10 +110,21 @@ async function open(t: any, show: 'chips' | 'panel' | 'inbox') {
   await tab.goto(`${ORIGIN}/page?show=${show}`);
   const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
   /** Lets `ms` pass in steps, with a real pause after each for the reads it started. */
-  const pass = async (ms: number, step = 1000) => { for (let at = 0; at < ms; at += step) { await tab.clock.runFor(Math.min(step, ms - at)); if (step >= 1000) await new Promise((r) => setTimeout(r, 5)); } await settle(); };
-  const during = async (ms: number) => { const from = { ...reads }; await pass(ms); return { resolve: reads.resolve - from.resolve, panel: reads.panel - from.panel, inbox: reads.inbox - from.inbox }; };
+  const pass = async (ms: number, step = ms > 60_000 ? 5000 : 1000) => {
+    for (let at = 0; at < ms; at += step) {
+      await tab.clock.runFor(Math.min(step, ms - at));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await settle();
+  };
+  const during = async (ms: number) => {
+    const from = { ...reads };
+    await pass(ms);
+    return { resolve: reads.resolve - from.resolve, panel: reads.panel - from.panel, inbox: reads.inbox - from.inbox };
+  };
   const hide = (hidden: boolean) => tab.evaluate((next: boolean) => (window as any).__setHidden(next), hidden).then(settle);
-  const deliver = (event: string, payload: unknown = {}) => tab.evaluate(([name, value]: [string, unknown]) => (window as any).__deftDeliver(name, value), [event, payload]);
+  const deliver = (event: string, payload: unknown = {}) =>
+    tab.evaluate(([name, value]: [string, unknown]) => (window as any).__deftDeliver(name, value), [event, payload]);
   await settle();
   return { tab, server, reads, asked, errors, pass, during, hide, deliver, settle };
 }
@@ -153,4 +164,34 @@ test('a chip whose target is no longer the reader\'s loses its title within 30 s
   await pass(60_000);
   await hide(false);
   assert.equal(await tab.getByText('Title of t2').count(), 0);
+});
+
+test('the "Mentioned in" panel asks every 60 seconds while visible, on focus and on live events, never while hidden', async (t) => {
+  const { tab, server, reads, errors, pass, during, hide, deliver, settle } = await open(t, 'panel');
+  await tab.getByText('Weekly plan').waitFor();
+  const visible = await during(10 * 60_000);
+  t.diagnostic(`visible, 10 minutes: ${visible.panel} requests`);
+  assert.equal(visible.panel, 10);
+
+  // A mention added in a task shows at once; a description being typed reloads the list at most every 10 seconds.
+  server.panel = ['Weekly plan', 'Release notes'];
+  await deliver('task:description_changed', { id: 't9' });
+  await tab.getByText('Release notes').waitFor();
+  const before = reads.panel;
+  for (let n = 0; n < 9; n += 1) { await deliver('task:description_changed', { id: 't9' }); await pass(1000); }
+  assert.equal(reads.panel, before);
+  await pass(2000);
+  assert.equal(reads.panel, before + 1, 'one read after the last event');
+
+  await hide(true);
+  await deliver('task:created', { id: 't10' });
+  assert.equal((await during(10 * 60_000)).panel, 0);
+  const hidden = reads.panel;
+  await hide(false);
+  assert.equal(reads.panel, hidden + 1, 'one read on return');
+  await pass(5000);
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await settle();
+  assert.equal(reads.panel, hidden + 2, 'and one on focus');
+  assert.deepEqual(errors, []);
 });
