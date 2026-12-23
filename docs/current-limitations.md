@@ -85,7 +85,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Calendar subscriptions through ICS are read-only and are fetched only from public internet addresses on ports 80 and 443, except exact feed URLs a self-hosted operator lists in `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`; native Deft calendar events are writable inside Deft.
 - A Deft event repeats every day, week or month, on the day of its first date. The 31st falls on the last day of a shorter month. An edit changes all its dates; one date can be deleted but not changed on its own. The clock time follows the time zone of the person who made it.
 - The published calendar feed has a repeating event as one series, with its deleted dates left out.
-- Everyone who sees an event can set their own reminder on it: at the start, or 5, 10 or 30 minutes, an hour or a day before. Nobody else sees it. A repeating event reminds before every date. After a time in which the server was off, the reminder that was waiting comes late, and those of other missed dates do not come.
+- Everyone who sees an event can set their own reminder on it: at the start, or 5, 10 or 30 minutes, an hour or a day before. Nobody else sees it. A repeating event reminds before every date. An all-day event starts at the person's own midnight, also after a change of time zone. After a time in which the server was off, the reminder that was waiting comes late, and those of other missed dates do not come.
 - A single event that is taken out of a subscribed calendar goes from Deft after the next complete reading, unless it has already begun.
 
 ## Apps and Modules

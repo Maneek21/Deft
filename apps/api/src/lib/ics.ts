@@ -109,8 +109,11 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
 
   const { dates, limited, outOfTime } = seriesDates(series, now);
   for (const date of dates) out.push(seriesEvent(date));
-  return { events: out, series: seriesIds, unread, complete: !outOfTime && /^END:VCALENDAR\s*$/im.test(text), limited };
+  return { events: out, series: seriesIds, unread, complete: !outOfTime && isWholeFile(text), limited };
 }
+
+/** The file begins with its first line and ends with its last, so nothing is missing at either end. */
+const isWholeFile = (text: string): boolean => /^\uFEFF?\s*BEGIN:VCALENDAR[^\S\r\n]*[\r\n]/i.test(text) && /[\r\n]END:VCALENDAR[\s\0]*$/i.test(text);
 
 /** Every date of a series carries its id, and an index entry holds under 2,700 bytes: a longer id is kept as its hash. */
 const shortUid = (uid: string): string => Buffer.byteLength(uid) > 2_000 ? createHash('sha256').update(uid).digest('hex') : uid;
@@ -206,15 +209,8 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
   ];
   if (opts.description) lines.push(`X-WR-CALDESC:${escapeText(opts.description)}`);
 
-  const zones = new Map<string, number>();
-  for (const { repeating } of events) {
-    const zone = repeating && icsZoneOf(repeating);
-    if (zone) zones.set(zone, Math.min(zones.get(zone) ?? Infinity, repeating.timestamp.getTime()));
-  }
-  const now = Date.now();
-  for (const [zone, first] of zones) {
-    lines.push(...zoneIcsLines(zone, new Date(Math.min(now, Math.max(first, now - 5 * YEAR))), new Date(now + 2 * YEAR), new Date(first)));
-  }
+  const zones = new Set(events.flatMap(({ repeating }) => (repeating && icsZoneOf(repeating)) || []));
+  for (const zone of zones) lines.push(...zoneLines(zone, stamp.slice(0, 8)));
 
   for (const e of events) {
     if (!e.start || !(e.start instanceof Date)) continue;
@@ -243,6 +239,18 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
 }
 
 const YEAR = 366 * 86_400_000;
+const zonesOfDay: { day: string; lines: Map<string, string[]> } = { day: '', lines: new Map() };
+/** A zone's clock changes from five years ago to two years ahead, worked out once a day for all calendars. */
+function zoneLines(zone: string, day: string): string[] {
+  if (zonesOfDay.day !== day) Object.assign(zonesOfDay, { day, lines: new Map() });
+  let lines = zonesOfDay.lines.get(zone);
+  if (!lines) {
+    const now = Date.now();
+    lines = zoneIcsLines(zone, new Date(now - 5 * YEAR), new Date(now + 2 * YEAR), new Date(0));
+    zonesOfDay.lines.set(zone, lines);
+  }
+  return lines;
+}
 
 function formatUTC(d: Date): string {
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');

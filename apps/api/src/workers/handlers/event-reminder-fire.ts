@@ -1,6 +1,6 @@
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { syncNotificationToAttention } from '../../lib/attention.js';
-import { queueReminder, takeDueReminder, waitingEventReminders, type ReminderDate } from '../../lib/event-reminders.js';
+import { queueReminder, rescheduleWorkspaceZone, takeDueReminder, waitingEventReminders, type ReminderDate } from '../../lib/event-reminders.js';
 import { calendarDayInZone } from '../../lib/task-dates.js';
 import { emitToUser } from '../../socket.js';
 import type { JobData } from '../types.js';
@@ -24,11 +24,17 @@ export async function eventReminderFireHandler(job: JobData): Promise<void> {
     body: whenText(date),
     link: `/calendar?view=day&date=${calendarDayInZone(date.timezone, 0, date.start)}`,
     // notification_reminder_unique: one notice for each date and choice.
-    metadata: { reminder_id: `${reminder.id}:${date.start.toISOString()}:${reminder.minutes_before}` },
+    metadata: { reminder_id: `${reminder.id}:${date.stored.toISOString()}:${reminder.minutes_before}` },
   }, { channel: 'calendar', onConflictDoNothing: true }, tx));
   if (!notification) return;
   await syncNotificationToAttention(notification).catch(() => console.warn('[event-reminder] Attention write failed'));
   emitToUser(notification.org_id, notification.user_id, 'notification:new', notification);
+}
+
+/** Moves the reminders on all-day events after the workspace's time zone changed. */
+export async function eventReminderZoneHandler(job: JobData): Promise<void> {
+  const { orgId } = (job.data ?? {}) as { orgId?: unknown };
+  if (typeof orgId === 'string') await rescheduleWorkspaceZone(orgId);
 }
 
 /** Queues every waiting reminder again when the server starts. Safe to repeat. */

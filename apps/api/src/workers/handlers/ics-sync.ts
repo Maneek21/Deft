@@ -139,18 +139,18 @@ export async function syncOne(sub: {
     // far back, and single events. A date with notes stays when it has begun,
     // or when it may only have been left out of a feed read in part. A single
     // event that has begun stays, since many feeds list only recent events.
-    let touched = changed.length > 0;
+    const touched = new Set(changed.map(([, event]) => event.metadata.ics_uid));
     if (feed.complete) {
       const gone = [...stored.values()].filter((row) => !wanted.has(row.external_id) && row.uid
         && (feed.series.has(row.uid) || row.external_id !== externalId(sub.id, row.uid, null)
           || (row.starts_at >= now.getTime() && !feed.unread.has(row.uid))));
-      touched ||= gone.length > 0;
+      for (const row of gone) touched.add(row.uid!);
       const keepNoted = (row: StoredRow) => feed.limited || row.starts_at < now.getTime();
       await removeEvents(tx, gone.filter((row) => !keepNoted(row)).map((row) => row.id), false);
       await removeEvents(tx, gone.filter(keepNoted).map((row) => row.id), true);
     }
 
-    if (touched) await rescheduleEventReminders({ orgId: sub.org_id, icsSubscriptionId: sub.id }, tx);
+    if (touched.size > 0) await rescheduleEventReminders({ orgId: sub.org_id, icsSubscriptionId: sub.id, icsUids: [...touched] }, tx);
 
     await tx
       .update(icsSubscriptions)

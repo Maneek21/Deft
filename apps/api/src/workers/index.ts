@@ -464,6 +464,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/event-reminder-fire.js');
       return mod.eventReminderFireHandler;
     }
+    case 'event-reminder-zone': {
+      const mod = await import('./handlers/event-reminder-fire.js');
+      return mod.eventReminderZoneHandler;
+    }
     case 'scheduled-message-send': {
       const mod = await import('./handlers/scheduled-message-send.js');
       return mod.handleScheduledMessageSend;

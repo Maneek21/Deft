@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   eventRepeat, lastSeriesDate, movedDate, repeatSchema, repeatingIcsLines, seriesDateOn, seriesDates, zoneIcsLines, type EventRepeat,
 } from '../src/lib/event-repeat.js';
+import { generateICS } from '../src/lib/ics.js';
 
 const FOREVER = new Date('9000-01-01T00:00:00Z');
 const series = (start: string, repeat: Partial<EventRepeat>, minutes = 60, extra: Record<string, unknown> = {}) => {
@@ -116,4 +117,11 @@ test('in a calendar file the series is one event with its rule, its time zone an
   assert.equal(zone.filter((line) => line === 'BEGIN:DAYLIGHT' || line === 'BEGIN:STANDARD').length, 3, 'as it was, and the two changes of the year');
   assert.ok(zone.join('\n').includes('BEGIN:DAYLIGHT\nDTSTART:20260329T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200'));
   assert.ok(zone.join('\n').includes('BEGIN:STANDARD\nDTSTART:20261025T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100'));
+});
+
+test('a published calendar has each time zone once, however many series are in it', () => {
+  const one = (uid: string, timezone: string) => ({ uid, summary: uid, start: new Date('2026-03-02T09:00:00Z'), repeating: series('2026-03-02T09:00:00Z', { timezone }) });
+  const text = generateICS([one('a', 'Europe/Berlin'), one('b', 'Europe/Berlin'), one('c', 'Asia/Tokyo'), one('d', 'UTC')], { name: 'Team' });
+  assert.deepEqual([...text.matchAll(/^TZID:(.*)\r$/gm)].map((match) => match[1]), ['Europe/Berlin', 'Asia/Tokyo']);
+  assert.equal(text.match(/BEGIN:VEVENT/g)?.length, 4);
 });

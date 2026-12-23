@@ -13,14 +13,19 @@ import { Hono } from 'hono';
 let feedText = '';
 const actualFetch = await import('../src/lib/public-http-fetch.js');
 mock.module(new URL('../src/lib/public-http-fetch.ts', import.meta.url).href, { namedExports: { ...actualFetch, fetchCalendarFeedText: async () => feedText } });
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 const { createWebSession } = await import('../src/lib/web-sessions.js');
 const { authMiddleware } = await import('../src/middleware/auth.js');
+const { authRoutes } = await import('../src/routes/auth.js');
+const { workspaceRoutes } = await import('../src/routes/workspace.js');
+const { reschedulePersonZone, rescheduleWorkspaceZone } = await import('../src/lib/event-reminders.js');
+const { createNativeCalendarInvitationEvent } = await import('../src/lib/native-calendar-invitation-create.js');
+const { cancelNativeCalendarEventInTransaction } = await import('../src/lib/native-calendar.js');
 const { eventRoutes } = await import('../src/routes/events.js');
 const { calendarRoutes } = await import('../src/routes/calendar.js');
 const { reminderRoutes } = await import('../src/routes/reminders.js');
 const { syncOne } = await import('../src/workers/handlers/ics-sync.js');
-const { eventReminderFireHandler, rehydrateEventReminders } = await import('../src/workers/handlers/event-reminder-fire.js');
+const { eventReminderFireHandler, eventReminderZoneHandler, rehydrateEventReminders } = await import('../src/workers/handlers/event-reminder-fire.js');
 const { humanCalendarEventCancel, humanCalendarEventUpdate } = await import('../src/lib/mcp-tools/human.js');
 const { _setWorkspaceLimitsForTest, DEFAULT_WORKSPACE_LIMITS } = await import('../src/lib/workspace-limits.js');
 const { changeOwnNativeEvent } = await import('../src/lib/native-event-update.js');
@@ -32,7 +37,9 @@ const url = safeTestDatabaseUrl();
 const opts = { skip: !url && 'Set DEFT_TEST_DATABASE_URL to a disposable test database' };
 const DAY = 86_400_000, HOUR = 3_600_000, MINUTE = 60_000;
 const app = new Hono();
+app.route('/api/auth', authRoutes);
 app.use('/api/*', authMiddleware);
+app.route('/api/workspace', workspaceRoutes);
 app.route('/api/events', eventRoutes);
 app.route('/api/calendar', calendarRoutes);
 app.route('/api/reminders', reminderRoutes);
@@ -57,6 +64,8 @@ afterEach(async () => {
   if (!fx) return;
   _setWorkspaceLimitsForTest(undefined);
   mock.timers.reset();
+  await q(`UPDATE users SET timezone = 'UTC' WHERE id IN (SELECT user_id FROM org_members WHERE org_id = $1)`, [fx.orgId]);
+  await q(`UPDATE orgs SET timezone = 'UTC' WHERE id = $1`, [fx.orgId]);
   for (const table of ['event_reminders', 'reminders', 'job_queue', 'notifications', 'events', 'ics_subscriptions']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
 });
 after(async () => {
@@ -306,4 +315,210 @@ test('an event of a subscribed calendar: every date of a series, following each 
   await q('DELETE FROM ics_subscriptions WHERE id = $1', [sub.id]);
   await fire(job);
   assert.equal((await notices()).length, 1);
+});
+
+// ─── All-day events and time zones ───────────────────────────────────────────
+
+/** A day at midnight UTC, some days from now. */
+const wholeDay = (days = 3) => new Date(Math.ceil(Date.now() / DAY) * DAY + days * DAY);
+const allDay = async (day: Date, extra: Record<string, unknown> = {}, owner = fx.people.member): Promise<string> => {
+  const id = randomUUID();
+  await q(`INSERT INTO events (id, org_id, user_id, source, event_type, title, timestamp, metadata) VALUES ($1, $2, $3, 'native', 'calendar_event', 'Holiday', $4, $5)`,
+    [id, fx.orgId, owner, day.toISOString(), { start: day.toISOString(), end: new Date(day.getTime() + DAY).toISOString(), allDay: true, ...extra }]);
+  return id;
+};
+const everyDay = { repeat: { frequency: 'daily', timezone: 'UTC', until: null, count: null, skipped: [] } };
+/** "2026-03-16 00:00" of an instant in a zone. */
+const clock = (instant: string, timeZone: string) => new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short', timeStyle: 'short' }).format(new Date(instant));
+const midnight = (day: Date) => `${day.toISOString().slice(0, 10)} 00:00`;
+const zoneOf = (userId: string, zone: string) => q('UPDATE users SET timezone = $2 WHERE id = $1', [userId, zone]);
+const written = async () => (await q('SELECT id, xmin::text FROM event_reminders WHERE org_id = $1 ORDER BY id', [fx.orgId])).rows;
+
+test('a person who changes their time zone is reminded of an all-day event at their new midnight, east and west', opts, async () => {
+  const { member, member2 } = fx.people;
+  const day = wholeDay();
+  const [single, series, timed] = [await allDay(day), await allDay(day, everyDay), await create({}, [member2])];
+  for (const event of [single, series, timed]) await remind(member, event, 0);
+  await remind(member2, timed, 0);
+  for (const zone of ['Asia/Tokyo', 'America/Los_Angeles', 'Pacific/Auckland']) {
+    assert.equal((await call(member, 'PATCH', '/api/auth/me', { timezone: zone })).status, 200);
+    for (const event of [single, series]) assert.equal(clock((await own(member, event)).next_at, zone), midnight(day), `${zone}: the same day`);
+    assert.equal((await own(member, timed)).next_at, base.toISOString());
+    assert.deepEqual((await due()).sort(), [(await own(member, single)).next_at, (await own(member, single)).next_at, base.toISOString(), base.toISOString()].sort(), 'one job each, none left behind');
+  }
+  const before = await written();
+  await call(member, 'PATCH', '/api/auth/me', { timezone: 'Pacific/Auckland', name: 'Same Zone' });
+  assert.deepEqual(await written(), before, 'the same plan writes nothing');
+  await fire();
+  assert.equal((await notices())[0].title, 'Planning');
+});
+
+test('moving east past the midnight of the day, the reminder comes at once, and the day is not reminded of again', opts, async () => {
+  const { member } = fx.people;
+  await zoneOf(member, 'America/New_York');
+  const day = wholeDay();
+  const event = await allDay(day, everyDay);
+  await remind(member, event, 0);
+  // Two hours before midnight in UTC the day has begun in Tokyo and not in New York.
+  mock.timers.enable({ apis: ['Date'], now: day.getTime() - 2 * HOUR });
+  await db.transaction(async (tx) => {
+    await zoneOf(member, 'Asia/Tokyo');
+    await reschedulePersonZone(member, tx);
+  });
+  const [job, ...more] = await waiting();
+  assert.deepEqual([job!.data.remindAt, more.length], [new Date(day.getTime() - 2 * HOUR).toISOString(), 0]);
+  mock.timers.reset();
+  await fire(job);
+  assert.deepEqual((await notices()).map((row) => row.link), [`/calendar?view=day&date=${day.toISOString().slice(0, 10)}`]);
+  assert.equal(clock((await due())[0]!, 'Asia/Tokyo'), midnight(new Date(day.getTime() + DAY)));
+});
+
+test('when the workspace changes its time zone, those without one of their own move, in portions, after the change', opts, async () => {
+  const { owner, admin, member, member2 } = fx.people;
+  await zoneOf(member2, 'Europe/Berlin');
+  const day = wholeDay();
+  const event = await allDay(day, { attendees: [admin, member2].map((id) => ({ email: emails.get(id) })) });
+  for (const who of [member, admin, member2]) await remind(who, event, 1440);
+  const other = (await own(member2, event)).next_at;
+  for (const [zone, run] of [['Asia/Kolkata', () => eventReminderZoneHandler({ data: { orgId: fx.orgId } } as never)], ['America/Los_Angeles', () => rescheduleWorkspaceZone(fx.orgId, 1)]] as const) {
+    const before = (await own(member, event)).next_at;
+    assert.equal((await call(owner, 'PATCH', '/api/workspace', { timezone: zone })).status, 200);
+    assert.equal((await own(member, event)).next_at, before, 'not inside the change');
+    const queued = await q(`SELECT data FROM job_queue WHERE org_id = $1 AND name = 'event-reminder-zone'`, [fx.orgId]);
+    assert.deepEqual(queued.rows.map((row) => row.data), [{ orgId: fx.orgId }]);
+    await q(`DELETE FROM job_queue WHERE org_id = $1 AND name = 'event-reminder-zone'`, [fx.orgId]);
+    await run();
+    for (const who of [member, admin]) assert.equal(clock((await own(who, event)).next_at, zone), midnight(new Date(day.getTime() - DAY)), zone);
+    assert.equal((await own(member2, event)).next_at, other);
+    assert.equal((await due()).length, 3);
+  }
+  await call(owner, 'PATCH', '/api/workspace', { name: 'Renamed' });
+  assert.equal((await q(`SELECT 1 FROM job_queue WHERE org_id = $1 AND name = 'event-reminder-zone'`, [fx.orgId])).rowCount, 0);
+});
+
+test('a reminder that is due for another moment than its event starts at is planned again, not dropped', opts, async () => {
+  const { member } = fx.people;
+  const day = wholeDay();
+  const event = await allDay(day);
+  await zoneOf(member, 'Asia/Tokyo');
+  await remind(member, event, 0);
+  await zoneOf(member, 'America/Los_Angeles');
+  await fire();
+  assert.deepEqual(await notices(), [], 'the day has not begun there');
+  assert.equal(clock((await due())[0]!, 'America/Los_Angeles'), midnight(day));
+  await zoneOf(member, 'Asia/Tokyo');
+  await fire();
+  assert.deepEqual([(await notices()).length, await due()], [1, []], 'the day has begun: it comes, once');
+
+  const timed = await create();
+  await remind(member, timed, 10);
+  await q('UPDATE events SET timestamp = $2 WHERE id = $1', [timed, at(1).toISOString()]);
+  await fire();
+  assert.deepEqual(await due(), [new Date(at(1).getTime() - 10 * MINUTE).toISOString()]);
+  await q('UPDATE events SET timestamp = $2 WHERE id = $1', [timed, new Date(at(1).getTime() - 5 * MINUTE).toISOString()]);
+  await fire();
+  assert.deepEqual([(await notices()).length, await due()], [2, []], 'it now starts in five minutes: it comes at once');
+});
+
+// ─── A subscribed calendar ───────────────────────────────────────────────────
+
+const stamp = (date: Date) => date.toISOString().replace(/[-:]|\.\d{3}/g, '');
+const feedEvent = (uid: string, start: Date, title = uid) => ['BEGIN:VEVENT', `UID:${uid}`, `SUMMARY:${title}`, `DTSTART:${stamp(start)}`, 'END:VEVENT'];
+const subscribe = async () => {
+  const sub = { id: randomUUID(), org_id: fx.orgId, user_id: fx.people.member, ics_url: 'https://calendar.example.test/b.ics', label: null };
+  await q('INSERT INTO ics_subscriptions (id, org_id, user_id, ics_url) VALUES ($1, $2, $3, $4)', [sub.id, sub.org_id, sub.user_id, sub.ics_url]);
+  const setText = (...events: string[][]) => { feedText = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...events.flat(), 'END:VCALENDAR', ''].join('\r\n'); };
+  const idOf = async (uid: string) => (await q(`SELECT id FROM events WHERE org_id = $1 AND metadata->>'ics_uid' = $2`, [fx.orgId, uid])).rows[0]?.id as string;
+  return { read: async (...events: string[][]) => { setText(...events); await syncOne(sub); }, setText, idOf, sub };
+};
+
+test('a changed event of a subscribed calendar works out only its own reminders again', opts, async () => {
+  const { member } = fx.people;
+  const calendar = await subscribe();
+  await calendar.read(feedEvent('one', at(0)), feedEvent('two', at(1)), feedEvent('three', at(2)));
+  for (const uid of ['one', 'two', 'three']) await remind(member, await calendar.idOf(uid), 10);
+  const state = async () => new Map((await q(`SELECT r.ics_uid, r.xmin::text AS row, r.remind_at::text AS at FROM event_reminders r WHERE r.org_id = $1`, [fx.orgId])).rows.map((row) => [row.ics_uid, [row.row, row.at].join()]));
+  const before = await state();
+  // A reminder of another event of the calendar is held by somebody else: this reading does not wait for it.
+  await q('BEGIN');
+  await q(`SELECT 1 FROM event_reminders WHERE org_id = $1 AND ics_uid = 'two' FOR UPDATE`, [fx.orgId]);
+  const reading = calendar.read(feedEvent('one', new Date(at(0).getTime() + HOUR)), feedEvent('two', at(1)), feedEvent('three', at(2), 'New title'));
+  const done = await Promise.race([reading.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 3_000))]);
+  await q('COMMIT');
+  await reading;
+  assert.equal(done, true);
+  const now = await state();
+  assert.notEqual(now.get('one'), before.get('one'));
+  assert.deepEqual([now.get('two'), now.get('three')], [before.get('two'), before.get('three')], 'the same plan writes nothing');
+  await calendar.read(feedEvent('one', at(0)), feedEvent('two', at(1)));
+  assert.deepEqual([...(await state()).keys()].sort(), ['one', 'two'], 'the one that went took its reminder along');
+  assert.equal((await due()).length, 2);
+});
+
+test('a reminder set while the calendar is being read is for the time the reading brings', opts, async () => {
+  const { member } = fx.people;
+  const calendar = await subscribe();
+  await calendar.read(feedEvent('one', at(0)));
+  const event = await calendar.idOf('one');
+  const moved = new Date(at(0).getTime() + 3 * HOUR);
+  const minus10 = (date: Date) => new Date(date.getTime() - 10 * MINUTE).toISOString();
+  // The reading holds the calendar and has not written this event yet.
+  await q('BEGIN');
+  await q('SELECT 1 FROM ics_subscriptions WHERE id = $1 FOR NO KEY UPDATE', [calendar.sub.id]);
+  const setting = remind(member, event, 10);
+  assert.equal(await Promise.race([setting.then(() => 'set'), new Promise((resolve) => setTimeout(() => resolve('waits'), 700))]), 'waits');
+  await q(`UPDATE events SET timestamp = $2, metadata = metadata || jsonb_build_object('start', $3::text) WHERE id = $1`, [event, moved.toISOString(), moved.toISOString()]);
+  await q('COMMIT');
+  assert.equal((await setting).body.next_at, minus10(moved));
+  // And both for real, whichever comes first.
+  for (let round = 0; round < 6; round += 1) {
+    await remind(member, event, null);
+    const start = new Date(at(1).getTime() + round * HOUR);
+    calendar.setText(feedEvent('one', start));
+    const [answer] = await Promise.all([remind(member, event, 10), syncOne(calendar.sub)]);
+    assert.equal(answer.status, 200);
+    assert.deepEqual([(await own(member, event)).next_at, await due()], [minus10(start), [minus10(start)]], `round ${round}`);
+  }
+});
+
+// ─── Invitations and cancelled events ────────────────────────────────────────
+
+test('an updated invitation moves its reminder; one that starts to repeat loses it, and nobody is told', opts, async () => {
+  const { member } = fx.people;
+  const invitation = (start: Date) => {
+    const time = (date: Date) => ({ value: stamp(date), value_type: 'date_time' as const, time_zone: null, instant: date.toISOString() });
+    return { method: 'REQUEST', uid: 'u', organizer: { address: 'ines@example.test', name: 'Ines' }, sequence: 0, dtstamp: '', recurrence_id: null, start: time(start), end: time(new Date(start.getTime() + HOUR)),
+      attendees: [{ address: emails.get(member)!, name: 'M', partstat: 'NEEDS-ACTION', role: 'REQ-PARTICIPANT', kind: 'INDIVIDUAL', rsvp: true, delegated: false }],
+      rrule: null, exdates: [], summary: 'Invited', description: '', location: '', source_digest: '', content_digest: '', limitations: [] } as never;
+  };
+  type Event = Awaited<ReturnType<typeof createNativeCalendarInvitationEvent>>;
+  const accept = (start: Date, prior: Event | null = null, rrule: string | null = null, cancel = false) => db.transaction((tx) => createNativeCalendarInvitationEvent(tx as never, {
+    owner: { org_id: fx.orgId, user_id: member }, invitation: invitation(start), response: 'accepted', cancel, receiving_address: emails.get(member)!, prior_event: prior ?? null,
+    calendar_metadata: { email_invitation: { event: { rrule } } }, at: new Date() }));
+  const event = await accept(at(0));
+  await remind(member, event!.id, 10);
+  const updated = await accept(at(1), event);
+  assert.deepEqual(await due(), [new Date(at(1).getTime() - 10 * MINUTE).toISOString()]);
+  const [job] = await waiting();
+  const repeating = await accept(at(1), updated, 'FREQ=WEEKLY');
+  assert.deepEqual([(await q('SELECT 1 FROM event_reminders WHERE org_id = $1', [fx.orgId])).rowCount, await due()], [0, []]);
+  await fire(job);
+  assert.deepEqual(await notices(), []);
+  const single = await accept(at(1), repeating);
+  await remind(member, single!.id, 10);
+  await accept(at(1), single, null, true);
+  assert.deepEqual([(await q('SELECT 1 FROM event_reminders WHERE org_id = $1', [fx.orgId])).rowCount, await due()], [0, []]);
+});
+
+test('a cancelled event has no reminder: reading, setting and removing answer the same', opts, async () => {
+  const { member, member2 } = fx.people;
+  const event = await create();
+  for (const who of [member, member2]) await remind(who, event, 10);
+  await db.transaction((tx) => cancelNativeCalendarEventInTransaction(tx, { orgId: fx.orgId, userId: member, eventId: event }));
+  assert.deepEqual(await due(), []);
+  for (const who of [member, member2]) {
+    const answers = [await call(who, 'GET', `/api/events/${event}/reminder`), await remind(who, event, 10), await remind(who, event, null)];
+    assert.deepEqual(answers.map(({ status, body }) => [status, body.code]), Array(3).fill([404, 'NOT_FOUND']));
+  }
+  assert.equal((await q('SELECT 1 FROM event_reminders WHERE org_id = $1', [fx.orgId])).rowCount, 0);
 });

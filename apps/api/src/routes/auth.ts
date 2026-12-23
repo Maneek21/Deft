@@ -39,6 +39,7 @@ import { mailTarget } from '../lib/hosted-mail.js';
 import { readPasswordResetLink, requestPasswordReset, resetPasswordByLink } from '../lib/password-reset-mail.js';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { workspaceTimezoneSchema } from '../lib/workspace-identity.js';
+import { reschedulePersonZone } from '../lib/event-reminders.js';
 import { isInstallPingOn, sendInstallPing } from '../lib/telemetry/install-ping.js';
 
 export const authRoutes = new Hono();
@@ -792,21 +793,25 @@ authRoutes.patch('/me', async (c) => {
       return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
     }
 
-    const [updated] = await db.update(users).set(updates).where(eq(users.id, payload.id)).returning({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      avatar_url: users.avatar_url,
-      title: users.title,
-      profile_summary: users.profile_summary,
-      expertise_tags: users.expertise_tags,
-      timezone: users.timezone,
-      status_emoji: users.status_emoji,
-      status_text: users.status_text,
-      status_expires_at: users.status_expires_at,
-      notification_keywords: users.notification_keywords,
-      notification_preferences: users.notification_preferences,
-      show_read_receipts: users.show_read_receipts,
+    const [updated] = await db.transaction(async (tx) => {
+      const changed = await tx.update(users).set(updates).where(eq(users.id, payload.id)).returning({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        avatar_url: users.avatar_url,
+        title: users.title,
+        profile_summary: users.profile_summary,
+        expertise_tags: users.expertise_tags,
+        timezone: users.timezone,
+        status_emoji: users.status_emoji,
+        status_text: users.status_text,
+        status_expires_at: users.status_expires_at,
+        notification_keywords: users.notification_keywords,
+        notification_preferences: users.notification_preferences,
+        show_read_receipts: users.show_read_receipts,
+      });
+      if (updates.timezone !== undefined) await reschedulePersonZone(payload.id, tx);
+      return changed;
     });
 
     if (updates.name !== undefined) await renamePersonalAgents(payload.id);
