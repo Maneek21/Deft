@@ -11,23 +11,29 @@
 // Making, seeing, copying and turning off a file's links needs edit on its
 // drive (the drive role alone, not a chat's folder) and a person who is not a
 // guest. A link is worth no more than its maker: linkWorksSql asks, at every
-// use, whether they could still make it. A link is not a role: nothing but
-// openFileLink and startFileLinkDownload reads a token.
+// use, whether they could still make it, and the links of someone who leaves
+// or becomes a guest are turned off (endMemberFileLinksInTx). A link is not a
+// role: nothing but openFileLink and startFileLinkDownload reads a token.
+//
+// Locks: the actor, the file's drive, the file, then its links, as every
+// change to a drive's files (lib/drive-locks.ts).
 import { createHash, randomBytes } from 'node:crypto';
-import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { drives } from '@deft/db/documents';
 import { driveFileLinks, driveFileLinkSettings } from '@deft/db/drive-file-links';
 import { driveFiles, driveFileVersions } from '@deft/db/drive-files';
-import { files, orgMembers, orgs, users } from '@deft/db/schema';
+import { auditLog, files, orgMembers, orgs, users } from '@deft/db/schema';
 import { logAuditEvent } from './audit.js';
 import { getVisibleAttachment } from './attachment-access.js';
 import { db } from './db.js';
 import { roleAtLeast, visibleDriveFileIdSql, visibleDriveIdSql } from './document-access.js';
-import { DriveFileRefusal, driveFileForViewer, lockDriveFileInTx } from './drive-files.js';
+import { DriveFileRefusal, driveFileForViewer } from './drive-files.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
-import type { DriveActor } from './drive-locks.js';
+import { lockActorInTx, type DriveActor } from './drive-locks.js';
 import { decrypt, encrypt } from './encryption.js';
 
 type Reader = Pick<typeof db, 'select' | 'execute'>;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export const FILE_LINK_DAYS = [1, 7, 30, 90] as const;
 export type FileLinkDays = (typeof FILE_LINK_DAYS)[number];
@@ -116,6 +122,25 @@ async function requireSharer(reader: Reader, actor: DriveActor, fileId: string) 
   return viewer;
 }
 
+/**
+ * The file locked for a change to its links: the actor's account and
+ * membership, the file's drive, then the file. The right to share is asked
+ * after the first two, so a change of role, a removal or a lost drive role
+ * that commits first is seen.
+ */
+async function lockSharedFileInTx(tx: Tx, actor: DriveActor, fileId: string) {
+  await lockActorInTx(tx, actor);
+  const file = and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.id, fileId), eq(driveFiles.is_deleted, false));
+  const [at] = await tx.select({ drive_id: driveFiles.drive_id }).from(driveFiles).where(file).limit(1);
+  if (at) await tx.select({ id: drives.id }).from(drives).where(and(eq(drives.org_id, actor.org_id), eq(drives.id, at.drive_id))).for('update');
+  await requireSharer(tx, actor, fileId);
+  const [locked] = await tx.select().from(driveFiles).where(file).for('update');
+  if (!locked || locked.drive_id !== at?.drive_id) {
+    throw new DriveFileRefusal(409, 'CONFLICT', 'The file was moved meanwhile. Reload the page and try again.');
+  }
+  return locked;
+}
+
 // ---------------------------------------------------------------------------
 // A file's links
 
@@ -143,7 +168,8 @@ const fileLinkRows = (reader: Reader, orgId: string, fileId: string) => reader.s
 /** A file's live links, newest first. One whose maker lost edit is listed with `works` false: it works again if they get it back. */
 export async function listFileLinks(actor: DriveActor, fileId: string) {
   await requireSharer(db, actor, fileId);
-  const [enabled, rows] = await Promise.all([fileLinksEnabled(db, actor.org_id), fileLinkRows(db, actor.org_id, fileId)]);
+  const enabled = await fileLinksEnabled(db, actor.org_id);
+  const rows = await fileLinkRows(db, actor.org_id, fileId);
   return { enabled, links: rows.map(withIsoDates) };
 }
 
@@ -155,8 +181,7 @@ export async function listFileLinks(actor: DriveActor, fileId: string) {
 export async function createFileLink(actor: DriveActor, fileId: string, input: { days: FileLinkDays; version: number }) {
   const token = randomBytes(32).toString('base64url');
   return db.transaction(async (tx) => {
-    await requireSharer(tx, actor, fileId);
-    const { file } = await lockDriveFileInTx(tx, actor, fileId, 'edit');
+    const file = await lockSharedFileInTx(tx, actor, fileId);
     if (!(await fileLinksEnabled(tx, actor.org_id))) {
       throw new DriveFileRefusal(403, 'LINKS_OFF', 'Links outside are turned off for this workspace');
     }
@@ -170,7 +195,8 @@ export async function createFileLink(actor: DriveActor, fileId: string, input: {
     }
     const [made] = await tx.insert(driveFileLinks).values({
       org_id: actor.org_id, drive_file_id: file.id, file_id: file.current_file_id, token_hash: hashToken(token), token_encrypted: encrypt(token),
-      created_by: actor.id, expires_at: sql`now() + make_interval(days => ${input.days})`,
+      created_by: actor.id, // Without a time zone, as the column is: a day whose clock changes is as long as any other.
+      expires_at: sql`now()::timestamp + make_interval(days => ${input.days})`,
     }).returning({ id: driveFileLinks.id, expires_at: driveFileLinks.expires_at });
     if (!made) throw new Error('Link insert returned no row');
     await logAuditEvent({
@@ -183,8 +209,8 @@ export async function createFileLink(actor: DriveActor, fileId: string, input: {
 
 /** The address of a link that works, for an editor who copies it again. */
 export async function copyFileLink(actor: DriveActor, fileId: string, linkId: string): Promise<{ path: string }> {
-  await requireSharer(db, actor, fileId);
   return db.transaction(async (tx) => {
+    await lockSharedFileInTx(tx, actor, fileId);
     const [link] = await tx.select({ token: driveFileLinks.token_encrypted, works: sql<boolean>`${linkWorksSql()}` }).from(driveFileLinks)
       .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
       .where(and(eq(driveFileLinks.org_id, actor.org_id), eq(driveFileLinks.drive_file_id, fileId), eq(driveFileLinks.id, linkId), liveSql())).limit(1);
@@ -205,58 +231,118 @@ export async function copyFileLink(actor: DriveActor, fileId: string, linkId: st
   });
 }
 
-/** Turns a link off, once; false when it is not one of the workspace's (or, with `fileId`, of that file's). */
-async function turnOff(actor: DriveActor, linkId: string, fileId?: string): Promise<boolean> {
+/** Turns a link off, once; not found when it is not one of the workspace's (or, with `fileId`, of that file's). */
+async function turnOffInTx(tx: Tx, actor: DriveActor, linkId: string, fileId?: string): Promise<void> {
   const mine = and(eq(driveFileLinks.org_id, actor.org_id), eq(driveFileLinks.id, linkId), fileId ? eq(driveFileLinks.drive_file_id, fileId) : undefined);
-  return db.transaction(async (tx) => {
-    const [off] = await tx.update(driveFileLinks)
-      .set({ turned_off_at: sql`now()`, turned_off_by: actor.id, token_encrypted: null, updated_at: sql`now()` })
-      .where(and(mine, isNull(driveFileLinks.turned_off_at)))
-      .returning({ drive_file_id: driveFileLinks.drive_file_id });
-    if (!off) return (await tx.select({ id: driveFileLinks.id }).from(driveFileLinks).where(mine).limit(1)).length > 0;
-    await logAuditEvent({
-      orgId: actor.org_id, actorType: 'user', actorId: actor.id, action: 'drive_file.link_turned_off', entityType: 'drive_file', entityId: off.drive_file_id,
-      metadata: { link_id: linkId },
-    }, tx);
-    return true;
-  });
+  const [off] = await tx.update(driveFileLinks)
+    .set({ turned_off_at: sql`now()`, turned_off_by: actor.id, token_encrypted: null, updated_at: sql`now()` })
+    .where(and(mine, isNull(driveFileLinks.turned_off_at)))
+    .returning({ drive_file_id: driveFileLinks.drive_file_id });
+  if (!off) {
+    const [already] = await tx.select({ id: driveFileLinks.id }).from(driveFileLinks).where(mine).limit(1);
+    if (!already) throw linkNotFound();
+    return;
+  }
+  await logAuditEvent({
+    orgId: actor.org_id, actorType: 'user', actorId: actor.id, action: 'drive_file.link_turned_off', entityType: 'drive_file', entityId: off.drive_file_id,
+    metadata: { link_id: linkId },
+  }, tx);
 }
 
 export async function turnOffFileLink(actor: DriveActor, fileId: string, linkId: string): Promise<void> {
-  await requireSharer(db, actor, fileId);
-  if (!(await turnOff(actor, linkId, fileId))) throw linkNotFound();
+  await db.transaction(async (tx) => {
+    await lockSharedFileInTx(tx, actor, fileId);
+    await turnOffInTx(tx, actor, linkId, fileId);
+  });
+}
+
+/** Whether a link gives the file now: for telling the person who restored it, or moved it back. */
+export async function fileHasWorkingLink(orgId: string, fileId: string): Promise<boolean> {
+  const rows = await db.select({ id: driveFileLinks.id }).from(driveFileLinks)
+    .where(and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.drive_file_id, fileId), linkWorksSql())).limit(1);
+  return rows.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// When the maker leaves, and when a link has ended
+
+/**
+ * Someone leaves the workspace or becomes a guest: every live link they made
+ * is turned off, in the transaction that changes their membership, and stays
+ * off if they come back. Called by lib/drives.ts endDriveAccessOnDepartureInTx
+ * (every way out) and routes/members.ts PATCH /:id (the change to guest),
+ * after what else they lock: the links' files first, then the links, so
+ * deleting a file never waits on this while this waits on it.
+ */
+export async function endMemberFileLinksInTx(tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest'): Promise<void> {
+  const theirs = and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.created_by, userId), liveSql());
+  const linked = await tx.selectDistinct({ id: driveFileLinks.drive_file_id }).from(driveFileLinks).where(theirs);
+  if (linked.length === 0) return;
+  await tx.select({ id: driveFiles.id }).from(driveFiles)
+    .where(and(eq(driveFiles.org_id, orgId), inArray(driveFiles.id, linked.map((file) => file.id)))).orderBy(asc(driveFiles.id)).for('key share');
+  const off = await tx.update(driveFileLinks).set({ turned_off_at: sql`now()`, token_encrypted: null, updated_at: sql`now()` })
+    .where(theirs).returning({ id: driveFileLinks.id, drive_file_id: driveFileLinks.drive_file_id });
+  if (off.length === 0) return;
+  await tx.insert(auditLog).values(off.map((link) => ({
+    org_id: orgId, actor_type: 'system', actor_id: 'file-links', action: 'drive_file.link_turned_off', entity_type: 'drive_file',
+    entity_id: link.drive_file_id, metadata: { link_id: link.id, reason, maker_id: userId },
+  })));
+}
+
+/** How long a link that ended or was turned off is kept. */
+const ENDED_LINK_DAYS = 90;
+
+/** The cleanup, for every workspace: the stored token of a link that ended is cleared, and one that ended over ENDED_LINK_DAYS ago is deleted; at most `limit` each a run. */
+export async function sweepEndedFileLinks(limit = 1000): Promise<void> {
+  await db.execute(sql`UPDATE drive_file_links SET token_encrypted = NULL WHERE id IN (
+    SELECT ended.id FROM drive_file_links ended WHERE ended.token_encrypted IS NOT NULL AND ended.expires_at <= now()
+    ORDER BY ended.id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`);
+  await db.execute(sql`DELETE FROM drive_file_links WHERE id IN (
+    SELECT ended.id FROM drive_file_links ended
+    WHERE LEAST(ended.turned_off_at, ended.expires_at) < now()::timestamp - make_interval(days => ${ENDED_LINK_DAYS})
+    ORDER BY ended.id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`);
 }
 
 // ---------------------------------------------------------------------------
 // The workspace's links: owners and admins (the routes check)
 
 export async function turnOffWorkspaceFileLink(actor: DriveActor, linkId: string): Promise<void> {
-  if (!(await turnOff(actor, linkId))) throw linkNotFound();
+  await db.transaction(async (tx) => {
+    // Their account before the link, as everywhere (the header).
+    await lockActorInTx(tx, actor);
+    await turnOffInTx(tx, actor, linkId);
+  });
 }
 
 /** Where a page of the list starts: after the link made at `micros` (since 1970) with `id`. */
 export type FileLinkCursor = { micros: number; id: string };
 
+/** One page of listWorkspaceFileLinks, and one row more. */
+export function workspaceFileLinksQuery(actor: DriveActor, after: FileLinkCursor | null) {
+  const canOpen = visibleDriveFileIdSql(actor.id, actor.org_id, sql`${driveFileLinks.drive_file_id}`, 'view');
+  const editsDrive = visibleDriveIdSql(sql`${actor.id}`, sql`${driveFiles.org_id}`, sql.raw('drive_files.drive_id'), 'edit');
+  return db.select({
+    ...linkColumns(), can_open: sql<boolean>`${canOpen}`, in_trash: sql<boolean>`(${driveFiles.is_deleted} AND ${editsDrive})`,
+    file_id: driveFiles.id, file_name: driveFiles.name,
+    micros: sql<string>`(extract(epoch FROM ${driveFileLinks.created_at}) * 1000000)::bigint::text`,
+  }).from(driveFileLinks)
+    .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
+    .leftJoin(users, eq(users.id, driveFileLinks.created_by))
+    .where(and(eq(driveFileLinks.org_id, actor.org_id), liveSql(), after
+      ? sql`(${driveFileLinks.created_at}, ${driveFileLinks.id}) < (timestamp 'epoch' + ${after.micros}::bigint * interval '1 microsecond', ${after.id})`
+      : undefined))
+    .orderBy(desc(driveFileLinks.created_at), desc(driveFileLinks.id))
+    .limit(FILE_LINK_PAGE + 1);
+}
+
 /**
  * The workspace's live links, newest first, a page at a time. A file the
- * viewer can't open themselves has neither its name nor its id.
+ * viewer can't open themselves has neither its name nor its id; `in_trash`
+ * says why, to someone who can edit its drive.
  */
 export async function listWorkspaceFileLinks(actor: DriveActor, after: FileLinkCursor | null) {
-  const canOpen = visibleDriveFileIdSql(actor.id, actor.org_id, sql`${driveFileLinks.drive_file_id}`, 'view');
-  const [enabled, found] = await Promise.all([
-    fileLinksEnabled(db, actor.org_id),
-    db.select({
-      ...linkColumns(), can_open: sql<boolean>`${canOpen}`, file_id: driveFiles.id, file_name: driveFiles.name,
-      micros: sql<string>`(extract(epoch FROM ${driveFileLinks.created_at}) * 1000000)::bigint::text`,
-    }).from(driveFileLinks)
-      .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
-      .leftJoin(users, eq(users.id, driveFileLinks.created_by))
-      .where(and(eq(driveFileLinks.org_id, actor.org_id), liveSql(), after
-        ? sql`(${driveFileLinks.created_at}, ${driveFileLinks.id}) < (timestamp 'epoch' + ${after.micros}::bigint * interval '1 microsecond', ${after.id})`
-        : undefined))
-      .orderBy(desc(driveFileLinks.created_at), desc(driveFileLinks.id))
-      .limit(FILE_LINK_PAGE + 1),
-  ]);
+  const enabled = await fileLinksEnabled(db, actor.org_id);
+  const found = await workspaceFileLinksQuery(actor, after);
   const page = found.slice(0, FILE_LINK_PAGE);
   const last = page.at(-1);
   return {
@@ -289,14 +375,9 @@ export async function setFileLinksEnabled(actor: DriveActor, enabled: boolean): 
 
 export type OpenedFileLink = NonNullable<Awaited<ReturnType<typeof openFileLink>>>;
 
-/**
- * What a working link gives, or null: a wrong token, and a link that stopped
- * for any reason, find nothing with the same statement. The only query that
- * is not bound to a workspace by its caller; every row it joins is bound to
- * the link's own.
- */
-export async function openFileLink(token: string) {
-  const [row] = await db.select({
+/** openFileLink's query. */
+export function openFileLinkQuery(token: string) {
+  return db.select({
     id: driveFileLinks.id, org_id: driveFileLinks.org_id, created_by: driveFileLinks.created_by, expires_at: driveFileLinks.expires_at,
     drive_file_id: driveFiles.id, workspace_name: orgs.name, file_name: driveFiles.name, version_number: driveFileVersions.version_number, file: files,
   }).from(driveFileLinks)
@@ -306,12 +387,30 @@ export async function openFileLink(token: string) {
       eq(driveFileVersions.file_id, driveFileLinks.file_id)))
     .innerJoin(files, and(eq(files.org_id, driveFileLinks.org_id), eq(files.id, driveFileLinks.file_id)))
     .where(and(eq(driveFileLinks.token_hash, hashToken(token)), linkWorksSql())).limit(1);
+}
+
+/**
+ * What a working link gives, or null: a wrong token, and a link that stopped
+ * for any reason, find nothing with the same statement. The only query that
+ * is not bound to a workspace by its caller; every row it joins is bound to
+ * the link's own.
+ */
+export async function openFileLink(token: string) {
+  const [row] = await openFileLinkQuery(token);
   return row ?? null;
 }
 
 /** The link's bytes as its maker may read them now: the check every read of a drive file's bytes goes through. */
 export async function fileLinkBytes(link: OpenedFileLink) {
   return getVisibleAttachment(link.file.id, link.org_id, link.created_by, { driveFiles: true });
+}
+
+/** startFileLinkDownload's statement. */
+export function countFileLinkDownloadQuery(executor: Pick<typeof db, 'update'>, link: Pick<OpenedFileLink, 'id' | 'org_id'>) {
+  return executor.update(driveFileLinks)
+    .set({ download_count: sql`${driveFileLinks.download_count} + 1`, last_downloaded_at: sql`now()`, updated_at: sql`now()` })
+    .where(and(eq(driveFileLinks.org_id, link.org_id), eq(driveFileLinks.id, link.id), linkWorksSql()))
+    .returning({ id: driveFileLinks.id });
 }
 
 /**
@@ -323,10 +422,7 @@ export async function startFileLinkDownload(link: OpenedFileLink): Promise<boole
   return db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
     await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
-    const counted = await tx.update(driveFileLinks)
-      .set({ download_count: sql`${driveFileLinks.download_count} + 1`, last_downloaded_at: sql`now()`, updated_at: sql`now()` })
-      .where(and(eq(driveFileLinks.org_id, link.org_id), eq(driveFileLinks.id, link.id), linkWorksSql()))
-      .returning({ id: driveFileLinks.id });
+    const counted = await countFileLinkDownloadQuery(tx, link);
     if (counted.length === 0) return false;
     await logAuditEvent({
       orgId: link.org_id, actorType: 'someone_with_a_link', actorId: link.id, action: 'drive_file.link_download',

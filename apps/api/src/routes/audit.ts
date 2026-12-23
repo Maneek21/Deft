@@ -168,11 +168,14 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
  * An entry keeps its states and metadata only when the viewer can read the
  * item it is about (`loadReadableEntities`). Otherwise it keeps who, when,
  * the action and the entity, and is marked `content_omitted`. A message
- * entry also keeps its message id, space id and action id, as before.
+ * entry also keeps its message id, space id and action id, as before. The
+ * actor of a download through a file link is no person of the workspace: its
+ * entry says so in `actor_name`.
  */
 async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   const canRead = await loadReadableEntities(events, user);
-  return events.map((event) => {
+  return events.map((entry) => {
+    const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;
     if (canRead(event)) return event;
     if (event.entity_type === 'message') {
       return {

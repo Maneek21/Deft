@@ -543,7 +543,7 @@ export async function createDriveFile(actor: DriveActor, input: { driveId: strin
  * The drive_files row locked for a change, in the lock order: the actor,
  * its drive (with `min`), then the row. `deleted` picks a file in the trash.
  */
-export async function lockDriveFileInTx(tx: Tx, actor: DriveActor, fileId: string, min: DocRole, deleted = false): Promise<{ file: DriveFileRow; access: DriveAccess }> {
+async function lockDriveFileInTx(tx: Tx, actor: DriveActor, fileId: string, min: DocRole, deleted = false): Promise<{ file: DriveFileRow; access: DriveAccess }> {
   const before = await liveDriveFile(tx, actor.org_id, fileId, deleted);
   if (!before) throw notFound();
   await lockActorInTx(tx, actor);

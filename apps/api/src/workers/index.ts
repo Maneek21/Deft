@@ -1016,8 +1016,9 @@ const DRIVE_PART_SWEEP_EVERY_MS = 30 * 60_000;
 /**
  * Files in drives (lib/drive-files.ts): every half hour, the part files a
  * crash mid-upload left (only those over an hour old, which no live upload
- * can be: one runs at most 15 minutes); then, while files in drives are
- * switched on, the files whose trash time (or whose drive's) has run out.
+ * can be: one runs at most 15 minutes) and the links to files that ended
+ * (lib/drive-file-links.ts); then, while files in drives are switched on, the
+ * files whose trash time (or whose drive's) has run out.
  */
 async function runDriveFileMaintenance(): Promise<void> {
   try {
@@ -1025,6 +1026,7 @@ async function runDriveFileMaintenance(): Promise<void> {
       driveFilePartsSweptAt = Date.now();
       const removed = await (await import('../lib/drive-file-store.js')).sweepStaleDriveFileParts();
       if (removed > 0) console.log(`[workers] Removed ${logNumber(removed)} unfinished drive upload(s)`);
+      await (await import('../lib/drive-file-links.js')).sweepEndedFileLinks();
     }
     if (!(await import('../lib/drive-files-flag.js')).driveFilesEnabled()) return;
     const purged = await (await import('../lib/drive-files.js')).purgeExpiredDriveFileTrash();

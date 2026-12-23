@@ -143,6 +143,11 @@ async function notWorking(c: Context, startedAt: number): Promise<Response> {
   return c.json({ error: 'This link doesn’t work any more', code: 'LINK_NOT_WORKING' }, 404);
 }
 
+/** Whether the link's bytes can be sent: within the size limit and stored whole. Open and download ask the same. */
+async function bytesAreThere(file: { storage_key: string; size_bytes: number }): Promise<boolean> {
+  return file.size_bytes >= 0 && file.size_bytes <= MAX_ATTACHMENT_BYTES && await storedDriveFileSize(file.storage_key) === file.size_bytes;
+}
+
 export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFileLinkRateLimits(), clientAddress = createRateLimitClientKey()): Hono {
   const routes = new Hono();
   const limitBody = bodyLimit({ maxSize: 4096, onError: (c) => c.json({ error: 'The request is too large', code: 'PAYLOAD_TOO_LARGE' }, 413) });
@@ -155,7 +160,7 @@ export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFi
       if (!body.success) return invalid(c, 'Send the link’s token');
       const link = await openFileLink(body.data.token);
       // The bytes are gone: the page says so now, not after Download.
-      if (!link || await storedDriveFileSize(link.file.storage_key) !== link.file.size_bytes) return await notWorking(c, startedAt);
+      if (!link || !(await bytesAreThere(link.file))) return await notWorking(c, startedAt);
       return c.json({
         workspace_name: link.workspace_name, file_name: link.file_name, size_bytes: link.file.size_bytes, expires_at: link.expires_at.toISOString(),
       });
@@ -173,7 +178,8 @@ export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFi
       const body = tokenBody.safeParse(await c.req.json().catch(() => null));
       if (!body.success) return invalid(c, 'Send the link’s token');
       const link = await openFileLink(body.data.token);
-      if (!link) return await notWorking(c, startedAt);
+      // Before the download is counted or takes a place.
+      if (!link || !(await bytesAreThere(link.file))) return await notWorking(c, startedAt);
       const limited = limits.takeDownload(c, link.id);
       if (limited) return limited;
       release = takePublicFileDownloadSlot(await clientAddress(c));
@@ -182,7 +188,7 @@ export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFi
         return c.json({ error: 'Too many downloads are running. Try again in a moment.', code: 'BUSY' }, 503);
       }
       const file = await fileLinkBytes(link);
-      if (!file || file.size_bytes < 0 || file.size_bytes > MAX_ATTACHMENT_BYTES) return await notWorking(c, startedAt);
+      if (!file) return await notWorking(c, startedAt);
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
       // As the signed-in download: the bytes are checked (size and hash) before anything is sent, the decision is made after.
       const stream = await openVerifiedDriveFile(file.storage_key, file.size_bytes, file.content_sha256, signal);

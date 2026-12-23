@@ -6,7 +6,9 @@
 -- token_hash is the hex sha256 of the token and is what a download looks up.
 -- token_encrypted is the token encrypted with the server's ENCRYPTION_KEY, so
 -- an editor can copy a live link again; it is cleared when the link is turned
--- off. Deleting the file, or its version, for good removes its links.
+-- off or has ended. A link turned off with no person is one whose maker left
+-- or became a guest. Deleting the file, or its version, for good removes its
+-- links.
 CREATE TABLE drive_file_links (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -28,7 +30,7 @@ CREATE TABLE drive_file_links (
   CONSTRAINT drive_file_links_token_hash_check CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   CONSTRAINT drive_file_links_expires_check CHECK (expires_at > created_at AND expires_at <= created_at + interval '90 days'),
   CONSTRAINT drive_file_links_download_count_check CHECK (download_count >= 0),
-  CONSTRAINT drive_file_links_turned_off_check CHECK ((turned_off_at IS NULL) = (turned_off_by IS NULL)),
+  CONSTRAINT drive_file_links_turned_off_check CHECK (turned_off_by IS NULL OR turned_off_at IS NOT NULL),
   CONSTRAINT drive_file_links_token_encrypted_check CHECK (turned_off_at IS NULL OR token_encrypted IS NULL)
 );
 

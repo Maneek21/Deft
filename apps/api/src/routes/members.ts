@@ -59,6 +59,7 @@ import {
   canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
+import { endMemberFileLinksInTx } from '../lib/drive-file-links.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
@@ -1991,6 +1992,7 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
+      if (becomingGuest) await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
       return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 

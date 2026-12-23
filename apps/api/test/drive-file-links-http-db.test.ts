@@ -8,9 +8,9 @@
  * - A link gives one version of one file, as an attachment, to anyone who
  *   sends its token, and nothing else anywhere in the API.
  * - It stops when it is turned off or past its end; when its file, drive or
- *   version is gone; when its maker left, became a guest or lost edit; and
- *   when an owner or admin turned links off. All of these, and a wrong token,
- *   get one answer.
+ *   version is gone; when its maker lost edit; and when an owner or admin
+ *   turned links off. All of these, and a wrong token, get one answer.
+ * - The links of someone who leaves or becomes a guest are turned off for good.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/drive-file-links-http-db.test.ts
@@ -20,12 +20,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
 import { Hono } from 'hono';
 import { closeDb } from '../src/lib/db.js';
+import { MAX_ATTACHMENT_BYTES } from '../src/lib/attachment-processor.js';
 import { deleteDriveFileForever } from '../src/lib/drive-files.js';
 import {
-  LINK_REFUSAL_MS, MAX_LIVE_FILE_LINKS, MAX_PUBLIC_FILE_DOWNLOADS, MAX_PUBLIC_FILE_DOWNLOADS_PER_ADDRESS, takePublicFileDownloadSlot,
+  LINK_REFUSAL_MS, MAX_LIVE_FILE_LINKS, MAX_PUBLIC_FILE_DOWNLOADS, MAX_PUBLIC_FILE_DOWNLOADS_PER_ADDRESS, sweepEndedFileLinks, takePublicFileDownloadSlot,
 } from '../src/lib/drive-file-links.js';
 import { takeDriveDownloadSlot } from '../src/lib/drive-file-store.js';
-import { localFileStore } from '../src/lib/file-store.js';
+import { localFileStore, localStorageKeyPath } from '../src/lib/file-store.js';
+import { PAUSED_ERROR, _setPausedStartForTest, isRefusedWhilePaused } from '../src/lib/paused-start.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { authMiddleware, authenticateWebRequest, releaseWebRequest } from '../src/middleware/auth.js';
 import { createFileLinkRateLimits } from '../src/middleware/rate-limit.js';
@@ -33,6 +35,7 @@ import { installRequestGate, isPublicApiRequest } from '../src/middleware/reques
 import { auditRoutes } from '../src/routes/audit.js';
 import { driveFileRoutes } from '../src/routes/drive-files.js';
 import { createPublicFileLinkRoutes, driveFileLinkRoutes, fileLinkAdminRoutes } from '../src/routes/drive-file-links.js';
+import { memberRoutes } from '../src/routes/members.js';
 import { fileServingRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -52,6 +55,7 @@ function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, link
   app.route('/api/file-links', fileLinkAdminRoutes);
   app.route('/api/files', fileServingRoutes);
   app.route('/api/audit', auditRoutes);
+  app.route('/api/members', memberRoutes);
   installRequestGate(app, { isPublic: isPublicApiRequest, authenticate: authenticateWebRequest, release: releaseWebRequest });
   return app;
 }
@@ -564,7 +568,9 @@ test('limits per address and per link', opts, async () => {
   assert.equal(limited.status, 429);
   assert.equal((await limited.json() as any).code, 'RATE_LIMITED');
   assert.ok(limited.headers.get('retry-after'));
-  assert.equal((await fetchBytes(b.token, perLink)).status, 200, 'another link is not held up');
+  const free = await fetchBytes(b.token, perLink);
+  assert.equal(free.status, 200, 'another link is not held up');
+  await free.arrayBuffer();
   const perAddress = buildApp(createFileLinkRateLimits({ addressLimit: 3, linkLimit: 1000 }));
   const statuses: number[] = [];
   for (let i = 0; i < 4; i += 1) statuses.push((await fetchBytes('D'.repeat(43), perAddress)).status);
@@ -594,4 +600,218 @@ test('the database keeps a link to its own file’s version, its workspace and a
   await assert.rejects(insert(a.fileId, await version(b.fileId), fx.people.member, 7), /not a version/);
   await assert.rejects(insert(a.fileId, await version(a.fileId), fx.people.outsider, 7), /not in workspace/);
   await assert.rejects(insert(a.fileId, await version(a.fileId), fx.people.member, 91), /expires_check/);
+});
+
+// ---------------------------------------------------------------------------
+// The right to share, asked under the locks
+
+/** Runs `request` while another session holds `userId`'s membership row with `change` made, commits once the request waits for it, and answers. */
+async function whileChanging<T>(userId: string, change: string, request: () => Promise<T>): Promise<T> {
+  const { default: pg } = await import('pg');
+  const other = new pg.Client({ connectionString: url });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    await other.query(`UPDATE org_members SET ${change} WHERE org_id = $1 AND user_id = $2`, [fx.orgId, userId]);
+    const answer = request();
+    let waits = false;
+    for (let i = 0; i < 100 && !waits; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waits = (await fx.client.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount! > 0;
+    }
+    await other.query('COMMIT');
+    const got = await answer;
+    assert.ok(waits, 'the request waited for the membership change');
+    return got;
+  } finally { await other.end(); }
+}
+
+test('making, copying and turning off wait for a change of the person’s membership, then ask again', opts, async () => {
+  const { driveId, fileId } = await driveWithFile();
+  const { id } = await makeLink(fx.people.member, fileId);
+  const base = `/api/drive-files/${fileId}/links`;
+  for (const [change, undo] of [[`role = 'guest'`, `role = 'member'`], ['is_active = false', 'is_active = true']]) {
+    for (const [method, path, body] of [['POST', base, { days: 7, version: 1 }], ['POST', `${base}/${id}/copy`, undefined], ['DELETE', `${base}/${id}`, undefined]] as const) {
+      const person = await fx.addPerson();
+      await fx.addDriveMember(driveId, { user: person }, 'edit');
+      await signIn(person);
+      const res = await whileChanging(person, change!, () => call(person, method, path, body));
+      assert.ok(res.status === 403 || res.status === 404, `${change}: ${method} ${path} answered ${res.status}`);
+      await fx.client.query(`UPDATE org_members SET ${undo} WHERE user_id = $1`, [person]);
+    }
+  }
+  assert.equal((await fx.client.query('SELECT count(*)::int AS n FROM drive_file_links WHERE drive_file_id = $1 AND turned_off_at IS NULL', [fileId])).rows[0].n, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Someone who leaves
+
+async function shareAndLeave(leave: (userId: string) => Promise<{ status: number; body: any }>, reason: string) {
+  const { driveId, fileId } = await driveWithFile();
+  const maker = await fx.addPerson();
+  await fx.addDriveMember(driveId, { user: maker }, 'edit');
+  await signIn(maker);
+  const theirs = await makeLink(maker, fileId);
+  const other = await makeLink(fx.people.member, fileId);
+  await assertWorks(theirs.token);
+  const left = await leave(maker);
+  assert.equal(left.status, 200, JSON.stringify(left.body));
+  await assertGone(theirs.token, reason);
+  await assertWorks(other.token);
+  const { rows: [row] } = await fx.client.query('SELECT turned_off_at, turned_off_by, token_encrypted FROM drive_file_links WHERE id = $1', [theirs.id]);
+  assert.ok(row.turned_off_at);
+  assert.equal(row.turned_off_by, null);
+  assert.equal(row.token_encrypted, null);
+  const { rows: audit } = await fx.client.query(`SELECT actor_type, metadata FROM audit_log WHERE org_id = $1 AND entity_id = $2 AND action = 'drive_file.link_turned_off'`, [fx.orgId, fileId]);
+  assert.deepEqual(audit, [{ actor_type: 'system', metadata: { link_id: theirs.id, reason, maker_id: maker } }]);
+  // They come back, with the access they had: the link does not.
+  await fx.client.query(`UPDATE org_members SET is_active = true, role = 'member' WHERE user_id = $1`, [maker]);
+  await fx.addDriveMember(driveId, { user: maker }, 'edit');
+  await assertGone(theirs.token, 'back again');
+}
+
+test('removing someone turns their links off for good', opts, () =>
+  shareAndLeave((id) => call(fx.people.owner, 'DELETE', `/api/members/${id}`, {}), 'maker_left'));
+
+test('making someone a guest turns their links off for good', opts, () =>
+  shareAndLeave((id) => call(fx.people.owner, 'PATCH', `/api/members/${id}`, { role: 'guest' }), 'maker_became_guest'));
+
+test('any other change of role leaves their links alone', opts, async () => {
+  const { driveId, fileId } = await driveWithFile();
+  const maker = await fx.addPerson({ role: 'admin' });
+  await fx.addDriveMember(driveId, { user: maker }, 'edit');
+  await signIn(maker);
+  const { token } = await makeLink(maker, fileId);
+  assert.equal((await call(fx.people.owner, 'PATCH', `/api/members/${maker}`, { role: 'member' })).status, 200);
+  await assertWorks(token);
+});
+
+test('a restored or moved-back file’s links work again, and the answer says so', opts, async () => {
+  const x = await driveWithFile();
+  const plain = await call(fx.people.member, 'DELETE', `/api/drive-files/${x.fileId}`);
+  assert.equal(plain.status, 200);
+  assert.equal((await call(fx.people.member, 'POST', `/api/drive-files/${x.fileId}/restore`)).body.links_work_again, false, 'it has no links');
+  const { token } = await makeLink(fx.people.member2, x.fileId);
+  await call(fx.people.member, 'DELETE', `/api/drive-files/${x.fileId}`);
+  const restored = await call(fx.people.member2, 'POST', `/api/drive-files/${x.fileId}/restore`);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.links_work_again, true);
+  await assertWorks(token);
+  // To a drive its maker can't edit, and back.
+  const to = await fx.insertDrive({ kind: 'private' });
+  await fx.addDriveMember(to, { user: fx.people.member }, 'edit');
+  assert.equal((await call(fx.people.member, 'PATCH', `/api/drive-files/${x.fileId}`, { drive_id: to })).body.links_work_again, false);
+  assert.equal((await call(fx.people.member, 'PATCH', `/api/drive-files/${x.fileId}`, { drive_id: x.driveId })).body.links_work_again, true);
+  await assertWorks(token);
+  assert.equal((await call(fx.people.member, 'PATCH', `/api/drive-files/${x.fileId}`, { name: 'other.txt' })).body.links_work_again, false, 'they worked all along');
+  await call(fx.people.admin, 'PATCH', '/api/file-links', { enabled: false });
+  await call(fx.people.member, 'DELETE', `/api/drive-files/${x.fileId}`);
+  assert.equal((await call(fx.people.member, 'POST', `/api/drive-files/${x.fileId}/restore`)).body.links_work_again, false, 'links are off');
+});
+
+// ---------------------------------------------------------------------------
+// Upkeep, limits and the paused start
+
+test('the cleanup clears the token of a link that ended, and deletes one that ended over 90 days ago', opts, async () => {
+  const { fileId } = await driveWithFile();
+  const make = async (set: string) => {
+    const { id } = await makeLink(fx.people.member, fileId);
+    await fx.client.query(`UPDATE drive_file_links SET ${set} WHERE id = $1`, [id]);
+    return id;
+  };
+  const live = await make('download_count = 0');
+  const ended = await make(`created_at = now() - interval '8 days', expires_at = now() - interval '1 day'`);
+  const longEnded = await make(`created_at = now() - interval '98 days', expires_at = now() - interval '91 days'`);
+  const longOff = await make(`created_at = now() - interval '100 days', expires_at = now() - interval '11 days', turned_off_at = now() - interval '91 days', token_encrypted = null`);
+  const justOff = await make(`created_at = now() - interval '100 days', expires_at = now() - interval '11 days', turned_off_at = now() - interval '89 days', token_encrypted = null`);
+  await sweepEndedFileLinks();
+  const { rows } = await fx.client.query('SELECT id, token_encrypted IS NOT NULL AS kept FROM drive_file_links WHERE id = ANY($1::text[])', [[live, ended, longEnded, longOff, justOff]]);
+  assert.deepEqual(new Map(rows.map((r) => [r.id, r.kept])), new Map([[live, true], [ended, false], [justOff, false]]));
+});
+
+test('a file whose bytes are gone, or over the size limit, is refused before a download is counted or a place is taken', opts, async () => {
+  const { fileId } = await driveWithFile();
+  const { token } = await makeLink(fx.people.member, fileId);
+  const { rows: [f] } = await fx.client.query('SELECT f.id, f.storage_key FROM drive_files d JOIN files f ON f.id = d.current_file_id WHERE d.id = $1', [fileId]);
+  const { rename, truncate } = await import('node:fs/promises');
+  const path = localStorageKeyPath(localFileStore.rootDir, f.storage_key);
+  const once = buildApp(createFileLinkRateLimits({ addressLimit: 1000, linkLimit: 1 }));
+  await rename(path, `${path}.away`);
+  const held = Array.from({ length: MAX_PUBLIC_FILE_DOWNLOADS }, (_, i) => takePublicFileDownloadSlot(`held${i}`)!);
+  try {
+    assert.equal((await fetchBytes(token, once)).status, 404, 'not 503: no place was asked for');
+  } finally { for (const release of held) release(); }
+  await rename(`${path}.away`, path);
+  const got = await fetchBytes(token, once);
+  assert.equal(got.status, 200, 'not 429: the refusal was not counted');
+  await got.arrayBuffer();
+  // One limit for both.
+  await truncate(path, MAX_ATTACHMENT_BYTES + 1);
+  await fx.client.query('UPDATE files SET size_bytes = $2 WHERE id = $1', [f.id, MAX_ATTACHMENT_BYTES + 1]);
+  await assertGone(token, 'too large');
+});
+
+test('a paused start refuses open and download', opts, async () => {
+  const { fileId } = await driveWithFile();
+  const { token } = await makeLink(fx.people.member, fileId);
+  const paused = new Hono();
+  paused.route('/api/file-links', createPublicFileLinkRoutes(createFileLinkRateLimits({ addressLimit: 1000, linkLimit: 1000 })));
+  installRequestGate(paused, { isPublic: isPublicApiRequest, authenticate: authenticateWebRequest, 
+    refuse: (method, path) => (isRefusedWhilePaused(method, path) ? { ...PAUSED_ERROR, status: 503 } : null) });
+  _setPausedStartForTest(true);
+  try {
+    for (const what of ['open', 'download']) {
+      const res = await paused.request(`/api/file-links/${what}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+      assert.equal(res.status, 503, what);
+      assert.equal((await res.json() as any).code, 'PAUSED');
+    }
+  } finally { _setPausedStartForTest(false); }
+  const got = await fetchBytes(token, paused);
+  assert.equal(got.status, 200);
+  await got.arrayBuffer();
+});
+
+test('after the ENCRYPTION_KEY changed a link still works and can’t be copied', opts, async () => {
+  const { fileId } = await driveWithFile();
+  const { id, token } = await makeLink(fx.people.member, fileId);
+  const { env } = await import('../src/lib/env.js');
+  const key = env.ENCRYPTION_KEY;
+  env.ENCRYPTION_KEY = 'another-key-'.repeat(4);
+  let copied: Awaited<ReturnType<typeof call>>;
+  try {
+    copied = await call(fx.people.member, 'POST', `/api/drive-files/${fileId}/links/${id}/copy`);
+    await assertWorks(token);
+  } finally { env.ENCRYPTION_KEY = key; }
+  assert.equal(copied.status, 409);
+  assert.equal(copied.body.code, 'LINK_NOT_READABLE');
+});
+
+test('capabilities say whether links outside are on', opts, async () => {
+  assert.equal((await call(fx.people.member, 'GET', '/api/drive-files/capabilities')).body.links_outside, true);
+  await call(fx.people.admin, 'PATCH', '/api/file-links', { enabled: false });
+  assert.equal((await call(fx.people.member, 'GET', '/api/drive-files/capabilities')).body.links_outside, false);
+});
+
+test('Links outside says a file is in the trash only to someone who edits its drive', opts, async () => {
+  await fx.client.query('DELETE FROM drive_file_links WHERE org_id = $1', [fx.orgId]);
+  const { driveId, fileId } = await driveWithFile('binned.txt');
+  await fx.addDriveMember(driveId, { user: fx.people.admin }, 'edit');
+  await makeLink(fx.people.member, fileId);
+  assert.equal((await call(fx.people.admin, 'GET', '/api/file-links')).body.links[0].in_trash, false);
+  await call(fx.people.member, 'DELETE', `/api/drive-files/${fileId}`);
+  for (const [who, inTrash] of [[fx.people.admin, true], [fx.people.owner, false]] as const) {
+    const res = await call(who, 'GET', '/api/file-links');
+    assert.deepEqual(res.body.links.map((l: any) => [l.file_name, l.file_id, l.works, l.in_trash]), [[null, null, false, inTrash]]);
+    assert.ok(!JSON.stringify(res.body).includes('binned'));
+  }
+});
+
+test('the audit log reads “Someone with a link” for a download through one', opts, async () => {
+  const { fileId } = await driveWithFile();
+  const { token } = await makeLink(fx.people.member, fileId);
+  await (await fetchBytes(token)).arrayBuffer();
+  const { body } = await call(fx.people.owner, 'GET', `/api/audit?entity_type=drive_file&entity_id=${fileId}`);
+  assert.equal(body.find((e: any) => e.action === 'drive_file.link_download').actor_name, 'Someone with a link');
+  assert.ok(!('actor_name' in body.find((e: any) => e.action === 'drive_file.link_made')));
 });
