@@ -269,10 +269,8 @@ export async function runImportWorker(
       if (settled) return;
       settled = true;
       cleanup();
-      const ended = worker.terminate().catch(() => undefined);
-      // The next attempt writes to the same folder, so this worker must be gone first.
-      if (err.stoppedOn) void ended.then(() => reject(err));
-      else reject(err);
+      // The next attempt, or the next import, starts and this one's folder is removed only when the worker is gone.
+      void worker.terminate().catch(() => undefined).then(() => reject(err));
     };
 
     const onAbort = () => {

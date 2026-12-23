@@ -17,7 +17,7 @@ export {
   withoutFileImageSources,
   yDocToJson,
 } from './convert';
-export { htmlToJson, htmlToJsonForImport, jsonToHtml } from './html';
+export { htmlToJson, htmlToJsonForImport, jsonToHtml, openLockedHtmlWindow } from './html';
 export { jsonToMarkdown, markdownToJson, markdownToJsonForImport } from './markdown';
 export { BLOCK_ID_COMMENT, blockHash, ensureBlockIds, topLevelBlocks } from './blocks';
 export { BUILT_IN_TEMPLATES, templateJson, withFreshBlockIds, type BuiltInTemplateKey } from './templates';

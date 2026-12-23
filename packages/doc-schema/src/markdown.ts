@@ -281,11 +281,12 @@ function stripBomAndFrontMatter(markdown: string): string {
  */
 export function markdownToJsonForImport(
   markdown: string,
-  opts: { maxHtmlBlocks?: number } = {},
+  /** `window`: from openLockedHtmlWindow, to read many files in one window. */
+  opts: { maxHtmlBlocks?: number; window?: HappyWindow } = {},
 ): { json: JSONContent; dropped: number; htmlBlocksTruncated: boolean } {
   const maxHtmlBlocks = opts.maxHtmlBlocks ?? 500;
   const cleaned = stripBomAndFrontMatter(markdown);
-  return withLockedHtmlWindow((window) => {
+  const read = (window: HappyWindow) => {
     const ctx: MarkdownImportContext = {
       window,
       maxHtmlBlocks,
@@ -305,5 +306,6 @@ export function markdownToJsonForImport(
     } finally {
       activeImportContext = previous;
     }
-  });
+  };
+  return opts.window ? read(opts.window) : withLockedHtmlWindow(read);
 }

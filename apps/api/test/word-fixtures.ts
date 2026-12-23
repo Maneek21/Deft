@@ -1,4 +1,5 @@
 // Made-up Word files for the import tests, with only the parts a test asks for.
+import { randomBytes } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { strToU8, zipSync, type Zippable } from 'fflate';
 import { crc32 } from './import-zip-fixtures.js';
@@ -66,7 +67,12 @@ export function wordFile(fixture: WordFixture = {}): Uint8Array {
 export const OLE_FILE = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ...new Array<number>(504).fill(0)]);
 
 /** A real PNG of one colour. */
-export function makePng(width = 4, height = 4, grey = 0x80): Uint8Array {
+export const makePng = (width = 4, height = 4, grey = 0x80): Uint8Array => png(width, height, () => Buffer.alloc(width * 3, grey));
+
+/** A real PNG of random dots, about width × height × 3 bytes long. */
+export const noisyPng = (width: number, height: number): Uint8Array => png(width, height, () => randomBytes(width * 3));
+
+function png(width: number, height: number, row: () => Buffer): Uint8Array {
   const chunk = (type: string, data: Buffer): Buffer => {
     const typed = Buffer.concat([Buffer.from(type, 'ascii'), data]);
     const length = Buffer.alloc(4);
@@ -79,9 +85,9 @@ export function makePng(width = 4, height = 4, grey = 0x80): Uint8Array {
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header.set([8, 2], 8); // 8 bits a channel, RGB
-  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, grey)]);
+  const rows = Array.from({ length: height }, () => Buffer.concat([Buffer.from([0]), row()]));
   return new Uint8Array(Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(Array<Buffer>(height).fill(row)))), chunk('IEND', Buffer.alloc(0)),
+    chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0)),
   ]));
 }

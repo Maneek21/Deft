@@ -25,13 +25,13 @@ const UNSAFE_URL_PROTOCOL = /^\s*(?:javascript|vbscript|data|file|blob)\s*:/i;
 const TASK_ITEM_CHECKBOX = 'li[data-type="taskItem"] > label > input[type="checkbox"]';
 
 /**
- * A happy-dom window for untrusted HTML, closed after `use`: it runs no
+ * A happy-dom window for untrusted HTML, to be closed after use: it runs no
  * script, loads no script, stylesheet, image or frame, cannot navigate, and
  * refuses every request it would make anyway. These are happy-dom 21's
  * setting names; JavaScript evaluation and CSS, image and iframe loading are
  * off by default there, and are set off here so a default can't change it.
  */
-function withWindow<T>(use: (window: Window) => T): T {
+export function openLockedHtmlWindow(): { window: Window; close: () => void } {
   const window = new Window({
     settings: {
       enableJavaScriptEvaluation: false,
@@ -62,12 +62,22 @@ function withWindow<T>(use: (window: Window) => T): T {
       },
     },
   });
+  return {
+    window,
+    close: () => {
+      // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
+      window.happyDOM.abort().catch(() => undefined);
+      window.happyDOM.close().catch(() => undefined);
+    },
+  };
+}
+
+function withWindow<T>(use: (window: Window) => T): T {
+  const { window, close } = openLockedHtmlWindow();
   try {
     return use(window);
   } finally {
-    // Nothing was loaded, so there is nothing to wait for; a failure here must not become an unhandled rejection.
-    window.happyDOM.abort().catch(() => undefined);
-    window.happyDOM.close().catch(() => undefined);
+    close();
   }
 }
 
@@ -161,8 +171,12 @@ export function parseHtmlInWindowForImport(
   return { json: plainJson(doc), dropped, title };
 }
 
-export function htmlToJsonForImport(html: string): { json: JSONContent; dropped: number; title: string | null } {
-  return withWindow(window => parseHtmlInWindowForImport(window, html));
+/**
+ * `window`: from openLockedHtmlWindow, to read many files in one window; without it the file gets its own. Each parse
+ * makes a document of its own in the window, so no file sees another's.
+ */
+export function htmlToJsonForImport(html: string, window?: Window): { json: JSONContent; dropped: number; title: string | null } {
+  return window ? parseHtmlInWindowForImport(window, html) : withWindow(own => parseHtmlInWindowForImport(own, html));
 }
 
 /** Runs `use` with a single locked-down happy-dom Window (used by Markdown import to avoid per-block Window allocation). */

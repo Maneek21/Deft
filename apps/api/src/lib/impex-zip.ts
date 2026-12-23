@@ -34,6 +34,8 @@ export class ZipSecurityError extends Error {
 
 export type ZipBudget = {
   maxEntries: number;
+  /** All entries, those left out without a word included (isIgnoredArchiveEntry): a zip made on a Mac has one beside each file. */
+  maxAllEntries: number;
   maxTotalUncompressedBytes: number;
   maxEntryBytes: number;
   maxCompressionRatio: number;
@@ -45,6 +47,7 @@ export type ZipBudget = {
 
 export const NOTION_ZIP_BUDGET: ZipBudget = {
   maxEntries: 1_000,
+  maxAllEntries: 3_000,
   maxTotalUncompressedBytes: 150 * 1024 * 1024,
   maxEntryBytes: 10 * 1024 * 1024,
   maxCompressionRatio: 100,
@@ -52,6 +55,7 @@ export const NOTION_ZIP_BUDGET: ZipBudget = {
 
 export const DOCX_ZIP_BUDGET: ZipBudget = {
   maxEntries: 500,
+  maxAllEntries: 1_500,
   maxTotalUncompressedBytes: 50 * 1024 * 1024,
   maxEntryBytes: 10 * 1024 * 1024,
   maxCompressionRatio: 100,
@@ -167,6 +171,12 @@ export function openZipFile(filePath: string): Promise<ZipFile> {
       },
     );
   });
+}
+
+/** Refuses an archive with more entries than `budget.maxAllEntries` before one is looked at. yauzl reads exactly `entryCount` entries. */
+function assertEntryCount(zipfile: ZipFile, budget: ZipBudget): void {
+  if (zipfile.entryCount <= budget.maxAllEntries) return;
+  throw new ZipSecurityError(413, 'TOO_MANY_ENTRIES', `Archive exceeds the maximum of ${budget.maxAllEntries} entries, hidden files included`);
 }
 
 function openEntryStream(zipfile: ZipFile, entry: Entry): Promise<NodeJS.ReadableStream> {
@@ -403,6 +413,7 @@ export async function scanZipArchive(
   let wrapperZipUsed = false;
 
   try {
+    assertEntryCount(zipfile, budget);
     await new Promise<void>((resolve, reject) => {
       let finished = false;
       const done = (err?: unknown) => {
@@ -583,6 +594,7 @@ export async function validateAndRepackageDocx(
   );
 
   try {
+    assertEntryCount(zipfile, DOCX_ZIP_BUDGET);
     await new Promise<void>((resolve, reject) => {
       let finished = false;
       const done = (err?: unknown) => {
@@ -717,6 +729,8 @@ export async function validateAndRepackageDocx(
 
   const lost = docxLosses(parts);
   const repackaged = zipSync(parts, { level: 0 });
+  // The packed copy is all that is needed now, and the closed zip's listeners still hold this object.
+  for (const name of Object.keys(parts)) delete parts[name];
   return {
     canonicalBuffer: Buffer.from(repackaged.buffer, repackaged.byteOffset, repackaged.byteLength),
     skippedMacroOrExtraParts,
