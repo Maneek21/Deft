@@ -109,8 +109,8 @@ const nextConfig: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          // Calls (huddles) use the microphone, and the camera for video (#791): this site only, never embedded pages.
-          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=()' },
+          // Calls (huddles) use the microphone, and the camera for video (#791), and can share a screen: this site only, never embedded pages.
+          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), display-capture=(self), geolocation=()' },
           {
             key: 'Content-Security-Policy',
             value: [

@@ -75,6 +75,22 @@ export function videoLimitMessage(people: number): string {
   return `Video works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people. This call has ${people}.`;
 }
 
+/** Added to videoLimitMessage where the browser can share a screen. */
+export const SCREEN_LIMIT_NOTE = 'The same goes for sharing your screen.';
+export const SCREEN_TURNED_OFF =
+  `Your screen is no longer shared because sharing works in calls of up to ${HUDDLE_VIDEO_MAX_PEOPLE} people.`;
+export const SCREEN_FAILED = 'Deft could not share your screen. Try again.';
+
+/** What to say when the browser gives no screen; null when the person closed the chooser. */
+export function screenErrorMessage(name: string, message: string): string | null {
+  if (name === 'NotAllowedError') {
+    return /system/i.test(message)
+      ? "Your computer doesn't let this browser record the screen. Allow it in your system settings, then try again."
+      : null;
+  }
+  return SCREEN_FAILED;
+}
+
 type VideoTrackLike = { readyState: string; muted: boolean; enabled: boolean };
 
 /** True when a stream carries a video track that is playing: live, enabled and receiving (not muted). */
@@ -83,8 +99,9 @@ export function hasLiveVideo(stream: { getVideoTracks(): VideoTrackLike[] } | nu
   return stream.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted && t.enabled);
 }
 
-/** The error toast's title: a camera problem leaves the call running, so it is not "Huddle unavailable". */
-export function huddleErrorTitle(source: 'microphone' | 'camera' | 'connection' | 'server' | 'state'): string {
+/** The error toast's title: a camera or screen problem leaves the call running, so it is not "Huddle unavailable". */
+export function huddleErrorTitle(source: 'microphone' | 'camera' | 'screen' | 'connection' | 'server' | 'state'): string {
+  if (source === 'screen') return 'Screen not shared';
   return source === 'camera' ? 'Camera unavailable' : 'Huddle unavailable';
 }
 

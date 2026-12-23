@@ -858,7 +858,8 @@ export function getUserStatus(orgId: string, userId: string): 'online' | 'idle' 
 /**
  * Requests that must be handled in the order a page sent them: the joins and
  * leaves of one room, starting, joining and leaving calls, and sharing a
- * screen in one. Everything else, call signalling included, waits only for its own access check.
+ * screen in one. Everything else, call signalling included, waits only for its
+ * own access check.
  */
 function orderedRequests(event: unknown[]): string | null {
   const [name, target] = event;

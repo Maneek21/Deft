@@ -145,5 +145,6 @@ test('calls may use the camera and microphone on this site only; location stays 
     assert.equal(rules.camera, '(self)', `${page}: camera for this site only (was: ${policy})`);
     assert.equal(rules.microphone, '(self)', `${page}: microphone for this site only`);
     assert.equal(rules.geolocation, '()', `${page}: no location`);
+    assert.equal(rules['display-capture'], '(self)', `${page}: a shared screen for this site only`);
   }
 });

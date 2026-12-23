@@ -24,7 +24,7 @@ Deft's chat is surprisingly feature-rich. It has most of what Slack offers — t
 | **Bookmarks/Saved** | Full | Full (saved items) | None | Starred messages | Saved messages |
 | **Scheduled messages** | Full (presets + custom) | Full | None | None | Full |
 | **Audio clips** | Full (record + transcribe) | Huddle clips | None | Voice notes | Voice messages |
-| **Huddles/Calls** | WebRTC P2P (audio) | Full (audio + video + screen share) | Full (voice channels) | Full (audio + video) | Full |
+| **Huddles/Calls** | WebRTC P2P (audio; video and screen share for up to 4) | Full (audio + video + screen share) | Full (voice channels) | Full (audio + video) | Full |
 | **Typing indicators** | Full | Full | Full | Full | Full |
 | **Presence/Online** | Full (online/idle/offline) | Full (online/away/DND) | Full (online/idle/DND/invisible) | Last seen / online | Full |
 | **DMs** | 1:1 + Group DMs | Full | Full | Full (primary use) | Full |
@@ -71,7 +71,7 @@ Deft's chat is surprisingly feature-rich. It has most of what Slack offers — t
 | **No read receipts in channels** | Users can't see who read their message | WhatsApp blue ticks, Teams "seen by" | Medium |
 | **No message forwarding** | Can't share a message to another channel | Slack "Share", WhatsApp forward | Small |
 | **No draft auto-save** | Lose typed message if you navigate away | Slack drafts | Medium |
-| **Huddles are audio-only P2P** | No video, no screen share, breaks with 3+ people | Slack/Discord/Teams full AV | Large |
+| **Huddles are P2P** | Video and screen share for up to 4 people only | Slack/Discord/Teams full AV | Large |
 | **No notification keywords** | Can't get notified when specific words are mentioned | Slack keyword notifications | Small |
 | **No channel-level notification settings** | Only mute/unmute, no "mentions only" option | Slack per-channel notification level | Small |
 | **No message reactions with custom emoji** | Only standard Unicode emoji, no org-specific reactions | Slack/Discord custom emoji reactions | Small |
@@ -130,8 +130,6 @@ Deft's chat is the **observation surface for the AI agent**. Every message is cl
 
 | Feature | What | Effort |
 |---------|------|--------|
-| **Video in huddles** | Add video track to WebRTC huddles | Large |
-| **Screen sharing** | Screen capture API + WebRTC | Large |
 | **SFU for group calls** | Media server for 3+ participants (P2P breaks at scale) | Large |
 | **App/bot framework** | Incoming/outgoing webhooks, bot users, slash command registration | Large |
 

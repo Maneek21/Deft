@@ -24,6 +24,9 @@ import {
   hasLiveVideo,
   HUDDLE_CAMERA_UNSUPPORTED,
   HUDDLE_VIDEO_TURNED_OFF,
+  SCREEN_FAILED,
+  SCREEN_TURNED_OFF,
+  screenErrorMessage,
   videoAllowed,
   videoLimitMessage,
   type CallConnection,
@@ -44,6 +47,10 @@ type HuddleState = {
   duration: number;
   expanded: boolean;
   cameraOn: boolean;
+  /** Whose picture is their screen, as the server says. Never read from the picture itself. */
+  screenSharer: string | null;
+  /** Your own screen is being sent to the others. */
+  sharingScreen: boolean;
   /** When this call was joined, and the clock the timer last read: the connecting timeout runs from these. */
   joinedAt: number | null;
   now: number;
@@ -58,6 +65,8 @@ const IDLE_STATE: HuddleState = {
   duration: 0,
   expanded: false,
   cameraOn: false,
+  screenSharer: null,
+  sharingScreen: false,
   joinedAt: null,
   now: 0,
 };
@@ -67,6 +76,9 @@ function errorName(err: unknown): string {
   const name = (err as { name?: unknown } | null)?.name;
   return typeof name === 'string' ? name : '';
 }
+
+const SCREEN_ANSWER_TIMEOUT_MS = 5_000;
+type ScreenAnswer = { ok: true } | { error: string; code: string };
 
 export type HuddleRing = {
   id: string;
@@ -109,6 +121,10 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
   // The camera track while it is on (it is also in streamRef's stream, so peers made later get it).
   const videoTrackRef = useRef<MediaStreamTrack | null>(null);
   const cameraBusyRef = useRef(false);
+  // The screen track while it is shared. It is then in streamRef's stream in place of the camera, which waits, dark.
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  const screenBusyRef = useRef(false);
+  const selfUserIdRef = useRef(selfUserId);
   const watchedRef = useRef(new WeakSet<object>());
   const participantCountRef = useRef(0);
 
@@ -116,6 +132,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
   useEffect(() => { activeRef.current = state.active; }, [state.active]);
   useEffect(() => { huddleIdRef.current = state.huddleId; }, [state.huddleId]);
   useEffect(() => { spaceIdRef.current = state.spaceId; }, [state.spaceId]);
+  useEffect(() => { selfUserIdRef.current = selfUserId; }, [selfUserId]);
   useEffect(() => { participantCountRef.current = state.participants.length; }, [state.participants.length]);
 
   // ═══ Duration timer (also the clock for the connecting timeout) ═══
@@ -253,6 +270,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     iceServersRef.current = null;
     videoTrackRef.current?.stop();
     videoTrackRef.current = null;
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
@@ -268,7 +287,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     if (!track) return;
     videoTrackRef.current = null;
     const stream = streamRef.current;
-    if (stream) {
+    // While your screen is shared the camera is not being sent.
+    if (stream && !screenTrackRef.current) {
       for (const peer of peersRef.current.values()) {
         try { peer.removeTrack(track, stream); } catch {}
       }
@@ -278,6 +298,49 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     setLocalVideo(null);
     setState(prev => ({ ...prev, cameraOn: false }));
   }, []);
+
+  /** Asks the server to start or stop your screen share. Null when it does not answer. */
+  const askScreen = useCallback((huddleId: string, sharing: boolean) => new Promise<ScreenAnswer | null>((resolve) => {
+    const socket = socketRef.current;
+    if (!socket) { resolve(null); return; }
+    socket.timeout(SCREEN_ANSWER_TIMEOUT_MS).emit('huddle:screen', { huddle_id: huddleId, sharing },
+      (err: Error | null, answer?: ScreenAnswer) => resolve(err ? null : answer ?? null));
+  }), []);
+
+  /** Puts `next` in the place of `current` in what everyone receives. From picture to picture nothing is renegotiated. */
+  const swapVideo = useCallback((current: MediaStreamTrack | null, next: MediaStreamTrack | null) => {
+    const stream = streamRef.current;
+    if (!stream) return;
+    if (current) stream.removeTrack(current);
+    if (next) stream.addTrack(next);
+    for (const peer of peersRef.current.values()) {
+      try {
+        if (current && next) peer.replaceTrack(current, next, stream);
+        else if (next) peer.addTrack(next, stream);
+        else if (current) peer.removeTrack(current, stream);
+      } catch {}
+    }
+  }, []);
+
+  /** Stops sharing your screen. The camera takes its place again if it was on, dark until the call knows it is a camera. */
+  const endScreen = useCallback(async (tellServer: boolean) => {
+    const screen = screenTrackRef.current;
+    const huddleId = huddleIdRef.current;
+    if (!screen) return;
+    screenTrackRef.current = null;
+    const camera = videoTrackRef.current;
+    swapVideo(screen, camera);
+    screen.stop();
+    setState(prev => ({
+      ...prev, sharingScreen: false, screenSharer: prev.screenSharer === selfUserIdRef.current ? null : prev.screenSharer,
+    }));
+    if (tellServer && huddleId) {
+      screenBusyRef.current = true;
+      await askScreen(huddleId, false);
+      screenBusyRef.current = false;
+    }
+    if (camera) camera.enabled = true;
+  }, [askScreen, swapVideo]);
 
   const reportError = useCallback((
     source: HuddleClientError['source'],
@@ -345,7 +408,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     socketRef.current = getSocket(token);
     const socket = socketRef.current;
 
-    const onJoined = (data: { huddle_id: string; space_id?: string; participants: HuddleParticipant[] }) => {
+    const onJoined = (data: { huddle_id: string; space_id?: string; participants: HuddleParticipant[]; screen_sharer?: string | null }) => {
       const joinedSpaceId = data.space_id ?? pendingRef.current?.spaceId ?? spaceIdRef.current;
       if (!joinedSpaceId) {
         socket.emit('huddle:leave', { huddle_id: data.huddle_id });
@@ -368,6 +431,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
         huddleId: data.huddle_id,
         spaceId: joinedSpaceId,
         participants: data.participants,
+        screenSharer: data.screen_sharer ?? null,
         duration: 0,
         joinedAt: Date.now(),
         now: Date.now(),
@@ -379,30 +443,34 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       }));
     };
 
-    const onUserJoined = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
+    const onUserJoined = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[]; screen_sharer?: string | null }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
       // Kept current here, not after the render: a camera being turned on right now reads it (toggleCamera).
       participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
-        return { ...prev, participants: data.participants };
+        return { ...prev, participants: data.participants, screenSharer: data.screen_sharer ?? null };
       });
       // Video is for calls of up to four: a fifth person turns your camera off before their peer is made.
-      if (videoTrackRef.current && !videoAllowed(data.participants.length)) {
+      // The server has ended a shared screen for the same reason.
+      if ((videoTrackRef.current || screenTrackRef.current) && !videoAllowed(data.participants.length)) {
+        const screen = screenTrackRef.current !== null;
         turnCameraOff();
-        reportError('camera', HUDDLE_VIDEO_TURNED_OFF);
+        void endScreen(false);
+        if (screen) reportError('screen', SCREEN_TURNED_OFF);
+        else reportError('camera', HUDDLE_VIDEO_TURNED_OFF);
       }
       if (streamRef.current) {
         createPeer(data.user_id, true);
       }
     };
 
-    const onUserLeft = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
+    const onUserLeft = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[]; screen_sharer?: string | null }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
       participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
-        return { ...prev, participants: data.participants };
+        return { ...prev, participants: data.participants, screenSharer: data.screen_sharer ?? null };
       });
       const peer = peersRef.current.get(data.user_id);
       // Forget the peer first, so its close event is not read as a failed connection.
@@ -428,6 +496,12 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
           p.user_id === data.user_id ? { ...p, muted: data.muted } : p
         ),
       }));
+    };
+
+    const onScreenChanged = (data: { huddle_id: string; user_id: string | null }) => {
+      if (data.huddle_id !== huddleIdRef.current) return;
+      setState(prev => ({ ...prev, screenSharer: data.user_id }));
+      if (data.user_id !== selfUserIdRef.current) void endScreen(false);
     };
 
     const onEnded = (data: { huddle_id: string; space_id?: string }) => {
@@ -507,6 +581,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     socket.on('huddle:user_left', onUserLeft);
     socket.on('huddle:signal', onSignal);
     socket.on('huddle:mute_changed', onMuteChanged);
+    socket.on('huddle:screen_changed', onScreenChanged);
     socket.on('huddle:ended', onEnded);
     socket.on('huddle:exists', onExists);
     socket.on('huddle:started', onHuddleStarted);
@@ -525,6 +600,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       socket.off('huddle:user_left', onUserLeft);
       socket.off('huddle:signal', onSignal);
       socket.off('huddle:mute_changed', onMuteChanged);
+      socket.off('huddle:screen_changed', onScreenChanged);
       socket.off('huddle:ended', onEnded);
       socket.off('huddle:exists', onExists);
       socket.off('huddle:started', onHuddleStarted);
@@ -537,7 +613,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       clearResponseWatchdog();
       cleanup();
     };
-  }, [armResponseWatchdog, clearResponseWatchdog, createPeer, cleanup, enabled, forgetRemote, reportError, resetLocalSession, turnCameraOff]);
+  }, [armResponseWatchdog, clearResponseWatchdog, createPeer, cleanup, enabled, endScreen, forgetRemote, reportError, resetLocalSession, turnCameraOff]);
 
   // A ringing call shows at once; what joining it needs is fetched while it rings.
   const ringing = pendingRings.length > 0;
@@ -697,7 +773,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       return;
     }
     const stream = streamRef.current;
-    if (!activeRef.current || !stream || cameraBusyRef.current) return;
+    if (!activeRef.current || !stream || cameraBusyRef.current || screenTrackRef.current) return;
     const people = participantCountRef.current;
     if (!videoAllowed(people)) {
       reportError('camera', videoLimitMessage(people));
@@ -719,8 +795,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
         reportError('camera', cameraErrorMessage(''));
         return;
       }
-      // The call ended or changed while the browser asked for the camera.
-      if (streamRef.current !== stream || !activeRef.current) {
+      // The call ended or changed, or your screen took the camera's place, while the browser asked for the camera.
+      if (streamRef.current !== stream || !activeRef.current || screenTrackRef.current) {
         camera.getTracks().forEach(t => t.stop());
         return;
       }
@@ -749,6 +825,70 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       cameraBusyRef.current = false;
     }
   }, [reportError, turnCameraOff]);
+
+  const toggleScreen = useCallback(async () => {
+    if (screenTrackRef.current) {
+      await endScreen(true);
+      return;
+    }
+    const stream = streamRef.current;
+    const huddleId = huddleIdRef.current;
+    if (!activeRef.current || !stream || !huddleId || screenBusyRef.current) return;
+    screenBusyRef.current = true;
+    try {
+      let screen: MediaStreamTrack;
+      try {
+        const picked = await navigator.mediaDevices.getDisplayMedia({
+          audio: false,
+          video: { width: { max: 1920 }, height: { max: 1920 }, frameRate: { ideal: 15, max: 30 } },
+        });
+        screen = picked.getVideoTracks()[0];
+      } catch (err) {
+        const name = errorName(err);
+        const message = screenErrorMessage(name, err instanceof Error || err instanceof DOMException ? err.message : '');
+        if (message) reportError('screen', message, name || undefined);
+        return;
+      }
+      // The call ended or changed while the chooser was open: the server must not hear of this screen.
+      if (streamRef.current !== stream || !activeRef.current) {
+        screen.stop();
+        return;
+      }
+      // Text stays sharp when the connection is slow: fewer pictures instead of smaller ones.
+      screen.contentHint = 'detail';
+      // From here the call may say "screen" at any moment, so the camera sends nothing until this is settled.
+      const camera = videoTrackRef.current;
+      if (camera) camera.enabled = false;
+      const answer = await askScreen(huddleId, true);
+      // The call ended or changed meanwhile: leaving took back the share.
+      if (streamRef.current !== stream || !activeRef.current) {
+        screen.stop();
+        return;
+      }
+      const people = participantCountRef.current;
+      const refused = answer === null ? SCREEN_FAILED
+        : 'error' in answer ? answer.error
+          : videoAllowed(people) ? null : SCREEN_TURNED_OFF;
+      if (refused || screen.readyState === 'ended') {
+        screen.stop();
+        if (!answer || 'ok' in answer) await askScreen(huddleId, false);
+        if (camera) camera.enabled = true;
+        if (refused) reportError('screen', refused);
+        return;
+      }
+      const current = videoTrackRef.current;
+      if (current) current.enabled = false;
+      swapVideo(current, screen);
+      screenTrackRef.current = screen;
+      // The browser's own "Stop sharing", or a shared window that closed.
+      screen.addEventListener('ended', () => {
+        if (screenTrackRef.current === screen) void endScreen(true);
+      });
+      setState(prev => ({ ...prev, sharingScreen: true, screenSharer: selfUserIdRef.current }));
+    } finally {
+      screenBusyRef.current = false;
+    }
+  }, [askScreen, endScreen, reportError, swapVideo]);
 
   const toggleExpanded = useCallback(() => {
     setState(prev => ({ ...prev, expanded: !prev.expanded }));
@@ -784,6 +924,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
     localVideo,
     remoteVideos,
     toggleCamera,
+    canShareScreen: typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function',
+    toggleScreen,
     busy,
     error,
     activeHuddles,

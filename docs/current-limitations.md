@@ -112,6 +112,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Web application only; no native desktop or mobile app.
 - No offline-first mode.
 - Huddles are browser-based and are not a substitute for a dedicated large-group meeting platform.
+- Cameras and screen sharing work in huddles of up to four people. One person at a time can share a screen, a window or a tab; when a fifth person joins, sharing stops and cameras go off. Sharing needs a computer: phones can watch only. The sound of the computer is not sent, and nothing is recorded. While someone shares, their screen takes the place of their camera.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.
 - Some lower-frequency settings and administrative flows have less dogfood depth than chat, tasks, knowledge, MCP, and agent workflows.
