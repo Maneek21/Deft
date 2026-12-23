@@ -1420,3 +1420,17 @@ test('web search: a setting that does not load says so and can be tried again', 
   await page.click('Try again');
   await page.until('the setting', () => page.text().includes('Defty can search the web'));
 });
+
+test('web search: turning it on after somebody deleted the key says so and asks for a key', async () => {
+  let state = { enabled: false, has_key: true, searches_today: 0, searches_per_day: 100 };
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: (method) => {
+    if (method !== 'PATCH') return { body: state };
+    state = { ...state, has_key: false };
+    return { status: 409, body: { error: 'Add a Tavily key first.', code: 'KEY_REQUIRED' } };
+  } });
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  toggle.click();
+  await page.until('the key field', () => page.button('Save and turn on'));
+  assert.match(page.document.querySelector('[role="alert"]').textContent, /Add a Tavily key first/);
+  assert.doesNotMatch(page.text(), /Web search is on/);
+});

@@ -11,6 +11,7 @@ import test, { after, before, beforeEach } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { decrypt } from '../src/lib/encryption.js';
+import { mcpResourceUrl } from '../src/lib/public-url.js';
 import { openWebSearch, webSearchDeps } from '../src/lib/web-search.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -20,6 +21,7 @@ const skip = url ? false : 'Set DEFT_TEST_DATABASE_URL to a disposable test data
 const org = randomUUID(), otherOrg = randomUUID();
 const owner = randomUUID(), admin = randomUUID(), member = randomUUID(), guest = randomUUID(), removed = randomUUID(), outsider = randomUUID(), agent = randomUUID();
 const agentKey = `deft_agent_${randomUUID()}`;
+const personalToken = `deft_oat_${randomUUID()}`;
 const tokens = new Map<string, string>();
 const KEY = 'tvly-made-up-key-1';
 
@@ -56,6 +58,12 @@ before(async () => {
   await client.query(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'member')`, [randomUUID(), org, agent]);
   await client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, created_by, mcp_token_hash) VALUES ($1, $2, $3, 'Robin', $1, 'custom', 'x', $4, $5)`,
     [randomUUID(), org, agent, owner, createHash('sha256').update(agentKey).digest('hex')]);
+  // The owner's own AI, connected to Deft.
+  const grant = randomUUID();
+  await client.query(`INSERT INTO oauth_grants (id, org_id, user_id, client_id, app_name, connector_profile, scopes) VALUES ($1, $2, $3, 'web-search-test', 'My AI', 'workspace_helper', ARRAY['read:workspace'])`, [grant, org, owner]);
+  await client.query(`INSERT INTO oauth_access_tokens (id, token_hash, grant_id, org_id, user_id, client_id, resource, scopes, expires_at)
+    VALUES ($1, $2, $3, $4, $5, 'web-search-test', $6, ARRAY['read:workspace'], now() + interval '1 hour')`,
+  [randomUUID(), createHash('sha256').update(personalToken).digest('hex'), grant, org, owner, mcpResourceUrl()]);
 });
 
 beforeEach(async () => {
@@ -70,7 +78,7 @@ after(async () => {
   Object.assign(webSearchDeps, realDeps);
   if (!skip) {
     const orgs = [[org, otherOrg]];
-    for (const table of ['workspace_web_search', 'audit_log', 'agent_employees', 'org_members']) await client.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, orgs);
+    for (const table of ['workspace_web_search', 'audit_log', 'oauth_access_tokens', 'oauth_grants', 'agent_employees', 'org_members']) await client.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, orgs);
     await client.query('DELETE FROM web_sessions WHERE user_id = ANY($1)', [[owner, admin, member, guest, removed, outsider]]).catch(() => undefined);
     await client.query('DELETE FROM orgs WHERE id = ANY($1)', orgs);
     await client.query('DELETE FROM users WHERE id = ANY($1)', [[owner, admin, member, guest, removed, outsider, agent]]);
@@ -152,10 +160,36 @@ test('off works at once, also in an answer that already began; on again uses the
   assert.deepEqual((await audit()).map((entry) => entry.action), ['web_search.key_saved', 'web_search.turned_off', 'web_search.turned_on', 'web_search.key_deleted']);
 });
 
+test('a key deleted while it is being turned on: it stays off, and says that a key is needed', { skip }, async () => {
+  await call('PUT', '/key', owner, { api_key: KEY });
+  await call('PATCH', '', owner, { enabled: false });
+  const other = new pg.Client({ connectionString: url! });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query('UPDATE workspace_web_search SET enabled = false, api_key_encrypted = NULL WHERE org_id = $1', [org]);
+    const turningOn = call('PATCH', '', admin, { enabled: true });
+    for (;;) {
+      const { rows } = await client.query(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%update "workspace_web_search"%'`);
+      if (rows.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await other.query('COMMIT');
+    const answer = await turningOn;
+    assert.deepEqual([answer.status, answer.body.code], [409, 'KEY_REQUIRED']);
+  } finally {
+    await other.end();
+  }
+  assert.equal((await stored()).enabled, false);
+  assert.ok(!(await audit()).some((entry) => entry.action === 'web_search.turned_on'));
+  await call('PUT', '/key', owner, { api_key: KEY });
+  assert.equal((await call('PATCH', '', owner, { enabled: true })).status, 200, 'on already');
+});
+
 test('only an owner or admin of the workspace reads or changes it', { skip }, async () => {
   await call('PUT', '/key', owner, { api_key: KEY });
   sent = [];
-  for (const [who, status] of [[member, 403], [guest, 403], [removed, 401], [agentKey, 401], [null, 401]] as const) {
+  for (const [who, status] of [[member, 403], [guest, 403], [removed, 401], [agentKey, 401], [personalToken, 401], [null, 401]] as const) {
     for (const [method, path, body] of [['GET', '', undefined], ['PUT', '/key', { api_key: 'tvly-x' }], ['PATCH', '', { enabled: false }], ['DELETE', '/key', undefined]] as const) {
       const res = await call(method, path, who, body);
       assert.ok(res.status === status || (who === removed && res.status === 403), `${method} ${path} as ${who}: ${res.status}`);

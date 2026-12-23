@@ -47,6 +47,12 @@ export function WebSearchSetting() {
     return answer;
   };
 
+  const turn = async (on: boolean) => {
+    const answer = await run('switch', () => api.patch('/api/web-search', { enabled: on }), on ? 'Web search is on.' : 'Web search is off.');
+    // Refused: somebody else changed it meanwhile, a deleted key for one.
+    if (!answer.ok) void load();
+  };
+
   const saveKey = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !key.trim()) return;
@@ -81,7 +87,7 @@ export function WebSearchSetting() {
           </div>
           {hasKey && (
             <button type="button" role="switch" aria-checked={enabled} aria-labelledby={`${id}-switch`} aria-describedby={`${id}-help`} disabled={busy !== null}
-              onClick={() => { void run('switch', () => api.patch('/api/web-search', { enabled: !enabled }), enabled ? 'Web search is off.' : 'Web search is on.'); }}
+              onClick={() => { void turn(!enabled); }}
               className="deft-control deft-control-sm flex shrink-0 items-center justify-center">
               <span className="deft-switch relative block h-[18px] w-8 rounded-full border" style={{
                 background: enabled ? 'var(--accent-fill)' : 'var(--outline)', borderColor: enabled ? 'var(--primary-container)' : 'var(--input-border)',

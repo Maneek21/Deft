@@ -27,7 +27,11 @@ const NOT_SAVED = {
   failed: { error: 'The key could not be checked with Tavily, so it was not saved. Try again.', code: 'KEY_NOT_CHECKED', status: 502 },
 } as const;
 
+const KEY_REQUIRED = { error: 'Add a Tavily key first.', code: 'KEY_REQUIRED' } as const;
+class KeyRequiredError extends Error {}
+
 function refuse(c: Context, error: unknown): Response {
+  if (error instanceof KeyRequiredError) return c.json(KEY_REQUIRED, 409);
   if (error instanceof OrgMembershipError) return c.json({ error: error.message, code: error.code }, error.status as 403);
   throw error;
 }
@@ -85,13 +89,17 @@ webSearchRoutes.patch('/', async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
   const { enabled } = parsed.data;
   if (enabled && !(await readWebSearchSettings(c.get('user').org_id)).has_key) {
-    return c.json({ error: 'Add a Tavily key first.', code: 'KEY_REQUIRED' }, 409);
+    return c.json(KEY_REQUIRED, 409);
   }
   return change(c, enabled ? 'web_search.turned_on' : 'web_search.turned_off', async (tx, orgId) => {
-    // A key deleted in between keeps it off.
     const changed = await tx.update(workspaceWebSearch).set({ enabled })
       .where(and(eq(workspaceWebSearch.org_id, orgId), eq(workspaceWebSearch.enabled, !enabled), isNotNull(workspaceWebSearch.api_key_encrypted)))
       .returning({ org_id: workspaceWebSearch.org_id });
+    if (enabled && changed.length === 0) {
+      // It was on already, or the key was deleted in between: then it stays off.
+      const [row] = await tx.select({ enabled: workspaceWebSearch.enabled }).from(workspaceWebSearch).where(eq(workspaceWebSearch.org_id, orgId));
+      if (!row?.enabled) throw new KeyRequiredError();
+    }
     return changed.length > 0;
   });
 });
