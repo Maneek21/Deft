@@ -8,7 +8,7 @@
  * This link is not a recovery link. A recovery link counts because of whoever
  * made it, which is asked again when it is used (lib/membership-guard.ts
  * linkMakerStillCounts). This one counts because only the person's own
- * confirmed mailbox received it, so it has a purpose of its own and rules of
+ * confirmed address received it, so it has a purpose of its own and rules of
  * its own (spendMailLink): 60 minutes, once, and ended by any change of the
  * password, the address, the role or the active state. What follows is the
  * same: every session ends, and two-step verification stays as it is and is
