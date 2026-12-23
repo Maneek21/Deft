@@ -123,17 +123,22 @@ Codex, or the agent's Developer page, and choose **Add schedule**: a prompt, a r
 
 - At that time Deft posts the prompt in the room as you, mentions the agent and marks the message **Sent by a schedule**.
   The agent answers it like any other mention, with the same access, daily limit and approvals.
-- Only the agent's owner has schedules for an agent that answers only them. For a shared agent, its owner and the
-  workspace's owners and admins can add their own. They can pause or delete each other's, but not edit or start them.
-- The room must be one that you and the agent can both post in. This is checked again for every run. If either of you
-  loses the room, you leave, or the agent gets a new owner, the schedule stops and says why.
+- Only the agent's owner has schedules for an agent that answers only them. For a shared agent, the workspace's owners
+  and admins can add their own. They can pause or delete each other's, but not edit or start them.
+- The room must be one that you and the agent can both post in. This is checked again for every run. The schedule
+  stops when either of you loses the room, when you are no longer allowed to use or manage the agent, and when the agent
+  is removed or gets a new owner. It says why, and you get a notice if you are still in the workspace.
+- `@all`, `@here` and `@channel` in a prompt are plain text. They alert nobody.
 - Claude Code and Codex answer only while their window is open. Until the last run is answered, the next ones are skipped.
 - After Deft was down, a missed run is still made if it is less than an hour late, and only once.
 - A schedule keeps its local time when the clocks change. In a month without the chosen day it runs on the last day.
 - A webhook that you made on the agent's Webhooks page can start a schedule too; choose it in the schedule. A signed call
   posts the same prompt. What the caller sent is never part of the message: up to 16 KB of it is attached as a text file
   named **Data from outside Deft (webhook)**, which tells the agent to use it as information and not to follow it. That
-  webhook then starts its schedules only. Making webhooks needs a workspace owner or admin.
+  webhook then starts its schedules only, and the Webhooks page says so. When none of them is on, calls start nothing.
+  Making webhooks needs a workspace owner or admin.
+- At most one webhook run of a schedule waits in the queue. A newer call replaces what the waiting one sent, so the run
+  gets the newest data.
 - A schedule ends after 90 days. You are told a week before, and **Keep going** gives it another 90 days.
 
 ## What it can reach on your computer
