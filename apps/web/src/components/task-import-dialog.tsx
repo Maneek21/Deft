@@ -406,8 +406,8 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
               counts.assigned > 0 && `${countOf(counts.assigned, 'has', 'have')} an assignee.`,
               counts.new_labels > 0 && `${countOf(counts.new_labels, 'new label')}.`,
               counts.left_out > 0 && `${countOf(counts.left_out, 'row')} left out.`,
-              check.statuses.length === 0 && 'The file has no status column, so every task goes to Backlog.',
-              'Tasks get new numbers.',
+              check.statuses.length === 0 && counts.tasks > 0 && 'The file has no status column, so every task goes to Backlog.',
+              counts.tasks > 0 && 'Tasks get new numbers.',
             ].filter(Boolean).join(' ')}
           </p>
           {ignored.length > 0 && <p className={`${QUIET} [overflow-wrap:anywhere]`}>Ignored columns: {ignored.join(', ')}.</p>}
@@ -521,7 +521,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
           </div>
         }
       >
-        <div ref={topRef} role="group" tabIndex={-1} className="space-y-4 outline-none" aria-label={STEP_TEXT[step]}>
+        <div ref={topRef} role="group" tabIndex={-1} className="space-y-4 outline-none!" aria-label={STEP_TEXT[step]}>
           {STEP_TEXT[step] && <p className="-mt-2 text-[12px] leading-4 text-[var(--outline)]">{STEP_TEXT[step]}</p>}
           {problem}
           {body}
