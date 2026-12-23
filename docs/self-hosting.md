@@ -530,7 +530,7 @@ POST https://your-domain.com/api/mcp/v1
 Create an agent employee from Settings -> Agent employees, copy the bearer token,
 and paste the generated MCP config into your runtime. Agent employee tokens act
 as that employee and are governed by the employee's trust level, approval rules,
-health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
+health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
 
 Personal tokens and agent employee tokens use the same endpoint, but they are not
 the same authority model. Use personal tokens when a human wants their own AI
@@ -1028,6 +1028,31 @@ Deft team, exists only on the hosted service.
 
 **Counters.** `/api/metrics` (with `METRICS_SCRAPE_TOKEN`) shows how many
 pings were sent and how many failed: `deft_telemetry_install_pings_total`.
+
+## Agent usage
+
+**Settings → Usage** shows owners and admins, for each connected agent:
+
+- the actions counted today against its daily limit, and when that count starts again (midnight UTC,
+  shown in the reader's own time);
+- the recorded actions of the last 7 and 30 days, with how many waited for approval, were refused or
+  failed. Work that only waits for an agent is not counted;
+- when it was last active.
+
+Today's number is the count the daily limit is held to. It is kept apart from the recorded actions and
+starts at 0 again after **Reset action count**, so it can differ from the other two.
+
+Of a member's own Claude or Codex, the page shows today's count and when it was last seen. An agent
+that is or was an owner or admin shows its numbers to the workspace owner only. An agent's own page
+shows the same numbers to its owner, and a member sees those of their own Claude and Codex in
+**Settings → Personal AI connections**. Members and guests cannot open **Usage**.
+
+For Defty, the page shows answers in chat and their tokens for each of the last 30 days, in the
+workspace's time zone, and by model. Other AI work, such as summaries, writing help and sorting
+messages, is not recorded and not shown. With Claude models, the tokens in leave out what was read
+from or saved to the prompt cache.
+
+The page shows no cost. Connected agents run on their owner's plan and report nothing about it.
 
 ## Storage use
 
