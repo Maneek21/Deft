@@ -61,6 +61,12 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   const board = `/tasks?project=${company.project}&view=board`;
   const dialogOf = (page) => page.getByRole('dialog', { name: 'Import tasks from CSV' });
   const importButton = (page) => page.getByRole('button', { name: 'Import CSV' });
+  // On a phone the import is in the menu of the project.
+  const openImport = async (page, screen) => {
+    if (!screen.phone) return importButton(page).click();
+    await page.getByRole('button', { name: 'Project actions' }).click();
+    await page.getByRole('menuitem', { name: 'Import CSV' }).click();
+  };
   const tasksOf = async () => { const answer = await api('member', 'GET', `/api/projects/${company.project}/tasks`); return answer.tasks ?? answer; };
   const choose = async (page, one) => {
     await importButton(page).click();
@@ -79,7 +85,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
     const page = await open('member', screen);
     await page.goto(board);
-    await importButton(page).click();
+    await openImport(page, screen);
     await dialogOf(page).locator('input[type=file]').setInputFiles(file('fair-plan.csv', FAIR));
     await seen(page, 'fair-plan.csv');
     await photo(page, 'Choose a file and a project');
