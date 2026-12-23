@@ -167,6 +167,9 @@ async function threadAs(viewer: string, rootId: string): Promise<{ status: numbe
   return { status: res.status, body: await res.text() };
 }
 
+/** For `toolName`: the model calls no tool. */
+const NO_TOOL = 'no_such_tool';
+
 /**
  * Runs Defty's reply for `content` in `spaceId` with a provider stand-in that
  * calls `toolName` once and then repeats every tool result word for word, as a
@@ -196,10 +199,11 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
     const items: any[] = Array.isArray(parsed.input) ? parsed.input : [];
     const outputs = items.filter((item) => item?.type === 'function_call_output').map((item) => String(item.output));
     const next = sequence[outputs.length];
-    const offersTool = Boolean(next) && Array.isArray(parsed.tools) && parsed.tools.some((tool: any) => tool?.name === next!.name);
+    // The model may name a tool it was not offered: the gate has to refuse it.
+    const callsTool = Boolean(next) && next!.name !== NO_TOOL && Array.isArray(parsed.tools) && parsed.tools.length > 0;
     const reply = (words: string) => Response.json({ status: 'completed',
       output: [{ type: 'message', content: [{ type: 'output_text', text: words }] }], usage: { input_tokens: 1, output_tokens: 1 } });
-    if (offersTool) {
+    if (callsTool) {
       return Response.json({ status: 'completed', output: [{ type: 'function_call', name: next!.name, call_id: `call-${randomUUID()}`,
         arguments: JSON.stringify(next!.input) }], usage: { input_tokens: 1, output_tokens: 1 } });
     }
@@ -453,16 +457,16 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
   test('review: what the automatic wiki lookup and the room context leave out is said', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     // The owner's own wiki page matches the question; no tool is called.
-    const wiki = await deftyReply(t, { spaceId: privateRoom, content: `@Defty what is ${wikiCanary}?`, toolName: 'no_such_tool', toolInput: {} });
+    const wiki = await deftyReply(t, { spaceId: privateRoom, content: `@Defty what is ${wikiCanary}?`, toolName: NO_TOOL, toolInput: {} });
     assert.ok(!wiki.bodies.some((body) => body.includes(`plan is ${wikiCanary}`)), 'the page never reaches the model in a shared room');
     assert.ok(wiki.replies[0]?.content.includes(LEFT_OUT), 'the reply says something was left out');
     // The restricted task is named by key in the room; the room context does not resolve it.
     await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
       [org, groupDm, owner, `Remember ${restrictedKey} before Friday`]);
-    const pack = await deftyReply(t, { spaceId: groupDm, content: '@Defty hello there', toolName: 'no_such_tool', toolInput: {} });
+    const pack = await deftyReply(t, { spaceId: groupDm, content: '@Defty hello there', toolName: NO_TOOL, toolInput: {} });
     assert.ok(!pack.bodies.some((body) => body.includes(restrictedTitle)));
     assert.ok(pack.replies[0]?.content.includes(LEFT_OUT), 'the reply says the room context left something out');
-    const dm = await deftyReply(t, { spaceId: deftyDm, content: `@Defty what is ${wikiCanary}?`, toolName: 'no_such_tool', toolInput: {} });
+    const dm = await deftyReply(t, { spaceId: deftyDm, content: `@Defty what is ${wikiCanary}?`, toolName: NO_TOOL, toolInput: {} });
     assert.ok(!dm.replies[0]?.content.includes(LEFT_OUT), 'nothing is left out in a private DM');
   });
 

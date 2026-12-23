@@ -84,3 +84,49 @@ for (const place of ['room', 'dm'] as const) {
     assert.notEqual(first[1]!.text, second[1]!.text);
   });
 }
+
+const { ACTION_TOOLS } = await import('../src/lib/agent-tools.js');
+const { SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS } = await import('../src/lib/defty-audience.js');
+const instructions = () => sent[0]!.system.map((block) => block.text).join('');
+
+test('room: only tools that can run there are offered, and the instructions point to a direct message for the rest', async () => {
+  await ask('Hello there', [{ text: 'Hello.' }], 'room');
+  assert.deepEqual(offered().filter((name) => !ACTION_TOOLS.has(name) && !SHARED_CONVERSATION_TOOLS.has(name)), []);
+  for (const name of SHARED_CONVERSATION_TOOLS) assert.ok(offered().includes(name), `${name} is still offered`);
+  for (const name of ['create_task', 'assign_task', 'post_message', 'edit_document']) assert.ok(offered().includes(name), `${name} is still offered`);
+  assert.match(instructions(), /are not offered here: if the request needs one, tell the person to ask you in a direct message\./);
+});
+
+test('direct message: every lookup is offered, with no line about the ones left out of rooms', async () => {
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm');
+  for (const name of ['search_members', 'get_team_workload', 'recall', 'check_calendar', 'read_sheet_range']) assert.ok(offered().includes(name), name);
+  assert.doesNotMatch(instructions(), /not offered here/);
+});
+
+test('room: a request that needs a lookup not offered there is answered with the fixed refusal', async () => {
+  const words = 'I can\'t look that up here. Please ask me in a direct message.';
+  const result = await ask('Find the contact record for Acme', [{ text: words }, { text: words }], 'room');
+  assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+  assert.equal(result.sharedConversationRefused, true);
+  assert.deepEqual(result.citations, []);
+});
+
+test('room: a question about App actions is answered with the fixed refusal', async () => {
+  const result = await ask('Which App actions can you run?', [{ text: 'None that I know of.' }], 'room');
+  assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+});
+
+test('room: a request that needs records and got no lookup still says it could not verify', async () => {
+  const result = await ask('Find the task for the renewal', [{ text: 'It is done.' }, { text: 'It is done.' }], 'room');
+  assert.match(result.text, /^I could not verify the workspace facts/);
+});
+
+test('room: a tool that was not offered is still refused when the model calls it, also for a read-only request', async () => {
+  for (const content of ['Who is busy this week?', 'Only tell me who is busy this week, do not change anything']) {
+    const result = await ask(content, [{ tools: ['get_team_workload'] }, { text: 'Rui is busy.' }], 'room');
+    const answer = sent[1]!.messages.at(-1).content[0];
+    assert.equal(answer.is_error, true);
+    assert.equal(JSON.parse(answer.content).code, 'SHARED_CONVERSATION_READ_UNAVAILABLE', content);
+    assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
+  }
+});

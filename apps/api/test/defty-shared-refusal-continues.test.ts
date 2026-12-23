@@ -222,13 +222,13 @@ test('delta 1: a refused lookup, then an edit that went in: the model\'s words a
 });
 
 test('delta 2: during the grounding retry the usable list leaves out remember and create_plan', async () => {
-  // The retry turns away any tool it was not offered with its own read-only
-  // error, so the refused read here must be one the model is offered.
+  // A read outside the shared set is not offered here; calling one anyway,
+  // also during the retry, is still answered with the shared refusal.
+  const refusedTool = 'get_team_workload';
   await ask(BLOCKERS, [{ text: ANSWER_BLOCKERS }]);
-  const refusedTool = ['get_team_workload', 'search_members', 'get_user_activity', 'search_decisions', 'find_expert', 'recall', 'search_knowledge']
-    .find((name) => offered.includes(name));
-  assert.ok(refusedTool, 'a read outside the shared set is offered');
-  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: [refusedTool!] }, { text: 'Rui can unblock it.' }],
+  assert.ok(offered.includes('search_tasks'));
+  assert.ok(!offered.includes(refusedTool), 'a read outside the shared set is not offered');
+  await ask(BLOCKERS, [{ tools: ['search_tasks'] }, { text: 'Rui can unblock it.' }, { tools: [refusedTool] }, { text: 'Rui can unblock it.' }],
     { tasksFail: true });
   const refusals = requests.flatMap((_request, index) => toolResults(index))
     .filter((block) => String(block.content).includes('SHARED_CONVERSATION_READ_UNAVAILABLE'));

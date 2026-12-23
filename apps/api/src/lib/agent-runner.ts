@@ -506,6 +506,11 @@ export async function runAgentQuery(params: {
 
   let connectionInfo = '\nYou can read native Deft calendar events and imported ICS calendar feeds with check_calendar.';
   const incidentalWrites = new Set(['remember', 'create_plan', 'wiki_suggest_update', 'app_binding_invoke', 'app_runtime_action_request', 'app_action_batch_propose', 'app_action_batch_cancel',...installedWrites]);
+  // A tool that is always refused where other people can read the answer is
+  // not offered there. A call to one is still refused (executeToolCall).
+  const notOfferedHere = new Set(heldAudience
+    ? tools.map((tool) => tool.name).filter((name) => !allActionTools.has(name) && !SHARED_CONVERSATION_TOOLS.has(name)) : []);
+  tools = tools.filter((tool) => !notOfferedHere.has(tool.name));
   if (readOnlyRequest) {
     tools = tools.filter((tool) => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name));
   }
@@ -532,6 +537,7 @@ export async function runAgentQuery(params: {
     : buildDeftySystemPrompt({ orgName, spaceType: params.spaceContext?.type, followed: params.followed, today }) + connectionInfo;
   if (heldAudience) {
     systemPrompt += '\nOther people can read this conversation. Your tools here return only records everyone in it can see. Use only what they return, never records you know of from elsewhere. If a tool says to ask in a direct message, tell the person to ask you in a direct message for that.';
+    if (!noTools) systemPrompt += '\nLookups of people, channels, workload, activity, workspace stats, decisions, saved memories, spreadsheet cells, the calendar and App records are not offered here: if the request needs one, tell the person to ask you in a direct message.';
   }
 
   // A no-tools run keeps the platform policy without its tool-call bullet.
@@ -715,6 +721,8 @@ export async function runAgentQuery(params: {
   // SHARED_CONVERSATION_REFUSAL, edit_document's own wording (M9).
   const sharedRefusalTexts = new Set<string>();
   let sharedRefusalReply = false;
+  /** The answer needs a lookup that is not offered here, so none was called. */
+  let needsDirectMessage = false;
   // The calls that ran as a read held to the readers, by the name they ran
   // as (search_blockers runs as search_messages in chat).
   const heldReads = new Set<unknown>();
@@ -884,6 +892,13 @@ export async function runAgentQuery(params: {
           ];
           continue;
         }
+        // The model was not offered the lookup and points to a direct message:
+        // the same fixed refusal as when it calls one, decided below.
+        if (heldAudience && !(refusesProjectLookups && projectRefusal)
+          && ((missingRuntimeDiscovery && notOfferedHere.has('app_runtime_action_list')) || /\bdirect message\b/i.test(newText))) {
+          needsDirectMessage = true;
+          sharedRefusalTexts.add(SHARED_CONVERSATION_REFUSAL);
+        }
         finalText = missingRuntimeDiscovery
           ? 'I could not verify the available App runtime actions or their approval requirements. Runtime discovery was unavailable or incomplete; this does not mean no actions exist.'
           : (refusesProjectLookups && projectRefusal) || 'I could not verify the workspace facts and approval requirements for this reply. Please retry the lookup; this does not mean the records are absent.';
@@ -957,7 +972,7 @@ export async function runAgentQuery(params: {
         continue;
       }
       if ((readOnlyRequest || requestedSourceGrounding)
-        && (callIsAction || incidentalWrites.has(tool.name) || !tools.some((allowed) => allowed.name === tool.name))) {
+        && (callIsAction || incidentalWrites.has(tool.name) || (!notOfferedHere.has(tool.name) && !tools.some((allowed) => allowed.name === tool.name)))) {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'READ_ONLY_REQUEST', error: 'This tool is not available for this read-only request.' }) });
         continue;
       }
@@ -1278,7 +1293,7 @@ export async function runAgentQuery(params: {
   // Review: a followed turn that chose silence stays silent; remember and
   // create_plan read nothing, so only a held read counts; a write that went
   // in is told by the model, not replaced.
-  if (!sharedRefusalReply && !providerFailed && sharedRefusedReads.size > 0 && pendingActions.length === 0
+  if (!sharedRefusalReply && !providerFailed && (sharedRefusedReads.size > 0 || needsDirectMessage) && pendingActions.length === 0
     && !(params.followed && finalText === 'NO_REPLY')
     && !heldReadAnswered()
     && !executedActions.some((action) => !action.readOnly && action.success)
