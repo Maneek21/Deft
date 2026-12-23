@@ -10,7 +10,7 @@ import type { AgentContact } from '@/lib/agent-bridge-setup';
 import { useSetupCodeNote } from '@/hooks/use-agent-states';
 import { bringIntoView, send } from '@/lib/settings-request';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
-import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, ownsWithoutManaging, type AgentManagement, type PersonalAgentFacts } from '@/lib/agent-management';
 import { atDailyLimit, DAILY_LIMIT_REACHED, resetCountQuestion } from '@/lib/agent-daily-limit';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { ArrowLeft, Activity, ChevronDown, ChevronRight } from 'lucide-react';
@@ -69,6 +69,7 @@ export default function HeartbeatsPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id;
   const { user } = useAuth();
+  const userId = user?.id;
   const [turns, setTurns] = useState<HeartbeatTurn[]>([]);
   const [summary, setSummary] = useState<CostSummary | null>(null);
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
@@ -86,18 +87,18 @@ export default function HeartbeatsPage() {
   const usageHeading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
-    if (!id) return;
+    if (!id || !userId) return;
     setLoading(true);
     setError(null);
     setActionError(null);
     try {
       const qs = new URLSearchParams({ limit: '100' });
       if (filterOutcome !== 'all') qs.set('outcome', filterOutcome);
-      const [turnsRes, empRes] = await Promise.all([
-        api.get(`/api/agent-employees/${id}/heartbeats?${qs.toString()}`),
-        api.get(`/api/agent-employees/${id}`),
-      ]);
-      if (!turnsRes.ok) {
+      const empRes = await api.get(`/api/agent-employees/${id}`);
+      const emp = empRes.ok ? await empRes.json() : null;
+      // Someone who only owns the agent sees its numbers, and the scheduled checks are not for them.
+      const turnsRes = emp && ownsWithoutManaging(emp, userId) ? null : await api.get(`/api/agent-employees/${id}/heartbeats?${qs.toString()}`);
+      if (turnsRes && !turnsRes.ok) {
         setTurns([]);
         setSummary(null);
         setEmployee(null);
@@ -105,12 +106,11 @@ export default function HeartbeatsPage() {
         const body = await turnsRes.json().catch(() => ({}));
         throw new Error(body.error ?? `Request failed with ${turnsRes.status}`);
       }
-      const data = await turnsRes.json();
+      const data = turnsRes ? await turnsRes.json() : {};
       setTurns(data.turns ?? []);
       setSummary(data.cost_summary_24h ?? null);
-      if (!empRes.ok) setEmployee(null);
-      if (empRes.ok) {
-        const emp = await empRes.json();
+      if (!emp) setEmployee(null);
+      if (emp) {
         setEmployee({
           id: emp.id,
           name: emp.name,
@@ -131,7 +131,7 @@ export default function HeartbeatsPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, filterOutcome]);
+  }, [id, userId, filterOutcome]);
 
   useEffect(() => {
     load();
@@ -160,6 +160,7 @@ export default function HeartbeatsPage() {
     const button = resetButton.current;
     (!refocus.done && button && button.isConnected && !button.disabled ? button : usageHeading.current)?.focus();
   }, [refocus]);
+  const numbersOnly = employee !== null && ownsWithoutManaging(employee, userId);
   const personalNote = employee && othersPersonalAgentNote(employee, user?.id);
   const startNote = useSetupCodeNote(employee);
   const canManageUsage = !employee?.owner_left && !personalNote && employee?.management?.can_manage;
@@ -210,12 +211,14 @@ export default function HeartbeatsPage() {
             {/* As the agent list's link to it says: "Usage for <name>". */}
             {employee ? `Usage for ${employee.name}` : 'Usage'}
           </h1>
-          <p className="text-sm text-[var(--on-surface-variant)] mt-1">
-            Each row shows what happened at a scheduled check.
-          </p>
+          {!numbersOnly && (
+            <p className="text-sm text-[var(--on-surface-variant)] mt-1">
+              Each row shows what happened at a scheduled check.
+            </p>
+          )}
           {startNote && <p className="mt-2 text-sm text-[var(--on-surface)]">{startNote}</p>}
         </div>
-        <select
+        {!numbersOnly && <select
           value={filterOutcome}
           onChange={(e) => setFilterOutcome(e.target.value)}
           aria-label="Filter by outcome"
@@ -227,7 +230,7 @@ export default function HeartbeatsPage() {
           <option value="skipped_idempotent">Already handled</option>
           <option value="skipped_unhealthy">Agent stopped</option>
           <option value="error">Error</option>
-        </select>
+        </select>}
       </div>
 
       {employee && (
@@ -308,7 +311,7 @@ export default function HeartbeatsPage() {
         </div>
       )}
 
-      {id && <AgentUsageNumbers id={id} className="deft-soft-card mb-4 p-4" />}
+      {id && employee && <AgentUsageNumbers id={id} className="deft-soft-card mb-4 p-4" />}
 
       {summary && <HeartbeatSummaryTiles summary={summary} />}
 
@@ -319,7 +322,7 @@ export default function HeartbeatsPage() {
         </div>
       )}
 
-      {!loading && !error && turns.length === 0 && (
+      {!loading && !error && !numbersOnly && turns.length === 0 && (
         <div className="border border-dashed border-[var(--outline-variant)] rounded-2xl p-12 text-center text-sm text-[var(--outline)]">
           No checks yet. The next scheduled check will appear here.
         </div>

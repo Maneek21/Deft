@@ -161,6 +161,54 @@ test('Defty: totals, a table with every day, by model; pointing at a day shows t
   await tab.close();
 });
 
+test('a screen reader gets the three totals, and not the drawn bars', async () => {
+  const { tab } = await open('owner', [USAGE]);
+  const defty = tab.getByRole('region', { name: 'Defty' });
+  await defty.waitFor();
+  const read: string = await defty.ariaSnapshot();
+  for (const [label, total] of [['Answers', '4'], ['Tokens in', '16,000'], ['Tokens out', '1,000']]) {
+    assert.match(read, new RegExp(`term: ${label}\\s+- definition: "?${total}"?`), read);
+  }
+  assert.equal(await defty.locator('[data-usage-chart] .items-stretch').evaluateAll((bars: Element[]) => bars.filter((bar) => bar.closest('[aria-hidden="true"]')).length), 3);
+  await tab.close();
+});
+
+test('somebody who may no longer see the page is told so, also after it was open', async () => {
+  for (const answers of [[403], [USAGE, 403]]) {
+    const { tab, seen } = await open('admin', answers);
+    if (answers.length > 1) {
+      await tab.getByRole('heading', { name: 'Atlas' }).waitFor();
+      await tab.waitForTimeout(5200); // SWR asks again on focus at most every 5 seconds.
+      await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    }
+    await tab.getByRole('alert').getByText('You can no longer see this.', { exact: true }).waitFor();
+    assert.equal(await tab.getByRole('button', { name: 'Try again' }).count(), 0);
+    assert.equal(await tab.getByRole('heading', { name: 'Atlas' }).count(), 0);
+    assert.ok(seen.requests >= answers.length);
+    await tab.close();
+  }
+});
+
+test('tables with eight-digit numbers stay inside their card on a phone, and the keyboard can scroll them', async () => {
+  const large = { answers: 12_345_678, tokens_in: 87_654_321, tokens_out: 98_765_432 };
+  const { tab } = await open('owner', [{ ...USAGE, defty: { ...USAGE.defty, days: days.map((day) => ({ ...day, ...large })), models: [{ model: 'claude-test-4-5-20250929', ...large }] } }], { width: 390 });
+  await tab.locator('summary').click();
+  for (const name of ['Defty’s answers and tokens for each day', 'Defty’s answers and tokens for each model']) {
+    const table = tab.getByRole('table', { name });
+    const state = await table.evaluate((el: HTMLElement) => {
+      const box = el.parentElement!;
+      const card = el.closest('section')!.getBoundingClientRect();
+      const cut = [...el.querySelectorAll('td, th')].filter((cell) => cell.scrollWidth > cell.clientWidth).length;
+      const first = el.querySelector('tbody th')!.getBoundingClientRect();
+      return { inside: box.getBoundingClientRect().right <= card.right, scrolls: getComputedStyle(box).overflowX, cut, tab: box.tabIndex, firstWidth: first.width };
+    });
+    assert.deepEqual({ ...state, firstWidth: 0 }, { inside: true, scrolls: 'auto', cut: 0, tab: 0, firstWidth: 0 }, name);
+    assert.ok(state.firstWidth >= 96, `its first column can be read: ${state.firstWidth}`);
+  }
+  assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 390);
+  await tab.close();
+});
+
 test('nothing yet, a failed load that can be tried again, and no sideways scrolling on a phone', async () => {
   const empty = await open('owner', [{ ...USAGE, agents: [], defty: { ...USAGE.defty, days: days.map((day) => ({ ...day, answers: 0 })), models: [] } }]);
   await empty.tab.getByText('No connected agents yet.').waitFor();

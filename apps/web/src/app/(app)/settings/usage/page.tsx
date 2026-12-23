@@ -11,6 +11,7 @@ import { fetchScopedJson } from '@/components/documents/document-keys';
 import { LoadFailed } from '@/components/load-failed';
 import { PersonAvatar } from '@/components/person-avatar';
 import { formatCount, formatUsageDay, type AgentUsage, type DeftyTokens, type WorkspaceUsage } from '@/lib/agent-usage';
+import { HttpError } from '@/lib/drive-actions';
 import { atDailyLimit, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
@@ -63,26 +64,29 @@ function Agents({ agents, resetsAt }: { agents: AgentUsage[]; resetsAt: string }
   );
 }
 
-const cell = 'py-2 pl-4 text-right tabular-nums';
+/** The numbers never wrap or get cut: on a narrow screen a table too wide for its card scrolls inside it. */
+const cell = 'py-2 pl-3 text-right tabular-nums sm:pl-4';
 function NumbersTable({ caption, first, rows }: { caption: string; first: string; rows: Array<DeftyTokens & { name: string }> }) {
   return (
-    <table className="w-full border-collapse text-[13px] text-[var(--on-surface)]">
-      <caption className="sr-only">{caption}</caption>
-      <thead>
-        <tr className={`text-[12px] ${muted}`}>
-          <th scope="col" className="py-2 text-left font-medium">{first}</th>
-          {MEASURES.map(({ key, label }) => <th key={key} scope="col" className="py-2 pl-4 text-right font-medium">{label}</th>)}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.name} className="border-t border-[var(--ghost-border)]">
-            <th scope="row" className="py-2 text-left font-normal [overflow-wrap:anywhere]">{row.name}</th>
-            {MEASURES.map(({ key }) => <td key={key} className={cell}>{formatCount(row[key])}</td>)}
+    <div role="group" aria-label={caption} tabIndex={0} className="overflow-x-auto rounded-md focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
+      <table className="w-full border-collapse text-[13px] text-[var(--on-surface)]">
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr className={`text-[12px] ${muted}`}>
+            <th scope="col" className="min-w-24 py-2 text-left font-medium">{first}</th>
+            {MEASURES.map(({ key, label }) => <th key={key} scope="col" className="py-2 pl-3 text-right font-medium sm:pl-4">{label}</th>)}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.name} className="border-t border-[var(--ghost-border)]">
+              <th scope="row" className="py-2 text-left font-normal [overflow-wrap:anywhere]">{row.name}</th>
+              {MEASURES.map(({ key }) => <td key={key} className={cell}>{formatCount(row[key])}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -97,28 +101,33 @@ function Defty({ defty }: { defty: WorkspaceUsage['defty'] }) {
       <p className={`mt-1 text-[13px] leading-5 ${muted}`}>Answers in chat only, in the last 30 days.</p>
       {models.length === 0 ? <p className={`mt-3 text-[13px] ${muted}`}>No answers yet.</p> : (
         <>
-          <div aria-hidden="true" className="mt-4 grid gap-6 md:grid-cols-3" onPointerLeave={() => setPointed(null)}>
+          <dl className="mt-4 grid gap-6 md:grid-cols-3" onPointerLeave={() => setPointed(null)}>
             {MEASURES.map(({ key, label }) => {
               const most = Math.max(1, ...days.map((each) => each[key]));
               return (
                 <div key={key} className="min-w-0" data-usage-chart={key}>
-                  <p className={`text-[12px] leading-5 ${muted}`}>{label}{day ? ` on ${formatUsageDay(day.date)}` : ''}</p>
-                  <p className="text-[22px] font-semibold leading-7 tabular-nums text-[var(--on-surface)]">
-                    {formatCount(day ? day[key] : days.reduce((total, each) => total + each[key], 0))}
-                  </p>
-                  <div className="mt-2 flex h-20 items-stretch border-b border-[var(--outline-variant)]">
-                    {days.map((each, index) => (
-                      <div key={each.date} onPointerEnter={() => setPointed(index)} className="flex min-w-0 flex-1 items-end px-px">
-                        <div className="w-full rounded-t-[3px] bg-[var(--accent-fill)]"
-                          style={{ height: each[key] ? `max(2px, ${(each[key] / most) * 100}%)` : 0, opacity: pointed === null || pointed === index ? 1 : 0.45 }} />
+                  <dt className={`text-[12px] leading-5 ${muted}`}>{label}{day ? ` on ${formatUsageDay(day.date)}` : ''}</dt>
+                  <dd>
+                    <span className="block text-[22px] font-semibold leading-7 tabular-nums text-[var(--on-surface)]">
+                      {formatCount(day ? day[key] : days.reduce((total, each) => total + each[key], 0))}
+                    </span>
+                    {/* The table below has every day. */}
+                    <div aria-hidden="true">
+                      <div className="mt-2 flex h-20 items-stretch border-b border-[var(--outline-variant)]">
+                        {days.map((each, index) => (
+                          <div key={each.date} onPointerEnter={() => setPointed(index)} className="flex min-w-0 flex-1 items-end px-px">
+                            <div className="w-full rounded-t-[3px] bg-[var(--accent-fill)]"
+                              style={{ height: each[key] ? `max(2px, ${(each[key] / most) * 100}%)` : 0, opacity: pointed === null || pointed === index ? 1 : 0.45 }} />
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                  <p className={`mt-1 flex justify-between text-[11px] ${muted}`}><span>{formatUsageDay(days[0]!.date)}</span><span>{formatUsageDay(days.at(-1)!.date)}</span></p>
+                      <p className={`mt-1 flex justify-between text-[11px] ${muted}`}><span>{formatUsageDay(days[0]!.date)}</span><span>{formatUsageDay(days.at(-1)!.date)}</span></p>
+                    </div>
+                  </dd>
                 </div>
               );
             })}
-          </div>
+          </dl>
           <details className="mt-4">
             <summary className="cursor-pointer py-1 text-[13px] font-medium text-[var(--on-surface)]">Each day as a table</summary>
             <NumbersTable caption="Defty’s answers and tokens for each day" first="Day" rows={days.map((each) => ({ ...each, name: formatUsageDay(each.date) })).reverse()} />
@@ -138,7 +147,9 @@ export default function SettingsUsagePage() {
   const { user, sessionCacheScope } = useAuth();
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
   const usage = useSWR<WorkspaceUsage>(isAdmin && sessionCacheScope ? sessionSWRKey(sessionCacheScope, '/api/usage') : null, fetchScopedJson);
-  const data = isAdmin ? usage.data : undefined;
+  // The server says so as soon as the person's role changes; this page may not know it yet, and still have the numbers.
+  const refused = usage.error instanceof HttpError && usage.error.status === 403;
+  const data = isAdmin && !refused ? usage.data : undefined;
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
@@ -153,6 +164,8 @@ export default function SettingsUsagePage() {
             <Agents agents={data.agents} resetsAt={data.resets_at} />
             <Defty defty={data.defty} />
           </div>
+        ) : refused ? (
+          <p role="alert" className="deft-soft-card p-5 text-[13px] text-[var(--on-surface)]">You can no longer see this.</p>
         ) : usage.error ? (
           <LoadFailed what="the usage" onRetry={() => { void usage.mutate(); }} />
         ) : (

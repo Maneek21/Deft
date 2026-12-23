@@ -35,7 +35,7 @@ import { PersonalAgentsSwitch } from '@/components/personal-agents-switch';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
-import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement } from '@/lib/agent-management';
+import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, ownsWithoutManaging, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView, send } from '@/lib/settings-request';
 import { formatRelative } from '@/lib/time';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
@@ -492,10 +492,18 @@ export default function AgentEmployeesPage() {
                   </button>
                 )}
               </div>
-              ) : emp.management.owner_only && (
+              ) : emp.management.owner_only ? (
                 <span className="ml-11 flex-shrink-0 text-[11px] md:ml-0" style={{ color: 'var(--on-surface-variant)' }} title={OWNER_ONLY_AGENT_NOTE}>
                   Workspace owner only
                 </span>
+              ) : !membersOwn && ownsWithoutManaging(emp, user?.id) && (
+                <Link
+                  href={`/settings/agent-employees/${emp.id}/heartbeats`}
+                  aria-label={`Usage for ${emp.name}`}
+                  className="deft-btn deft-btn-secondary deft-btn-sm ml-11 self-start md:ml-0 md:self-auto"
+                >
+                  Usage
+                </Link>
               )}
               {personalNote && (!emp.owner_left || membersOwn) && emp.management?.can_manage !== false && (
                 <p className="ml-11 text-[11px] md:basis-full" style={{ color: 'var(--on-surface-variant)' }}>{personalNote}</p>

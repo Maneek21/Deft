@@ -1044,8 +1044,9 @@ starts at 0 again after **Reset action count**, so it can differ from the other 
 
 Of a member's own Claude or Codex, the page shows today's count and when it was last seen. An agent
 that is or was an owner or admin shows its numbers to the workspace owner only. An agent's own page
-shows the same numbers to its owner, and a member sees those of their own Claude and Codex in
-**Settings → Personal AI connections**. Members and guests cannot open **Usage**.
+shows the same numbers. A member who owns an agent sees that page without the log of its scheduled
+checks, and the numbers of their own Claude and Codex in **Settings → Personal AI connections**.
+Members and guests cannot open **Usage**.
 
 For Defty, the page shows answers in chat and their tokens for each of the last 30 days, in the
 workspace's time zone, and by model. Other AI work, such as summaries, writing help and sorting
