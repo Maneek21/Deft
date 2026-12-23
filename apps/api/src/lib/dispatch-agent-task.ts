@@ -564,6 +564,8 @@ export async function publishTaskChannelEventForAssignee(params: {
   skipEmployeeIds?: readonly string[] | ReadonlySet<string>;
   /** Skip publishing if the assignee user was already notified (e.g. via explicit comment mention). */
   skipUserIds?: readonly string[] | ReadonlySet<string>;
+  /** For a job: a failure is thrown, so the job is tried again. */
+  rethrow?: boolean;
 }): Promise<void> {
   const actorUserId = params.actorUserId?.trim();
   if (!actorUserId) return;
@@ -661,5 +663,6 @@ export async function publishTaskChannelEventForAssignee(params: {
     });
   } catch (err) {
     console.error(`[dispatch-agent-task] failed to publish <redacted> for ${logId(params.task.id)}:`);
+    if (params.rethrow) throw err;
   }
 }

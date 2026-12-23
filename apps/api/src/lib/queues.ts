@@ -11,6 +11,8 @@ import { logJobName } from './log-metadata.js';
 export const QUEUE_NAMES = {
   AGENT_JOBS: 'agent-jobs',
   SCHEDULED_JOBS: 'scheduled-jobs',
+  /** What follows a task's status change (lib/task-status-effects.ts). */
+  TASK_EFFECTS: 'task-effects',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

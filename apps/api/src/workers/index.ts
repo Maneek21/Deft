@@ -501,6 +501,9 @@ export async function _getAgentJobHandlerForTest(jobName: string): Promise<JobHa
 async function getHandler(queueName: string, jobName: string): Promise<JobHandler | null> {
   if (queueName === QUEUE_NAMES.AGENT_JOBS) return getAgentJobHandler(jobName);
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return getScheduledJobHandler(jobName);
+  if (queueName === QUEUE_NAMES.TASK_EFFECTS && jobName === 'task-status-effects') {
+    return (await import('./handlers/task-status-effects.js')).handleTaskStatusEffects;
+  }
   return null;
 }
 
