@@ -67,8 +67,8 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
 
 /**
  * The messages group of search, one page at a time, newest first (ties by id):
- * messages of the caller's org whose text contains `q` (any text when `q` is
- * blank: a filter without words), never a deleted one,
+ * messages of the caller's org whose text contains `q`, spaces around it left
+ * out (any text when `q` is blank: a filter without words), never a deleted one,
  * only in a space the caller may read (a space they are in, or a public space
  * a member of the workspace, never a guest, may read before joining: the same
  * rule as the spaces group). Optional filters: author, space, dates
@@ -79,12 +79,13 @@ export async function searchMessagesPage(i: {
   user: MessageSearchUser; q: string; filters?: MessageFilters; cursor?: MessageCursor | null; limit: number;
 }): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
   const { user, q, filters = {}, cursor, limit } = i;
+  const words = q.trim();
   const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
   const conditions: any[] = [
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
     isConversationMessageSql(messages.metadata),
-    ...(q.trim() || !hasMessageFilter(filters) ? [messageSearchMatch(q)] : []),
+    ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words || q)] : []),
     ...await messageFilterConditions(user, filters),
   ];
   if (cursor) conditions.push(sql`(${messages.created_at}, ${messages.id}) < (${cursor.at}::timestamp, ${cursor.id})`);

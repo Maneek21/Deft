@@ -56,7 +56,11 @@ export function startOfDay(day: string, zone: string): Date {
 
 // Postgres text can't hold NUL. An empty value is no filter, as before.
 const filterId = z.string().max(200).refine((value) => !value.includes('\u0000')).optional();
-const instant = z.string().max(100).refine((value) => value === '' || !Number.isNaN(Date.parse(value))).optional();
+// The years isCalendarDay takes. NaN, no date, is in none of them.
+const instant = z.string().max(100).refine((value) => {
+  const year = new Date(value).getUTCFullYear();
+  return value === '' || (year >= 1000 && year <= 2999);
+}).optional();
 const calendarDay = z.string().refine(isCalendarDay).optional();
 
 /**
@@ -145,7 +149,7 @@ async function suggestPeople(reader: Reader, q: string): Promise<FilterSuggestio
   const rows = await db.select({
     id: users.id, name: users.name, kind: users.kind, email: users.email,
     slug: sql<string | null>`(SELECT ${agentEmployees.slug} FROM ${agentEmployees} WHERE ${agentEmployees.user_id} = ${users.id}
-      AND ${agentEmployees.org_id} = ${reader.org_id} AND ${agentEmployees.is_deleted} = false LIMIT 1)`,
+      AND ${agentEmployees.org_id} = ${reader.org_id} AND ${agentEmployees.is_active} = true AND ${agentEmployees.is_deleted} = false LIMIT 1)`,
     shared: viewer.guest ? sql<string[] | null>`(SELECT array_agg(shared_room.name ORDER BY shared_room.name) FROM ${spaces} shared_room
       JOIN ${spaceMembers} shared_mine ON shared_mine.space_id = shared_room.id AND shared_mine.user_id = ${reader.id}
       JOIN ${spaceMembers} shared_theirs ON shared_theirs.space_id = shared_room.id AND shared_theirs.user_id = ${users.id}
@@ -169,14 +173,18 @@ async function suggestPeople(reader: Reader, q: string): Promise<FilterSuggestio
   });
 }
 
-/** The rooms the reader can read (search's rule), direct messages left out, whose name holds `q`. */
+/**
+ * The rooms the reader can read (search's rule), direct messages left out,
+ * whose name holds `q`, with how many people suggestPeople can show are in each.
+ */
 async function suggestRooms(reader: Reader, q: string): Promise<FilterSuggestion[]> {
   const typed = plain(q.replace(/^#/, ''));
   const rows = await db.select({
     id: spaces.id, name: spaces.name, type: spaces.type, created_at: spaces.created_at,
     people: sql<number>`(SELECT count(*)::int FROM ${spaceMembers} room_seat
       JOIN ${orgMembers} room_person ON room_person.user_id = room_seat.user_id AND room_person.org_id = ${reader.org_id} AND room_person.is_active = true
-      WHERE room_seat.space_id = ${spaces.id})`,
+      JOIN ${users} ON ${users.id} = room_seat.user_id
+      WHERE room_seat.space_id = ${spaces.id} AND ${visibleLiveMemberForOrg(reader.org_id)})`,
   })
     .from(spaces)
     .leftJoin(spaceMembers, and(eq(spaces.id, spaceMembers.space_id), eq(spaceMembers.user_id, reader.id)))

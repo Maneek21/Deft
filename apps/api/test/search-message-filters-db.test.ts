@@ -101,6 +101,20 @@ test('filters without words list matching messages, newest first, threads and di
   await q("UPDATE spaces SET name = 'open room' WHERE id = $1", [rooms.open]);
 });
 
+test('spaces around the words are no part of them', { skip }, async () => {
+  const { member } = fx.people;
+  const ready = await say(fx.spaces.team, member, 'Ready for launch', '2026-04-01 09:00:00');
+  const loud = await say(fx.spaces.team, member, 'launch!', '2026-04-01 10:00:00');
+  const ids = async (p: Record<string, string>) => (await get(member, `/api/search?${params(p)}`)).messages.map((m: { id: string }) => m.id);
+  for (const q of ['launch', 'launch ', '  launch  ']) {
+    assert.deepEqual(await list(member, { q }), [loud, ready], JSON.stringify(q));
+    assert.deepEqual(await list(member, { q, author_id: member }), [loud, ready], JSON.stringify(q));
+    assert.deepEqual(await ids({ q }), [loud, ready], JSON.stringify(q));
+    assert.deepEqual(await ids({ q, author_id: member }), [loud, ready], JSON.stringify(q));
+  }
+  assert.deepEqual(await list(member, { q: 'for launch ' }), [ready], 'a space between words still counts');
+});
+
 test('more results keep the filters', { skip }, async () => {
   const { member, member2 } = fx.people;
   const mine: string[] = [];
@@ -189,12 +203,16 @@ test('a room or person the reader can’t see answers like one that doesn’t ex
 test('filters that are not valid are the caller’s error', { skip }, async () => {
   const { member } = fx.people;
   for (const bad of ['after=2026-02-30', 'before=2026-2-3', 'after=yesterday', 'after=0000-01-01', 'before=9999-12-31', 'after=', 'after=2026-01-01&tz=Mars/Base',
-    'author_id=a%00b', `space_id=${'x'.repeat(300)}`, 'date_from=never', 'date_to=never']) {
+    'author_id=a%00b', `space_id=${'x'.repeat(300)}`, 'date_from=never', 'date_to=never',
+    'date_from=0000-06-01', 'date_to=-000100-01-01T00:00:00Z', 'date_from=%2B010000-01-01T00:00:00Z', 'date_to=%2B275760-09-13T00:00:00Z', 'date_from=0999-12-31T23:59:59Z', 'date_to=3000-01-01']) {
     for (const route of ['/api/search/messages', '/api/search']) {
       const answer = await get(member, `${route}?q=x&${bad}`, 400);
       assert.equal(answer.code, 'VALIDATION_ERROR', bad);
       assert.equal(typeof answer.error, 'string');
     }
+  }
+  for (const good of ['date_from=1000-01-01T00:00:00Z', 'date_to=2999-12-31T23:59:59Z', 'date_from=2026-05-01']) {
+    await get(member, `/api/search/messages?q=x&${good}`);
   }
   assert.deepEqual(await get(member, '/api/search/messages?q=&tz=UTC'), { messages: [], next_cursor: null }, 'a time zone is not a filter');
 });
@@ -246,6 +264,26 @@ test('rooms are suggested only to someone who can read them', { skip }, async ()
   await get(member, '/api/search/suggestions?q=x', 400);
   await get(member, '/api/search/suggestions?kind=in&q=%00', 400);
   await get(member, `/api/search/suggestions?kind=in&q=${'x'.repeat(500)}`, 400);
+});
+
+test('a paused agent is in neither a name’s details nor a room’s count', { skip }, async () => {
+  const { member, member2, owner } = fx.people;
+  const [paused, working] = [randomUUID(), randomUUID()];
+  const sleeper = await fx.addPerson({ kind: 'agent', agentEmployeeId: paused });
+  const helper = await fx.addPerson({ kind: 'agent', agentEmployeeId: working });
+  await q("UPDATE users SET name = 'Helper Robot' WHERE id = $1", [helper]);
+  await q("UPDATE agent_employees SET slug = 'helper-now' WHERE id = $1", [working]);
+  await q("UPDATE agent_employees SET is_active = false, slug = 'helper-before' WHERE id = $1", [paused]);
+  const room = randomUUID();
+  await q("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'robot workshop', 'private', $3)", [room, fx.orgId, owner]);
+  for (const user of [member, member2, sleeper, helper, extra.removed]) await sit(room, user);
+
+  assert.deepEqual((await suggest(member, 'in', 'robot workshop')).map((s) => s.detail), ['Private · 3 members']);
+  assert.deepEqual((await suggest(member, 'from', 'helper robot')).map((s) => [s.id, s.detail]), [[helper, '@helper-now']]);
+  // The same agent with an earlier, paused setup: only the working one is named.
+  await q('UPDATE agent_employees SET user_id = $1 WHERE id = $2', [helper, paused]);
+  await q("UPDATE agent_employees SET slug = 'helper-today' WHERE id = $1", [working]);
+  assert.deepEqual((await suggest(member, 'from', 'helper robot')).map((s) => [s.id, s.detail]), [[helper, '@helper-today']]);
 });
 
 test('an agent’s key opens none of the search routes', { skip }, async () => {
