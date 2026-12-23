@@ -21,6 +21,7 @@ import { APP_AUTOMATION_SCAN_CRON, ensureAppAutomationScan } from '../lib/app-au
 import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from './handlers/github-sync-schedule.js';
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
+import { PICTURE_PREVIEW_JOB } from '../lib/picture-preview.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
 import { QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
 import { and, inArray } from 'drizzle-orm';
@@ -264,6 +265,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
     case 'document-attachments-reconcile': {
       const mod = await import('./handlers/document-attachments-reconcile.js');
       return mod.handleDocumentAttachmentsReconcile;
+    }
+    case 'picture-preview': {
+      const mod = await import('./handlers/picture-preview.js');
+      return mod.handlePicturePreview;
     }
     case 'memory-extract': {
       const mod = await import('./handlers/memory-extract.js');
@@ -662,6 +667,11 @@ async function processAttentionProjectionGroup(
 }
 
 const reservedQueueSlots = new Map<QueueName, number>();
+/** Picture previews are made one at a time (lib/picture-preview.ts): one runs and
+ * the next waits beside it, so they follow each other at once. Any more stay
+ * unclaimed in the queue, and one slot is always left for other work. */
+const MAX_PREVIEW_SLOTS = Math.max(1, Math.min(2, WORKER_BATCH_SIZE - 1));
+let previewSlots = 0;
 const processingInFlight = new Set<Promise<void>>();
 
 function releaseQueueSlots(queueName: QueueName, count: number): void {
@@ -682,6 +692,7 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
   // retained until BOTH queue settlement and all underlying work settle.
   const lifecycle = processing.then(async () => { await Promise.all(executions); }).finally(() => {
     releaseQueueSlots(queueName, jobs.length);
+    if (jobs[0]!.name === PICTURE_PREVIEW_JOB) previewSlots -= 1;
     processingInFlight.delete(lifecycle);
     lastPollAt = new Date();
     // With the wake listener, a freed slot polls only when the queue's last
@@ -693,7 +704,7 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
   return processing;
 }
 
-/** Resolves true when the poll stopped at capacity (work may be waiting). */
+/** Resolves true when the poll stopped at capacity (work may be waiting), or left previews out for theirs. */
 async function pollQueueBatch(
   queueName: QueueName,
   opts?: { claimWhenStopped?: boolean; processOverrides?: WorkerProcessOverrides; backgroundDispatch?: boolean },
@@ -711,8 +722,13 @@ async function pollQueueBatch(
     if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
     reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
     try {
-      const job = await dequeueJob(queueName, { leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS });
-      if (!job) { releaseQueueSlots(queueName, 1); full = false; break; }
+      const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS;
+      const job = await dequeueJob(queueName, {
+        leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS,
+        ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
+      });
+      if (!job) { releaseQueueSlots(queueName, 1); full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS; break; }
+      if (job.name === PICTURE_PREVIEW_JOB) previewSlots += 1;
       jobs.push(job);
     } catch (error) {
       releaseQueueSlots(queueName, 1); claimError = error; break;
@@ -756,13 +772,15 @@ export async function _processDequeuedJobForTest(
 export async function _pollQueueBatchForTest(
   queueName: QueueName,
   overrides?: WorkerProcessOverrides,
-): Promise<void> {
+): Promise<boolean> {
+  let full = false;
   while (pollInFlight.has(queueName)) await pollInFlight.get(queueName);
   const promise = pollQueueBatch(queueName, { claimWhenStopped: true, processOverrides: overrides })
-    .then(() => undefined)
+    .then((stopped) => { full = stopped; })
     .finally(() => { if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName); });
   pollInFlight.set(queueName, promise);
   await promise;
+  return full;
 }
 
 // ─── Lifecycle ───

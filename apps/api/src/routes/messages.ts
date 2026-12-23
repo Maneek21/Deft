@@ -638,7 +638,8 @@ messageRoutes.post('/:spaceId', async (c) => {
         messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
         return insertedMessage;
     } });
-    if (replayed) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
+    // Read again with files: their pictures' sizes come with them.
+    if (replayed || messageAttachments.length > 0) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
 
     // Get user info for the broadcast
     const [userData] = await db.select({

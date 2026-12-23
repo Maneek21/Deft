@@ -173,6 +173,8 @@ const corsPolicy = cors({
     'X-Email-Filename',
     // A drive file's name on upload (routes/drive-files.ts), percent-encoded.
     'X-Deft-File-Name',
+    // Asks for a picture's small preview (routes/upload.ts); in the answer, the full picture's size.
+    'X-Deft-Picture',
     'X-Email-Draft-Revision',
     'Idempotency-Key',
     'Content-Type',
@@ -189,6 +191,7 @@ const corsPolicy = cors({
     'Content-Disposition',
     'X-Content-Type-Options',
     'X-Deft-Error-Reference',
+    'X-Deft-Picture',
     'Retry-After',
     'WWW-Authenticate',
     'Mcp-Session-Id',

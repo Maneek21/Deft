@@ -134,6 +134,9 @@ importers:
       read-excel-file:
         specifier: 9.3.12
         version: 9.3.12
+      sharp:
+        specifier: ^0.35.5
+        version: 0.35.5(@types/node@26.6.5)
       socket.io:
         specifier: ^4.8.4
         version: 4.8.4

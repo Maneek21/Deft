@@ -7,6 +7,7 @@ import { getIO } from '../../socket.js';
 import type { JobData } from '../types.js';
 import {
   extractLegacyAttachmentIds,
+  getMessageAttachments,
   MAX_MESSAGE_ATTACHMENTS,
   toMessageAttachment,
 } from '../../lib/message-attachments.js';
@@ -136,6 +137,10 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
 
   if (!result) return false;
 
+  // Read again with files, as routes/messages.ts does: their pictures' sizes come with them.
+  const attachments = result.attachments.length === 0 ? []
+    : (await getMessageAttachments([result.message.id], result.message.org_id)).get(result.message.id) ?? [];
+
   const [user] = await db
     .select({ name: users.name, avatar_url: users.avatar_url })
     .from(users)
@@ -146,8 +151,8 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
     ...result.message,
     user_name: user?.name,
     user_avatar: user?.avatar_url,
-    file_ids: result.attachments.map((file) => file.id),
-    files: result.attachments,
+    file_ids: attachments.map((file) => file.id),
+    files: attachments,
   });
 
   return true;

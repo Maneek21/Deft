@@ -46,6 +46,8 @@ export type DequeueOptions = {
   leaseMs?: number;
   orgId?: string;
   jobName?: string;
+  /** Leaves this kind of job where it is, untouched. */
+  exceptJobName?: string;
   dataMatch?: Readonly<{ key: string; value: string }>;
 };
 
@@ -192,6 +194,7 @@ export async function dequeueJob(
   const leaseMs = positiveInteger(opts?.leaseMs, DEFAULT_LEASE_MS);
   const orgId = opts?.orgId;
   const jobName = opts?.jobName;
+  const exceptJobName = opts?.exceptJobName;
   const dataKey = opts?.dataMatch?.key;
   const dataValue = opts?.dataMatch?.value;
   // Wrapped in a CTE so a claim that finds nothing also reports, from the
@@ -223,6 +226,7 @@ export async function dequeueJob(
         AND run_at <= now()
         AND (${orgId ?? null}::text IS NULL OR org_id = ${orgId ?? null})
         AND (${jobName ?? null}::text IS NULL OR name = ${jobName ?? null})
+        AND (${exceptJobName ?? null}::text IS NULL OR name <> ${exceptJobName ?? null})
         AND (${dataKey ?? null}::text IS NULL OR data->>${dataKey ?? null} = ${dataValue ?? null})
         -- One assistant reply per space at a time: skip an agent-reply while
         -- another for the same org and space holds a live lease, or is older

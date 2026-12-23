@@ -170,8 +170,8 @@ export async function getVisibleAttachment(fileId: string, orgId: string, userId
   // In a drive: its drive decides, and nothing else (canReadDriveFileAttachment).
   // Only the drive routes (routes/drive-files.ts, `driveFiles`) read one:
   // they stream it, log the download and answer it under the drive file's
-  // name. Every other caller (GET /api/files/:id, which buffers a whole
-  // file, native resources, previews) is answered null.
+  // name. Every other caller (GET /api/files/:id, native resources,
+  // previews) is answered null.
   const driveLink = await driveFileOfAttachment(fileId, orgId);
   if (driveLink) return options.driveFiles && await canReadDriveFileAttachment(file, driveLink, orgId, userId) ? file : null;
 

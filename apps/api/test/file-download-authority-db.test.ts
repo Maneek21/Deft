@@ -55,29 +55,29 @@ async function fixture(parent: 'message' | 'task' | 'staged' = 'message', grant:
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function heldRead(h: Fixture, change: () => Promise<void>, token = h.readerWeb.accessToken) {
-  const original = h.localFileStore.get;
+  const original = h.localFileStore.openVerified;
   let entered!: () => void, release!: () => void;
   const reading = new Promise<void>(resolve => { entered = resolve; }), released = new Promise<void>(resolve => { release = resolve; });
-  h.localFileStore.get = async function(key, options) {
+  h.localFileStore.openVerified = async function(key, ...options) {
     if (key === h.file.storage_key) { entered(); await released; }
-    return original.call(this, key, options);
+    return original.call(this, key, ...options);
   };
   let pending: Promise<Response> | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   try {
     pending = h.get(token);
     await Promise.race([reading, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('File read was not reached')), 3000); })]);
     clearTimeout(timer); await change(); release(); return await pending;
-  } finally { clearTimeout(timer); release(); await pending?.catch(() => {}); h.localFileStore.get = original; }
+  } finally { clearTimeout(timer); release(); await pending?.catch(() => {}); h.localFileStore.openVerified = original; }
 }
 
 test('File download rechecks Message parent after held real storage read without delivering withdrawn bytes', { skip: !safe }, async () => {
   const h = await fixture();
-  const get = h.localFileStore.get;
+  const open = h.localFileStore.openVerified;
   let entered!: () => void, release!: () => void;
   const reading = new Promise<void>(resolve => { entered = resolve; }), released = new Promise<void>(resolve => { release = resolve; });
-  h.localFileStore.get = async function(key, ...options) {
+  h.localFileStore.openVerified = async function(key, ...options) {
     if (key === h.file.storage_key) { entered(); await released; }
-    return get.call(this, key, ...options);
+    return open.call(this, key, ...options);
   };
   let pending: Promise<Response> | undefined;
   try {
@@ -86,7 +86,7 @@ test('File download rechecks Message parent after held real storage read without
     assert.equal(removed.status, 200); release();
     const response = await pending; assert.equal(response.status, 404);
     assert.ok(!(await response.text()).includes(h.bytes));
-  } finally { release(); await pending?.catch(() => {}); h.localFileStore.get = get; await h.cleanup(); }
+  } finally { release(); await pending?.catch(() => {}); h.localFileStore.openVerified = open; await h.cleanup(); }
 });
 
 test('File download honors current Task watcher and assignee grants after storage waits', { skip: !safe }, async () => {
@@ -142,6 +142,35 @@ test('File download bounds bytes, rejects changed retained storage and preserves
     await assert.rejects(reading, error => error instanceof Error && error.name === 'AbortError');
     await h.localFileStore.put(h.file.storage_key, Buffer.from('different length'));
     const changed = await h.get(); assert.equal(changed.status, 404); assert.ok(!(await changed.text()).includes('different length'));
+  } finally { await h.cleanup(); }
+});
+
+test('File download refuses same-length changed bytes before sending any and logs it', { skip: !safe }, async (t) => {
+  const h = await fixture();
+  try {
+    const errors = t.mock.method(console, 'error', () => {});
+    await h.localFileStore.put(h.file.storage_key, Buffer.from(h.bytes.replace('private', 'altered')));
+    const changed = await h.get(); assert.equal(changed.status, 404); assert.ok(!(await changed.text()).includes('altered'));
+    assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes('nothing was sent')));
+  } finally { await h.cleanup(); }
+});
+
+test('File download arrives whole in pieces, and ends as an error when the bytes change while it is sent', { skip: !safe }, async (t) => {
+  const h = await fixture();
+  try {
+    const { open } = await import('node:fs/promises'); const { createHash } = await import('node:crypto');
+    const bytes = Buffer.alloc(24 * 1024 * 1024, 'orchard ');
+    await h.localFileStore.put(h.file.storage_key, bytes);
+    await h.db.update(h.s.files).set({ size_bytes: bytes.length, content_sha256: `sha256:${createHash('sha256').update(bytes).digest('hex')}` })
+      .where(h.eq(h.s.files.id, h.file.id));
+    const whole = await h.get(); assert.equal(whole.headers.get('content-length'), String(bytes.length));
+    assert.ok(Buffer.from(await whole.arrayBuffer()).equals(bytes));
+    const errors = t.mock.method(console, 'error', () => {});
+    const cut = await h.get(); assert.equal(cut.status, 200);
+    const file = await open(`${h.localFileStore.rootDir}/${h.file.storage_key}`, 'r+');
+    await file.write('changed!', bytes.length - 8); await file.close();
+    await assert.rejects(cut.arrayBuffer());
+    assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes('the transfer was ended')));
   } finally { await h.cleanup(); }
 });
 
