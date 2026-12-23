@@ -1,4 +1,5 @@
 import { describe, test, mock } from 'node:test';
+import { workflowRuleSettings } from '@deft/db/task-rules';
 import assert from 'node:assert/strict';
 
 const ORG_ID = 'org-assign';
@@ -16,7 +17,7 @@ const insertedTaskActivities: Array<Record<string, unknown>> = [];
 /** The writers under test start the workspace's task rules (task-rules-start-db.test.ts); here there are none. */
 const noTaskRules = { startTaskRules: async (..._args: unknown[]): Promise<string[]> => [], releaseTaskRules: async (..._args: unknown[]) => {},
   // A rule's web address is covered by task-rule-web-send-db.test.ts.
-  WEB_SEND_STEP: 'send_to_address', queueMessage: async (..._args: unknown[]) => null };
+  WEB_SEND_STEP: 'send_to_address', workflowRuleSettings, queueMessage: async (..._args: unknown[]) => null };
 const enqueuedJobs: Array<{ queue: string; name: string; data: Record<string, unknown>; opts?: Record<string, unknown> }> = [];
 const emittedProgress: Array<Record<string, unknown>> = [];
 

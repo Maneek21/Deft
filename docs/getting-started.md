@@ -44,6 +44,7 @@ send a message to a web address.
   request. A new task that already has an assignee counts as created and as assigned. So does the next copy of a
   repeating task.
 - Imported tasks, tasks from a template and the steps of a rule start no rules.
+- A rule acts for the person who saved it last. Turning a rule on or off counts as saving it.
 
 ### Send to a web address
 
@@ -73,8 +74,8 @@ function fromDeft(secret, headers, body) {
   **Send a test** sends made-up values once.
 - After 20 messages in a row fail, sending pauses and Deft tells the person who last saved the rule. The rule's other
   actions still run.
-- Deft sends only tasks that the person who last saved the rule may open. Turning a rule on or off counts as saving it.
-  When that person is no longer an owner or admin, sending stops until another owner or admin turns it on.
+- Deft sends only tasks that the person who last saved the rule may open. When that person is no longer an owner or
+  admin, sending stops until another owner or admin turns it on.
 - Members see that a rule sends to a web address, but not which one.
 
 ## Find messages and files

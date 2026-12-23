@@ -10,6 +10,7 @@ import { executeTaskCreate, executeTaskUpdate } from '../src/lib/mcp-tools/write
 import { humanTaskCreate, humanTaskTransition, humanTaskUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { taskRoutes } from '../src/routes/tasks.js';
+import { workflowRoutes } from '../src/routes/workflows.js';
 import { memberRoutes } from '../src/routes/members.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
@@ -286,4 +287,44 @@ test('a rule for one project starts only there, and one without starts everywher
   await (await tasksApi(w.P.member))('PATCH', '/api/tasks/bulk', { task_ids: [inside, outside], updates: { status: 'done' } });
   assert.deepEqual((await w.started(inside)).map((job) => job.workflow_id).sort(), [everywhere, here].sort());
   assert.deepEqual((await w.started(outside)).map((job) => job.workflow_id), [everywhere]);
+});
+
+test('a personal agent gets work only from a rule that its own owner saved last', async () => {
+  await w.clearRules();
+  const [{ runtime_kind: before }] = await w.q('SELECT runtime_kind FROM agent_employees WHERE id = $1', [w.employee]) as [{ runtime_kind: string }];
+  await w.q(`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = $1`, [w.employee]);
+  try {
+    const run = async (id: string) => {
+      const task = await w.task({ status: 'in_progress' });
+      assert.equal((await (await tasksApi(w.P.member))('PATCH', `/api/tasks/${task}`, { status: 'done' })).status, 200);
+      await w.drain('workflow-execute');
+      const [row] = await w.q('SELECT result FROM workflow_runs WHERE rule_id = $1 ORDER BY executed_at DESC LIMIT 1', [id]);
+      return [(await w.q('SELECT assignee_id FROM tasks WHERE id = $1', [task]))[0].assignee_id, row.result.actions[0]];
+    };
+    const assign = { action_type: 'assign_to', action_config: { user_id: w.P.agent } };
+    const refusal = { kind: 'assign_to', ok: false, error: 'only the owner of this personal agent can send it work' };
+    // From before the settings, its maker answers for it.
+    assert.deepEqual(await run(await w.rule('task.status_changed', { trigger_config: { to_status: 'done' }, ...assign })), [w.P.agent, { kind: 'assign_to', ok: true }]);
+    await w.clearRules();
+    assert.deepEqual(await run(await w.rule('task.status_changed', { trigger_config: { to_status: 'done' }, created_by: w.P.admin, ...assign })), [null, refusal]);
+    await w.clearRules();
+    const [owner, admin] = [await w.as(w.P.owner, { '/api/workflows': workflowRoutes }), await w.as(w.P.admin, { '/api/workflows': workflowRoutes })];
+    const { body: { id } } = await owner('POST', '/api/workflows', { name: 'Hand over', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, action_type: 'add_comment', action_config: { template: 'x' } });
+    assert.equal((await admin('PATCH', `/api/workflows/${id}`, assign)).status, 200);
+    assert.deepEqual(await run(id), [null, refusal]);
+    assert.equal((await owner('PATCH', `/api/workflows/${id}`, { name: 'Hand it over' })).status, 200);
+    assert.deepEqual(await run(id), [w.P.agent, { kind: 'assign_to', ok: true }]);
+  } finally {
+    await w.q('UPDATE agent_employees SET runtime_kind = $2 WHERE id = $1', [w.employee, before]);
+  }
+});
+
+test('a rule from before the settings acts for its maker', async () => {
+  await w.clearRules();
+  const byGuest = await w.rule('task.status_changed', { trigger_config: { to_status: 'done' }, created_by: w.P.guest });
+  const byLeft = await w.rule('task.status_changed', { trigger_config: { to_status: 'done' }, created_by: w.P.left });
+  const task = await w.task({ status: 'in_progress' });
+  await (await tasksApi(w.P.member))('PATCH', `/api/tasks/${task}`, { status: 'done' });
+  assert.equal(await w.drain('workflow-execute'), 2);
+  assert.deepEqual((await w.q('SELECT rule_id FROM workflow_runs WHERE rule_id = ANY($1)', [[byGuest, byLeft]])).map((row) => row.rule_id), [byLeft]);
 });

@@ -85,10 +85,9 @@ async function claimRun(tx: Transaction, job: JobData): Promise<boolean> {
 
 /** Queues the message to the rule's web address, when it has one that is not stopped. */
 async function queueMessage(
-  tx: Transaction, rule: typeof workflowRules.$inferSelect, task: typeof tasks.$inferSelect, event: TaskRuleEvent | undefined,
+  tx: Transaction, rule: typeof workflowRules.$inferSelect, settings: typeof workflowRuleSettings.$inferSelect | undefined,
+  task: typeof tasks.$inferSelect, event: TaskRuleEvent | undefined,
 ): Promise<{ kind: string; ok: boolean; error?: string } | null> {
-  const [settings] = await tx.select().from(workflowRuleSettings)
-    .where(and(eq(workflowRuleSettings.rule_id, rule.id), eq(workflowRuleSettings.org_id, rule.org_id))).limit(1);
   if (!settings?.web_url) return null;
   if (!settings.web_paused_at && !(await stillManagesRules(rule.org_id, settings.saved_by, tx))) {
     await pauseForSaver(rule.org_id, rule.id, settings.saved_by, tx);
@@ -119,19 +118,24 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
     return;
   }
 
-  // A rule written by a guest (before guests were refused rules, or by
-  // someone since made a guest) acts only on tasks they may see: it could
-  // otherwise assign a hidden task to them (lib/task-visibility.ts). Rules of
-  // owners, admins and members, and of authors no longer in the workspace,
-  // run as before.
-  const [author] = await db.select({ role: orgMembers.role }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, rule.org_id), eq(orgMembers.user_id, rule.created_by), eq(orgMembers.is_active, true)))
+  // A rule acts for the person who saved it last; one from before the settings
+  // for its maker.
+  const [settings] = await db.select().from(workflowRuleSettings)
+    .where(and(eq(workflowRuleSettings.rule_id, rule.id), eq(workflowRuleSettings.org_id, rule.org_id))).limit(1);
+  const actsFor = settings?.saved_by ?? rule.created_by;
+
+  // A guest's rule (written before guests were refused rules, or by someone
+  // since made a guest) acts only on tasks they may see: it could otherwise
+  // assign a hidden task to them (lib/task-visibility.ts). Rules of owners,
+  // admins and members, and of people no longer in the workspace, run on any.
+  const [answerable] = await db.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, rule.org_id), eq(orgMembers.user_id, actsFor), eq(orgMembers.is_active, true)))
     .limit(1);
-  if (author?.role === 'guest') {
-    const [authorSees] = await db.select({ id: tasks.id }).from(tasks)
-      .where(and(eq(tasks.id, task.id), guestTaskScopeSql(rule.created_by))).limit(1);
-    if (!authorSees) {
-      console.warn(`[workflow-execute] rule ${logId(rule.id)} was written by a guest who may not see the task; not run`);
+  if (answerable?.role === 'guest') {
+    const [guestSees] = await db.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, task.id), guestTaskScopeSql(actsFor))).limit(1);
+    if (!guestSees) {
+      console.warn(`[workflow-execute] rule ${logId(rule.id)} acts for a guest who may not see the task; not run`);
       return;
     }
   }
@@ -185,6 +189,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
               // multiple `assign_to` actions always reflect the current owner (leaving
               // pending work intact on no-ops and advancing on real changes).
               // Workflow rules intentionally remain saved-only (no automatic agent loop).
+              const mayGiveWork = personalWorkAllowedSql({ kind: 'seat', orgId: rule.org_id, actor: actsFor, userId: action.user_id });
               const [assigned] = await tx.update(tasks)
                 .set({
                   assignee_id: action.user_id,
@@ -195,10 +200,15 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                   ),
                 })
                 .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition(),
-                  personalWorkAllowedSql({ kind: 'seat', orgId: rule.org_id, actor: rule.created_by, userId: action.user_id }),
+                  mayGiveWork,
                   or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
                 .returning({ id: tasks.id });
-              if (!assigned) { results.push({ kind: 'assign_to', ok: false, error: 'assignee may not see the task' }); break; }
+              if (!assigned) {
+                const { rows: [asked] } = await tx.execute<{ allowed: boolean }>(sql`SELECT ${mayGiveWork} AS allowed`);
+                results.push({ kind: 'assign_to', ok: false,
+                  error: asked?.allowed ? 'assignee may not see the task' : 'only the owner of this personal agent can send it work' });
+                break;
+              }
               results.push({ kind: 'assign_to', ok: true });
               break;
             }
@@ -311,7 +321,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
       }
     }
 
-    const sending = await queueMessage(run, rule, task, event);
+    const sending = await queueMessage(run, rule, settings, task, event);
     if (sending) results.push(sending);
 
     await run.insert(workflowRuns).values({
