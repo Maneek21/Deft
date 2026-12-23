@@ -31,11 +31,13 @@ import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { AgentStateNote } from '@/components/agent-state-note';
 import { EmptyState } from '@/components/empty-state';
 import { LoadFailed } from '@/components/load-failed';
+import { PersonalAgentsSwitch } from '@/components/personal-agents-switch';
 import { PersonAvatar } from '@/components/person-avatar';
 import { agentStateLabel } from '@/lib/agent-state';
 import { agentEmployeeLifecycle, type AgentEmployeeHealth } from '@/lib/agent-employee-status';
 import { OWNER_ONLY_AGENT_NOTE, othersPersonalAgentNote, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView, send } from '@/lib/settings-request';
+import { formatRelative } from '@/lib/time';
 import { atDailyLimit, dailyActionsText, DAILY_LIMIT_REACHED } from '@/lib/agent-daily-limit';
 
 type AgentEmployee = {
@@ -74,6 +76,7 @@ type AgentEmployee = {
   installed_skill_count?: number;
   required_workspace_skill_installed?: boolean;
   management?: AgentManagement;
+  personal_agent?: string | null;
   access_profile?: Pick<AgentAccessProfile, 'preset' | 'owner_name' | 'owner_user_id' | 'allowed_user_ids'>;
   owner_left?: boolean;
 };
@@ -150,6 +153,13 @@ function listAdvice(emp: AgentEmployee, canOpen: boolean, detail: string) {
   if (state === 'setup_required') return 'Open the Developer page for setup instructions.';
   if (state === 'offline') return 'Open the Developer page for the command to start it again.';
   return detail;
+}
+
+/** Whether a member's own agent runs now, from when its program was last heard; the page reads this again every 15 seconds. */
+function personalAgentSeen(emp: AgentEmployee): string {
+  if (!emp.channel_last_seen_at) return 'Never connected';
+  const running = emp.is_active && emp.channel_status === 'connected' && Date.now() - Date.parse(emp.channel_last_seen_at) < 60_000;
+  return running ? 'Running now' : `Last seen ${formatRelative(emp.channel_last_seen_at)}`;
 }
 
 export default function AgentEmployeesPage() {
@@ -252,6 +262,8 @@ export default function AgentEmployeesPage() {
         <Link href="/settings/agent" className="deft-tab">Governance & audit</Link>
       </nav>
 
+      {canOpenDeveloper && <PersonalAgentsSwitch onChanged={() => void fetchEmployees()} />}
+
       {loadFailed && (
         <LoadFailed what="agent employees" refused={loadFailed.refused} onRetry={() => void fetchEmployees()} className="mb-4" />
       )}
@@ -328,6 +340,8 @@ export default function AgentEmployeesPage() {
             const lifecycleTone = STATUS_TONES[lifecycle.tone];
             const state = emp.program_status ? null : agentStateLabel(emp);
             const personalNote = othersPersonalAgentNote(emp, user?.id);
+            // A member's own Claude or Codex has no settings here: it can be paused, resumed and deleted.
+            const membersOwn = Boolean(emp.personal_agent);
             const limitReached = !emp.program_status && atDailyLimit(emp.daily_action_count, emp.max_daily_actions);
             return (
             <div
@@ -335,7 +349,7 @@ export default function AgentEmployeesPage() {
               className="deft-soft-card flex flex-col gap-2 px-3 py-2.5 md:flex-row md:flex-wrap md:items-center md:gap-3"
             >
               {/* Clickable area: avatar + name/role + secondary metadata */}
-              <AgentDetails href={canOpenDeveloper || !emp.program_status ? `/settings/agent-employees/${emp.id}/developer` : null}>
+              <AgentDetails href={!membersOwn && (canOpenDeveloper || !emp.program_status) ? `/settings/agent-employees/${emp.id}/developer` : null}>
                 <PersonAvatar name={emp.name} avatarUrl={emp.avatar_url} kind="agent" size={36} />
 
                 {/* Name, role, and secondary metadata stacked */}
@@ -354,7 +368,7 @@ export default function AgentEmployeesPage() {
                       {lifecycle.label}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      {listAdvice(emp, canOpenDeveloper, lifecycle.detail)}
+                      {listAdvice(emp, canOpenDeveloper && !membersOwn, lifecycle.detail)}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -372,18 +386,18 @@ export default function AgentEmployeesPage() {
                         {presetShortLabel(emp.program_access ?? emp.access_profile.preset)}
                       </span>
                     )}
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
+                    {!membersOwn && <span className="text-[11px] font-medium" style={{ color: 'var(--on-surface-variant)' }}>
                       {ROLE_LABELS[emp.role] || emp.role}
-                    </span>
+                    </span>}
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {TRUST_LABELS[emp.trust_level] || emp.trust_level}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {runtimeLabel(emp.runtime_kind)}{!emp.program_status && ` / ${emp.wake_mode}`}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {!membersOwn && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {emp.installed_skill_count ?? 0} skill{emp.installed_skill_count === 1 ? '' : 's'}
-                    </span>
+                    </span>}
                     <div className="flex items-center gap-1">
                       {emp.heartbeat_enabled && (
                         <span style={{ fontSize: '11px', color: 'var(--on-surface-variant)', marginLeft: '4px' }}>
@@ -391,9 +405,12 @@ export default function AgentEmployeesPage() {
                         </span>
                       )}
                     </div>
-                    {emp.viewer_can_use !== false && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {(emp.viewer_can_use !== false || membersOwn) && <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
                       {dailyActionsText(emp.daily_action_count, emp.max_daily_actions)}
                     </span>}
+                    {membersOwn && canOpenDeveloper && (
+                      <span className="text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{personalAgentSeen(emp)}</span>
+                    )}
                     {limitReached && (
                       <span data-daily-limit="" className="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium" style={STATUS_TONES.amber}>
                         {DAILY_LIMIT_REACHED}
@@ -412,7 +429,7 @@ export default function AgentEmployeesPage() {
               {emp.management?.can_manage !== false ? (
               <div className="ml-11 flex flex-shrink-0 flex-wrap items-center gap-3 md:ml-0">
                 {/* Its usage page: today's count and, for owners and admins, the reset; for a stopped agent, recovery too. */}
-                {emp.unhealthy ? (
+                {membersOwn ? null : emp.unhealthy ? (
                   <Link
                     href={`/settings/agent-employees/${emp.id}/heartbeats`}
                     aria-label={`Recovery options for ${emp.name}`}
@@ -429,7 +446,7 @@ export default function AgentEmployeesPage() {
                     Usage
                   </Link>
                 )}
-                {!emp.owner_left && (emp.is_active || !personalNote) && (
+                {!emp.owner_left && (emp.is_active || !personalNote || membersOwn) && (
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleToggleActive(emp); }}
@@ -454,7 +471,7 @@ export default function AgentEmployeesPage() {
                 )}
 
                 {/* Delete */}
-                {personalNote ? null : confirmDelete === emp.id ? (
+                {personalNote && !membersOwn ? null : confirmDelete === emp.id ? (
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleDelete(emp.id)}
@@ -482,7 +499,7 @@ export default function AgentEmployeesPage() {
                   Workspace owner only
                 </span>
               )}
-              {personalNote && !emp.owner_left && emp.management?.can_manage !== false && (
+              {personalNote && (!emp.owner_left || membersOwn) && emp.management?.can_manage !== false && (
                 <p className="ml-11 text-[11px] md:basis-full" style={{ color: 'var(--on-surface-variant)' }}>{personalNote}</p>
               )}
               {refusal?.id === emp.id && (
@@ -490,7 +507,7 @@ export default function AgentEmployeesPage() {
                   {refusal.reason}
                 </p>
               )}
-              <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="md:basis-full" />
+              {!membersOwn && <AgentOwnerLeft agent={emp} onChanged={fetchEmployees} className="md:basis-full" />}
             </div>
             );
           })}

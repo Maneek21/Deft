@@ -29,7 +29,7 @@ const SETTINGS_FILES = [
     .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
     .map((file) => `app/(app)/settings/${file}`),
   ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
-    'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
+    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
 ];
 const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
 

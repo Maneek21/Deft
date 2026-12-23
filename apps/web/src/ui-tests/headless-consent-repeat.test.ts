@@ -48,6 +48,7 @@ async function mount(t: TestContext, page: string, overrides: Record<string, unk
     '@/lib/oauth-access-preset': presets,
     '@/components/app-header-context': { useSetPageContext() {} },
     '@/components/settings-steps': { SettingsSteps: () => null },
+    '@/components/personal-agents-card': { PersonalAgentsCard: () => null },
     '@/lib/api': { api: {
       get: async () => Response.json({ is_guest: guest, tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }),
       post: async (path: string, body: Submission) => {
