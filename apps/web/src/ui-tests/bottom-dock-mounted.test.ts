@@ -1144,6 +1144,12 @@ for (const shape of [{ width: 1440, height: 900 }, { width: 390, height: 844 }])
       const shown = box.getBoundingClientRect();
       return { inView: said.top >= shown.top - 0.5 && said.bottom <= shown.bottom + 0.5, high: box.firstElementChild!.getBoundingClientRect().height % 1, room: parseFloat(getComputedStyle(box).paddingBottom) || 0, bottom: said.bottom };
     });
+    // Room made for one frame is enough for the list to be scrolled into it, and then it stays: count that as well.
+    await f.page.getByText('The last reply').last().evaluate((element: Element) => {
+      const box = element.closest('.overflow-y-auto') as HTMLElement;
+      (window as any).__most = 0;
+      new MutationObserver(() => { (window as any).__most = Math.max((window as any).__most, parseFloat(box.style.paddingBottom) || 0); }).observe(box, { attributes: true, attributeFilter: ['style'] });
+    });
     const before = await list();
     assert.ok(before.inView && before.high > 0.1 && before.high < 0.9, `at its end, with a part of a pixel: ${JSON.stringify(before)}`);
     for (let round = 1; round <= 3; round++) {
@@ -1158,6 +1164,7 @@ for (const shape of [{ width: 1440, height: 900 }, { width: 390, height: 844 }])
       const after = await list();
       assert.ok(after.inView && after.room <= 1 && Math.abs(after.bottom - before.bottom) <= 1, `card ${round} gone: ${JSON.stringify({ before, after })}`);
     }
+    assert.equal(await f.page.evaluate(() => (window as any).__most), 0, 'the list is long enough by itself: no room was made at any time');
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
