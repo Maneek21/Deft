@@ -17,7 +17,10 @@ import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { closeDb } from '../src/lib/db.js';
 import { emitKnowledgeChange } from '../src/lib/knowledge-events.js';
+import { humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
+import { executeWikiUpdate } from '../src/lib/mcp-tools/wiki-create.js';
 import { knowledgeRoutes } from '../src/routes/knowledge.js';
+import { wikiRoutes } from '../src/routes/wiki.js';
 import { getIO, setupSocket } from '../src/socket.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -103,7 +106,7 @@ function onlyNotices(list: Heard[], words: string[]) {
 
 before(async () => {
   if (skip) return;
-  fx = await setupDrivesFixture('knowledge-room', { routes: [{ path: '/api/spaces', app: knowledgeRoutes }] });
+  fx = await setupDrivesFixture('knowledge-room', { routes: [{ path: '/api/spaces', app: knowledgeRoutes }, { path: '/api/wiki', app: wikiRoutes }] });
   dm = randomUUID();
   await fx.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'member, member2', 'dm', $3)", [dm, fx.orgId, fx.people.member]);
   for (const user of [fx.people.member, fx.people.member2]) {
@@ -209,6 +212,38 @@ test('an edit names the source message only when it came from this room', { skip
       assert.equal(last.data.source_message_id, null, `${person}: edit ${3 + i} names no message when the rooms disagree`);
     }
   }
+});
+
+test('a page saved from a person\'s own app, changed by an agent, and deleted in Knowledge: the room of its message hears at once', { skip }, async () => {
+  const source = await message(fx.spaces.team, fx.people.member, 'Invoices go out on the first.');
+  const ctx = { org_id: fx.orgId, user_id: fx.people.member, role: 'member' as const, scopes: ['write:wiki', 'read:wiki', 'read:chat'] };
+  const save = async (content: string) => {
+    const result = await humanWikiUpsert({ title: 'Invoice day', content, source_message_id: source }, ctx);
+    assert.ok(!result.isError, JSON.stringify(result));
+    return JSON.parse((result.content[0] as { text: string }).text) as { id: string; slug: string; operation: string };
+  };
+  const heard = (person: string, event: string, id: string) => rooms!.heard(person).filter((h) => h.event === event && h.data.id === id).map((h) => h.data);
+  const everyoneHeard = async (event: string, id: string, times: number, named: string | null) => {
+    for (const person of [fx.people.member2, fx.people.guest]) {
+      await waitUntil(() => heard(person, event, id).length === times, `${person} heard ${event}`);
+      assert.deepEqual(heard(person, event, id).at(-1), { id, space_id: fx.spaces.team, source_message_id: named });
+    }
+  };
+  const page = await save('Invoices go out on the first.');
+  assert.equal(page.operation, 'created');
+  await everyoneHeard('knowledge:created', page.id, 1, source);
+  assert.equal((await save('Invoices go out on the second.')).operation, 'updated');
+  await everyoneHeard('knowledge:updated', page.id, 1, source);
+
+  const { rows: [employee] } = await fx.client.query('SELECT id, slug FROM agent_employees WHERE user_id = $1', [fx.people.agentUser]);
+  const agent = { org_id: fx.orgId, employee_id: employee.id, employee_slug: employee.slug, trust_level: 'autonomous' } as Parameters<typeof executeWikiUpdate>[1];
+  const changed = await executeWikiUpdate({ caller_employee_slug: employee.slug, page_id: page.id, source_message_id: source, patch: { content: 'Invoices go out on the third.' } } as Parameters<typeof executeWikiUpdate>[0], agent, { skipReceipt: true });
+  assert.ok(!changed.isError, JSON.stringify(changed));
+  await everyoneHeard('knowledge:updated', page.id, 2, source);
+
+  assert.equal((await fx.request(fx.people.member, 'DELETE', `/api/wiki/${page.slug}`)).status, 200);
+  await everyoneHeard('knowledge:deleted', page.id, 1, null);
+  onlyNotices(rooms!.heard(fx.people.guest), ['Invoice', page.slug]);
 });
 
 test('a private page announced by a capture path: its author is told; the room hears nothing of it', { skip }, async () => {

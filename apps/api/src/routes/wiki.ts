@@ -4,6 +4,7 @@ import { eq, and, desc, gt, gte, ne, sql, or, ilike, inArray, getTableColumns, i
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
+import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
@@ -1450,7 +1451,9 @@ wikiRoutes.delete('/:slug', async (c) => {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
-    await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id));
+    const [deleted] = await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id)).returning();
+    // The chat it came from takes the page's mark off its message at once (lib/knowledge-events.ts).
+    if (deleted) void emitKnowledgeChange('knowledge:deleted', deleted.space_id ?? deleted.origin_space_id, deleted);
 
     await db.insert(wikiOpsLog).values({
       org_id: user.org_id,
