@@ -132,7 +132,7 @@ test('a .131 head applies the tail once and the second run is a no-op',
         to_regclass('workspace_storage_warnings') IS NOT NULL AS storage_warnings,
         to_regclass('agent_schedules') IS NOT NULL AS agent_schedules,
         to_regclass('drive_file_links') IS NOT NULL AND to_regclass('drive_file_link_settings') IS NOT NULL AS file_links,
-        to_regclass('event_reminders') IS NOT NULL AND to_regclass('event_native_org_time_idx') IS NOT NULL AS event_dates`);
+        to_regclass('event_reminders') IS NOT NULL AND to_regclass('event_repeating_org_time_idx') IS NOT NULL AS event_dates`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
         comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true, read_indexes: true, account_mail: true, storage_warnings: true, agent_schedules: true, file_links: true, event_dates: true },
         'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, the .162 project and task document links, the .172 read indexes, the .172.1 account mail tables, the .172.3 storage warnings, the .172.5 agent schedules, the .172.9 file links and the .172.15 event dates and reminders exist after upgrade');

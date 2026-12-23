@@ -4,8 +4,9 @@
 --
 -- A repeating event is one row in events: how it repeats, and the dates left
 -- out, are in metadata.repeat (apps/api/src/lib/event-repeat.ts). This index
--- finds the events made in Deft without reading those of subscribed calendars.
-CREATE INDEX event_native_org_time_idx ON events (org_id, timestamp) WHERE source = 'native';
+-- holds only those events; its condition is the one every reader of them uses
+-- (repeatingSql there).
+CREATE INDEX event_repeating_org_time_idx ON events (org_id, timestamp) WHERE jsonb_typeof(metadata -> 'repeat') = 'object';
 
 -- Which date of a repeating event a document of meeting notes is for
 -- (YYYY-MM-DD). Null for an event that does not repeat.
@@ -13,8 +14,9 @@ ALTER TABLE document_event_links ADD COLUMN event_date text;
 
 -- One row per person and event. The event is a row in events, or, for a
 -- subscribed calendar, the feed's own id of the event, since each date there
--- is a row that comes and goes. remind_at and event_start are the next
--- reminder and the date it is for; both are null when none is left.
+-- is a row that comes and goes. remind_at is the next reminder and event_start
+-- the date it is for, as the event has it (an all-day event: midnight UTC);
+-- both are null when none is left.
 CREATE TABLE event_reminders (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,

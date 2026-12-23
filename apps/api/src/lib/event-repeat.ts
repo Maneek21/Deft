@@ -59,8 +59,8 @@ type EventTimes = { timestamp: Date; metadata: unknown };
 /** One date of a series; `date` names it, also after the event's time of day changed. */
 export type SeriesDay = { date: string; start: Date; end: Date | null };
 
-const record = (value: unknown): Record<string, unknown> =>
-  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const record = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
 
 export function eventRepeat(metadata: unknown): EventRepeat | null {
   const parsed = storedSchema.safeParse(record(metadata).repeat);
@@ -158,11 +158,11 @@ function numberOn(series: NonNullable<ReturnType<typeof rule>>, date: string): n
   return series.within(n) && series.day(n) === Date.parse(date) ? n : null;
 }
 
-/** The series' date on the day `date`, or null: not one of its days, or left out. */
-export function seriesDateOn(event: EventTimes, date: string): SeriesDay | null {
+/** The series' date on the day `date`, or null: not one of its days, or left out (unless `leftOutToo`). */
+export function seriesDateOn(event: EventTimes, date: string, leftOutToo = false): SeriesDay | null {
   const series = rule(event);
   const n = series && numberOn(series, date);
-  if (!series || n === null || series.skipped.has(date)) return null;
+  if (!series || n === null || (!leftOutToo && series.skipped.has(date))) return null;
   return dateOf(series.day(n), series.startOn(n), lengthOf(event));
 }
 
@@ -189,8 +189,9 @@ export const nextOrLastDate = (event: EventTimes, now = new Date()): SeriesDay |
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
 
-export const repeatingSql: SQL = sql`((${events.metadata} -> 'repeat') IS NOT NULL AND ${events.source} = 'native')`;
-export const notRepeatingSql: SQL = sql`NOT ${repeatingSql}`;
+/** The condition of the index event_repeating_org_time_idx, word for word, so that PostgreSQL uses it. */
+export const repeatingSql: SQL = sql`jsonb_typeof(${events.metadata} -> 'repeat') = 'object'`;
+export const notRepeatingSql: SQL = sql`(${repeatingSql}) IS NOT TRUE`;
 
 export type EventRow = typeof events.$inferSelect;
 /** A row of `events` as one of its dates: `timestamp`, `metadata.start` and `metadata.end` are that date's. */
@@ -222,21 +223,42 @@ export async function repeatingEvents(
     .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
 }
 
+/**
+ * Not a series that ended before `day` (YYYY-MM-DD), by its last date or its
+ * number of times. The dates are worked out later: a day of room is left for
+ * the time zone, and a month counts as 31 days.
+ */
+export const notEndedSql = (day: string): SQL => sql`(CASE
+  WHEN jsonb_typeof(${events.metadata} #> '{repeat,until}') = 'string' THEN ${events.metadata} #>> '{repeat,until}' >= ${dayText(Date.parse(day) - DAY)}
+  WHEN jsonb_typeof(${events.metadata} #> '{repeat,count}') = 'number' THEN ${events.timestamp} + interval '1 day' * (1
+    + least((${events.metadata} #>> '{repeat,count}')::numeric, ${MAX_REPEAT_COUNT}::int)::int
+    * CASE ${events.metadata} #>> '{repeat,frequency}' WHEN 'daily' THEN 1 WHEN 'weekly' THEN 7 ELSE 31 END) >= ${day}::date
+  ELSE true END)`;
+
 type Days = { start: Date; end: Date; from: string; to: string };
-/** The most rows a read of a few days takes, repeating events first. */
+/** The most events a read of a few days takes, and as many again of those that repeat. */
 export const DAYS_ROW_LIMIT = 500;
-export const repeatingFirstSql: SQL = sql`${repeatingSql} DESC`;
 
-/** eventOnDaysSql (lib/task-dates.ts), and every repeating event that began by then: `datesOnDays` turns the rows into what is on those days. */
-export const eventsOnDaysSql = (days: Days): SQL =>
-  sql`((${notRepeatingSql} AND ${eventOnDaysSql(days)}) OR (${repeatingSql} AND ${lt(events.timestamp, new Date(days.end.getTime() + DAY))}))`;
+/**
+ * What is on those days, earliest first: the events that do not repeat
+ * (eventOnDaysSql, lib/task-dates.ts), and the dates of those that do. `read`
+ * reads the events of its reader that a condition allows, up to a limit of its
+ * own, so neither kind takes the room of the other.
+ */
+export async function eventsOnDays<T extends EventTimes>(days: Days, read: (onDays: SQL) => PromiseLike<T[]>): Promise<Array<T | EventDate<T>>> {
+  const began = lt(events.timestamp, new Date(days.end.getTime() + DAY));
+  const [single, repeating] = await Promise.all([
+    read(and(notRepeatingSql, eventOnDaysSql(days))!), read(and(repeatingSql, began, notEndedSql(days.from))!)]);
+  return datesOnDays([...single, ...repeating], days);
+}
 
-/** The rows of `eventsOnDaysSql` with each repeating event as its dates on those days, earliest first. An all-day date is on its day in every time zone. */
+/** `rows` with each repeating event as its dates on those days, earliest first. An all-day date is on its day in every time zone. */
 export function datesOnDays<T extends EventTimes>(rows: T[], days: Days): Array<T | EventDate<T>> {
   const from = new Date(Math.min(days.start.getTime(), Date.parse(days.from)));
   const to = new Date(Math.max(days.end.getTime(), Date.parse(days.to) + DAY));
   return rows.flatMap((row): Array<T | EventDate<T>> => {
-    if (record(row.metadata).repeat === undefined) return [row];
+    // As repeatingSql has it: `repeat: null` is an event that does not repeat.
+    if (!isRecord(record(row.metadata).repeat)) return [row];
     return seriesDates(row, from, to).map((day) => eventOn(row, day)).filter((event) => isDateOnly(event)
       ? event.event_date >= days.from && event.event_date <= days.to
       : event.timestamp >= days.start && event.timestamp < days.end);

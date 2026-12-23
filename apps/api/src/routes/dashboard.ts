@@ -11,7 +11,7 @@ import { actionContentVisibleSql, moduleActionCandidateSql, redactActionContent,
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { messagePreviewTexts } from '../lib/message-preview-text.js';
-import { datesOnDays, DAYS_ROW_LIMIT, eventsOnDaysSql, repeatingFirstSql } from '../lib/event-repeat.js';
+import { DAYS_ROW_LIMIT, eventsOnDays } from '../lib/event-repeat.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -437,7 +437,7 @@ dashboardRoutes.get('/', async (c) => {
       calendarEvents: async () => {
         let calendarEvents: any[] = [];
         try {
-          calendarEvents = await db.select({
+          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (onDays) => db.select({
             id: events.id, title: events.title, url: events.url,
             timestamp: events.timestamp, metadata: events.metadata,
           })
@@ -446,13 +446,13 @@ dashboardRoutes.get('/', async (c) => {
               liveHumanCalendarEventCondition(user.org_id, user.id),
               inArray(events.source, ['native', 'ics', 'google_calendar']),
               eq(events.event_type, 'calendar_event'),
-              eventsOnDaysSql({ start: todayStart, end: todayEnd, from: today, to: today }),
+              onDays,
               sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
             ))
-            .orderBy(repeatingFirstSql, events.timestamp)
-            .limit(DAYS_ROW_LIMIT);
+            .orderBy(events.timestamp)
+            .limit(DAYS_ROW_LIMIT));
           const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
-          calendarEvents=[...datesOnDays(calendarEvents, { start: todayStart, end: todayEnd, from: today, to: today }),...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
+          calendarEvents=[...calendarEvents,...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
         } catch {}
         return calendarEvents;
       },

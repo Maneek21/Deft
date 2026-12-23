@@ -89,7 +89,7 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { datesOnDays, DAYS_ROW_LIMIT, eventsOnDaysSql, repeatingFirstSql } from './event-repeat.js';
+import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
 import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
@@ -925,10 +925,9 @@ async function executeToolCallFor(
         conditions.push(ilike(events.title, `%${params.query}%`));
       }
 
-      const rows = await db.select({
+      const results = (await eventsOnDays(days, (onDays) => db.select({
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
-      }).from(events).where(and(...conditions, eventsOnDaysSql(days))).orderBy(repeatingFirstSql, events.timestamp).limit(DAYS_ROW_LIMIT);
-      const results = datesOnDays(rows, days).slice(0, 20);
+      }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT))).slice(0, 20);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };

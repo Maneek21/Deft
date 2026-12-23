@@ -11,9 +11,12 @@ import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, documentsOfDate, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
-import { datesOnDays, dayOfSeries, eventRepeat, eventsOnDaysSql } from '../lib/event-repeat.js';
+import { dayOfSeries, eventRepeat, eventsOnDays } from '../lib/event-repeat.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { loadVisibleReminderSources } from '../lib/reminder-source.js';
+
+/** The most events one read takes, and as many again of those that repeat. */
+const CALENDAR_ROW_LIMIT = 10_000;
 
 export const calendarRoutes = new Hono();
 
@@ -61,7 +64,7 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(tasks.due_date),
 
     // Events for this user in range; each date of a repeating event is an entry of its own.
-    db.select({
+    eventsOnDays(range, (onDays) => db.select({
       id: events.id,
       title: events.title,
       body: events.body,
@@ -75,10 +78,11 @@ calendarRoutes.get('/', async (c) => {
     }).from(events)
       .where(and(
         liveHumanCalendarEventCondition(user.org_id, user.id),
-        eventsOnDaysSql(range),
+        onDays,
         sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
       ))
-      .orderBy(events.timestamp),
+      .orderBy(events.timestamp)
+      .limit(CALENDAR_ROW_LIMIT)),
 
     // Documents this user created in range, that they can still open (the
     // notes of the day before the notes move, F15).
@@ -114,7 +118,7 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(reminders.remind_at),
     readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from,to}),
   ]);
-  const calendarEvents = [...datesOnDays(eventRows, range),...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
+  const calendarEvents = [...eventRows,...invitationOccurrences].sort((a,b)=>a.timestamp.getTime()-b.timestamp.getTime());
   // Each event's meeting notes this viewer can open (M2), in one query.
   const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, calendarEvents.map((event) => event.id));
 

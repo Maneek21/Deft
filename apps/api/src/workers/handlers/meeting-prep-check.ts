@@ -5,9 +5,12 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { meetingPrepWindow } from '../../lib/automation-schedule.js';
 import { generateMeetingPrep } from '../../lib/meeting-prep-automation.js';
-import { notRepeatingSql, repeatingSql, seriesDates, type SeriesDay } from '../../lib/event-repeat.js';
+import { notEndedSql, notRepeatingSql, repeatingSql, seriesDates, type SeriesDay } from '../../lib/event-repeat.js';
 
-export async function handleMeetingPrepCheck(_job: JobData): Promise<void> {
+/** How many repeating events are read at once. */
+const PORTION = 500;
+
+export async function handleMeetingPrepCheck(_job: JobData, portion = PORTION): Promise<void> {
   const now = new Date();
   const window = meetingPrepWindow(now);
   const ofActiveMember = and(
@@ -27,11 +30,23 @@ export async function handleMeetingPrepCheck(_job: JobData): Promise<void> {
     // meeting that is about to start.
     sql`(${events.source} <> 'ics' OR ${events.metadata}->>'all_day' IS DISTINCT FROM 'true')`,
   ));
-  // The dates of repeating events that are about to start.
-  const repeating = (await db.select({ id: events.id, timestamp: events.timestamp, metadata: events.metadata }).from(events)
-    .innerJoin(orgMembers, ofActiveMember).where(and(repeatingSql, lt(events.timestamp, window.to))))
-    .flatMap((event) => seriesDates(event, window.from, window.to).map((day) => ({ id: event.id, day })));
-  const upcoming = [...single, ...repeating];
+  // The dates of repeating events that are about to start, in the order of the index of those events.
+  const upcoming = [...single];
+  for (let last: { org_id: string; at: string; id: string } | undefined, more = true; more;) {
+    const rows = await db.select({
+      id: events.id, org_id: events.org_id, timestamp: events.timestamp, at: sql<string>`${events.timestamp}::text`, metadata: events.metadata,
+    }).from(events).innerJoin(orgMembers, ofActiveMember).where(and(
+      repeatingSql,
+      eq(events.event_type, 'calendar_event'),
+      sql`coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') IS DISTINCT FROM 'true'`,
+      lt(events.timestamp, window.to),
+      notEndedSql(now.toISOString().slice(0, 10)),
+      last && sql`(${events.org_id}, ${events.timestamp}, ${events.id}) > (${last.org_id}, ${last.at}::timestamp, ${last.id})`,
+    )).orderBy(events.org_id, events.timestamp, events.id).limit(portion);
+    for (const row of rows) upcoming.push(...seriesDates(row, window.from, window.to).map((day) => ({ id: row.id, day })));
+    last = rows.at(-1);
+    more = rows.length === portion;
+  }
 
   console.log(`[meeting-prep-check] Found ${logNumber(upcoming.length)} meeting(s) in the next 30 minutes`);
   for (const meeting of upcoming) {

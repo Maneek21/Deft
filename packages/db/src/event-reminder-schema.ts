@@ -16,7 +16,7 @@ export const eventReminders = pgTable('event_reminders', {
   ics_subscription_id: text('ics_subscription_id'),
   ics_uid: text('ics_uid'),
   minutes_before: integer('minutes_before').notNull(),
-  /** The next reminder, and the start it is for. Null when none is left. */
+  /** The next reminder, and the start it is for as the event has it (an all-day event: midnight UTC). Null when none is left. */
   remind_at: timestamp('remind_at'),
   event_start: timestamp('event_start'),
   created_at: timestamp('created_at').defaultNow().notNull(),
