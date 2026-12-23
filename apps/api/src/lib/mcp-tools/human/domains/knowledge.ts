@@ -578,12 +578,13 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
 
     if (existing?.id) {
       const page = await db.transaction(async (tx) => {
-        if (isKnowledgePageTooLong(content)) {
-          // Another save may have made an over-limit page shorter in the meantime.
-          const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
-            .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id))).for('no key update');
-          if (isKnowledgePageTooLong(content, current?.content)) return null;
-        }
+        // Another save may have landed since the read above: the history keeps the text this one replaces.
+        const [current] = await tx.select({
+          title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, version: wikiPages.version,
+        }).from(wikiPages)
+          .where(and(eq(wikiPages.id, String(existing.id)), eq(wikiPages.org_id, ctx.org_id))).for('no key update');
+        if (!current) return undefined;
+        if (isKnowledgePageTooLong(content, current.content)) return null;
         const [row] = await tx.update(wikiPages)
           .set({
             title,
@@ -602,7 +603,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
             origin_message_id: existing.origin_message_id ?? null,
             origin_user_id: existing.origin_user_id ?? null,
             created_via: existing.created_via ?? 'human_mcp_upsert',
-            previous_content: String(existing.content ?? ''),
+            previous_content: current.content,
             metadata: { ...(existing.metadata ?? {}), ...nowMetadata } as any,
             tags,
             version: sql`${wikiPages.version} + 1` as any,
@@ -613,10 +614,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         // The page row first, then its history, as every other save does.
         await tx.insert(wikiPageVersions).values({
           page_id: String(existing.id),
-          version: Number(existing.version ?? 1),
-          title: String(existing.title),
-          content: String(existing.content ?? ''),
-          summary: existing.summary ?? null,
+          ...current,
           edited_by: ctx.user_id,
         }).onConflictDoNothing();
         return row;

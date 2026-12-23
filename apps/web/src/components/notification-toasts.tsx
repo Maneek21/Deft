@@ -518,11 +518,14 @@ export function NoticeSlot({ listRef }: { listRef: RefObject<HTMLElement | null>
     let boxAt = 0;
     const content = (into: HTMLElement) => (into.firstElementChild ?? into).getBoundingClientRect().top;
     const record = () => { if (list) { boxAt = list.getBoundingClientRect().top; contentAt = content(list); } };
-    // Room at the end, only as much as scrolling to `at` needs: none once the list is long enough by itself.
-    const room = (into: HTMLElement, at: number) => {
+    // Room at the end, only as much as scrolling to `at` needs: none once the list is long enough by itself. Never more
+    // than `most`. The browser scrolls to whole pixels, so what the list holds is rounded here as well, and less than a
+    // pixel is no missing room: a row half a pixel high (a file card) and a card a little over whole pixels ask for none.
+    const room = (into: HTMLElement, at: number, most = Infinity) => {
       const top = into.getBoundingClientRect().top;
       const end = Math.max(0, ...[...into.children].map((child) => child.getBoundingClientRect().bottom - top)) + into.scrollTop;
-      const need = Math.max(0, Math.ceil(at + into.clientHeight - end - base));
+      const missing = at + into.clientHeight - Math.round(end + base);
+      const need = missing < 1 ? 0 : Math.min(most, Math.ceil(missing));
       if (need === extra) return;
       extra = need;
       into.style.paddingBottom = extra ? `${base + extra}px` : '';
@@ -581,12 +584,13 @@ export function NoticeSlot({ listRef }: { listRef: RefObject<HTMLElement | null>
       return list;
     };
     // A scroll of the person's own (the list's box where it was): where they are now, and less room once not needed.
+    // Never more: a list that keeps to its end (use-keep-at-end.ts) would scroll into it, and ask for more again.
     const onScroll = (event: Event) => {
       const target = listRef.current;
       if (!target || event.target !== target) return;
       meet();
       if (Math.abs(target.getBoundingClientRect().top - boxAt) > 0.5) return;
-      if (extra) room(target, target.scrollTop);
+      if (extra) room(target, target.scrollTop, extra);
       contentAt = content(target);
     };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });

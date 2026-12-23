@@ -468,7 +468,7 @@ export function BulkInvitePanel({
               </div>
             ) : role === 'guest' ? (
               <p>
-                <strong>Role: Guest</strong> · Uses <strong>0 paid seats</strong> (guests do not use a paid seat).
+                <strong>Role: Guest</strong> · Uses <strong>0 paid seats</strong> (guests do not use a paid seat). A guest starts with no channels.
                 {seatCheck.hosted && seatCheck.seatsLeft !== null && (
                   <> {seatCheck.seatsLeft} paid seat{seatCheck.seatsLeft === 1 ? '' : 's'} remain.</>
                 )}

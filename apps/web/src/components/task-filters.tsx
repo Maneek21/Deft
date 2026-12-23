@@ -9,6 +9,7 @@ import type { PriorityVocab, ResolvedStatus, CanonicalPriority } from '@/hooks/u
 import { priorityFullLabel } from '@/hooks/use-project-resolved-config';
 import { AnchoredOverlay, AppBottomSheet } from '@/components/overlay-primitives';
 import { Checkbox } from '@/components/controls/checkbox';
+import { DateField } from '@/components/controls/date-field';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { FocusFirst } from '@/components/focus-first';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -446,8 +447,8 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
         <div className="px-3 pb-1.5">
           <p className="deft-label mb-1.5">Custom range</p>
           <div className="flex gap-1.5">
-            <input type="date" aria-label="From" value={filters.dateFrom || ''} onChange={(e) => onChange({ ...filters, dateFrom: e.target.value || null, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
-            <input type="date" aria-label="To" value={filters.dateTo || ''} onChange={(e) => onChange({ ...filters, dateTo: e.target.value || null, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
+            <DateField live aria-label="From" value={filters.dateFrom || ''} onCommit={(date) => onChange({ ...filters, dateFrom: date, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
+            <DateField live aria-label="To" value={filters.dateTo || ''} onCommit={(date) => onChange({ ...filters, dateTo: date, dueDate: null })} className="deft-input flex-1 px-2 text-[12px]" />
           </div>
         </div>
       </FilterMenu>

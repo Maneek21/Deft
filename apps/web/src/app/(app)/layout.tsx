@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
+import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext, type OrgMember } from '@/lib/chat-context';
@@ -128,6 +129,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Read by the realtime handlers below without re-subscribing on every change.
   const spacesRef = useRef<Space[]>([]);
   spacesRef.current = spaces;
+  const liveUnread = useLiveUnread({
+    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
+  });
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
   const pathnameRef = useRef(pathname);
@@ -227,7 +231,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [user]);
 
   // Resolves to the spaces it loaded (and stored), or null when it did not.
-  const loadSpaces = useCallback(async (): Promise<Space[] | null> => {
+  const loadSpaces = useCallback(() => liveUnread.track(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
     const acceptLevels = notificationLevels.beginRead();
@@ -265,7 +269,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         for (const space of loadedSpaces) {
           const versionAtStart = unreadVersionsAtStart.get(space.id) ?? 0;
           const currentVersion = unreadMutationVersions.current.get(space.id) ?? 0;
-          if (versionAtStart !== currentVersion || pendingReadsAtStart.has(space.id)) {
+          if (versionAtStart !== currentVersion || pendingReadsAtStart.has(space.id) || roomListShown(space.id)) {
             const currentUnread = previous.get(space.id) ?? 0;
             if (currentUnread > 0) next.set(space.id, currentUnread);
             continue;
@@ -280,7 +284,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setUnreadCountsLoaded(true);
     }
     return loadedSpaces;
-  }, [user, notificationLevels]);
+  }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
     loadSpaces();
@@ -347,7 +351,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setPresence((prev) => applyPresenceUpdate(prev, data));
     };
 
-    const handleNewMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
+    const handleNewMessage = (data: ArrivedMessage) => {
       if (!data.space_id) return;
       if (data.user_id === user?.id) {
         rememberRecent(ownMessageIds.current, data.id);
@@ -360,27 +364,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // counted in between is cleared when its room opens.
       const inChat = window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat');
 
-      setActiveSpaceId((currentActive) => {
-        if (data.space_id !== currentActive || !inChat) {
-          unreadMutationVersions.current.set(
-            data.space_id!,
-            (unreadMutationVersions.current.get(data.space_id!) ?? 0) + 1,
-          );
-          setUnreadCounts((prev) => {
-            const next = new Map(prev);
-            next.set(data.space_id!, (prev.get(data.space_id!) || 0) + 1);
-            return next;
-          });
-          if (data.has_mention) {
-            setMentionCounts((prev) => {
-              const next = new Map(prev);
-              next.set(data.space_id!, (prev.get(data.space_id!) || 0) + 1);
-              return next;
-            });
-          }
-        }
-        return currentActive;
-      });
+      liveUnread.arrived(data, data.space_id === activeSpaceIdRef.current && inChat);
     };
 
     socket.on('presence:init', handlePresenceInit);
@@ -407,6 +391,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     socket.on('notification:new', handleNotification);
     socket.on('message:new', handleNewMessage);
+    const stopSignals = liveUnread.listen(socket, handleNewMessage);
 
     // Update org members when someone changes their status
     const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
@@ -448,13 +433,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       socket.off('presence:update', handlePresence);
       socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
+      stopSignals();
       socket.off('user:status_changed', handleStatusChanged);
       clearTimeout(idleTimer);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers]);
+  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone

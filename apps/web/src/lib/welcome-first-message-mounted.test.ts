@@ -46,6 +46,7 @@ type Options = {
   /** The answers to each hello POST, in order; the last one repeats. */
   answers?: MessageAnswer[];
   spaces?: unknown[];
+  role?: 'member' | 'guest';
   /** Hold the "first_message_sent" save this long and read the button meanwhile. */
   holdFinishMs?: number;
   /** After the first failure, optionally edit the text, then click Post again. */
@@ -105,7 +106,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       const body = raw ? JSON.parse(raw) : undefined;
       requests.push({ method: request.method(), path: url.pathname, body, key: request.headers()['idempotency-key'] });
       if (url.pathname === '/api/auth/me') {
-        return json({ user: { id: 'newcomer', name: 'Raj Newcomer', email: 'raj@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Launch Co', slug: 'launch' } });
+        return json({ user: { id: 'newcomer', name: 'Raj Newcomer', email: 'raj@example.test', timezone: 'UTC', role: options.role ?? 'member' }, org: { id: 'org', name: 'Launch Co', slug: 'launch' } });
       }
       if (url.pathname === '/api/auth/onboarding') {
         if (options.holdFinishMs && body?.first_message_sent) {
@@ -132,6 +133,10 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     await tab.getByRole('button', { name: 'Save and continue' }).click();
     await tab.getByRole('button', { name: 'Continue' }).click();
     await tab.getByRole('button', { name: 'Got it' }).click();
+    if (options.role === 'guest') {
+      await tab.waitForFunction(() => (window as any).__pushed?.includes('/dashboard'));
+      return { requests, pushed: await tab.evaluate(() => [...(window as any).__pushed]), failureShown: false, alert: '' };
+    }
     await tab.getByRole('heading', { name: 'Say hello in #general' }).waitFor();
     const finishing = options.holdFinishMs
       ? tab.waitForRequest((r: any) => r.method() === 'PATCH' && new URL(r.url()).pathname === '/api/auth/onboarding' && /first_message_sent/.test(r.postData() ?? ''))
@@ -219,4 +224,11 @@ test('welcome: with no #general, the hello is not posted to another space and th
   assert.deepEqual(messagePosts(seen), []);
   assert.match(seen.alert, new RegExp(NO_GENERAL));
   assert.deepEqual(seen.pushed, []);
+});
+
+test('welcome: a guest, who starts in no space, is not asked to say hello in #general', async () => {
+  const seen = await postHello({ role: 'guest', spaces: [] });
+  assert.deepEqual(messagePosts(seen), []);
+  assert.deepEqual(seen.pushed, ['/dashboard']);
+  assert.deepEqual(onboardingPatches(seen).at(-1), { completed: true });
 });

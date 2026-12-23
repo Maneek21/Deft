@@ -6,12 +6,14 @@
 // UTC. Anything more is over-scope for v1.
 //
 // What we expose:
-//   - parseICS(text)   → array of normalised events
+//   - readICSFeed(text), parseICS(text) → normalised events, a repeating event
+//     as one event per date (ics-series.ts)
 //   - generateICS(...) → text/calendar string for the outbound feed
 //   - newPublishToken() / hashPublishToken() helpers used by the routes layer
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import nodeIcal from 'node-ical';
+import { dateOnlyUtc, isCancelled, isSeries, keepExdateText, seriesDates, type FeedDate, type FeedEvent, type SeriesDate } from './ics-series.js';
 import { PublicFetchError } from './public-http-fetch.js';
 import { WorkspaceLimitError } from './workspace-limits.js';
 
@@ -24,56 +26,129 @@ export type ParsedEvent = {
   end: Date | null;
   all_day: boolean;
   organizer: string | null;
+  /** Which date of its series this is: the start it had in the series. Null for a single event. */
+  occurrence: string | null;
+  /** The date the event itself starts on: every single event, and one date of a series. */
+  first: boolean;
 };
+
+export type ParsedFeed = {
+  events: ParsedEvent[];
+  /** The ids of the repeating events in the feed, with or without a date in the period read. */
+  series: Set<string>;
+  /** The feed was read to its end, in time, so what it does not list is gone from the calendar. */
+  complete: boolean;
+  /** Some dates of repeating events were left out (limits, or a rule that cannot be read); the nearest are kept. */
+  limited: boolean;
+};
+
+/** Which date of a series starts at `start`. */
+export const occurrenceKey = (start: Date, allDay: boolean): string => allDay ? start.toISOString().slice(0, 10) : start.toISOString();
 
 /**
  * Parse a raw ICS document into a flat array of events. Tolerates malformed
  * components (skips them) so a single bad VEVENT doesn't poison a whole feed.
- * Recurring events expand into a single base event for now (RRULE expansion
- * is over-scope for v1; Apple/Google/Outlook handle expansion themselves
- * when subscribing to OUR feed, and most user-facing feeds the worker ingests
- * already include EXDATEs and a reasonable horizon).
+ * A repeating event gives one event per date, from about a month before `now`
+ * to about a year after it.
  */
-export function parseICS(text: string): ParsedEvent[] {
+export function parseICS(text: string, now = new Date()): ParsedEvent[] {
+  return readICSFeed(text, now).events;
+}
+
+export function readICSFeed(text: string, now = new Date()): ParsedFeed {
   let raw: ReturnType<typeof nodeIcal.sync.parseICS>;
   try {
-    raw = nodeIcal.sync.parseICS(text);
+    // PostgreSQL text cannot hold NUL.
+    raw = nodeIcal.sync.parseICS(keepExdateText(text.replaceAll('\0', '')));
   } catch (err) {
     throw new Error(`ICS parse failed: ${(err as Error).message}`);
   }
 
   const out: ParsedEvent[] = [];
+  const series: Array<{ uid: string; event: FeedEvent }> = [];
+  const seriesIds = new Set<string>();
   for (const key of Object.keys(raw)) {
     const item = raw[key] as Record<string, unknown> | undefined;
     if (!item || item.type !== 'VEVENT') continue;
 
-    const uid = typeof item.uid === 'string' && item.uid ? item.uid : key;
-    const summary = typeof item.summary === 'string' ? item.summary : '';
+    const uid = shortUid(typeof item.uid === 'string' && item.uid ? item.uid : key);
+    if (!validDate(item.start)) continue; // skip events with no parseable start
+    const event = item as unknown as FeedEvent;
 
-    const startRaw = item.start;
-    if (!(startRaw instanceof Date)) continue; // skip events with no parseable start
-    const endRaw = item.end instanceof Date ? item.end : null;
+    if (event.recurrenceid !== undefined && !event.rrule && !event.rdate) {
+      // Single dates of a series the feed does not include.
+      seriesIds.add(uid);
+      for (const date of new Set(Object.values(event.recurrences ?? {}))) {
+        if (!validDate(date.start) || !validDate(date.recurrenceid) || isCancelled(date)) continue;
+        const { start, allDay } = eventStart(date);
+        const id = date.recurrenceid;
+        out.push({
+          ...eventFields(uid, date), start, end: eventEnd(date), all_day: allDay,
+          occurrence: occurrenceKey(id.dateOnly ? new Date(dateOnlyUtc(id)) : id, id.dateOnly === true),
+          first: date.recurrenceid.getTime() === event.recurrenceid.getTime(),
+        });
+      }
+      continue;
+    }
+    if (isSeries(event)) {
+      seriesIds.add(uid);
+      if (!isCancelled(event)) series.push({ uid, event });
+      continue;
+    }
 
-    // node-ical exposes the all-day flag through a non-standard property
-    // on the Date; fall back to "no end and exact midnight" heuristic.
-    const dateType = (startRaw as Date & { dateOnly?: boolean }).dateOnly === true;
-    const all_day =
-      dateType ||
-      (endRaw === null && startRaw.getUTCHours() === 0 && startRaw.getUTCMinutes() === 0 && startRaw.getUTCSeconds() === 0);
-
-    out.push({
-      uid,
-      summary: summary.slice(0, 500),
-      description: typeof item.description === 'string' ? item.description.slice(0, 5000) : null,
-      location: typeof item.location === 'string' ? item.location.slice(0, 500) : null,
-      start: startRaw,
-      end: endRaw,
-      all_day,
-      organizer: extractOrganizer(item.organizer),
-    });
+    const { start, allDay } = eventStart(event);
+    out.push({ ...eventFields(uid, event), start, end: eventEnd(event), all_day: allDay, occurrence: null, first: true });
   }
 
-  return out;
+  const { dates, limited, outOfTime } = seriesDates(series, now);
+  for (const date of dates) out.push(seriesEvent(date));
+  return { events: out, series: seriesIds, complete: !outOfTime && /^END:VCALENDAR\s*$/im.test(text), limited };
+}
+
+/** Every date of a series carries its id, and an index entry holds under 2,700 bytes: a longer id is kept as its hash. */
+const shortUid = (uid: string): string => Buffer.byteLength(uid) > 2_000 ? createHash('sha256').update(uid).digest('hex') : uid;
+
+/** A date that can be stored. */
+function validDate(value: unknown): value is FeedDate {
+  return value instanceof Date && value.getUTCFullYear() >= 1 && value.getUTCFullYear() <= 9999;
+}
+
+function eventStart(event: FeedEvent): { start: Date; allDay: boolean } {
+  // node-ical exposes the all-day flag through a non-standard property
+  // on the Date; fall back to "no end and exact midnight" heuristic.
+  const { start } = event;
+  if (start.dateOnly === true) return { start: new Date(dateOnlyUtc(start)), allDay: true };
+  const allDay = !(event.end instanceof Date) && start.getUTCHours() === 0 && start.getUTCMinutes() === 0 && start.getUTCSeconds() === 0;
+  return { start, allDay };
+}
+
+function eventEnd({ end }: FeedEvent): Date | null {
+  if (!validDate(end)) return null;
+  return end.dateOnly === true ? new Date(dateOnlyUtc(end)) : end;
+}
+
+/** Half of an emoji at the cut is replaced: PostgreSQL refuses it in JSON. */
+const cut = (value: unknown, length: number): string | null => typeof value === 'string' ? value.slice(0, length).replace(/[\uD800-\uDBFF]$/, '\uFFFD') : null;
+
+function eventFields(uid: string, event: FeedEvent) {
+  return {
+    uid,
+    summary: cut(event.summary, 500) ?? '',
+    description: cut(event.description, 5000),
+    location: cut(event.location, 500),
+    organizer: cut(extractOrganizer(event.organizer), 500),
+  };
+}
+
+function seriesEvent(date: SeriesDate): ParsedEvent {
+  const fields = eventFields(date.uid, date.event);
+  return {
+    ...fields,
+    summary: fields.summary || eventFields(date.uid, date.base).summary,
+    start: date.start, end: date.end, all_day: date.allDay,
+    occurrence: occurrenceKey(date.original, date.base.start.dateOnly === true),
+    first: date.first,
+  };
 }
 
 export function extractICSCalendarName(text: string): string | null {

@@ -10,7 +10,7 @@ import { syncOne } from '../workers/handlers/ics-sync.js';
 import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { assignedToUserSql } from '../lib/my-tasks.js';
-import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { eventDistanceSql, liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { icsFeedLimiter, type IcsFeedRateLimiter } from '../middleware/rate-limit.js';
@@ -112,7 +112,8 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     )
     .limit(500);
 
-  // 2. Deft-native and ICS-ingested events for this user.
+  // 2. Deft-native and ICS-ingested events for this user: their own first,
+  // then the nearest dates of the calendars they connected.
   const eventRows = await db
     .select({
       id: events.id,
@@ -132,6 +133,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         lte(events.timestamp, horizonEnd),
       ),
     )
+    .orderBy(sql`${events.source} = 'native' DESC`, eventDistanceSql)
     .limit(1000);
 
   const appUrl = env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -243,7 +245,7 @@ icsRoutes.post('/preview', guarded('POST /preview', async (c) => {
       .filter((event) => event.start.getTime() >= now - 24 * 60 * 60 * 1000)
       .slice(0, 5)
       .map((event) => ({
-        uid: event.uid,
+        uid: event.occurrence === null ? event.uid : `${event.uid}#${event.occurrence}`,
         title: event.summary || '(untitled event)',
         starts_at: event.start.toISOString(),
         ends_at: event.end?.toISOString() ?? null,

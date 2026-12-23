@@ -50,7 +50,8 @@ function comparableText(root: ParentNode) {
   for (const emoji of root.querySelectorAll('div[data-callout] > .deft-callout-emoji')) {
     if (emoji.textContent === (emoji.parentElement?.getAttribute('data-emoji') || '💡')) emoji.remove();
   }
-  return root.textContent?.replace(/\s+/g, ' ').trim();
+  // The editor drops spaces at the edge of a line and between blocks. The page never shows them either.
+  return root.textContent?.replace(/\s+/g, '');
 }
 
 /** Null means the editor can keep the description. Otherwise return the original for the sanitised reader. */

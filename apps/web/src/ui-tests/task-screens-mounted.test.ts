@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { dateKeys } from '../../test/mounted/date-keys';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
 import { descriptionImports, literalDescriptions } from '../../../../packages/shared/test/helpers/description-imports';
@@ -1619,6 +1620,54 @@ test('protected description never auto-saves a flattened draft from an older edi
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
 });
 
+// The page never shows a space at the edge of a line, and the editor drops it. That is not a loss worth locking for.
+const spacedDescriptions = [
+  ['space after a line', '<p>Order the paper </p><p>Ask the printer</p>'],
+  ['space before a line', '<p>Order the paper</p><p> Ask the printer</p>'],
+  ['space after a list item', '<ul><li><p>Order the paper </p></li><li><p>Ask the printer</p></li></ul><p></p>'],
+  ['space around a line break', '<p>Order the paper <br> Ask the printer</p>'],
+  ['space after a heading and a quotation', '<h2>Paper </h2><blockquote><p>Order it </p></blockquote><p>Ask the printer</p>'],
+  ['space after a mention', '<p><span data-deft-ref-kind="person" data-deft-ref-id="u-priya">@Priya</span> </p><p>Ask the printer</p>'],
+  ['space in a toggle and a callout', '<details open=""><summary>More </summary><div data-type="detailsContent"><p>Paper </p></div></details><div data-callout="" data-emoji="💡"><p>Note </p></div><p>Ask the printer</p>'],
+  ['answer of an AI action', '<p>get paper. cheap ok.</p><p>\n\nPlease order paper at a low price.\nAsk the printer</p>'],
+  ['blocks on lines of their own', '<h2>Paper</h2>\n<ul>\n  <li><p>Order it</p></li>\n</ul>\n<p>Ask the printer</p>\n'],
+] as const;
+
+test('a description with spaces at the edge of a line stays editable', async t => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true });
+  await descriptionOf(page).waitFor();
+  for (const [kind, html] of spacedDescriptions) {
+    // Another person's change that does lock it, so that the editor has to come back each time.
+    await elsewhere(page, { description: picture });
+    await savedView(page).locator('img').waitFor({ state: 'attached' });
+    await elsewhere(page, { description: html });
+    await panelOf(page).getByText(/Ask the printer/).first().waitFor();
+    assert.equal(await descriptionOf(page).count(), 1, kind);
+    assert.equal(await savedView(page).count(), 0, kind);
+  }
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('typing goes on after a line that ends with a space was saved', async t => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0], description: '<p>Paper</p>' }] });
+  await descriptionOf(page).waitFor();
+  await typeAtEnd(page, ' first ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Then ink');
+  await panelOf(page).getByText('Description saved').waitFor();
+  assert.equal(await onServer(page), '<p>Paper first </p><p>Then ink</p>');
+  await page.keyboard.type(' and glue');
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('and glue'));
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await descriptionOf(page).getByText('Then ink and glue', { exact: true }).waitFor();
+  await typeAtEnd(page, ' again');
+  await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((one: any) => one.id === 't4').description.includes('glue again'));
+  assert.equal(await savedView(page).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
 test('ordinary rich description still edits and saves headings, lists, links, code, callouts, toggles and mentions', async t => {
   const description = '<h2>Plan</h2><ul><li><p>First</p></li></ul><ol start="1" type="1"><li><p>Next</p></li></ol>'
     + '<p><a href="https://example.com">Source</a> <code>example</code></p><pre><code>const n = 1;</code></pre>'
@@ -2221,4 +2270,168 @@ test('Discard then Retry keeps the description read-only until the deleted proje
   assert.equal(await descriptionOf(page).isEditable(), true);
   assert.equal(await panel.getByText(error).count(), 0);
   assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+});
+
+// ── Removing a file from a task ──────────────────────────────────────────────
+
+const FILES = 'GET /api/tasks/t4/attachments';
+const REMOVE = 'DELETE /api/tasks/t4/attachments/f1';
+const attached = (id: string, filename: string, can_remove: boolean) => ({ id, filename, mime_type: 'application/pdf', size_bytes: 12, storage_key: id, created_at: '2026-12-01T09:00:00.000Z', can_remove });
+const MINE = attached('f1', 'proof.pdf', true);
+const THEIRS = attached('f2', 'quote.pdf', false);
+const openFiles = async (t: any, options: Options = {}) => {
+  const opened = await open(t, { at: AT_T4, answers: { [FILES]: [MINE, THEIRS] }, ...options });
+  await panelOf(opened.page).getByRole('tab', { name: /^Attachments/ }).click();
+  await panelOf(opened.page).getByRole('button', { name: 'quote.pdf', exact: true }).waitFor();
+  return opened;
+};
+const fileRow = (page: any, name: string) => panelOf(page).getByRole('listitem').filter({ hasText: name });
+const askToRemove = async (page: any) => {
+  await panelOf(page).getByRole('button', { name: 'Remove proof.pdf' }).click();
+  const ask = page.getByRole('dialog', { name: 'Remove this file?' }).or(page.getByRole('alertdialog', { name: 'Remove this file?' }));
+  await ask.getByText('"proof.pdf" will be removed from this task. This can\'t be undone.').waitFor();
+  return ask;
+};
+const filesNow = (page: any, files: unknown[]) => page.evaluate(([key, rows]: any[]) => { (window as any).__deftTestData.answers[key] = rows; }, [FILES, files]);
+
+test('the bin is only beside a file this person may remove, it asks first, and the file goes once the server said yes', async (t) => {
+  const { page, errors } = await openFiles(t);
+  assert.equal(await panelOf(page).getByRole('button', { name: /^Remove / }).count(), 1);
+  await (await askToRemove(page)).getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/t4/attachments/f1'), 0);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 1);
+
+  await hold(page, REMOVE);
+  await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'DELETE'));
+  await page.waitForTimeout(100);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 1, 'it stays until the server answers');
+  await filesNow(page, [THEIRS]);
+  await letGo(page);
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/t4/attachments/f1'), 1);
+  assert.deepEqual(errors, []);
+});
+
+test('a file that could not be removed stays, and a message says so', async (t) => {
+  const refusals: Array<[unknown, string]> = [
+    [{ status: 500, body: { error: 'Failed to remove file' } }, '"proof.pdf" could not be removed. Try again.'],
+    [{ status: 404, body: { error: 'File not found', code: 'NOT_FOUND' } }, '"proof.pdf" could not be removed. It may be gone already, or you may no longer be allowed to remove it.'],
+    [{ status: 409, body: { error: 'This project has been deleted.', code: 'PROJECT_DELETED' } }, 'This project has been deleted.'],
+    ['network-error', '"proof.pdf" could not be removed. Check your connection and try again.'],
+  ];
+  for (const [answer, words] of refusals) {
+    const { page, errors } = await openFiles(t, { refused: { [REMOVE]: answer } });
+    await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+    await page.getByText(words, { exact: true }).waitFor();
+    assert.equal(await fileRow(page, 'proof.pdf').count(), 1, words);
+    await works(page);
+    await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+    await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a file removed on another screen leaves this one, and an older answer does not bring it back', async (t) => {
+  const { page, errors } = await openFiles(t);
+  const removedElsewhere = () => page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['attachments'] }));
+  // A read that is slow, and still holds both files.
+  await page.evaluate(([key, rows]: any[]) => {
+    const { __deftApiOverride: answer } = window as any;
+    let first = true;
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (`${method} ${bare}` !== key || !first) return answer(method, bare, full);
+      first = false;
+      return new Promise((resolve) => { (window as any).__oldAnswer = () => resolve({ body: rows }); });
+    };
+  }, [FILES, [MINE, THEIRS]]);
+  await removedElsewhere();
+  await page.waitForFunction(() => (window as any).__oldAnswer);
+  await filesNow(page, [THEIRS]);
+  await removedElsewhere();
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  await page.evaluate(() => (window as any).__oldAnswer());
+  await page.waitForTimeout(100);
+  assert.equal(await fileRow(page, 'proof.pdf').count(), 0);
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+  // A change to something else in the task does not read the files again.
+  const reads = await sent(page, 'GET', '/api/tasks/t4/attachments');
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['status'] }));
+  await page.waitForTimeout(100);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4/attachments'), reads);
+  assert.deepEqual(errors, []);
+});
+
+test('a file just added can be removed at once, and stays while the list is read again', async (t) => {
+  const { page } = await openFiles(t, { answers: { [FILES]: [THEIRS] } });
+  await page.route(/\/api\/upload\?/, (route: any) => route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'f1', name: 'proof.pdf', type: 'application/pdf', size: 12, url: 'proof' }) }));
+  await hold(page, FILES);
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', changed_fields: ['attachments'] }));
+  await panelOf(page).locator('input[type="file"]').setInputFiles({ name: 'proof.pdf', mimeType: 'application/pdf', buffer: Buffer.from('twelve bytes') });
+  await panelOf(page).getByRole('button', { name: 'Remove proof.pdf' }).waitFor();
+  await letGo(page);
+  await page.waitForTimeout(100);
+  await (await askToRemove(page)).getByRole('button', { name: 'Remove' }).click();
+  await fileRow(page, 'proof.pdf').waitFor({ state: 'detached' });
+  assert.equal(await fileRow(page, 'quote.pdf').count(), 1);
+});
+
+test('a date typed into the task table is saved once, when the typing ends', async (t) => {
+  const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), due_date: '2026-11-05T00:00:00.000Z' }, TASKS[1]];
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', tasks, keeps: true });
+  const { keyboard } = page;
+  const keys = await dateKeys(page);
+  const saves = () => sent(page, 'PATCH', '/api/tasks/t4');
+  const last = () => page.evaluate(() => (window as any).__deftLastPatch);
+  const saved = (count: number) => page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'PATCH').length === n, count);
+  const due = page.getByLabel('Due date for Saddle stitch and trim', { exact: true });
+  await due.focus();
+  await keyboard.type(keys('2026-12-26'), { delay: 20 });
+  assert.equal(await saves(), 0, 'nothing is saved on the way');
+  await keyboard.press('Enter');
+  await saved(1);
+  assert.equal((await last()).due_date, '2026-12-26');
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement).value === '2026-12-26');
+
+  const start = page.getByLabel('Start date for Saddle stitch and trim', { exact: true });
+  await start.focus();
+  await keyboard.type(keys('26-12-01'), { delay: 20 });
+  await page.getByLabel('Due date for Print run on Press 2', { exact: true }).focus();
+  await saved(2);
+  assert.equal((await last()).start_date, '2026-12-01');
+
+  // Half typed, or taken back with Escape: the old date stands and nothing is sent.
+  await page.waitForFunction(() => !(document.querySelector('[aria-label="Due date for Saddle stitch and trim"]') as HTMLInputElement).disabled);
+  await due.focus();
+  await keyboard.press('Backspace');
+  await start.focus();
+  assert.equal(await due.inputValue(), '2026-12-26');
+  await due.focus();
+  await keyboard.type(keys('2027-01-15').slice(0, 4));
+  await keyboard.press('Escape');
+  assert.equal(await due.inputValue(), '2026-12-26');
+  await start.focus();
+  assert.equal(await saves(), 2);
+
+  // One chosen in the calendar, as the browser hands it over, is saved at once.
+  await due.fill('2026-12-30');
+  await saved(3);
+  assert.equal((await last()).due_date, '2026-12-30');
+  assert.deepEqual(errors, []);
+});
+
+test('a date typed into the due date filter stays as typed, and the list follows whole dates only', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  const keys = await dateKeys(page);
+  await page.getByRole('button', { name: /^Due/ }).first().click();
+  const from = page.getByLabel('From', { exact: true });
+  await from.focus();
+  await page.keyboard.type(keys('2026-12-26'), { delay: 60 });
+  assert.equal(await from.inputValue(), '2026-12-26');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
+  const asked = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_from=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
+  assert.ok(asked.every((date: string) => date.startsWith('2026')), asked.join(' '));
+  assert.deepEqual(errors, []);
 });

@@ -22,6 +22,7 @@ import {
   canHoldDocumentAccess, documentRoleFor, driveRoleFor, visibleDocumentCondition, visibleDriveIdSql, type DocRole,
 } from './document-access.js';
 import { drivesVisibleToAll } from './document-audience.js';
+import { rememberDocumentRead } from './document-agent-reads.js';
 import { driveListQuery } from './drives.js';
 import { documentIdForNoteRef, documentJsonNow, type JSONContent } from './legacy-notes.js';
 
@@ -57,11 +58,12 @@ export type AgentDocumentRead = {
   /** True when the document was longer than READ_MAX_MARKDOWN_CHARS and `markdown` stops at a block. */
   truncated: boolean;
   url: string;
+  /** Names this read for a later edit (lib/document-agent-reads.ts), when it was kept for a reader. */
+  read_id?: string;
 };
 
 /** The document as Markdown with block ids, at most READ_MAX_MARKDOWN_CHARS, cut before a block. */
-function markdownForAgent(json: JSONContent): { markdown: string; blockIds: string[]; truncated: boolean } {
-  const withIds = ensureBlockIds(json);
+function markdownForAgent(withIds: JSONContent): { markdown: string; blockIds: string[]; truncated: boolean } {
   const blockIds = topLevelBlocks(withIds).map((block) => block.id);
   let markdown: string;
   try {
@@ -91,7 +93,8 @@ function markdownForAgent(json: JSONContent): { markdown: string; blockIds: stri
  * read_document: the document `documentId` (or the one an old note id moved
  * to) when `askerId` can open it, its content as it is now (live edits
  * included, F7's readCurrentDocument) as Markdown with block ids. Null when
- * they can't open it, or there is none.
+ * they can't open it, or there is none. With `reader`, what it was given is
+ * kept for its next edit (lib/document-agent-reads.ts).
  */
 export class WrongDocumentKindError extends Error {
   constructor(message = 'This item is a spreadsheet. Use sheet_read_range or sheet_write_cells instead.') {
@@ -100,7 +103,8 @@ export class WrongDocumentKindError extends Error {
   }
 }
 
-export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string, audience?: DeftyAudience): Promise<AgentDocumentRead | null> {
+export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string, audience?: DeftyAudience,
+  reader?: string): Promise<AgentDocumentRead | null> {
   const id = await documentIdForNoteRef(orgId, documentId);
   if (!(await documentRoleFor(askerId, orgId, id))) return null;
   // M8 consult S-F1: the row only while the asker can open it (the access check's visible-documents condition).
@@ -114,7 +118,7 @@ export async function readDocumentForAgent(orgId: string, askerId: string, docum
     if (!sheetsEnabled()) return null;
     throw new WrongDocumentKindError();
   }
-  const json = await documentJsonNow(orgId, row.id, row.content_json);
+  const json = ensureBlockIds(await documentJsonNow(orgId, row.id, row.content_json));
   if (afterLiveReadHookForTest) await afterLiveReadHookForTest(row.id);
   // M8 consult S-F1: access checked again after the live read, which may have waited (loading the document)
   // and holds every edit made meanwhile: access lost while it ran reads as no document, with no text.
@@ -135,6 +139,7 @@ export async function readDocumentForAgent(orgId: string, askerId: string, docum
     block_ids: blockIds,
     truncated,
     url: `/d/${row.id}`,
+    ...(reader ? { read_id: rememberDocumentRead(reader, orgId, row.id, json) } : {}),
   };
 }
 
@@ -319,16 +324,16 @@ export const ASKER_INACTIVE_ERROR: ToolError = { error: 'Not an active member of
  * check's actor rule: an active member, or an agent user whose employee is
  * active) is refused first, the same way by every tool; what the asker
  * can't open reads as not found. Citations are
- * `{ type: 'document', id, title, url }`.
+ * `{ type: 'document', id, title, url }`. `reader` is who a read is kept for.
  */
 export async function runDocumentReadTool(toolName: 'search_documents' | 'read_document' | 'list_drive', params: Record<string, any>,
-  orgId: string, askerId: string, audience?: DeftyAudience): Promise<{ result: unknown; citations: Citation[] }> {
+  orgId: string, askerId: string, audience?: DeftyAudience, reader?: string): Promise<{ result: unknown; citations: Citation[] }> {
   if (!(await canHoldDocumentAccess(askerId, orgId))) return { result: ASKER_INACTIVE_ERROR, citations: [] };
   if (toolName === 'read_document') {
     const documentId = typeof params.document_id === 'string' ? params.document_id.trim() : '';
     if (!documentId) return { result: toolError('DOCUMENT_REQUIRED', 'document_id is required'), citations: [] };
     try {
-      const read = await readDocumentForAgent(orgId, askerId, documentId, audience);
+      const read = await readDocumentForAgent(orgId, askerId, documentId, audience, reader);
       if (!read) return { result: toolError('DOCUMENT_NOT_FOUND', 'Document not found, or you can\'t open it'), citations: [] };
       return { result: read, citations: [citationOf(read)] };
     } catch (error) {
