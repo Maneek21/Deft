@@ -54,6 +54,8 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 
 `example-tasks.mjs` and `example-hosted-invite.mjs` are complete ones.
 
+`export const settings = { DEFT_HOSTED_LIMIT_STORAGE_PERCENT: '50' };` sets limits of a hosted install; only names that start with `DEFT_HOSTED_LIMIT_`.
+
 ### People
 
 `owner`, `admin`, `member`, `member2`, `guest`, and `outsider`, a member of another workspace on the same install.

@@ -37,7 +37,16 @@ export async function prepareDatabase(app) {
   }
 }
 
-export async function startInstall({ app, hosted, logs }) {
+/** A story may set the hosted workspace's limits, and nothing else of the app. */
+function limitsOf(settings, hosted) {
+  const wrong = Object.keys(settings).filter((name) => !/^DEFT_HOSTED_LIMIT_[A-Z_]+$/.test(name));
+  if (wrong.length) throw new Error(`A story can only set DEFT_HOSTED_LIMIT_...: ${wrong.join(', ')}`);
+  if (Object.keys(settings).length && !hosted) throw new Error('Only a hosted story has limits to set');
+  return settings;
+}
+
+export async function startInstall({ app, hosted, settings = {}, logs }) {
+  const limits = limitsOf(settings, hosted);
   mkdirSync(logs, { recursive: true });
   // Something else on these ports would be tested instead of this install.
   for (const port of [4010, 4011, 4013]) {
@@ -96,7 +105,7 @@ export async function startInstall({ app, hosted, logs }) {
       install.askHosting = (ask) => { asked += 1; const reply = answer(asked); child.send({ id: asked, ask }); return reply; };
       install.setupToken = secret();
       Object.assign(env, {
-        DEFT_HOSTED: 'true', DEFT_CELL_ID: ready.cellId, DEFT_SEAT_PUBLIC_KEYS: ready.publicKey, DEFT_SEAT_FETCH_TOKEN: ready.fetchToken,
+        ...limits, DEFT_HOSTED: 'true', DEFT_CELL_ID: ready.cellId, DEFT_SEAT_PUBLIC_KEYS: ready.publicKey, DEFT_SEAT_FETCH_TOKEN: ready.fetchToken,
         DEFT_SEAT_STATEMENT_URL: `${HOSTING}/v1/cells/${ready.cellId}/seat-statement`, NODE_EXTRA_CA_CERTS: cert,
         DEFT_SETUP_TOKEN_SHA256: createHash('sha256').update(install.setupToken).digest('hex'), DEFT_SETUP_TOKEN_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
       });
