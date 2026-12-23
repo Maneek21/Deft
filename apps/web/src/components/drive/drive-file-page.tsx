@@ -9,7 +9,8 @@
 // from a Blob whose type comes from this app's own allowlist; text and CSV
 // through GET /api/drive-files/:id/preview, as plain text or a table; a PDF in
 // the sandboxed PDF viewer (pdf-viewer.tsx) only when the API's capabilities
-// say pdf_viewer (on by default), otherwise as a download. Nothing else is
+// say pdf_viewer (on by default), otherwise as a download; video and audio in the
+// browser's own player (media-player.tsx), loaded only after Play. Nothing else is
 // shown here: a Blob of any other type would open on Deft's origin.
 
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
@@ -36,6 +37,8 @@ import { DriveFileDeleteDialog, DriveFileMoveDialog, DriveFileRenameDialog } fro
 import { useDriveFilesCapabilities } from './drive-upload';
 import { FileLinksCard, ShareOutsideDialog, useFileLinks } from './file-links';
 import { PdfViewer } from './pdf-viewer';
+import { MediaPlayer } from './media-player';
+import { mayBePlayable } from '@/lib/drive-media';
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 
@@ -104,6 +107,8 @@ function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => v
   if (choice.kind === 'image') return <ImagePreview file={file} blobType={choice.blobType} />;
   if (choice.kind === 'text') return <TextPreview file={file} csv={null} />;
   if (choice.kind === 'csv') return <TextPreview file={file} csv={choice.delimiter} />;
+  // Keyed by version, so a new version starts over and a rename doesn't.
+  if (mayBePlayable(file)) return <MediaPlayer key={`${file.id}:${file.version_count}`} file={file} onDownload={onDownload} />;
   const reason = choice.reason === 'pdf'
     ? 'PDF preview is turned off on this server. Download the file to view it.'
     : choice.reason === 'download_only'
