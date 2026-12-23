@@ -25,7 +25,7 @@ import {
 } from '@deft/sheet-schema';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { collaboratorName } from '@/lib/collab-people';
-import { LAST_DATE, typedDate } from '@/lib/typed-date';
+import { beginsWithYear, LAST_DATE, typedDate, typedWith, yearFirstDate } from '@/lib/typed-date';
 import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
 import {
   buildSheetCommentDraftFromSelection,
@@ -142,6 +142,9 @@ export function SheetGrid({
   // The digit that opened a date field and should have landed in it. A 0 is left out: the field shows nothing for it, and
   // a date without it is the same date.
   const openedByRef = useRef<string | null>(null);
+  // What the keys have written into a date field; once they begin with a year it goes on as text, to be read as a date.
+  const dateKeysRef = useRef<string | null>(null);
+  const yearFirstRef = useRef(false);
   const [openColMenuId, setOpenColMenuId] = useState<string | null>(null);
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [draggingSelection, setDraggingSelection] = useState(false);
@@ -365,6 +368,8 @@ export function SheetGrid({
         text: activeCellFormulaOrRaw,
       };
       openedByRef.current = digit === '0' ? null : digit;
+      dateKeysRef.current = digit ?? '';
+      yearFirstRef.current = false;
       setDateAsText(seed !== undefined && digit === null);
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
@@ -386,6 +391,10 @@ export function SheetGrid({
         const date = typedDate(field);
         if (date === null) model.showNotice('That date was not finished, so it was not saved.');
         if (date === null || typed !== target.text) typed = date ?? target.text;
+      } else if (target && field && yearFirstRef.current && /^[\d\s\-/.]+$/.test(typed)) {
+        const date = yearFirstDate(typed);
+        if (date === null) model.showNotice('That date was not finished, so it was not saved.');
+        typed = date ?? target.text;
       }
       if (canEdit && target && typed !== target.text
         && !model.setCellInputIfUnchanged(target.rowId, target.colId, typed, target.raw)) {
@@ -1005,7 +1014,10 @@ export function SheetGrid({
               type={meta?.type === 'date' && !dateAsText && !draft.startsWith('=') ? 'date' : 'text'}
               max={meta?.type === 'date' ? LAST_DATE : undefined}
               value={draft}
-              onMouseDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                dateKeysRef.current = '';
+              }}
               onFocus={() => { editSourceRef.current = 'inline'; }}
               onChange={(e) => {
                 setDraft(e.target.value);
@@ -1022,6 +1034,14 @@ export function SheetGrid({
                   setDraft(digit + e.key);
                   return;
                 }
+                if (e.currentTarget.type === 'date' && !e.altKey && !e.ctrlKey && !e.metaKey && beginsWithYear(dateKeysRef.current, e.key)) {
+                  e.preventDefault();
+                  yearFirstRef.current = true;
+                  setDateAsText(true);
+                  setDraft(dateKeysRef.current + e.key);
+                  return;
+                }
+                dateKeysRef.current = typedWith(dateKeysRef.current, e.key);
                 if (e.key === 'Enter') { e.preventDefault(); commitEdit(true); }
                 else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
                 else if (e.key === 'Tab') {

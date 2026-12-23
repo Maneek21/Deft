@@ -282,6 +282,53 @@ test('a file goes with the message it was sent with, and not with the one that w
   assert.equal((await b.w('calls')).length, 3);
 });
 
+test('what is attached after Send is for the next message, not for one that waits', async (t) => {
+  const b = await open(t);
+  const attach = (id: string) => b.page.evaluate((name: string) => (window as any).attach(name), id);
+  const send = async (words: string) => { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); };
+  await b.set({ hold: true });
+  await b.box.click();
+  await send('one');
+  await send('two');
+  await attach('late');
+  await b.settle();
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', text: 'two' }]);
+  await send('three');
+  await b.calls(3);
+  await b.settle();
+  assert.deepEqual((await b.w('sent'))[2], { room: 'a', text: 'three', files: ['late'] });
+
+  // Each waiting message has its own.
+  await b.set({ sent: [], calls: [] });
+  await attach('plan');
+  await send('one');
+  await attach('photo');
+  await send('two');
+  await attach('notes');
+  await send('three');
+  await send('four');
+  for (const count of [2, 3, 4]) { await b.settle(); await b.calls(count); }
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [
+    { room: 'a', text: 'one', files: ['plan'] }, { room: 'a', text: 'two', files: ['photo'] },
+    { room: 'a', text: 'three', files: ['notes'] }, { room: 'a', text: 'four' },
+  ]);
+});
+
+test('a command that waits leaves the attached file to the message after it', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  await b.write('one');
+  await b.page.keyboard.press('Enter');
+  await b.page.evaluate(() => (window as any).attach('plan'));
+  for (const words of ['/remind 5m tea', 'two']) { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); }
+  for (const count of [2, 3]) { await b.settle(); await b.calls(count); }
+  await b.settle();
+  assert.deepEqual((await b.w('sent')).slice(1), [{ room: 'a', command: 'remind', args: '5m tea' }, { room: 'a', text: 'two', files: ['plan'] }]);
+});
+
 test('switching the room while messages are on their way: both arrive in their room, and no text shows in the other', async (t) => {
   const b = await open(t);
   await b.set({ hold: true });

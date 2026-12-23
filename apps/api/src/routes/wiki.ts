@@ -7,7 +7,7 @@ import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { firstReadableWikiVersionSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
   guardedOriginMessageIdSql,
@@ -62,6 +62,9 @@ async function notifyWikiChange(orgId: string, actorId: string, title: string, b
 }
 
 export const wikiRoutes = new Hono();
+
+/** A whole page for an answer, without the text before the last save: that one is in the history, for those who may read it. */
+const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
 
 // Helper: generate slug from title
 function slugify(title: string): string {
@@ -122,6 +125,12 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
     primaryVisible,
     refPageVisible('page_a'),
     refPageVisible('page_b'),
+    sinceWikiReadersChangedSql(
+      orgId,
+      wikiOpsLog.created_at,
+      [wikiOpsLog.page_id, detailsPageIdExpr('page_a'), detailsPageIdExpr('page_b')],
+      [detailsPageSlugExpr('page_a'), detailsPageSlugExpr('page_b')],
+    ),
   );
 }
 
@@ -717,7 +726,7 @@ wikiRoutes.get('/export', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const pages = await db.select({
-      ...getTableColumns(wikiPages),
+      ...pageColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
@@ -1043,7 +1052,7 @@ wikiRoutes.get('/:slug', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [page] = await db.select({
-      ...getTableColumns(wikiPages),
+      ...pageColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(

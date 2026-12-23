@@ -447,6 +447,37 @@ test('a date typed on a selected cell is the date that was typed', async (t) => 
   assert.deepEqual(errors, []);
 });
 
+test('a date typed the way the sheet shows it, year first, is that date in every browser', async (t) => {
+  const { page, cell, at, errors } = await open(t, { ...SHEET, dates: 2 });
+  const { keyboard } = page;
+  const notice = page.getByText('That date was not finished, so it was not saved.');
+  await cell('C3').click();
+  for (const [row, typed, date] of [[2, '2026-12-25', '2026-12-25'], [3, '2026-07-01', '2026-07-01'], [4, '2026/7/1', '2026-07-01'], [5, '2026.11.30', '2026-11-30']] as const) {
+    await keyboard.type(typed);
+    await keyboard.press('Enter');
+    assert.equal(await at(row, 2), date, typed);
+  }
+  assert.equal(await notice.count(), 0);
+  // Over a date that is there, opened with a double-click and left by a click elsewhere.
+  await cell('C3').dblclick();
+  await keyboard.type('2027-01-31');
+  await cell('A1').click();
+  assert.equal(await at(2, 2), '2027-01-31');
+  for (const typed of ['2026-12', '2026-02-31']) {
+    await cell('C3').click();
+    await keyboard.type(typed);
+    await keyboard.press('Enter');
+    await notice.waitFor();
+    assert.equal(await at(2, 2), '2027-01-31', typed);
+  }
+  // More than a date is text, as when it begins with a letter.
+  await cell('C7').click();
+  await keyboard.type('2026-27 budget');
+  await keyboard.press('Enter');
+  assert.equal(await at(6, 2), '2026-27 budget');
+  assert.deepEqual(errors, []);
+});
+
 test('a date left half typed changes nothing and says so; Escape and other text work as before', async (t) => {
   const { page, cell, at } = await open(t, { ...SHEET, dates: 2 });
   const { keyboard } = page;

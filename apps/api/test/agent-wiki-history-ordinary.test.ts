@@ -61,10 +61,10 @@ test('ordinary approved wiki update exposes original v1 through history and leav
     assert.equal((await originalResponse.json() as { content: string }).content, original);
     const currentResponse = await app.request(`/api/wiki/${slug}`);
     assert.equal(currentResponse.status, 200);
-    const current = await currentResponse.json() as { version: number; content: string; previous_content: string };
+    const current = await currentResponse.json() as { version: number; content: string };
     assert.equal(current.version, 2);
     assert.equal(current.content, updated);
-    assert.equal(current.previous_content, original);
+    assert.equal('previous_content' in current, false, 'the text before is in the history, for those who may read it');
 
     // A separate ordinary unchanged-content action is not an execution replay.
     await client.query("INSERT INTO agent_actions(id,org_id,user_id,source,action,params,approval_tier,approval_status) VALUES($1,$2,$3,'native','wiki_write',$4::jsonb,'quick','approved')", [noOpActionId, orgId, userId, JSON.stringify(params)]);
@@ -73,9 +73,10 @@ test('ordinary approved wiki update exposes original v1 through history and leav
     assert.equal(noOp.success, true, noOp.error);
     const afterNoOp = await client.query('SELECT version FROM wiki_page_versions WHERE page_id=$1 ORDER BY version', [pageId]);
     assert.deepEqual(afterNoOp.rows.map(row => row.version), [1]);
-    const afterCurrent = await client.query('SELECT version,content FROM wiki_pages WHERE id=$1', [pageId]);
+    const afterCurrent = await client.query('SELECT version,content,previous_content FROM wiki_pages WHERE id=$1', [pageId]);
     assert.equal(afterCurrent.rows[0].version, 2);
     assert.equal(afterCurrent.rows[0].content, updated);
+    assert.equal(afterCurrent.rows[0].previous_content, original);
   } finally {
     await client.query('DELETE FROM wiki_ops_log WHERE org_id=$1', [orgId]);
     await client.query('DELETE FROM audit_log WHERE org_id=$1', [orgId]);

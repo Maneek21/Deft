@@ -113,6 +113,58 @@ for (const where of ['chat', 'thread'] as const) {
   });
 }
 
+for (const where of ['chat', 'thread'] as const) {
+  test(`${where}: a file or a quote added after Send stays above the box for the next message`, async (t) => {
+    const { page, box, posts, posted, answer } = await open(t);
+    const input = where === 'chat' ? box(/^Message #general/) : box(/^Reply/);
+    await box(/^Message #general/).waitFor();
+    if (where === 'thread') await page.getByRole('button', { name: /1 thread reply/ }).click();
+    await input.waitFor();
+    const attach = async (id: string) => {
+      await page.evaluate((next: string) => { (window as any).nextFile = next; }, id);
+      await page.locator('input[type=file]').nth(where === 'chat' ? 0 : -1).setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan') });
+      await page.getByText(`${id}.txt`).waitFor();
+    };
+    const send = async (words: string) => { await input.click(); await page.keyboard.type(words); await page.keyboard.press('Enter'); };
+    const removeQuote = page.getByRole('button', { name: 'Remove quote' });
+    const quote = async () => {
+      await page.getByText('Launch is Friday').first().hover();
+      await page.getByRole('button', { name: 'More message actions' }).first().click();
+      await page.getByRole('menuitem', { name: 'Quote' }).click();
+      await removeQuote.waitFor();
+    };
+    await send('one');
+    await posted(1);
+    await send('two');
+    await attach('file-1');
+    if (where === 'chat') await quote();
+    await answer();
+    await posted(2);
+    await answer();
+    assert.equal(await page.getByText('file-1.txt').count(), 1, 'still there for the next one');
+    await send('three');
+    await posted(3);
+    if (where === 'chat') {
+      // A quote leaves the box with the message it was sent with, also with one that waits; another one is then free to choose.
+      await answer();
+      await send('four');
+      await posted(4);
+      await quote();
+      await send('five');
+      assert.equal(await removeQuote.count(), 0);
+      await quote();
+      await answer();
+      await posted(5);
+      await answer();
+      assert.equal(await removeQuote.count(), 1);
+    }
+    const quoted = where === 'chat' ? 'Person 00Launch is Friday' : '';
+    assert.deepEqual((await posts()).map((post: any) => [post.text, post.files]), [
+      ['one', []], ['two', []], [`${quoted}three`, ['file-1']], ...(where === 'chat' ? [['four', []], [`${quoted}five`, []]] : []),
+    ]);
+  });
+}
+
 test('leaving the room with two messages on their way: both go to it, one after the other, and none to the next room', async (t) => {
   const { page, box, posts, posted, answer } = await open(t);
   await box(/^Message #general/).click();

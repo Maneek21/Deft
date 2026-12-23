@@ -6,8 +6,9 @@
 // changed or cancelled on its own (RECURRENCE-ID) applied.
 //
 // A feed is someone else's file, so the work is bounded: a very dense rule is
-// read for fewer days, a feed with many series is read outwards from now until
-// it has enough dates, and a feed keeps at most MAX_REPEATING_DATES. The
+// read for fewer days, a feed with many series is read outwards from now, so
+// that every series has its nearest dates when there are enough of them or the
+// time is up, and a feed keeps at most MAX_REPEATING_DATES. The
 // dates nearest to now are kept, and `limited` says that some were left out.
 // Reading stops after MAX_EXPANSION_MS with what was found (`outOfTime`).
 
@@ -22,7 +23,7 @@ export const MAX_REPEATING_DATES = 20_000;
 const MAX_DATES_PER_DENSE_RULE = 4_000;
 const MAX_DATES_OF_DENSE_RULES = 2 * MAX_REPEATING_DATES;
 /** Up to this many series are read for the whole period at once. */
-const MAX_SERIES_AT_ONCE = 500;
+const MAX_SERIES_AT_ONCE = 50;
 const MAX_EXPANSION_MS = 3_000;
 
 /** A VEVENT as node-ical returns it. EXDATE is kept as text (keepExdateText), as RDATE is. */
@@ -255,7 +256,8 @@ export function seriesDates(series: Array<{ uid: string; event: FeedEvent }>, no
       }
       const days = Math.min(radius, one.reach) * DAY;
       const dates = one.dates(Math.max(from, now.getTime() - days), Math.min(to, now.getTime() + days));
-      if (one.reach < radius && dates.length > 0) limited = true;
+      // It has dates beyond the days it is read for, or begins only after them.
+      if (one.reach < radius && (dates.length > 0 || one.first > now.getTime() + days)) limited = true;
       for (const date of dates) ringDates.push({ series: one, original: date, start: date, change: null });
     }
     found = ringDates;
