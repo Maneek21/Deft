@@ -71,7 +71,9 @@ while :; do
     if wait "$web_pid"; then child_status=0; else child_status=$?; fi
     break
   fi
-  sleep 0.1
+  # Waiting for a background sleep lets TERM and INT run their trap at once.
+  sleep 1 &
+  wait "$!" || true
 done
 
 stop_children

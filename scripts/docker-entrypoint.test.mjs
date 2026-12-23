@@ -99,6 +99,57 @@ test('exits with the web failure when the API remains alive', async (t) => {
   assert.equal(await readFile(path.join(fixture.root, 'terminated'), 'utf8'), 'terminated\n');
 });
 
+const idleServer = (name) => `#!/bin/sh\ntrap 'echo ${name} >> "$TERMINATION_MARKER"; exit 0' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n`;
+
+// Records who starts each `sleep`, then runs the real one.
+async function recordSleeps(root) {
+  await writeFile(
+    path.join(root, 'bin', 'sleep'),
+    '#!/bin/sh\necho "$PPID $1" >> "$TERMINATION_MARKER.sleeps"\nPATH=/usr/bin:/bin exec sleep "$1"\n',
+    { mode: 0o755 },
+  );
+}
+
+async function waitForServers(root) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const lines = await readFile(path.join(root, 'terminated'), 'utf8').catch(() => '');
+    if (lines.split('ready').length === 3) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('the servers did not start');
+}
+
+test('while both servers run, it checks them about once a second', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createFixture({ api: idleServer('api'), web: idleServer('web') });
+  await recordSleeps(fixture.root);
+  t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+
+  const entrypoint = fixture.start();
+  t.after(() => entrypoint.kill());
+  await waitForServers(fixture.root);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const sleeps = (await readFile(path.join(fixture.root, 'terminated.sleeps'), 'utf8')).trim().split('\n');
+  const own = sleeps.filter((line) => line.startsWith(`${entrypoint.pid} `));
+  assert.ok(own.length >= 1 && own.length <= 4, `started ${own.length} processes in two seconds`);
+  entrypoint.kill('SIGTERM');
+  assert.deepEqual(await waitForExit(entrypoint), { code: 0, signal: null });
+});
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  test(`${signal} between two checks stops both servers within a second`, { skip: process.platform === 'win32' }, async (t) => {
+    const fixture = await createFixture({ api: idleServer('api'), web: idleServer('web') });
+    t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+
+    const entrypoint = fixture.start();
+    t.after(() => entrypoint.kill());
+    await waitForServers(fixture.root);
+    entrypoint.kill(signal);
+    assert.deepEqual(await waitForExit(entrypoint, 1_000), { code: 0, signal: null });
+    const marker = await readFile(path.join(fixture.root, 'terminated'), 'utf8');
+    assert.deepEqual(marker.trim().split('\n').sort(), ['api', 'ready', 'ready', 'web']);
+  });
+}
+
 test('the web server keeps idle connections open longer than the proxy in front of it', async () => {
   // Caddy keeps an idle upstream connection for 120 seconds; Node's default is 5.
   const entrypoint = await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8');
