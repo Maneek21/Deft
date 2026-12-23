@@ -968,10 +968,6 @@ export default function TasksPage() {
   const filteredTasks = useMemo(() => {
     return tasks.filter((task) => {
       if (task.is_deleted) return false;
-      if (isMyTasksView) {
-        // In My Tasks view, only show tasks assigned to the current user
-        if (task.assignee_id !== user?.id) return false;
-      }
       if (filters.assigneeIds.length > 0 && !filters.assigneeIds.includes(task.assignee_id || '')) return false;
       if (filters.priorities.length > 0 && !filters.priorities.includes(task.priority)) return false;
       if (filters.status.length > 0 && !filters.status.includes(task.status)) return false;
@@ -997,7 +993,7 @@ export default function TasksPage() {
         additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),
       };
     });
-  }, [tasks, filters, user?.id, isMyTasksView, orgMembers, deftyUserId]);
+  }, [tasks, filters, orgMembers, deftyUserId]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -1465,8 +1461,8 @@ export default function TasksPage() {
               mine: isMyTasksView,
               projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
               filters,
-              // My Tasks is shown by project, and so is its file.
-              layout: isMyTasksView ? { sort: layoutConfig.sort, groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
+              // My Tasks is shown by project and has no sort of its own, and so is its file.
+              layout: isMyTasksView ? { sort: [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
             })} />
           )}
           tools={

@@ -512,6 +512,7 @@ test('Export CSV sends the filters and the sort of the table, says it is busy, a
   assert.ok(await busy.evaluate((el: Element) => el === document.activeElement), 'the keyboard stays on it');
   await page.keyboard.press('Enter');
   assert.equal(await sent(page, 'GET', EXPORT), 1, 'a second press starts nothing');
+  assert.equal(await page.evaluate((path: string) => (window as any).__deftApiCalls.find((c: any) => c.path.startsWith(path)).once, EXPORT), true, 'and a lost connection repeats nothing');
   const { tz, ...asked } = await exportQuery(page);
   assert.ok(tz);
   assert.deepEqual(asked, { project_id: 'p1', status: 'todo', priority: 'p1', sort: 'title:asc:last' });
@@ -527,6 +528,7 @@ test('an export that has nothing in it, is too large or fails says so', async (t
   for (const [status, body, shown] of [
     [422, { error: 'No tasks match. Change the filters and try again.', code: 'NOTHING_TO_EXPORT' }, 'No tasks match. Change the filters and try again.'],
     [422, { error: 'This is more than 10,000 tasks, subtasks included. Add a filter, then export again.', code: 'EXPORT_TOO_LARGE' }, 'This is more than 10,000 tasks'],
+    [503, { error: 'Other exports are running. Wait a moment, then try again.', code: 'EXPORT_BUSY' }, 'Other exports are running. Wait a moment, then try again.'],
     [500, { error: 'Unavailable', code: 'INTERNAL_ERROR' }, 'The export did not finish. Try again.'],
   ] as const) {
     const { page } = await open(t, { at: '/tasks?project=p1&view=table' });
@@ -550,6 +552,39 @@ test('Export CSV is on the Table view and My Tasks, also on a phone, and nowhere
     const { tz: _tz, ...asked } = await exportQuery(page);
     assert.deepEqual(asked, { mine: 'true', group: 'project:asc' });
   }
+});
+
+test('the export of My Tasks has no sort, also after a project was sorted', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('sort=title')));
+  await goTo(page, '/tasks?view=my');
+  await page.getByRole('region', { name: 'Harbor Lit Fest' }).waitFor();
+  await answerExport(page);
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+  const { tz: _tz, ...asked } = await exportQuery(page);
+  assert.deepEqual(asked, { mine: 'true', group: 'project:asc' });
+});
+
+test('My Tasks shows, counts and moves a task where this person is a further assignee, until they are taken off it', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?view=my', keeps: true, tasks: [
+    { ...task(4, 'Saddle stitch and trim', 'todo'), assignee_id: 'u-priya' }, { ...task(3, 'Print run on Press 2', 'in_progress'), assignee_id: 'u-rahul' },
+  ] });
+  const board = page.getByRole('region', { name: 'Harbor Lit Fest' });
+  await card(page, 't3').waitFor();
+  await board.getByText('2 tasks', { exact: true }).waitFor();
+  await page.locator('header, main, #panel').getByText('2 tasks').first().waitFor();
+  await dropOn(page, 't3', 't4');
+  await page.mouse.up();
+  await column(page, 'todo').locator('[data-task-card="t3"]').waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPatch.status), 'todo');
+  await page.waitForTimeout(300);
+  await changed(page, 't3', null);
+  await card(page, 't3').waitFor({ state: 'detached' });
+  await changed(page, 't4', null);
+  await page.getByText('No tasks assigned to you').waitFor();
+  assert.deepEqual(errors, []);
 });
 
 test('Escape while dragging puts the card back, and closes nothing else', async (t) => {
