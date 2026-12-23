@@ -11,16 +11,14 @@ import { and, asc, eq, getTableColumns, ne, sql } from 'drizzle-orm';
 import { agentEmployees, agentEmployeeSkills, orgMembers, orgs, skills, spaceMembers, spaces, users } from '@deft/db/schema';
 import { mergeAccessPolicyIntoHeartbeatOverrides } from './agent-access-policy.js';
 import { logAuditEvent } from './audit.js';
-import { getAppRunApprovalResolver } from './app-run-runtime.js';
 import { issueAgentChannelToken } from './agent-channel.js';
 import { currentDailyUsage } from './agent-daily-limit.js';
-import { refreshDeliveryLines } from './agent-delivery-line.js';
 import { documentAccessScopes } from './agent-document-access.js';
 import { manageAgent, refuseAgentManagement, type AgentManagementResult, type AgentManagementTx } from './agent-management.js';
 import { baseSlugForName, workspaceAgentNames } from './agent-names.js';
 import { employeeOwnerSql } from './agent-owner-rule.js';
 import { resetPersonalProgram, takeOverFromEarlierProgram } from './agent-personal-program.js';
-import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from './agent-stopped-work.js';
+import { cancelPersonalAgentWork, STOPPED_AGENT_WORK_SWEEP_JOB } from './agent-stopped-work.js';
 import { prepareAgentChannelToken, prepareEmployeeApiKey } from './agent-token-material.js';
 import { db } from './db.js';
 import { issueScopedEmployeeMcpToken } from './mcp-token.js';
@@ -28,6 +26,7 @@ import {
   PERSONAL_AGENT_MARK, PERSONAL_AGENTS_OFF_MESSAGE, PERSONAL_AGENTS_SETTING, PERSONAL_PROGRAM_LABEL, PERSONAL_PROGRAM_RUNTIME,
   personalAgentProgram, personalAgentRowSql, personalAgentsOfSql, personalAgentsOnFor, type PersonalProgram,
 } from './personal-agent-rule.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
 
 const MAX_DAILY_ACTIONS = 50;
 
@@ -149,43 +148,35 @@ export async function renewPersonalAgentKeys(orgId: string, ownerId: string, id:
 }
 
 /**
- * Turns personal agents on or off for the workspace. Off also cancels all
- * their waiting work, with the change. Keys and pauses stay as they are, so
- * on again needs no new setup and resumes nothing an admin paused.
+ * Turns personal agents on or off for the workspace. The switch commits by
+ * itself: every way in reads it live, so from then on nothing of theirs gets
+ * in. Off then cancels all their waiting work in batches; the sweep queued
+ * with the switch does it if this is interrupted. Keys and pauses stay as
+ * they are, so on again needs no new setup and resumes nothing an admin paused.
  */
 export async function setPersonalAgentsOn(orgId: string, actorId: string, on: boolean): Promise<boolean> {
-  // Cold runtime setup uses the pool. Finish it before taking a transaction connection.
-  const approvalResolver = await getAppRunApprovalResolver();
-  const outcome = await db.transaction(async (tx) => {
+  if (!(await switchPersonalAgents(orgId, actorId, on))) return false;
+  if (!on) {
+    // The switch is made. What this leaves over, the sweep cancels.
+    try { await cancelPersonalAgentWork(orgId); } catch { console.error('[personal-agents] could not cancel all waiting work; the sweep goes on'); }
+  }
+  return true;
+}
+
+/** The switch alone, in one short transaction. False for anyone but an owner or admin. */
+export async function switchPersonalAgents(orgId: string, actorId: string, on: boolean): Promise<boolean> {
+  return db.transaction(async (tx) => {
     const [manager] = await tx.select({ role: orgMembers.role }).from(orgMembers)
       .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, actorId), eq(orgMembers.is_active, true))).for('share');
-    if (manager?.role !== 'owner' && manager?.role !== 'admin') return null;
+    if (manager?.role !== 'owner' && manager?.role !== 'admin') return false;
     await tx.update(orgs).set({
       ai_config: sql`(case when jsonb_typeof(${orgs.ai_config}) = 'object' then ${orgs.ai_config} else '{}'::jsonb end)
         || ${JSON.stringify({ [PERSONAL_AGENTS_SETTING]: on })}::jsonb`,
     }).where(eq(orgs.id, orgId));
     await logAuditEvent({ orgId, actorType: 'user', actorId, action: 'org.personal_agents', entityType: 'org', entityId: orgId, afterState: { personal_agents: on } }, tx);
-    if (on) return { agents: [], stopped: [] };
-    const agents = await tx.select({ id: agentEmployees.id, ownerId: agentEmployees.created_by }).from(agentEmployees)
-      .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), personalAgentRowSql))
-      .orderBy(asc(agentEmployees.user_id), asc(agentEmployees.id));
-    const stopped = [];
-    for (const agent of agents) {
-      // eslint-disable-next-line no-await-in-loop
-      stopped.push(await closeStoppedAgentWorkInTx(tx, { orgId, employeeId: agent.id, takeover: true, newOwnerId: agent.ownerId ?? '', approvalResolver }));
-    }
-    return { agents, stopped };
+    if (!on) await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, STOPPED_AGENT_WORK_SWEEP_JOB, { orgId }, { orgId, delay: 60_000, executor: tx });
+    return true;
   });
-  if (!outcome) return false;
-  for (const work of outcome.stopped) {
-    // eslint-disable-next-line no-await-in-loop
-    await finishStoppedAgentWork(work);
-  }
-  for (const agent of outcome.agents) {
-    // eslint-disable-next-line no-await-in-loop
-    await refreshDeliveryLines(orgId, { employeeId: agent.id });
-  }
-  return true;
 }
 
 /** After its owner changed their name. Never fails the name change. */

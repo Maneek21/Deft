@@ -280,6 +280,93 @@ test('off stops every way in and what waits; on again needs no new setup and res
   }
 });
 
+/** A question, a proposal that came from no question, and a delivery no worker has taken yet. */
+async function leaveWork(agent: Own, asker: string) {
+  const event = await ask(agent, await dmOf(agent), asker, 'pending'), action = randomUUID(), job = randomUUID();
+  await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
+    VALUES (${action}, ${ws.orgId}, ${agent.userId}, ${agent.id}, 'task_create', '{"title":"x"}', 'quick', 'pending', 'mcp')`);
+  await ws.run(sql`INSERT INTO job_queue (id, org_id, queue, name, data, status, run_at) VALUES (${job}, ${ws.orgId}, 'agent-jobs', 'agent-employee-message',
+    ${JSON.stringify({ employeeId: agent.id, orgId: ws.orgId, messageId: 'none' })}::jsonb, 'pending', now() + interval '1 hour')`);
+  return { event, action, job };
+}
+const stateOf = async ({ event, action, job }: Awaited<ReturnType<typeof leaveWork>>) => [
+  (await rows(sql`SELECT status FROM agent_channel_events WHERE id = ${event}`))[0].status, (await rows(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`))[0].approval_status,
+  (await rows(sql`SELECT status FROM job_queue WHERE id = ${job}`))[0].status,
+];
+
+test('from the switch alone nothing gets in, and the sweep cancels what an interruption left', options, async () => {
+  const { switchPersonalAgents } = await import('../src/lib/personal-agents.js');
+  const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
+  const agent = await connect(mei), dm = await dmOf(agent), work = await leaveWork(agent, mei);
+  const shared = await ws.agent('Helper', owner, { preset: 'workspace' }), sharedAction = randomUUID();
+  await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
+    VALUES (${sharedAction}, ${ws.orgId}, ${shared.userId}, ${shared.id}, 'task_create', '{"title":"x"}', 'quick', 'pending', 'mcp')`);
+  assert.equal(await switchPersonalAgents(ws.orgId, mei, false), false);
+  assert.equal(await switchPersonalAgents(ws.orgId, owner, false), true);
+  // As if the server had stopped here.
+  assert.deepEqual(await stateOf(work), ['pending', 'pending', 'pending']);
+  assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, (await mcp(agent.mcp, 'tools/call', { name: 'send_message', arguments: { target: { space_id: dm }, content: 'x' } })).status, await channelStatus(agent)], [403, 403, 403]);
+  assert.notEqual((await web(mei, 'POST', `/agent/actions/${work.action}/approve`, {})).body.status, 'approved');
+  assert.equal((await rows(sql`SELECT 1 FROM tasks WHERE org_id = ${ws.orgId}`)).length, 0);
+  const { resolveAgentEmployeeMessageTargets } = await import('../src/lib/dispatch-agent-message.js');
+  const targets = await resolveAgentEmployeeMessageTargets({ orgId: ws.orgId, spaceId: dm, actorUserId: mei, content: `<@${agent.userId}|Claude> hi` } as never);
+  assert.deepEqual(targets.employeeIds, []);
+  assert.equal((await web(mei, 'POST', `/personal/${agent.id}/setup-code`)).status, 403);
+  assert.equal((await rows(sql`SELECT 1 FROM job_queue WHERE org_id = ${ws.orgId} AND name = 'stopped-agent-work-sweep' AND status = 'pending'`)).length, 1);
+
+  await sweepStoppedAgentWork();
+  const after = await stateOf(work);
+  assert.deepEqual([after[0], after[2]], ['cancelled', 'completed']);
+  assert.notEqual(after[1], 'pending');
+  assert.equal((await rows(sql`SELECT approval_status FROM agent_actions WHERE id = ${sharedAction}`))[0].approval_status, 'pending', 'a shared agent keeps its work');
+});
+
+test('turning off 60 agents takes the workspace row for a moment and as many statements as for one', options, async () => {
+  const { default: pg } = await import('pg');
+  const agent = await connect(mei);
+  const first = [await leaveWork(agent, mei)];
+  /** Every transaction while `run` runs, as its statements. */
+  const transactions = async (run: () => Promise<unknown>) => {
+    const open = new Map<object, string[]>(), done: string[][] = [];
+    const query = pg.Client.prototype.query;
+    pg.Client.prototype.query = function (this: object, ...args: unknown[]) {
+      const text = String((args[0] as { text?: string })?.text ?? args[0]).toLowerCase();
+      if (/^begin/.test(text)) open.set(this, []);
+      else if (/^(commit|rollback)/.test(text)) { if (open.has(this)) done.push(open.get(this)!); open.delete(this); }
+      else open.get(this)?.push(text);
+      return (query as (...all: unknown[]) => unknown).apply(this, args);
+    } as never;
+    try { await run(); } finally { pg.Client.prototype.query = query; }
+    return done;
+  };
+  const off = () => transactions(async () => assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: false })).status, 200));
+  const cancelling = (all: string[][]) => all.filter((each) => each.some((text) => text.includes('update "agent_channel_events"')));
+  const one = await off();
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+
+  const many = [];
+  for (let n = 0; n < 60; n += 1) {
+    const person = await ws.person(`Person ${n}`), id = randomUUID(), userId = randomUUID(), dm = randomUUID();
+    await ws.run(sql`INSERT INTO users (id, name, kind, is_agent, email_verified) VALUES (${userId}, ${`Claude (${n})`}, 'agent', true, true)`);
+    await ws.run(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${ws.orgId}, ${userId}, 'member', true)`);
+    await ws.run(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, runtime_kind, is_byoa, is_active, created_by, trust_level, heartbeat_overrides)
+      SELECT ${id}, org_id, ${userId}, ${`Claude (${n})`}, ${`claude-${n}`}, role, system_prompt, runtime_kind, true, true, ${person}, trust_level, heartbeat_overrides FROM agent_employees WHERE id = ${agent.id}`);
+    await ws.run(sql`INSERT INTO spaces (id, org_id, name, type) VALUES (${dm}, ${ws.orgId}, 'dm', 'dm')`);
+    await ws.join(dm, person); await ws.join(dm, userId);
+    many.push(await leaveWork({ ...agent, id, userId }, person));
+  }
+  const sixty = await off();
+  for (const work of [...first, ...many]) {
+    const [event, action, job] = await stateOf(work);
+    assert.deepEqual([event, action === 'pending', job], ['cancelled', false, 'completed']);
+  }
+  const holding = sixty.filter((each) => each.some((text) => text.includes('update "orgs"')));
+  assert.deepEqual([holding.length, holding[0]!.length <= 5, sixty.indexOf(holding[0]!)], [1, true, 0], JSON.stringify(holding));
+  assert.deepEqual([cancelling(one).length, cancelling(sixty).length], [1, 1]);
+  assert.equal(cancelling(sixty)[0]!.length, cancelling(one)[0]!.length);
+  assert.ok(Math.max(...sixty.map((each) => each.length)) <= 25, String(Math.max(...sixty.map((each) => each.length))));
+});
+
 test('an owner who is deactivated or becomes a guest leaves it with nothing', options, async () => {
   const agent = await connect(mei);
   for (const change of [sql`role = 'guest'`, sql`is_active = false`]) {
