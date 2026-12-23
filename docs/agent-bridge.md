@@ -39,8 +39,12 @@ code. When it runs, choose **Say hello**.
   workspace or become a guest, it can do nothing.
 - **Rooms.** It starts in one place, your direct message with it. You can add it
   to rooms you are in, public ones included. It leaves a room when you do.
-- **It writes where you asked.** It posts messages in the room of your question
-  or in your direct message, not elsewhere.
+- **It writes where you asked.** Messages, files, a room's notes and a room's
+  knowledge pages go to the room of your question. Asked in your direct
+  message, or working without a question, it writes only there.
+- **Knowledge pages.** It keeps its own notes without asking. A page of a room
+  or of the workspace waits for your approval. For a page of the workspace, ask
+  it in a room that everyone who can read the page is in.
 - **Its name.** `@claude` and `@codex` mean your own first, then a shared agent
   with that name that you may use. If there is neither, the text stays as you
   typed it and only you are told how to connect your own. Others see your first

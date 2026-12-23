@@ -58,7 +58,7 @@ import { errorResult, type RoomReads, type ToolContext, type ToolResult } from '
 import { roomToolRefusal } from '../lib/mcp-tools/room-writes.js';
 import { loadRoomReads, READ_TOOL_PLACES, REQUEST_HEADER, ROOM_READ_NOTICE, WRITE_TOOL_PLACES } from '../lib/mcp-tools/room-reads.js';
 import { guardStoppedRequestMcpCall } from '../lib/mcp-tools/stopped-request-guard.js';
-import { PERSONAL_TOOL_REFUSAL, personalToolAllowed } from '../lib/mcp-tools/personal-access.js';
+import { PERSONAL_TOOL_REFUSAL, personalToolAllowed, withoutRefusedTools } from '../lib/mcp-tools/personal-access.js';
 import { executePersonalInstalledTool } from '../lib/mcp-tools/installed-apps.js';
 import {
   HUMAN_TOOLS,
@@ -234,10 +234,12 @@ function agentEmployeeCatalog(
     && (!isPostMessagesOnly(employee.disabled_tools) || postingOnlyListedTool(name))
     && (!employee.personal_agent || personalToolAllowed(name))
   ));
-  return sortedCatalog([
+  const catalog = sortedCatalog([
     ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
     ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
   ]);
+  if (!resolved.gateway_employees.some((employee) => employee.personal_agent)) return catalog;
+  return catalog.map((tool) => ({ ...tool, description: withoutRefusedTools(tool.description) }));
 }
 
 function tokenBoundAgentCatalog(

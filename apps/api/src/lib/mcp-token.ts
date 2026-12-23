@@ -203,6 +203,8 @@ export async function issueScopedEmployeeMcpToken(params: {
   createdBy?: string;
   scopes?: readonly EmployeeMcpAppScope[];
   resourceScopes?: readonly EmployeeMcpResourceScope[];
+  /** For a personal agent, which reads no App: leaves out read:modules. */
+  withoutModules?: boolean;
   rawToken?: string;
   revokeExisting?: boolean;
   bcryptRounds?: number;
@@ -216,9 +218,10 @@ export async function issueScopedEmployeeMcpToken(params: {
     throw new Error('issueScopedEmployeeMcpToken: unsupported employee MCP resource scope');
   }
   // App discovery/invocation authorizes both the module-backed resource and
-  // the App operation. First-class employee credentials therefore always
-  // carry the base module-read scope, while every App scope remains opt-in.
-  const scopes: EmployeeMcpScope[] = ['read:modules', ...requestedResourceScopes, ...requestedAppScopes];
+  // the App operation. First-class employee credentials therefore carry the
+  // base module-read scope, except those of a personal agent, while every
+  // App scope remains opt-in.
+  const scopes: EmployeeMcpScope[] = [...(params.withoutModules ? [] : ['read:modules' as const]), ...requestedResourceScopes, ...requestedAppScopes];
   const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);

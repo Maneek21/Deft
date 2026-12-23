@@ -7,23 +7,26 @@
  * (room-reads.ts loadRoomReads), also outside any request, and a tool that
  * can't be held that way is refused. In a room the other readers count too.
  *
- * A write that waits for its owner's approval is checked when it is proposed
- * and again when it runs (personalActionRefusal). A write that lands without
- * one is also held to its place: everyone who can read the place must be
- * among the readers the lookups were held to. So a message goes to the room
- * the question came from, and never from the direct message with its owner to
- * a room.
+ * A write to a room (a message, a file, the room's notes, a knowledge page of
+ * the room) goes to the room the request came from, or to the direct message
+ * with its owner. Everyone who can read the place must also be among the
+ * readers the lookups were held to. The same goes for a page of the whole
+ * workspace and everyone who can read it. A write that waits for its owner's
+ * approval is checked when it is proposed and again when it runs
+ * (personalActionRefusal).
  */
 import { and, eq, sql } from 'drizzle-orm';
-import { agentActions, agentEmployees, messages, spaceMembers, spaces } from '@deft/db/schema';
+import { agentActions, agentEmployees, messages, spaceMembers, spaces, wikiPages } from '@deft/db/schema';
 import { db } from '../db.js';
-import { deftyConversationAudience } from '../defty-audience.js';
+import { deftyConversationAudience, wikiPageVisibleToAudienceSql } from '../defty-audience.js';
 import { currentEmployeeOwnerSql } from '../agent-owner-rule.js';
 import { isPersonalAgentSql } from '../personal-agent-rule.js';
-import type { ToolContext } from './types.js';
+import type { RoomReads, ToolContext } from './types.js';
 
 export const PERSONAL_TOOL_REFUSAL = 'Personal agents can’t use this.';
 export const PERSONAL_PLACE_REFUSAL = 'A personal agent can only write where it was asked. Ask it in that room.';
+export const PERSONAL_NOTES_REFUSAL = 'A personal agent can only change its own notes this way.';
+export const PERSONAL_WORKSPACE_PAGE_REFUSAL = 'Not everyone who can read that page is in this conversation. Ask in a room they are all in.';
 export const PERSONAL_NOTHING = 'This personal agent can’t do anything now. Its owner may have lost access, or personal agents are off.';
 
 /**
@@ -72,6 +75,13 @@ export function personalToolAllowed(tool: string): boolean {
   return Object.hasOwn(PERSONAL_TOOLS, tool) && PERSONAL_TOOLS[tool] !== 'refused';
 }
 
+const REFUSED_TOOLS = Object.keys(PERSONAL_TOOLS).filter((tool) => PERSONAL_TOOLS[tool] === 'refused');
+
+/** A description or guidance text without the sentences that point at a tool a personal agent can't use. */
+export function withoutRefusedTools(text: string): string {
+  return text.split(/(?<=\.) /).filter((sentence) => !REFUSED_TOOLS.some((tool) => sentence.includes(tool))).join(' ');
+}
+
 /** Stored proposals that carry another name than the tool that made them. */
 const TOOL_OF_ACTION: Readonly<Record<string, string>> = {
   create_document: 'document_create', edit_document: 'document_edit', comment_on_document: 'document_comment', add_task_comment: 'task_update',
@@ -91,13 +101,73 @@ export async function loadPersonalAgent(orgId: string, employeeId: string): Prom
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 const fields = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {});
 
+const named = (...values: unknown[]) => [...new Set(values.map(text).filter(Boolean))];
+
 const ROOM_WRITES = new Set(['send_message', 'message_post', 'document_send', 'space_memory_set']);
+
+/** On spaces: the direct message of the agent and its owner, and nobody else. */
+const ownDirectMessageSql = (agent: PersonalAgent) => sql`(${spaces.type} = 'dm'
+  AND (SELECT count(*) FROM space_members seat WHERE seat.space_id = ${spaces.id}) = 2
+  AND (SELECT count(*) FROM space_members seat WHERE seat.space_id = ${spaces.id} AND seat.user_id IN (${agent.userId}, ${agent.ownerId})) = 2)`;
+
+async function isOwnDirectMessage(orgId: string, spaceId: string, agent: PersonalAgent): Promise<boolean> {
+  const [dm] = await db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, spaceId), ownDirectMessageSql(agent))).limit(1);
+  return Boolean(dm);
+}
 
 async function bothSeated(orgId: string, spaceId: string, agent: PersonalAgent): Promise<boolean> {
   const rows = await db.select({ userId: spaceMembers.user_id }).from(spaceMembers)
     .innerJoin(spaces, and(eq(spaces.id, spaceMembers.space_id), eq(spaces.org_id, orgId), eq(spaces.is_archived, false)))
     .where(and(eq(spaceMembers.space_id, spaceId), sql`${spaceMembers.user_id} in (${agent.userId}, ${agent.ownerId})`));
   return new Set(rows.map((row) => row.userId)).size === 2;
+}
+
+/** The room of a message of this workspace that is still there. */
+async function roomOfMessage(orgId: string, messageId: string): Promise<string | null> {
+  const [message] = await db.select({ spaceId: messages.space_id }).from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.org_id, orgId), eq(messages.is_deleted, false))).limit(1);
+  return message?.spaceId ?? null;
+}
+
+/**
+ * What a call changes in knowledge: the rooms whose pages it writes to, or a
+ * page of the whole workspace with the rooms whose guests read it too. Null
+ * for the agent's own notes. The same defaults as wiki-create.ts.
+ */
+async function pageWrite(tool: 'wiki_create' | 'wiki_update', args: Record<string, unknown>, orgId: string, audience: RoomReads['audience']):
+  Promise<{ rooms: string[] } | { workspace: string[] } | { refusal: string } | null> {
+  const patch = fields(args.patch);
+  if (tool === 'wiki_create') {
+    const rooms = named(args.source_space_id, args.space_id);
+    if (args.scope === 'space') return { rooms };
+    if (args.scope === 'user') return null;
+    const source = text(args.source_message_id);
+    return { workspace: named(...rooms, source && await roomOfMessage(orgId, source)) };
+  }
+  const pageId = text(args.page_id);
+  const [page] = await db.select({ scope: wikiPages.scope, spaceId: wikiPages.space_id, originSpaceId: wikiPages.origin_space_id }).from(wikiPages).where(and(
+    eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), pageId ? eq(wikiPages.id, pageId) : eq(wikiPages.slug, text(args.slug)),
+    // Whose note it is, is checked in room-writes.ts.
+    sql`(${wikiPages.scope} = 'user' OR ${wikiPageVisibleToAudienceSql(audience)})`,
+  )).limit(1);
+  if (!page) return { refusal: 'Page not found' };
+  const next = patch.scope ?? page.scope;
+  if (page.scope === 'org' || next === 'org') {
+    // Moving a page between a room and the workspace would change both.
+    if (page.scope === 'space' || next === 'space') return { refusal: PERSONAL_PLACE_REFUSAL };
+    return { workspace: named(page.spaceId, page.originSpaceId) };
+  }
+  if (page.scope !== 'space' && next !== 'space') return null;
+  return { rooms: named(page.scope === 'space' && page.spaceId, next === 'space' && (patch.space_id ?? page.spaceId)) };
+}
+
+/** Whether everyone who can read a page of the whole workspace is in `held`: all but guests, and the guests of the rooms it came from. */
+async function heldReadWorkspacePage(orgId: string, rooms: string[], held: ReadonlySet<string>): Promise<boolean> {
+  const rows = (await db.execute(sql`SELECT member.user_id FROM org_members member JOIN users person ON person.id = member.user_id
+    WHERE member.org_id = ${orgId} AND member.is_active = true AND person.kind = 'human'
+      AND (member.role <> 'guest' OR EXISTS (SELECT 1 FROM space_members seat JOIN spaces room ON room.id = seat.space_id AND room.org_id = member.org_id
+        WHERE seat.user_id = member.user_id AND room.id = ANY(${sql.param(rooms)}::text[])))`)).rows as Array<{ user_id: string }>;
+  return rows.length > 0 && rows.every((row) => held.has(row.user_id));
 }
 
 /**
@@ -109,24 +179,25 @@ async function bothSeated(orgId: string, spaceId: string, agent: PersonalAgent):
 async function roomsWrittenTo(tool: string, args: Record<string, unknown>, orgId: string, agent: PersonalAgent): Promise<string[] | 'missing' | null> {
   if (!ROOM_WRITES.has(tool)) return null;
   const target = fields(args.target);
-  const named = (...values: unknown[]) => [...new Set(values.map(text).filter(Boolean))];
   const rooms = new Set(named(args.resolved_space_id, target.space_id, args.space_id, args.target_space_id));
   for (const thread of named(target.thread_id, args.thread_id, args.parent_id, args.resolved_parent_id)) {
-    const [parent] = await db.select({ spaceId: messages.space_id }).from(messages)
-      .where(and(eq(messages.id, thread), eq(messages.org_id, orgId), eq(messages.is_deleted, false))).limit(1);
-    if (!parent) return 'missing';
-    rooms.add(parent.spaceId);
+    const room = await roomOfMessage(orgId, thread);
+    if (!room) return 'missing';
+    rooms.add(room);
   }
   // A person: only its owner, in the direct message that is there from the start.
   for (const person of named(target.user_id, args.user_id, args.target_user_id)) {
     if (person !== agent.ownerId) return 'missing';
     const [dm] = await db.select({ id: spaces.id }).from(spaces).where(and(
-      eq(spaces.org_id, orgId), eq(spaces.type, 'dm'), eq(spaces.is_archived, false),
-      sql`(select count(*) from space_members seat where seat.space_id = ${spaces.id}) = 2`,
-      sql`(select count(*) from space_members seat where seat.space_id = ${spaces.id} and seat.user_id in (${agent.userId}, ${agent.ownerId})) = 2`,
+      eq(spaces.org_id, orgId), eq(spaces.is_archived, false), ownDirectMessageSql(agent),
     )).limit(1);
     if (!dm) return 'missing';
     rooms.add(dm.id);
+  }
+  // A file with no target goes back to the conversation of its source message.
+  if (tool === 'document_send' && rooms.size === 0) {
+    const room = await roomOfMessage(orgId, text(args.source_message_id));
+    if (room) rooms.add(room);
   }
   return rooms.size > 0 ? [...rooms] : 'missing';
 }
@@ -141,14 +212,27 @@ export async function personalWriteRefusal(
   if (!agent.ownerId) return PERSONAL_NOTHING;
   // A progress note shows on the task, to everyone who sees the task.
   if (tool === 'record_progress' && text(args.task_id) && ctx.room!.request?.task_id !== text(args.task_id)) return PERSONAL_PLACE_REFUSAL;
-  const rooms = await roomsWrittenTo(tool, args, ctx.org_id, agent);
+  const held = new Set([...ctx.room!.audience.readerIds, agent.userId]);
+  if (tool === 'memory_update') {
+    // Runs without approval, so nothing that anybody else reads.
+    const [page] = await db.select({ scope: wikiPages.scope }).from(wikiPages)
+      .where(and(eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.slug, text(args.slug)), eq(wikiPages.is_deleted, false))).limit(1);
+    return page?.scope === 'user' && (fields(args.patch).scope ?? 'user') === 'user' ? null : PERSONAL_NOTES_REFUSAL;
+  }
+  let rooms = await roomsWrittenTo(tool, args, ctx.org_id, agent);
+  if (tool === 'wiki_create' || tool === 'wiki_update') {
+    const write = await pageWrite(tool, args, ctx.org_id, ctx.room!.audience);
+    if (!write) return null;
+    if ('refusal' in write) return write.refusal;
+    if ('workspace' in write) return await heldReadWorkspacePage(ctx.org_id, write.workspace, held) ? null : PERSONAL_WORKSPACE_PAGE_REFUSAL;
+    rooms = write.rooms.length > 0 ? write.rooms : 'missing';
+  }
   if (rooms === null) return null;
   if (rooms === 'missing') return PERSONAL_PLACE_REFUSAL;
-  const held = new Set([...ctx.room!.audience.readerIds, agent.userId]);
+  const askedIn = ctx.room!.request?.space_id;
   for (const room of rooms) {
     if (!(await bothSeated(ctx.org_id, room, agent))) return PERSONAL_PLACE_REFUSAL;
-    // A file only goes to a room once its owner has approved it.
-    if (tool === 'document_send') continue;
+    if (room !== askedIn && !(await isOwnDirectMessage(ctx.org_id, room, agent))) return PERSONAL_PLACE_REFUSAL;
     const readers = (await deftyConversationAudience(ctx.org_id, room, agent.userId)).readerIds;
     if (readers.length === 0 || !readers.every((reader) => held.has(reader))) return PERSONAL_PLACE_REFUSAL;
   }

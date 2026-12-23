@@ -42,6 +42,7 @@ import { personVisibleToAudienceSql, projectVisibleToAudienceSql, type DeftyAudi
 import { listTeamSummaries, teamAccessForEmployee } from './team-context.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
 import { audienceForRead, resolveChannelEventSpaceId } from './cited-message.js';
+import { PERSONAL_TOOL_REFUSAL, withoutRefusedTools } from './personal-access.js';
 import { ROOM_GUEST_REFUSAL } from './room-reads.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
@@ -917,22 +918,23 @@ export async function platformContext(
           resource_count: team.resource_count,
           resources_by_type: team.resources_by_type,
           current_user_role: team.current_user_role,
-          retrieval_hint: {
+          // A personal agent can't use team_context.
+          ...(ctx.room?.personal ? {} : { retrieval_hint: {
             tool: 'team_context',
             args_template: {
               caller_employee_slug: ctx.employee_slug,
               team_id: team.id,
             },
-          },
+          } }),
         }));
       } catch {
         teamSummaries = [];
       }
     }
 
-    // A guest reads no app, not even its name (module-access-policy.ts).
-    const moduleDiscovery = guestReads
-      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ROOM_GUEST_REFUSAL } }
+    // A guest reads no app, not even its name (module-access-policy.ts), and a personal agent has none.
+    const moduleDiscovery = guestReads || ctx.room?.personal
+      ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ctx.room?.personal ? PERSONAL_TOOL_REFUSAL : ROOM_GUEST_REFUSAL } }
       : await readEmployeeModuleDiscovery(ctx);
 
     const now = new Date();
@@ -961,7 +963,7 @@ export async function platformContext(
       relevant_wiki_snippets: wikiSnippets,
       context_packets: buildContextPackets(wikiSnippets, effectiveSpaceId ?? null, ctx),
       trigger_context: trigger ?? null,
-      native_mentions: { enabled: nativeMentionsEnabled(), usage: NATIVE_MENTION_AGENT_GUIDANCE },
+      native_mentions: { enabled: nativeMentionsEnabled(), usage: ctx.room?.personal ? withoutRefusedTools(NATIVE_MENTION_AGENT_GUIDANCE) : NATIVE_MENTION_AGENT_GUIDANCE },
       _cache_hit: false,
     };
 

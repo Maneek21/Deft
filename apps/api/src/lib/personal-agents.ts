@@ -47,10 +47,10 @@ export function personalAgentName(program: PersonalProgram, ownerName: string): 
 }
 
 async function issueKeys(tx: AgentManagementTx, agent: { orgId: string; id: string; name: string; ownerId: string }, prepared: Prepared): Promise<Keys> {
-  // Standard tools with document read and edit. No App scope.
+  // Standard tools with document read and edit. No App scope, and no module read.
   const mcp = await issueScopedEmployeeMcpToken({
     executor: tx, orgId: agent.orgId, employeeId: agent.id, name: `${agent.name} MCP token`, createdBy: agent.ownerId,
-    prepared: prepared.mcp, resourceScopes: documentAccessScopes({ read: true, write: true }), revokeExisting: true,
+    prepared: prepared.mcp, resourceScopes: documentAccessScopes({ read: true, write: true }), withoutModules: true, revokeExisting: true,
   });
   const channel = await issueAgentChannelToken({
     executor: tx, prepared: prepared.channel, orgId: agent.orgId, employeeId: agent.id, employeeName: agent.name,
