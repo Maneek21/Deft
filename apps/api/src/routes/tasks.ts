@@ -21,7 +21,6 @@ import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
-import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
@@ -58,9 +57,8 @@ import {
   decodeTaskTableCursor,
   encodeTaskTableCursor,
   parseTaskTableQuery,
-  type TaskTableSort,
-  type TaskTableSortField,
 } from '../lib/task-table-query.js';
+import { tableDays, tableFilterConditions, tableOrderBy, tableOrderExpression, tableOrderKeys, type TableDays, type TableOrderKey } from '../lib/task-table-sql.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
@@ -558,61 +556,6 @@ taskRoutes.post('/bulk-delete', async (c) => {
   }
 });
 
-type TableOrderKey = Omit<TaskTableSort, 'field'> & { field: TaskTableSortField | 'id'; group?: boolean };
-
-/**
- * The viewer's calendar days (`YYYY-MM-DD`): today, tomorrow and the eighth
- * day, in the viewer's timezone (`?tz=`, then their profile, then the
- * workspace's). A task's due date is a calendar date, the date part of the
- * stored value in UTC (every writer sends YYYY-MM-DD), so it is compared with
- * these as a date: a task due 10 Dec is due 10 Dec in every timezone.
- */
-type TableDays = { today: string; tomorrow: string; weekEnd: string; tz: string };
-
-async function tableDays(requestedTz: string | undefined, user: { id: string; org_id: string }): Promise<TableDays> {
-  const tz = await resolveViewerTimezone({ requestedTz, userId: user.id, orgId: user.org_id });
-  return {
-    // The zone is part of a due-date cursor's signature, so a cursor from
-    // another timezone is refused even on the same calendar date.
-    tz,
-    today: calendarDayInZone(tz, 0),
-    tomorrow: calendarDayInZone(tz, 1),
-    weekEnd: calendarDayInZone(tz, 8),
-  };
-}
-
-function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
-  if (key.group && key.field === 'due_date') {
-    return sql`case
-      when ${tasks.due_date} is null then 'No due date'
-      when ${overdueSql(days.today)} then 'Overdue'
-      when ${dueDaySql} < ${days.tomorrow}::date then 'Today'
-      when ${dueDaySql} < ${days.weekEnd}::date then 'Next 7 days'
-      else 'Later'
-    end`;
-  }
-  switch (key.field) {
-    case 'id': return sql`${tasks.id}`;
-    case 'number': return sql`${tasks.number}`;
-    case 'title': return sql`lower(${tasks.title})`;
-    case 'status': return sql`${tasks.status}`;
-    case 'priority': return sql`case ${tasks.priority} when 'p0' then 0 when 'p1' then 1 when 'p2' then 2 else 3 end`;
-    case 'assignee': return sql`lower(${users.name})`;
-    case 'start_date': return sql`${tasks.start_date}`;
-    case 'due_date': return sql`${tasks.due_date}`;
-    case 'estimation': return sql`${tasks.estimation}`;
-    case 'labels': return sql`(
-      select lower(${labels.name}) from ${taskLabels}
-      inner join ${labels} on ${labels.id} = ${taskLabels.label_id}
-      where ${taskLabels.task_id} = ${tasks.id}
-      order by lower(${labels.name}), ${labels.id}
-      limit 1
-    )`;
-    case 'updated_at': return sql`${tasks.updated_at}`;
-    case 'project': return sql`lower(${projects.name})`;
-  }
-}
-
 type TaskTableCursorRow = {
   id: string;
   number: number;
@@ -696,39 +639,9 @@ taskRoutes.get('/table', async (c) => {
       if (!project) return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const baseConditions: SQL[] = [
-      eq(tasks.org_id, user.org_id),
-      eq(tasks.is_deleted, false),
-      eq(tasks.is_template, false),
-      isNull(tasks.parent_task_id),
-      visibleTaskCondition(user.id)!,
-    ];
-    // My Tasks: primary assignee or co-assignee. Across projects, only live
-    // ones (an opened project still lists its own tasks, archived or not).
-    if (query.mine) baseConditions.push(assignedToUserSql(user.id));
-    if (query.mine && !query.projectId) baseConditions.push(liveProjectSql());
     const days = await tableDays(c.req.query('tz'), user);
-    if (query.projectId) baseConditions.push(eq(tasks.project_id, query.projectId));
-    if (query.assigneeIds.length) baseConditions.push(inArray(tasks.assignee_id, query.assigneeIds));
-    if (query.priorities.length) baseConditions.push(inArray(tasks.priority, query.priorities as Array<'p0' | 'p1' | 'p2' | 'p3'>));
-    if (query.statuses.length) baseConditions.push(inArray(tasks.status, query.statuses as Array<'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled'>));
-    if (query.labelIds.length) baseConditions.push(sql`exists (
-      select 1 from ${taskLabels}
-      where ${taskLabels.task_id} = ${tasks.id}
-        and ${inArray(taskLabels.label_id, query.labelIds)}
-    )`);
-    if (query.due === 'overdue') baseConditions.push(overdueSql(days.today));
-    if (query.due === 'today') baseConditions.push(sql`${dueDaySql} = ${days.today}::date`);
-    if (query.due === 'this_week') baseConditions.push(sql`${dueDaySql} >= ${days.today}::date and ${dueDaySql} < ${days.weekEnd}::date`);
-    if (query.dateFrom) baseConditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);
-    if (query.dateTo) baseConditions.push(sql`${tasks.due_date} < (${query.dateTo}::date + interval '1 day')`);
-
-    const configured = query.sorts.length ? query.sorts : [{ field: 'number', direction: 'desc', nulls: 'last' } satisfies TaskTableSort];
-    const keys: TableOrderKey[] = [
-      ...(query.group ? [{ ...query.group, group: true }] : []),
-      ...configured.filter((sort) => sort.field !== query.group?.field),
-      { field: 'id', direction: 'asc', nulls: 'last' },
-    ];
+    const baseConditions: SQL[] = [...tableFilterConditions(query, user, days), isNull(tasks.parent_task_id)];
+    const keys = tableOrderKeys(query);
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
@@ -795,7 +708,7 @@ taskRoutes.get('/table', async (c) => {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
       .where(and(...pageConditions))
-      .orderBy(...keys.map((key) => sql`${tableOrderExpression(key, days)} ${sql.raw(key.direction.toUpperCase())} NULLS ${sql.raw(key.nulls.toUpperCase())}`))
+      .orderBy(...tableOrderBy(keys, days))
       .limit(query.pageSize + 1);
 
     const pageRows = await withAvatars(c, rows.slice(0, query.pageSize), 'assignee_id', 'assignee_avatar');
