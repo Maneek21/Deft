@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
 import { documentAttachments } from '@deft/db/documents';
@@ -21,7 +21,7 @@ import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
-import { notADriveFileSql } from '../lib/drive-file-guards.js';
+import { unattachedFileSql } from '../lib/task-attachments.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
@@ -211,25 +211,7 @@ fileServingRoutes.delete('/:id', async (c) => {
       eq(files.id, fileId),
       eq(files.org_id, user.org_id),
       eq(files.uploaded_by, user.id),
-      isNull(files.message_id),
-      isNull(files.task_id),
-      sql`NOT EXISTS (
-        SELECT 1 FROM message_attachments
-        WHERE message_attachments.org_id = ${user.org_id}
-          AND message_attachments.file_id = ${fileId}
-      )`,
-      sql`NOT EXISTS (
-        SELECT 1 FROM task_attachments
-        WHERE task_attachments.org_id = ${user.org_id}
-          AND task_attachments.file_id = ${fileId}
-      )`,
-      sql`NOT EXISTS (
-        SELECT 1 FROM document_attachments
-        WHERE document_attachments.org_id = ${user.org_id}
-          AND document_attachments.file_id = ${fileId}
-      )`,
-      // A drive file's version goes only through its drive's trash (lib/drive-files.ts).
-      notADriveFileSql(files.id, files.org_id),
+      unattachedFileSql(fileId, user.org_id),
     ))
     .returning({ storage_key: files.storage_key });
   if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);

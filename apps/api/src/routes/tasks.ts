@@ -46,6 +46,8 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal } from '../lib/deleted-project.js';
+import { localFileStore } from '../lib/file-store.js';
+import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
 import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -3107,7 +3109,7 @@ taskRoutes.delete('/:id/dependencies/:relationId', async (c) => {
   }
 });
 
-// GET /api/tasks/:id/attachments — list files attached to a task
+// GET /api/tasks/:id/attachments — list files attached to a task, each with whether the caller may remove it
 taskRoutes.get('/:id/attachments', async (c) => {
   try {
     const user = c.get('user');
@@ -3123,6 +3125,7 @@ taskRoutes.get('/:id/attachments', async (c) => {
       size_bytes: files.size_bytes,
       storage_key: files.storage_key,
       created_at: files.created_at,
+      uploaded_by: files.uploaded_by,
     }).from(taskAttachments)
       .innerJoin(files, and(
         eq(taskAttachments.file_id, files.id),
@@ -3142,6 +3145,7 @@ taskRoutes.get('/:id/attachments', async (c) => {
       size_bytes: files.size_bytes,
       storage_key: files.storage_key,
       created_at: files.created_at,
+      uploaded_by: files.uploaded_by,
     }).from(files)
       .where(and(eq(files.task_id, taskId), eq(files.org_id, user.org_id)))
       .orderBy(desc(files.created_at));
@@ -3151,10 +3155,40 @@ taskRoutes.get('/:id/attachments', async (c) => {
       ...legacyResults.filter((file) => !linkedIds.has(file.id)),
     ];
 
-    return c.json(results);
+    const mayRemove = await taskAttachmentRemovalCheck(user, taskId);
+    return c.json(results.map(({ uploaded_by, ...file }) => ({ ...file, can_remove: mayRemove(uploaded_by) })));
   } catch (err) {
     console.error('Failed to fetch task attachments:');
     return c.json({ error: 'Failed to fetch attachments', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// DELETE /api/tasks/:id/attachments/:fileId — remove a file from this task:
+// whoever added it, or a workspace owner or admin (lib/task-attachments.ts)
+taskRoutes.delete('/:id/attachments/:fileId', async (c) => {
+  try {
+    const user = c.get('user');
+    const taskId = c.req.param('id');
+
+    const result = await removeTaskAttachment(user, taskId, c.req.param('fileId'));
+    if (!result.removed) {
+      return c.json({ error: result.missing === 'task' ? 'Task not found' : 'File not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: result.projectId, changed_fields: ['attachments'] });
+
+    if (result.storageKey) {
+      try {
+        await localFileStore.delete(result.storageKey);
+      } catch {
+        // The row is gone, so nobody can open the file; the bytes are left for an operator to clean.
+        console.warn('Task file removed but its stored bytes still need cleanup:');
+      }
+    }
+    return c.json({ success: true });
+  } catch (err) {
+    console.error('Failed to remove task attachment:');
+    return c.json({ error: 'Failed to remove file', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
