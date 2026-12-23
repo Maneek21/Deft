@@ -16,7 +16,9 @@
 // - All untrusted parsing, ZIP validation, mammoth conversion, HTML/JSON
 //   sanitization, Notion link rewriting, and 2 MiB Yjs splitting execute inside
 //   the memory- and time-bounded `worker_threads` Worker (`runImportWorker`).
-// - One transaction commits the whole import: its folders and, for every
+// - The content of every document is built and its pictures are stored first;
+//   then one transaction, which locks the person and the drive once and only
+//   writes, commits the whole import: its folders and, for every
 //   document (and split part), its `files`, `documents`, `document_attachments`
 //   (`in_current: true`), initial `'import'` `document_versions`, and
 //   `audit_log`, with fresh file IDs and fresh storage keys (deletion
@@ -32,13 +34,14 @@
 // - Batches `emitDocumentEvent` and `emitDocumentUpdated` once at the end.
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { access, appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { access, appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
+import { setImmediate as otherWork } from 'node:timers/promises';
 import { and, count, eq, inArray, max, sql } from 'drizzle-orm';
 import { docFolders, documentAttachments, documents } from '@deft/db/documents';
 import { auditLog, files } from '@deft/db/schema';
 import { MAX_ATTACHMENT_BYTES } from './attachment-processor.js';
-import { db } from './db.js';
+import { db, type DbTransaction } from './db.js';
 import { driveRoleFor, roleAtLeast } from './document-access.js';
 import { emitDocumentUpdated } from './document-access-events.js';
 import { documentAttachmentReadableForPersonSql } from './document-attachment-access.js';
@@ -59,9 +62,11 @@ import { ImportWorkerError, runImportWorkerLeavingOutStuckFiles } from './docume
 import { ExportSessionRevokedError } from './document-export.js';
 import { createVersionInTx } from './document-versions.js';
 import {
-  createDocumentInTx,
-  createFolderInTx,
+  documentInserterInTx,
   DocumentRefusal,
+  initialContent,
+  insertFolderInTx,
+  lockDriveForImportInTx,
 } from './documents.js';
 import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from './drives.js';
 import { localFileStore } from './file-store.js';
@@ -102,13 +107,28 @@ async function deleteUnrecordedBlobs(orgId: string, storageKeys: string[]): Prom
   }
 }
 
-/** Removes what an import left on disk when the server stopped in the middle: its staging directory and its stored pictures. */
+/** An import holds this from its last look at its list of pictures to its commit. */
+const lockStoredPictures = (tx: DbTransaction, importName: string) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-import-pictures:${importName}`}, 0))`);
+/** Added to the name of a staging directory that a starting server has taken. */
+const TAKEN = '.taken';
+
+/**
+ * Removes what an import left on disk when the server stopped in the middle:
+ * its staging directory and its stored pictures. The import may also still
+ * run, on the server this one replaces. So the directory, with the list of
+ * pictures in it, is taken away first: an import that has not looked at its
+ * list for the last time then ends (persistImportPlan). One that has is waited
+ * for, and its pictures are recorded by then.
+ */
 export async function sweepStaleImportTempDirs(): Promise<void> {
   const root = IMPORT_TMP_ROOT();
   const entries = await readdir(root).catch(() => []); // No directory yet on a fresh install.
   await Promise.all(entries.map(async (entry) => {
     try {
-      const list = await readFile(join(root, entry, BLOB_LIST), 'utf8').catch(() => '');
+      const importName = basename(entry, TAKEN);
+      const taken = `${importName}${TAKEN}`;
+      if (entry !== taken) await rename(join(root, entry), join(root, taken));
+      const list = await readFile(join(root, taken, BLOB_LIST), 'utf8').catch(() => '');
       const keysByOrg = new Map<string, string[]>();
       for (const line of list.split('\n')) {
         // The last line may have been cut off; its picture was not stored yet.
@@ -116,8 +136,9 @@ export async function sweepStaleImportTempDirs(): Promise<void> {
         const { org_id: orgId, key } = JSON.parse(line) as { org_id: string; key: string };
         keysByOrg.set(orgId, [...(keysByOrg.get(orgId) ?? []), key]);
       }
+      if (keysByOrg.size > 0) await db.transaction((tx) => lockStoredPictures(tx, importName));
       for (const [orgId, keys] of keysByOrg) await deleteUnrecordedBlobs(orgId, keys);
-      await rm(join(root, entry), { recursive: true, force: true });
+      await rm(join(root, taken), { recursive: true, force: true });
     } catch {
       // Left for the next start.
     }
@@ -165,8 +186,8 @@ export type ImportDocumentStreamInput = {
   signal?: AbortSignal;
   /** Import a zip that this person already imported into this drive, as a second copy. */
   importAgain?: boolean;
-  /** Re-verifies the initiating web session after conversion and before the commit. */
-  reverifySession?: () => Promise<boolean>;
+  /** Re-verifies the initiating web session after conversion and before the commit, there on the transaction's own connection. */
+  reverifySession?: (reader?: DbTransaction) => Promise<boolean>;
   /** Internal test seam: override live doc cap for split testing. */
   maxDocBytes?: number;
 };
@@ -426,23 +447,28 @@ function rewriteDocumentImageIds(
   return { json: visit(json), linkedFileIds: [...linked] };
 }
 
+/** The docs of this zip that `userId` imported into the drive and that are still there: from the drive's docs to the audit entries of each. */
+export function importsOfZipQuery(orgId: string, userId: string, driveId: string, archiveSha256: string) {
+  return db.select({ docs: count(), at: max(auditLog.created_at) })
+    .from(documents)
+    .innerJoin(auditLog, and(eq(auditLog.entity_type, 'document'), eq(auditLog.entity_id, documents.id), eq(auditLog.org_id, documents.org_id)))
+    .where(and(
+      eq(documents.org_id, orgId),
+      eq(documents.drive_id, driveId),
+      eq(documents.is_deleted, false),
+      eq(auditLog.actor_type, 'user'),
+      eq(auditLog.actor_id, userId),
+      eq(auditLog.action, 'document.imported'),
+      sql`${auditLog.metadata}->>'archive_sha256' = ${archiveSha256}`,
+    ));
+}
+
 /**
  * Refuses a zip that `userId` already imported into this drive while docs of
  * it are still there (not in the trash): a second try would copy them all.
  */
 async function refuseRepeatedZip(orgId: string, userId: string, driveId: string, archiveSha256: string): Promise<void> {
-  const [earlier] = await db.select({ docs: count(), at: max(auditLog.created_at) })
-    .from(auditLog)
-    .innerJoin(documents, and(eq(documents.id, auditLog.entity_id), eq(documents.org_id, auditLog.org_id)))
-    .where(and(
-      eq(auditLog.org_id, orgId),
-      eq(auditLog.actor_type, 'user'),
-      eq(auditLog.actor_id, userId),
-      eq(auditLog.action, 'document.imported'),
-      sql`${auditLog.metadata}->>'archive_sha256' = ${archiveSha256}`,
-      eq(documents.drive_id, driveId),
-      eq(documents.is_deleted, false),
-    ));
+  const [earlier] = await importsOfZipQuery(orgId, userId, driveId, archiveSha256);
   if (!earlier?.docs || !earlier.at) return;
   const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: await getOrgTimezone(orgId) }).format(earlier.at);
   throw new DocumentRefusal(
@@ -465,13 +491,14 @@ async function persistImportPlan(
     archiveSha256: string | null;
     importAgain: boolean;
     signal?: AbortSignal;
-    reverifySession?: () => Promise<boolean>;
+    reverifySession?: (reader?: DbTransaction) => Promise<boolean>;
   },
 ): Promise<ImportReport> {
   const { signal, archiveSha256 } = opts;
-  const assertStillWanted = async () => {
+  // In the transaction, on its connection: waiting for a second one can last as long as others wait for this one's locks.
+  const assertStillWanted = async (reader?: DbTransaction) => {
     if (signal?.aborted) throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
-    if (opts.reverifySession && !(await opts.reverifySession())) throw new ExportSessionRevokedError();
+    if (opts.reverifySession && !(await opts.reverifySession(reader))) throw new ExportSessionRevokedError();
   };
   // Re-verify session authority after conversion before mutating any workspace state.
   await assertStillWanted();
@@ -505,71 +532,80 @@ async function persistImportPlan(
     signal,
   );
 
-  type StagedBlob = {
-    kind: 'import' | 'deft-ref';
-    key: string;
+  // Every document gets its own copy of each picture (a fresh file and storage key = deletion isolation).
+  type PictureCopy = {
+    fileId: string;
     storageKey: string;
     filename: string;
     mimeType: RasterMimeType;
     sizeBytes: number;
     contentSha256: string;
+    read: () => Promise<Buffer>;
   };
+  const pictureCopy = (picture: Omit<PictureCopy, 'fileId' | 'storageKey'>): PictureCopy => (
+    { ...picture, fileId: randomUUID(), storageKey: `${randomUUID()}-${picture.filename.replace(/[^\w.\-]/g, '_')}` });
+  const picturesByDocument = new Map<string, PictureCopy[]>();
+  const linkedFileIdsByDocument = new Map<string, string[]>();
+  let pictureBytes = 0;
+
+  for (const docSpec of plan.documents) {
+    if (signal?.aborted) await assertStillWanted();
+    const pictures: PictureCopy[] = [];
+    const tokenToFileId = new Map<string, string>();
+    const deftRefToFileId = new Map<string, string>();
+    for (const token of docSpec.imageTokens) {
+      const meta = imageMetaByToken.get(token);
+      if (!meta) continue;
+      const copy = pictureCopy({ ...meta, read: () => readFile(meta.tempFilePath) });
+      pictures.push(copy);
+      tokenToFileId.set(token, copy.fileId);
+    }
+    for (const deftRef of docSpec.deftFileRefs) {
+      const source = deftFileCopies.get(deftRef);
+      if (!source) continue;
+      const copy = pictureCopy({ ...source, sizeBytes: source.bytes.byteLength, read: async () => source.bytes });
+      pictures.push(copy);
+      deftRefToFileId.set(deftRef, copy.fileId);
+    }
+    pictureBytes += pictures.reduce((sum, picture) => sum + picture.sizeBytes, 0);
+    if (pictureBytes > WORKER_IMPORT_LIMITS.maxTotalImageBytes) {
+      throw new DocumentRefusal(
+        413,
+        'PAYLOAD_TOO_LARGE',
+        `The pictures of this import need more than ${WORKER_IMPORT_LIMITS.maxTotalImageBytes / (1024 * 1024)} MB. A picture counts once for each doc it is in. Nothing was imported. Split the zip into smaller ones.`,
+      );
+    }
+    picturesByDocument.set(docSpec.id, pictures);
+
+    // The content is built here, one document at a time with room for other work in between, and waits on disk:
+    // the transaction then holds the drive for its writes alone.
+    const { json, linkedFileIds } = rewriteDocumentImageIds(JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as JSONContent, tokenToFileId, deftRefToFileId);
+    linkedFileIdsByDocument.set(docSpec.id, linkedFileIds);
+    await writeFile(docSpec.jsonPath, JSON.stringify(initialContent(json)), 'utf8');
+    await otherWork();
+  }
+
   const storedKeys: string[] = [];
   const blobListPath = join(opts.tempDir, BLOB_LIST);
-  const storeBlob = async (filename: string, bytes: Buffer): Promise<string> => {
-    const storageKey = `${randomUUID()}-${filename.replace(/[^\w.\-]/g, '_')}`;
-    await appendFile(blobListPath, `${JSON.stringify({ org_id: orgId, key: storageKey })}\n`);
-    storedKeys.push(storageKey);
-    await localFileStore.put(storageKey, bytes);
-    return storageKey;
-  };
 
   let saved: { containerFolderId: string | null; foldersCreated: number; docs: ImportedDocumentSummary[]; imagesImported: number };
   try {
-    // Every document gets its own copy of each picture (fresh storage keys = deletion isolation), stored before
-    // the transaction so that it holds the drive for the inserts alone.
-    const blobsByDocument = new Map<string, StagedBlob[]>();
-    for (const docSpec of plan.documents) {
+    for (const picture of [...picturesByDocument.values()].flat()) {
       if (signal?.aborted) await assertStillWanted();
-      const blobs: StagedBlob[] = [];
-      for (const token of docSpec.imageTokens) {
-        const meta = imageMetaByToken.get(token);
-        if (!meta) continue;
-        const bytes = await readFile(meta.tempFilePath);
-        blobs.push({
-          kind: 'import',
-          key: token,
-          storageKey: await storeBlob(meta.filename, bytes),
-          filename: meta.filename,
-          mimeType: meta.mimeType,
-          sizeBytes: bytes.byteLength,
-          contentSha256: meta.contentSha256,
-        });
-      }
-      for (const deftRef of docSpec.deftFileRefs) {
-        const copy = deftFileCopies.get(deftRef);
-        if (!copy) continue;
-        blobs.push({
-          kind: 'deft-ref',
-          key: deftRef,
-          storageKey: await storeBlob(copy.filename, copy.bytes),
-          filename: copy.filename,
-          mimeType: copy.mimeType,
-          sizeBytes: copy.bytes.byteLength,
-          contentSha256: copy.contentSha256,
-        });
-      }
-      blobsByDocument.set(docSpec.id, blobs);
+      await appendFile(blobListPath, `${JSON.stringify({ org_id: orgId, key: picture.storageKey })}\n`);
+      storedKeys.push(picture.storageKey);
+      await localFileStore.put(picture.storageKey, await picture.read());
     }
     await assertStillWanted();
 
     saved = await db.transaction(async (tx) => {
+      await lockDriveForImportInTx(tx, { orgId, userId, driveId, folderId: requestedFolderId });
       // The container folder of a zip with more than one document, then its sub-folders, parents first.
       let containerFolderId: string | null = null;
       let foldersCreated = 0;
       const folderIdByKey = new Map<string, string>();
       if (plan.containerFolderName) {
-        const container = await createFolderInTx(tx, {
+        const container = await insertFolderInTx(tx, {
           orgId,
           userId,
           driveId,
@@ -582,91 +618,79 @@ async function persistImportPlan(
       const rootFolderId = containerFolderId ?? requestedFolderId;
       for (const folder of plan.folders) {
         const parentId = folder.parentKey ? (folderIdByKey.get(folder.parentKey) ?? rootFolderId) : rootFolderId;
-        const created = await createFolderInTx(tx, { orgId, userId, driveId, parentFolderId: parentId, name: folder.name });
+        const created = await insertFolderInTx(tx, { orgId, userId, driveId, parentFolderId: parentId, name: folder.name });
         folderIdByKey.set(folder.key, created.id);
         foldersCreated += 1;
       }
 
+      const insertDocument = documentInserterInTx(tx, { orgId, userId, driveId, existingFolderId: requestedFolderId });
       const docs: ImportedDocumentSummary[] = [];
+      const auditEntries: Array<typeof auditLog.$inferInsert> = [];
       let imagesImported = 0;
       for (const docSpec of plan.documents) {
         if (signal?.aborted) throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
-        const rawJson = JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as JSONContent;
-        const targetParentDocId = docSpec.parentDocId;
-        const targetFolderId = targetParentDocId
+        const content = JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as ReturnType<typeof initialContent>;
+        const parentDocumentId = docSpec.parentDocId;
+        const folderId = parentDocumentId
           ? null
           : (docSpec.folderKey ? (folderIdByKey.get(docSpec.folderKey) ?? rootFolderId) : rootFolderId);
-        const tokenToFileId = new Map<string, string>();
-        const deftRefToFileId = new Map<string, string>();
-        for (const blob of blobsByDocument.get(docSpec.id) ?? []) {
-          const [fileRow] = await tx.insert(files).values({
+        await insertDocument({ id: docSpec.id, folderId, parentDocumentId, title: docSpec.title, content });
+
+        const pictures = picturesByDocument.get(docSpec.id) ?? [];
+        if (pictures.length > 0) {
+          await tx.insert(files).values(pictures.map((picture) => ({
+            id: picture.fileId,
             org_id: orgId,
             uploaded_by: userId,
-            filename: blob.filename,
-            mime_type: blob.mimeType,
-            size_bytes: blob.sizeBytes,
-            storage_key: blob.storageKey,
-            detected_mime_type: blob.mimeType,
-            attachment_kind: 'image',
-            content_sha256: blob.contentSha256,
-            processing_status: 'ready',
+            filename: picture.filename,
+            mime_type: picture.mimeType,
+            size_bytes: picture.sizeBytes,
+            storage_key: picture.storageKey,
+            detected_mime_type: picture.mimeType,
+            attachment_kind: 'image' as const,
+            content_sha256: picture.contentSha256,
+            processing_status: 'ready' as const,
             processing_error: null,
             processed_at: new Date(),
             staged_expires_at: null,
             task_id: null,
             message_id: null,
-          }).returning({ id: files.id });
-          if (!fileRow) throw new Error('File insert returned no row');
-          if (blob.kind === 'import') tokenToFileId.set(blob.key, fileRow.id);
-          else deftRefToFileId.set(blob.key, fileRow.id);
+          })));
         }
-
-        const { json: finalJson, linkedFileIds } = rewriteDocumentImageIds(rawJson, tokenToFileId, deftRefToFileId);
-        const { document } = await createDocumentInTx(tx, {
-          id: docSpec.id,
-          orgId,
-          userId,
-          driveId,
-          folderId: targetFolderId,
-          parentDocumentId: targetParentDocId,
-          title: docSpec.title,
-          json: finalJson,
-        });
-
-        for (const fileId of linkedFileIds) {
-          await tx.insert(documentAttachments).values({
+        const linkedFileIds = linkedFileIdsByDocument.get(docSpec.id) ?? [];
+        if (linkedFileIds.length > 0) {
+          await tx.insert(documentAttachments).values(linkedFileIds.map((fileId) => ({
             org_id: orgId,
-            document_id: document.id,
+            document_id: docSpec.id,
             file_id: fileId,
             in_current: true,
             added_by: userId,
-          }).onConflictDoNothing();
+          }))).onConflictDoNothing();
         }
 
-        const versionName = sanitizeImportVersionName(docSpec.sourceName);
         const version = await createVersionInTx(tx, {
           orgId,
-          documentId: document.id,
+          documentId: docSpec.id,
           kind: 'import',
-          name: versionName,
-          title: document.title,
+          name: sanitizeImportVersionName(docSpec.sourceName),
+          title: docSpec.title,
           createdBy: userId,
-          json: document.content_json as JSONContent,
+          json: content.content_json,
         });
 
-        await tx.insert(auditLog).values({
+        auditEntries.push({
           org_id: orgId,
           actor_type: 'user',
           actor_id: userId,
           action: 'document.imported',
           entity_type: 'document',
-          entity_id: document.id,
+          entity_id: docSpec.id,
           before_state: null,
           after_state: {
             format: plan.format,
-            drive_id: document.drive_id,
-            folder_id: document.folder_id,
-            parent_document_id: document.parent_document_id,
+            drive_id: driveId,
+            folder_id: folderId,
+            parent_document_id: parentDocumentId,
             version_id: version.id,
           },
           metadata: {
@@ -679,19 +703,23 @@ async function persistImportPlan(
         });
 
         docs.push({
-          id: document.id,
-          title: document.title,
-          drive_id: document.drive_id,
-          folder_id: document.folder_id,
-          parent_document_id: document.parent_document_id,
+          id: docSpec.id,
+          title: docSpec.title,
+          drive_id: driveId,
+          folder_id: folderId,
+          parent_document_id: parentDocumentId,
           version_id: version.id,
         });
         imagesImported += linkedFileIds.length;
       }
+      await tx.insert(auditLog).values(auditEntries);
 
-      // Another server that started meanwhile has swept this import's pictures away (sweepStaleImportTempDirs).
-      if (storedKeys.length > 0) await access(blobListPath);
-      await assertStillWanted();
+      // Another server that started meanwhile has taken this import's list to remove its pictures (sweepStaleImportTempDirs).
+      if (storedKeys.length > 0) {
+        await lockStoredPictures(tx, basename(opts.tempDir));
+        await access(blobListPath);
+      }
+      await assertStillWanted(tx);
       return { containerFolderId, foldersCreated, docs, imagesImported };
     });
   } catch (err) {
@@ -778,7 +806,9 @@ export async function importDocumentFromStream(input: ImportDocumentStreamInput)
 
     return await withImpexProcessingSlot(2, async () => {
       const importAgain = input.importAgain ?? false;
-      if (magic === 'zip' && driveId && !importAgain) await refuseRepeatedZip(input.orgId, input.userId, driveId, sha256);
+      // A single Word file is a zip inside too, and is never told apart from an earlier one.
+      const isWordFile = input.formatHint === 'docx' || extname(input.filename).toLowerCase() === '.docx';
+      if (magic === 'zip' && !isWordFile && driveId && !importAgain) await refuseRepeatedZip(input.orgId, input.userId, driveId, sha256);
       let plan: WorkerImportPlan;
       try {
         plan = await runImportWorkerLeavingOutStuckFiles(

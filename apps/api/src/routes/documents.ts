@@ -359,9 +359,9 @@ documentRoutes.post('/import', async (c) => {
     const authorization = c.req.header('authorization');
     const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
     const reverifySession = bearer && user.sid
-      ? async () => {
+      ? async (reader?: Pick<typeof db, 'select'>) => {
         try {
-          const current = await verifyWebAccess(bearer);
+          const current = await verifyWebAccess(bearer, reader);
           return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
         } catch {
           return false;
