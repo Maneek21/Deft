@@ -390,6 +390,7 @@ test('every table added since 0.3.0-preview.171 is read by the export or named i
   const LEFT_OUT: Record<string, RegExp> = {
     user_mail: /email it sent/, user_mail_links: /email it sent/, workspace_storage_warnings: /notices about storage/, agent_schedules: /schedules of agents/,
     task_imports: /imports of tasks/, drive_file_links: /Links for people outside/, drive_file_link_settings: /Links for people outside/,
+    document_outside_links: /Links for people outside/, document_outside_link_images: /Links for people outside/,
     space_sections: /sections of channels/, space_section_channels: /sections of channels/, task_sign_offs: /sign-offs of tasks/, project_updates: /updates on how a project/,
     task_time_entries: /Hours written down/, member_exports: /downloads of a person's data/, member_export_settings: /downloads of a person's data/,
     workspace_web_search: /Integration settings.*every credential/,

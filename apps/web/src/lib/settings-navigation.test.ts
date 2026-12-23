@@ -55,6 +55,11 @@ test('Documents is in Your account after Profile for every role; Drives is in Wo
   }
 });
 
+test('Links outside says what its links give, a file or a copy of a doc', () => {
+  const item = getSettingsNavGroups('owner').flatMap((group) => group.items).find(({ href }) => href === '/settings/links')!;
+  assert.equal(item.description, 'Links that let people without an account download a file or read a copy of a doc.');
+});
+
 test('Appearance is in Your account after Documents, for every role, guests included', () => {
   for (const role of ['member', 'guest', 'admin', 'owner'] as const) {
     const account = getSettingsNavGroups(role).find((group) => group.label === 'Your account')!;

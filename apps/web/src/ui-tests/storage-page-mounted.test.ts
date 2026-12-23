@@ -176,6 +176,17 @@ test('no files yet only when nothing takes space, and an error with a way to try
   await failed.tab.close();
 });
 
+test('Other names the copies of docs shared outside, on a hosted workspace and on any other', async () => {
+  for (const [body, says] of [
+    [hosted(45, null), 'Everything else on the disk, such as custom emoji and files not attached yet, and copies of docs shared outside.'],
+    [{ hosted: false, disk: { free_bytes: GB }, files_bytes: GB, kinds: KINDS }, 'Files not attached to anything yet, and copies of docs shared outside. Custom emoji and files of apps are not counted.'],
+  ] as const) {
+    const { tab } = await open('owner', [body]);
+    await tab.getByText(says, { exact: true }).waitFor();
+    await tab.close();
+  }
+});
+
 test('nothing is wider than a phone', async () => {
   const { tab } = await open('owner', [hosted(80, 'near')], { width: 390, height: 844 });
   await tab.getByRole('meter').waitFor();

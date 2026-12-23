@@ -4,6 +4,7 @@
 // after `#` to a server, and the token reaches the API in a POST body.
 import { driveFileKey } from './drive-files';
 import { sessionSWRKey } from './session-cache';
+import type { WorkspaceDocumentLink } from './document-outside-links';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -13,11 +14,11 @@ export const FILE_LINK_DAY_OPTIONS = FILE_LINK_DAYS.map((days) => ({ value: Stri
 
 export const fileLinksKey = (fileId: string) => `${driveFileKey(fileId)}/links`;
 export const WORKSPACE_FILE_LINKS_PATH = '/api/file-links';
-/** useSWRInfinite's keys for Settings → Links outside: newest first, each page after the last one's `next`. */
+/** useSWRInfinite's keys for Settings → Links outside: newest first, each page after the last one's `next`. The page shows links to docs too, and asks for them. */
 export function workspaceFileLinkPages(scope: string | null) {
   return (index: number, previous: WorkspaceFileLinks | null) => {
     if (index > 0 && !previous?.next) return null;
-    return sessionSWRKey(scope, index === 0 ? WORKSPACE_FILE_LINKS_PATH : `${WORKSPACE_FILE_LINKS_PATH}?after=${encodeURIComponent(previous!.next!)}`);
+    return sessionSWRKey(scope, `${WORKSPACE_FILE_LINKS_PATH}?documents=1${index === 0 ? '' : `&after=${encodeURIComponent(previous!.next!)}`}`);
   };
 }
 
@@ -28,12 +29,12 @@ type LinkBase = {
   works: boolean;
 };
 /** Said beside a link that stopped although its file is there for the reader: its maker lost the right to share it. */
-export const makerCannotShare = (link: Pick<LinkBase, 'created_by_name'>) => `Doesn’t work now: ${link.created_by_name ?? 'someone'} can no longer share this file.`;
+export const makerCannotShare = (link: Pick<LinkBase, 'created_by_name'>, what: 'file' | 'doc' = 'file') => `Doesn’t work now: ${link.created_by_name ?? 'someone'} can no longer share this ${what}.`;
 export type FileLink = LinkBase & { version_number: number; current_version: boolean };
 export type FileLinks = { enabled: boolean; links: FileLink[] };
 /** No id and name: the reader can't open the file. `in_trash`: it is in the trash of a drive they can edit. */
-export type WorkspaceFileLink = LinkBase & { file_id: string | null; file_name: string | null; in_trash: boolean };
-export type WorkspaceFileLinks = { enabled: boolean; links: WorkspaceFileLink[]; next: string | null };
+export type WorkspaceFileLink = LinkBase & { kind?: 'file'; file_id: string | null; file_name: string | null; in_trash: boolean };
+export type WorkspaceFileLinks = { enabled: boolean; links: Array<WorkspaceFileLink | WorkspaceDocumentLink>; next: string | null };
 export type MadeFileLink = { link: { id: string; expires_at: string }; path: string };
 
 export function downloadsLabel(link: Pick<LinkBase, 'download_count' | 'last_downloaded_at'>, relative: (iso: string) => string): string {
@@ -52,14 +53,14 @@ export type OutsideRefusal = { ok: false; gone: boolean; message: string };
 export const readFileLinkToken = (hash: string): string | null => hash.replace(/^#/, '').trim() || null;
 
 /** One POST with the token in its body: no session, no cookie, no referrer. */
-function send(path: string, token: string, signal?: AbortSignal): Promise<Response> {
+export function send(path: string, token: string, signal?: AbortSignal, more: Record<string, number> = {}): Promise<Response> {
   return fetch(`${API_URL}/api/file-links/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, ...more }),
     credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal,
   });
 }
 
-async function refusal(res: Response): Promise<OutsideRefusal> {
+export async function refusal(res: Response, paused = 'Downloads are paused for now. Try again later.'): Promise<OutsideRefusal> {
   const { status } = res;
   // Read whatever the status: an answer nobody reads keeps its request open.
   const code = (await res.json().catch(() => null) as { code?: unknown } | null)?.code;
@@ -68,10 +69,10 @@ async function refusal(res: Response): Promise<OutsideRefusal> {
   if (status === 429) return { ok: false, gone: false, message: 'Too many tries. Wait a minute, then try again.' };
   if (code === 'BUSY') return { ok: false, gone: false, message: 'Too many downloads are running. Try again in a moment.' };
   // A paused workspace: a try in a moment won't help.
-  if (code === 'PAUSED') return { ok: false, gone: false, message: 'Downloads are paused for now. Try again later.' };
+  if (code === 'PAUSED') return { ok: false, gone: false, message: paused };
   return { ok: false, gone: false, message: 'Something went wrong. Try again in a moment.' };
 }
-const unreachable: OutsideRefusal = { ok: false, gone: false, message: 'Could not reach the server. Check your connection and try again.' };
+export const unreachable: OutsideRefusal = { ok: false, gone: false, message: 'Could not reach the server. Check your connection and try again.' };
 
 export async function openOutsideFile(token: string, signal?: AbortSignal): Promise<{ ok: true; file: OutsideFile } | OutsideRefusal> {
   try {

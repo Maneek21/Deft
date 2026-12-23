@@ -96,6 +96,7 @@ import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentConditi
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged, emitDocumentUpdated } from './document-access-events.js';
 import { emitDocumentEvent } from './document-events.js';
+import { workingDocumentLinkIds } from './document-outside-rule.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from './drives.js';
 
@@ -615,10 +616,11 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
  * `position` (by default after its new siblings). Needs edit on the
  * document and on both drives. Moving it under itself or one of its own
  * sub-pages is 409 MOVE_CYCLE. Moved ids are sorted and include sub-pages in
- * the trash, which move with their parent.
+ * the trash, which move with their parent. `workingLinksBefore`: their links
+ * outside that worked before the move (lib/document-outside-rule.ts).
  */
 export async function moveDocument(input: { orgId: string; userId: string; documentId: string; driveId: string; folderId?: string | null;
-  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[] }> {
+  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[]; workingLinksBefore: string[] }> {
   const { orgId, userId, driveId: toDriveId } = input;
   const folderId = input.folderId ?? null;
   const parentId = input.parentDocumentId ?? null;
@@ -649,6 +651,7 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     if (folderId && !(await liveFolderInDrive(tx, orgId, toDriveId, folderId))) throw folderNotInDrive();
     const position = input.position ?? await nextDocumentPosition(tx, orgId, toDriveId, folderId, parentId, document.id);
     const isRoot = sql`${documents.id} = ${document.id}`;
+    const workingLinksBefore = await workingDocumentLinkIds(tx, orgId, ids);
     await tx.update(documents).set({
       drive_id: toDriveId,
       folder_id: sql`CASE WHEN ${isRoot} THEN ${folderId}::text ELSE ${documents.folder_id} END`,
@@ -659,14 +662,14 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     // Inside one drive, a move changes access only through a chat's folder: into one, out of one, or between two.
     const changesAccess = fromDriveId !== toDriveId || await hasFolderLinksInTx(tx, orgId, fromDriveId);
     const loss = changesAccess ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
-    return { ids, fromDriveId, loss };
+    return { ids, fromDriveId, loss, workingLinksBefore };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
   // finishLoss told the old drive; a move to another drive tells the new one too.
   if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
   await emitDocumentUpdated(orgId, outcome.ids);
-  return { movedIds: outcome.ids };
+  return { movedIds: outcome.ids, workingLinksBefore: outcome.workingLinksBefore };
 }
 
 /**

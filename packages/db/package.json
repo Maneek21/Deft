@@ -25,7 +25,8 @@
     "./project-updates": "./src/project-update-schema.ts",
     "./task-time": "./src/task-time-schema.ts",
     "./task-sign-offs": "./src/task-sign-off-schema.ts",
-    "./member-exports": "./src/member-export-schema.ts"
+    "./member-exports": "./src/member-export-schema.ts",
+    "./document-outside-links": "./src/document-outside-link-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

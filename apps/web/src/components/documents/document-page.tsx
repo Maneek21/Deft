@@ -66,6 +66,7 @@ import { useAuth } from '@/lib/auth-context';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
+import { LINKS_WORK_AGAIN } from '@/lib/drive-files';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
@@ -1012,11 +1013,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       {review && phone && <div data-print-hide="" className="print:hidden"><SuggestionReviewBar key={review.suggestionId} {...review} /></div>}
       {dialog === 'share' && canEdit && (
         <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
-          scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
+          scope={scope} selfId={user?.id ?? null} canShareOutside={Boolean(user) && user?.role !== 'guest' && document.kind !== 'spreadsheet'} onClose={() => setDialog(null)} />
       )}
       {dialog === 'move' && canEdit && (
         <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}
-          onMoved={() => { void revalidate(); setMessage({ tone: 'info', text: 'Moved.' }); }} onClose={() => setDialog(null)} />
+          onMoved={(linksWorkAgain) => { void revalidate(); setMessage({ tone: 'info', text: linksWorkAgain ? `Moved. ${LINKS_WORK_AGAIN}` : 'Moved.' }); }} onClose={() => setDialog(null)} />
       )}
       {dialog === 'delete' && canEdit && (
         <AppDialog
