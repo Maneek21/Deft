@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
 
 // Settings, Workspace in the real AuthProvider, the invitation page and the app's side menu, in Chromium with the
@@ -44,21 +45,24 @@ let settings = '', invite = '', frame = '';
 before(async () => {
   const root = `import { createRoot } from 'react-dom/client'; import { AuthProvider } from '@/lib/auth-context';`;
   [settings, invite, frame] = await Promise.all([
-    bundle(`${root} import { Toasts } from '@/components/toast'; import Layout from '@/app/(app)/settings/workspace/layout'; import Page from '@/app/(app)/settings/workspace/page';
-      createRoot(document.getElementById('root')).render(<AuthProvider><Layout><Page /></Layout><Toasts /></AuthProvider>);`),
+    bundle(`${root} import { useAuth } from '@/lib/auth-context'; import { WorkspaceBrand } from '@/components/workspace-logo';
+      function Elsewhere() { const { org, updateOrg } = useAuth(); window.__live = updateOrg; return <nav aria-label="Side menu"><WorkspaceBrand org={org} /></nav>; }
+      import { Toasts } from '@/components/toast'; import Layout from '@/app/(app)/settings/workspace/layout'; import Page from '@/app/(app)/settings/workspace/page';
+      createRoot(document.getElementById('root')).render(<AuthProvider><Elsewhere /><Layout><Page /></Layout><Toasts /></AuthProvider>);`),
     bundle(`${root} import { InviteAccept } from '@/app/invite/invite-accept';
       createRoot(document.getElementById('root')).render(<AuthProvider><InviteAccept token="invitation" /></AuthProvider>);`),
     frameScript(),
   ]);
-  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  // With scroll bars, as a person has them.
+  browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
 type Call = { method: string; path: string; body: any; type: string; bytes: Buffer | null };
 type State = { name: string; logo_url: string | null; timezone: string; timezone_chosen: boolean };
 
-async function open(t: any, { role = 'owner', zone = 'Asia/Calcutta', state = {}, answer }: {
-  role?: string; zone?: string; state?: Partial<State>; answer?: (call: Call, state: State) => { status: number; body?: unknown } | undefined;
+async function open(t: any, { role = 'owner', zone = 'Asia/Calcutta', state = {}, answer, before: wait }: {
+  role?: string; zone?: string; state?: Partial<State>; answer?: (call: Call, state: State) => { status: number; body?: unknown } | undefined; before?: (call: Call) => Promise<void> | void;
 } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: zone, locale: 'en-GB' });
   t.after(() => context.close());
@@ -66,7 +70,7 @@ async function open(t: any, { role = 'owner', zone = 'Asia/Calcutta', state = {}
   tab.setDefaultTimeout(6000);
   const now: State = { name: 'Acorn', logo_url: null, timezone: 'UTC', timezone_chosen: false, ...state };
   const calls: Call[] = [];
-  await tab.route('**/*', (route: any) => {
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -81,7 +85,9 @@ async function open(t: any, { role = 'owner', zone = 'Asia/Calcutta', state = {}
     if (call.path.startsWith('/api/workspace/logo/')) return route.fulfill({ contentType: 'image/png', body: PNG });
     if (call.path === '/api/workspace/logo') now.logo_url = call.method === 'POST' ? LOGO : null;
     if (call.method === 'PATCH') Object.assign(now, call.body, call.body.timezone ? { timezone_chosen: true } : {});
-    return json({ id: 'org', ...now });
+    const saved = { id: 'org', ...now };
+    await wait?.(call);
+    return json(saved);
   });
   await tab.goto('http://127.0.0.1/page');
   await tab.evaluate((access: string) => { localStorage.setItem('deft-access-token', access); localStorage.setItem('deft-refresh-token', access); }, token);
@@ -144,6 +150,96 @@ test('the viewer’s own zone is offered while none was chosen, and set by one p
     await other.tab.getByRole('combobox').waitFor();
     assert.equal(await other.tab.getByText('This workspace still uses UTC.').count(), 0, JSON.stringify(quiet));
   }
+});
+
+test('UTC is kept with one press, and the offer does not come back', async (t) => {
+  const { tab, writes, button } = await open(t);
+  await button('Keep UTC').click();
+  await tab.getByText('Time zone stays UTC').waitFor();
+  assert.deepEqual(writes().map((call) => call.body), [{ timezone: 'UTC' }]);
+  assert.equal(await tab.getByText('This workspace still uses UTC.').count(), 0);
+  assert.equal(await tab.getByRole('combobox').inputValue(), 'UTC');
+  assert.equal(await tab.evaluate(() => document.activeElement?.id), 'workspace-zone', 'the keyboard stays with the time zone');
+  await tab.evaluate((text: string) => { document.body.innerHTML = '<div id="root"></div>'; const script = document.createElement('script'); script.textContent = text; document.body.append(script); }, settings);
+  await tab.getByRole('combobox').waitFor();
+  assert.equal(await button('Keep UTC').count(), 0);
+});
+
+test('a newer name from another person stays when the answer to this one comes late', async (t) => {
+  let goOn!: () => void;
+  const held = new Promise<void>((resolve) => { goOn = resolve; });
+  const { tab, button } = await open(t, { before: (call) => (call.method === 'PATCH' ? held : undefined) });
+  await tab.getByRole('textbox', { name: 'Workspace name' }).fill('Oak');
+  await button('Save name').click();
+  // Everybody hears of Oak, then of Elm, then of the first name again; the answer about Oak is still on its way.
+  for (const name of ['Oak', 'Elm', 'Acorn']) await tab.evaluate((next: string) => (window as any).__live({ id: 'org', name: next, logo_url: null }), name);
+  goOn();
+  await tab.getByText('Name saved').waitFor();
+  assert.equal(await tab.locator('nav [data-workspace-name]').textContent(), 'Acorn');
+});
+
+test('pasting into the closed field searches for what was pasted', async (t) => {
+  const { tab } = await open(t);
+  const field = tab.getByRole('combobox', { name: 'Workspace time zone' });
+  const name = tab.getByRole('textbox', { name: 'Workspace name' });
+  await name.fill(' new york ');
+  await name.press('ControlOrMeta+A');
+  await name.press('ControlOrMeta+C');
+  await field.focus();
+  await field.press('ControlOrMeta+V');
+  assert.deepEqual(await tab.getByRole('option').allTextContents(), ['America/New York']);
+  await field.press('Escape');
+  // Not every browser says with the change what was pasted.
+  await field.evaluate((element: HTMLElement) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', ' new york ');
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(await tab.getByRole('option').allTextContents(), ['America/New York']);
+  assert.equal((await field.inputValue()).trim(), 'new york');
+});
+
+test('the list scrolls by dragging its scroll bar and stays open', async (t) => {
+  const { tab, writes } = await open(t);
+  const field = tab.getByRole('combobox', { name: 'Workspace time zone' });
+  await tab.addStyleTag({ content: '[role=listbox] { height: 200px; overflow-y: scroll; } [role=listbox]::-webkit-scrollbar { width: 16px; } [role=listbox]::-webkit-scrollbar-thumb { background: gray; }' });
+  await field.click();
+  const list = tab.getByRole('listbox');
+  await list.evaluate((element: HTMLElement) => { element.scrollTop = 0; });
+  // A page that takes the press on the list itself stops the drag in some browsers.
+  await tab.evaluate(() => { document.addEventListener('mousedown', (event) => { (window as any).__taken = event.defaultPrevented; }); });
+  const box = await list.boundingBox();
+  await tab.mouse.move(box.x + box.width - 8, box.y + 12);
+  await tab.mouse.down();
+  await tab.mouse.move(box.x + box.width - 8, box.y + 120, { steps: 5 });
+  await tab.mouse.up();
+  assert.equal(await tab.evaluate(() => (window as any).__taken), false);
+  assert.ok(await list.evaluate((element: HTMLElement) => element.scrollTop) > 500);
+  assert.equal(await tab.evaluate(() => document.activeElement?.id), 'workspace-zone', 'the field keeps the keyboard');
+  await field.press('Tab');
+  assert.equal(await list.count(), 0, 'leaving the field still closes the list');
+  assert.equal(writes().length, 0);
+});
+
+test('nothing is chosen while the zone is being saved', async (t) => {
+  let goOn!: () => void;
+  const held = new Promise<void>((resolve) => { goOn = resolve; });
+  const { tab } = await open(t, { before: (call) => (call.method === 'PATCH' ? held : undefined) });
+  const field = tab.getByRole('combobox', { name: 'Workspace time zone' });
+  await field.click();
+  // Saved from elsewhere on the page while the list is open.
+  const listed = await tab.evaluate(() => new Promise<boolean>((resolve) => {
+    const input = document.querySelector<HTMLInputElement>('#workspace-zone')!;
+    new MutationObserver(() => { if (input.disabled) resolve(document.querySelector('[role=listbox]') !== null); }).observe(input, { attributes: true });
+    [...document.querySelectorAll('button')].find((one) => one.textContent === 'Use Asia/Kolkata')!.click();
+  }));
+  assert.equal(listed, false);
+  await tab.locator('#workspace-zone:disabled').waitFor();
+  assert.equal(await tab.getByRole('listbox').count(), 0);
+  goOn();
+  await tab.getByText('Time zone saved').waitFor();
+  assert.equal(await tab.getByRole('listbox').count(), 0, 'and the list does not come back by itself');
+  assert.equal(await field.inputValue(), 'Asia/Kolkata');
 });
 
 test('a zone is found by typing and picked with the keyboard, and Escape leaves the choice', async (t) => {
@@ -226,6 +322,37 @@ test('a file that is no logo is refused before it is sent', async (t) => {
   assert.equal(writes().length, 0);
 });
 
+test('a picture is known by its bytes, whatever the browser calls it', async (t) => {
+  const { tab, writes, button } = await open(t);
+  await button('Upload logo').waitFor();
+  const picture = async (type: string) => Buffer.from(await tab.evaluate((as: string) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 8;
+    canvas.getContext('2d')!.fillRect(0, 0, 8, 8);
+    return canvas.toDataURL(as).split(',')[1];
+  }, type), 'base64');
+  const choose = (type: string, bytes: Buffer) => tab.evaluate(([as, data]: [string, string]) => {
+    const files = new DataTransfer();
+    files.items.add(new File([Uint8Array.from(atob(data), (one) => one.charCodeAt(0))], 'logo', { type: as }));
+    const input = document.querySelector<HTMLInputElement>('input[type=file]')!;
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, [type, bytes.toString('base64')]);
+  let sent = 0;
+  for (const [type, as] of [['', 'image/png'], ['', 'image/jpeg'], ['', 'image/webp'], ['application/octet-stream', 'image/png']] as const) {
+    await choose(type, await picture(as));
+    sent += 1;
+    for (let tries = 0; tries < 100 && writes().length < sent; tries += 1) await tab.waitForTimeout(20);
+    assert.equal(writes().length, sent, `${as} called “${type}”`);
+    await tab.locator('button:has-text("Replace logo"):enabled').waitFor();
+  }
+  for (const [type, bytes] of [['', Buffer.from('hello')], ['image/png', Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(20)])]] as const) {
+    await choose(type, bytes);
+    await tab.getByRole('alert').filter({ hasText: type ? 'Could not read that image.' : 'Use a PNG, JPEG or WebP image.' }).waitFor();
+  }
+  assert.equal(writes().length, sent);
+});
+
 test('an invitation shows the workspace’s logo when it has one, and Deft’s when it has none or it cannot be read', async (t) => {
   for (const [has_logo, readable, workspace] of [[true, true, 1], [true, false, 0], [false, false, 0]] as const) {
     const tab = await browser.newPage();
@@ -279,4 +406,33 @@ test('the side menu shows the name and logo, and follows a change without a relo
   assert.equal(await tab.locator('aside img[alt="Deft"]').count(), 0);
   await say({ id: 'org-1', name: 'Oak & Sons', logo_url: null });
   await tab.locator('aside img[alt="Deft"]').first().waitFor({ state: 'attached' });
+});
+
+test('the bar on a phone shows the workspace’s logo and name, and cuts a long name before the icons', async (t) => {
+  const long = 'The Extraordinarily Long Name Of A Workspace That Goes On And On';
+  const css = await appStyles(['src/app/(app)/layout.tsx', 'src/components']);
+  for (const [name, logo_url] of [['Acorn', null], [long, null], ['Acorn', LOGO], [long, LOGO]] as const) {
+    const tab = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    t.after(() => tab.close());
+    await tab.route('**/*', (route: any) => (route.request().url() === `${ORIGIN}/dashboard`
+      ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.fulfill({ contentType: 'image/png', body: PNG })));
+    await tab.goto(`${ORIGIN}/dashboard`);
+    await tab.evaluate(([server, data, org]: [string, object, object]) => {
+      (window as any).__deftTestOrg = org;
+      (window as any).__deftTestUser = { timezone: 'Europe/Paris' };
+      (window as any).__deftTestData = data;
+      (window as any).__deftApiOverride = (0, eval)(server);
+    }, [SERVER, { spaces: SPACES, people: PEOPLE }, { name, logo_url }]);
+    await tab.addScriptTag({ content: frame });
+    const bar = tab.locator('[data-app-bar]');
+    const shown = bar.locator('[data-workspace-name]');
+    await shown.waitFor();
+    assert.equal(await shown.textContent(), name);
+    assert.equal(await bar.getByRole('link', { name }).count(), 1);
+    assert.equal(await bar.locator('[data-workspace-logo]').count(), logo_url ? 1 : 0);
+    assert.equal(await bar.locator('img[alt="Deft"]').count() > 0, !logo_url);
+    const [text, search] = await Promise.all([shown.boundingBox(), bar.getByRole('button', { name: /search/i }).first().boundingBox()]);
+    assert.ok(text.x + text.width <= search.x && search.x + search.width <= 390, 'the icons keep their place');
+    assert.equal(await shown.evaluate((element: HTMLElement) => element.scrollWidth > element.clientWidth), name === long, 'only a long name is cut off');
+  }
 });

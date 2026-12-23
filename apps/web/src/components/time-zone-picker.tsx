@@ -21,7 +21,12 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
   const [active, setActive] = useState(0);
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
-  const open = query !== null;
+  const fieldRef = useRef<HTMLInputElement>(null);
+  /** The scroll bar was just pressed, which takes the keyboard from the field. */
+  const scrolling = useRef(false);
+  const open = query !== null && !disabled;
+  // Disabled while the list is open: it closes, and stays closed afterwards.
+  if (disabled && query !== null) setQuery(null);
   const zones = useMemo(() => timeZones(value), [value]);
   const found = useMemo(() => (query === null ? [] : findZones(zones, query)), [zones, query]);
   const current = Math.min(active, found.length - 1);
@@ -32,6 +37,10 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
     setActive(Math.max(0, zones.indexOf(value)));
   };
   const close = () => setQuery(null);
+  const search = (text: string) => {
+    setQuery(text);
+    setActive(0);
+  };
   const pick = (zone: string) => {
     onChange(zone);
     close();
@@ -59,6 +68,7 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <input
+        ref={fieldRef}
         id={id}
         role="combobox"
         aria-autocomplete="list"
@@ -74,11 +84,18 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
         onClick={show}
         onChange={(event) => {
           // The first letter typed over the closed field starts a search of its own.
-          const typed = open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '';
-          setQuery(typed);
-          setActive(0);
+          search(open ? event.target.value : (event.nativeEvent as InputEvent).data ?? '');
         }}
-        onBlur={close}
+        onPaste={(event) => {
+          // So does pasting over it.
+          if (open) return;
+          event.preventDefault();
+          search(event.clipboardData.getData('text/plain').trim());
+        }}
+        onBlur={() => {
+          if (scrolling.current) requestAnimationFrame(() => fieldRef.current?.focus());
+          else close();
+        }}
         onKeyDown={onKeyDown}
         className="deft-input w-full"
       />
@@ -86,8 +103,15 @@ export function TimeZonePicker({ id, value, onChange, disabled = false, describe
         <p role="status" className="px-1 text-[13px] text-[var(--on-surface-variant)]">No time zone matches “{query}”.</p>
       ) : (
         <ul ref={listRef} id={listId} role="listbox" aria-label="Time zones"
-          // The field keeps the keyboard, so pressing in the list does not close it.
-          onMouseDown={(event) => event.preventDefault()}
+          // The field keeps the keyboard, so pressing in the list does not close it. The scroll bar is the list itself: stopping that press would stop the drag.
+          onMouseDown={(event) => {
+            if (event.target !== event.currentTarget) {
+              event.preventDefault();
+              return;
+            }
+            scrolling.current = true;
+            setTimeout(() => { scrolling.current = false; });
+          }}
           className="flex max-h-60 min-w-0 flex-col overflow-y-auto rounded-[10px] border border-[var(--outline-variant)] bg-[var(--surface-container)] p-1 text-[13px] text-[var(--on-surface)]">
           {found.map((zone, index) => (
             <li key={zone} id={`${listId}-${index}`} role="option" aria-selected={index === current} onClick={() => pick(zone)}

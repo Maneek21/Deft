@@ -67,10 +67,15 @@ export default function WorkspaceSettingsPage() {
     // What is still being typed in the other field stays.
     if (part === 'name') setName(answer.data.name);
     if (part === 'timezone') setZone(currentZoneName(answer.data.timezone));
-    updateOrg(answer.data);
+    updateOrg(answer.data, org);
     toast({ message: done, once: 'workspace-settings' });
   };
-  const saveZone = (timezone: string) => change('timezone', () => read(api.patch('/api/workspace', { timezone })), 'Time zone saved');
+  const saveZone = (timezone: string, done = 'Time zone saved') => change('timezone', () => read(api.patch('/api/workspace', { timezone })), done);
+  // The offer goes with its buttons, so the keyboard moves on to the field below.
+  const takeOffer = async (timezone: string, done?: string) => {
+    await saveZone(timezone, done);
+    if (document.activeElement === document.body) document.getElementById('workspace-zone')?.focus();
+  };
   const upload = async (file: File | undefined) => {
     if (!file) return;
     await change('logo', async () => {
@@ -150,7 +155,10 @@ export default function WorkspaceSettingsPage() {
                   {offer && (
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[var(--surface-container-low)] p-3">
                       <p className="min-w-0 flex-1 basis-56 text-[13px] text-[var(--on-surface)]">This workspace still uses UTC. Your time zone is {zoneLabel(offer)}.</p>
-                      <button type="button" onClick={() => void saveZone(offer)} disabled={busy !== null} className="deft-btn deft-btn-secondary whitespace-normal">Use {zoneLabel(offer)}</button>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => void takeOffer(offer)} disabled={busy !== null} className="deft-btn deft-btn-secondary whitespace-normal">Use {zoneLabel(offer)}</button>
+                        <button type="button" onClick={() => void takeOffer('UTC', 'Time zone stays UTC')} disabled={busy !== null} className="deft-btn deft-btn-secondary">Keep UTC</button>
+                      </div>
                     </div>
                   )}
                   <form className="mt-3" onSubmit={(event) => { event.preventDefault(); void saveZone(zone); }}>

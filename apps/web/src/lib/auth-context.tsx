@@ -86,8 +86,11 @@ type AuthContextType = {
   logout: (options?: LogoutOptions) => Promise<void>;
   replaceUser: (nextUser: User) => void;
   refreshUser: () => Promise<void>;
-  /** The workspace's name and logo as they are now, from Settings or a live event. Another workspace's are ignored. */
-  updateOrg: (next: { id: string; name: string; logo_url: string | null }) => void;
+  /**
+   * The workspace's name and logo as they are now, from Settings or a live event. Another workspace's are ignored.
+   * With `since`, the `org` of when the change was sent: ignored too when a live event came meanwhile, which is newer.
+   */
+  updateOrg: (next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => void;
   /** Taken before a request that may hand back a session later. */
   sessionTicket: () => SessionTicket;
   /** Installs that session only if nobody signed out or in since the ticket. */
@@ -594,8 +597,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);
   }, []);
 
-  const updateOrg = useCallback((next: { id: string; name: string; logo_url: string | null }) => {
-    setOrg((current) => (current?.id === next.id ? { ...current, name: next.name, logo_url: next.logo_url } : current));
+  const updateOrg = useCallback((next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => {
+    setOrg((current) => (current?.id === next.id && (since === undefined || since === current) ? { ...current, name: next.name, logo_url: next.logo_url } : current));
   }, []);
 
   return (

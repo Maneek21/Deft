@@ -5,14 +5,22 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SIDE = 512;
 export const WORKSPACE_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
+/** PNG, JPEG or WebP by its first bytes, as the API knows them: a browser may leave a file's type empty. */
+function isLogoPicture(bytes: Uint8Array): boolean {
+  const text = String.fromCharCode(...bytes);
+  return text.startsWith('\x89PNG\r\n\x1a\n') || text.startsWith('\xff\xd8\xff') || /^RIFF[^]{4}WEBPVP8[ LX]/.test(text);
+}
+
 /**
  * A small square copy of the chosen logo, at most 512 px a side, with the
  * whole logo in it. The rest of the square stays see-through. The error's
  * message is for the person.
  */
 export async function workspaceLogoCopy(file: File): Promise<File> {
-  if (!WORKSPACE_LOGO_TYPES.includes(file.type)) throw new Error('Use a PNG, JPEG or WebP image.');
   if (file.size > MAX_FILE_BYTES) throw new Error('The logo must be 2 MB or smaller.');
+  if (!isLogoPicture(new Uint8Array(await file.slice(0, 16).arrayBuffer()))) {
+    throw WORKSPACE_LOGO_TYPES.includes(file.type) ? unreadable() : new Error('Use a PNG, JPEG or WebP image.');
+  }
   const url = URL.createObjectURL(file);
   try {
     const image = await loadImage(url);
