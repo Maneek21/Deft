@@ -109,8 +109,8 @@ export const PLAIN_WORDS: Readonly<Record<string, string>> = {
     'Links for people outside the workspace.',
   'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.':
     'Notifications, what agents did and their approvals, AI memory, and generated briefings and standups.',
-  'Integration settings, schedules of agents, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).':
-    'Integration settings, schedules of agents, connected accounts, and every password, key and sign-in.',
+  'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).':
+    'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every password, key and sign-in.',
   'Personal preferences (bookmarks, saved views, favorites, sections of channels) and version history, except the saved versions of documents: a member\'s export has those only for the documents they can edit, and a guest\'s none.':
     'Bookmarks, saved views, favorites, your sections of channels and version history. The saved versions of documents you can edit are included.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.':

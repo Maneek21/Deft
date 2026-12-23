@@ -61,7 +61,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     description: 'Reusable work, task rules and recovery.',
     items: [
       { name: 'Task templates', href: '/settings/library', description: 'Reusable task sets for projects.', roles: ['owner', 'admin', 'member'] },
-      { name: 'Task rules', href: '/settings/workflows', description: 'Rules triggered by task status changes. App schedules live in Apps.', roles: ADMIN_ROLES },
+      { name: 'Task rules', href: '/settings/workflows', description: 'Steps Deft takes when a task is created, assigned or moved. App schedules live in Apps.', roles: ADMIN_ROLES },
       { name: 'Tags', href: '/settings/tags', description: 'Workspace labels and usage counts.', roles: ADMIN_ROLES },
       { name: 'Project recovery', href: '/settings/projects', description: 'Restore recently deleted projects.', roles: ADMIN_ROLES },
     ],

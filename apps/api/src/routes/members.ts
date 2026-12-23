@@ -40,6 +40,7 @@ import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
@@ -490,6 +491,9 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .returning({ id: tasks.id });
+  await startTaskRules(tx, {
+    orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),
+  });
 
   const reassignedProjects = await tx
     .update(projects)

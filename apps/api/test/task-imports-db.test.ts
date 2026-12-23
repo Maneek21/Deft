@@ -530,7 +530,7 @@ test('undo keeps every task that somebody changed, however they did, and counts 
 });
 
 test('undo keeps a task that somebody watches, links, tags, records on or names, and only inside the workspace', async () => {
-  const names = ['Watched', 'Linked to', 'Linked from', 'Tagged', 'Clip', 'Related to', 'Related from', 'Named', 'Cited', 'Signed', 'Elsewhere', 'Alone'];
+  const names = ['Watched', 'Linked to', 'Linked from', 'Tagged', 'Clip', 'Related to', 'Related from', 'Named', 'Cited', 'Signed', 'Sent on', 'Elsewhere', 'Alone'];
   const done = (await bring(P.member, `Title\n${names.join('\n')}`)).body.import;
   const T = Object.fromEntries((await live()).map((t) => [t.title, t.id]));
   assert.ok((await as(P.second).request(`/api/tasks/${T.Watched}/watch`, { method: 'POST' })).ok);
@@ -557,11 +557,14 @@ test('undo keeps a task that somebody watches, links, tags, records on or names,
   await q(`INSERT INTO wiki_pages (id, org_id, title, slug, content, type) VALUES ($1, $2, 'Page', $3, '', 'concept')`, [page, org, `p-${tag}`]);
   await q(`INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id) VALUES ($1, $2, $3, 'task', $4)`, [id(), org, page, T.Cited]);
   await q(`INSERT INTO task_sign_offs (id, org_id, task_id, asked_by, person_id, version) VALUES ($1, $2, $3, $4, $4, 'v')`, [id(), org, T.Signed, P.owner]);
+  const rule = id();
+  await q(`INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by) VALUES ($1, $2, 'Tell', 'task.assigned', '{}', 'send_to_address', '{}', $3)`, [rule, org, P.owner]);
+  await q(`INSERT INTO workflow_web_sends (id, org_id, rule_id, task_id, event_id, kind, event_at) VALUES ($1, $2, $3, $4, 'e', 'task.assigned', now())`, [id(), org, rule, T['Sent on']]);
   try {
-    assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 10 });
-    assert.deepEqual((await live()).map((t) => t.title), names.slice(0, 10));
+    assert.deepEqual((await undo(P.member, done.id)).body.import.undone, { removed: 2, kept: 11 });
+    assert.deepEqual((await live()).map((t) => t.title), names.slice(0, 11));
   } finally {
-    for (const table of ['resource_relation_edges', 'resource_relation_sets', 'native_reference_states', 'entity_tags', 'tags', 'clips', 'cross_references', 'wiki_citations', 'wiki_pages', 'task_sign_offs']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
+    for (const table of ['resource_relation_edges', 'resource_relation_sets', 'native_reference_states', 'entity_tags', 'tags', 'clips', 'cross_references', 'wiki_citations', 'wiki_pages', 'task_sign_offs', 'workflow_rules']) await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
     await q(`DELETE FROM task_watchers WHERE task_id = ANY($1::text[])`, [Object.values(T)]);
   }
 });

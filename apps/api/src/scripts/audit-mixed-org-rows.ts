@@ -233,6 +233,10 @@ export const FK_PAIRS: Array<[child: string, col: string, parent: string]> = [
   ['task_time_entries', 'task_id', 'tasks'],
   ['event_reminders', 'event_id', 'events'],
   ['event_reminders', 'ics_subscription_id', 'ics_subscriptions'],
+  ['workflow_rule_settings', 'project_id', 'projects'],
+  ['workflow_rule_settings', 'rule_id', 'workflow_rules'],
+  ['workflow_web_sends', 'rule_id', 'workflow_rules'],
+  ['workflow_web_sends', 'task_id', 'tasks'],
   ['tasks', 'source_message_id', 'messages'],
   ['team_dashboard_snapshots', 'team_id', 'teams'],
   ['team_members', 'team_id', 'teams'],
@@ -479,6 +483,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['work_intents', 'converted_by'],
   ['work_intents', 'dismissed_by'],
   ['workflow_rules', 'created_by'],
+  ['workflow_rule_settings', 'saved_by'],
   // rows with org_id NULL (bundled, marketplace, first-party) are excluded by the check itself
   ['skills', 'created_by'],
   ['task_templates', 'created_by'],

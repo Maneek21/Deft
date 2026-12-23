@@ -73,7 +73,7 @@ export const NOT_INCLUDED: readonly string[] = [
   'Answers to events (going, maybe, declined) and their meeting links.',
   'Links for people outside the workspace.',
   'Notifications, agent actions and approvals, agent run history, AI memory, generated briefings and standups.',
-  'Integration settings, schedules of agents, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).',
+  'Integration settings, schedules of agents, task rules and the web addresses they send to, connected accounts, and every credential or secret Deft stores (passwords, sessions, tokens, keys, invite and recovery links, two-step secrets).',
   'Personal preferences (bookmarks, saved views, favorites, sections of channels) and version history, except the saved versions of documents: a member\'s export has those only for the documents they can edit, and a guest\'s none.',
   'The live-editing state of documents. Each document\'s content is in data/documents.jsonl and documents/.',
   'Records Deft keeps for its own work: imports of tasks, email it sent, notices about storage, and downloads of a person\'s data.',

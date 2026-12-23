@@ -56,6 +56,50 @@ The project's lead, owners and admins choose **Add an update**. Guests and agent
 
 Nobody is notified of an update, except people mentioned in its note who can open the project. Mentioning an agent there does not start it. Agents and personal AI apps can read the latest update when they look up the project.
 
+## Let Deft take a step when a task changes
+
+Owners and admins make rules under **Settings → Task rules**. A rule starts when a task moves to a status, is created
+or is assigned, in one project or in all of them. It can add a comment or a label, assign the task, notify someone or
+send a message to a web address.
+
+- A rule starts whoever makes the change: a person, a bulk edit, Defty, an agent, a personal AI app or a merged pull
+  request. A new task that already has an assignee counts as created and as assigned. So does the next copy of a
+  repeating task.
+- Imported tasks, tasks from a template and the steps of a rule start no rules.
+- A rule acts for the person who saved it last. Turning a rule on or off counts as saving it.
+
+### Send to a web address
+
+The address must be public and start with `https://`. Deft posts one JSON message for each task: an id, what happened and
+when, and the task's key, title, status, priority, due date, assignee names, project and link. The form shows an
+example. It never sends the description, comments, files or email addresses.
+
+When you save the address, Deft shows a signing secret once. To check that a message comes from Deft, compute
+HMAC-SHA256 with that secret over the `x-deft-webhook-timestamp` header, a dot and the body exactly as it arrived.
+Compare the result with the `x-deft-webhook-signature` header:
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+function fromDeft(secret, headers, body) {
+  const time = headers['x-deft-webhook-timestamp'];
+  if (!(Math.abs(Date.now() / 1000 - Number(time)) < 300)) return false;
+  const expected = Buffer.from(`sha256=${createHmac('sha256', secret).update(`${time}.${body}`).digest('hex')}`);
+  const given = Buffer.from(headers['x-deft-webhook-signature'] ?? '');
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+```
+
+- Answer with a 2xx status within 10 seconds. After no answer, a 429 or a 5xx, Deft tries again, five times in about an
+  hour. Any other answer ends it, and redirects are not followed. A message can arrive twice: its `id` stays the same.
+- **Last sends** lists the last 20 messages and how each went. Deft keeps the status number of an answer, not its text.
+  **Send a test** sends made-up values once.
+- After 20 messages in a row fail, sending pauses and Deft tells the person who last saved the rule. The rule's other
+  actions still run.
+- Deft sends only tasks that the person who last saved the rule may open. When that person is no longer an owner or
+  admin, sending stops until another owner or admin turns it on.
+- Members see that a rule sends to a web address, but not which one.
+
 ## Find messages and files
 
 Open search with **Ctrl+K** (**⌘K** on a Mac). It finds files in drives by name, not by what is in them, and only files you can open. A file in the trash is not found.

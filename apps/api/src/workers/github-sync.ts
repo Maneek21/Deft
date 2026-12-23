@@ -13,6 +13,7 @@ import { eq, and, inArray, asc, ne, sql, type SQL } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { decrypt } from '../lib/encryption.js';
 import { logId } from '../lib/log-metadata.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import { spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 
 // Task 5.6 — `PREFIX-N` references in a merged PR's title, body and branch.
@@ -133,30 +134,38 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       }
       const oldStatus = task.status;
 
-      // Guard against races by scoping the UPDATE on the old status too.
-      const updated = await db
-        .update(tasks)
-        .set({ status: 'done', updated_at: new Date() })
-        .where(and(eq(tasks.id, task.id), eq(tasks.status, oldStatus)))
-        .returning({ id: tasks.id });
-      if (updated.length === 0) continue;
+      const closed = await db.transaction(async (tx) => {
+        // Guard against races by scoping the UPDATE on the old status too.
+        const updated = await tx
+          .update(tasks)
+          .set({ status: 'done', updated_at: new Date() })
+          .where(and(eq(tasks.id, task.id), eq(tasks.org_id, input.org_id), eq(tasks.status, oldStatus)))
+          .returning({ id: tasks.id });
+        if (updated.length === 0) return false;
 
-      await db.insert(taskActivity).values({
-        org_id: input.org_id,
-        task_id: task.id,
-        user_id: actorUserId,
-        action: 'status_changed',
-        field: 'status',
-        old_value: oldStatus,
-        new_value: 'done',
-      });
+        await tx.insert(taskActivity).values({
+          org_id: input.org_id,
+          task_id: task.id,
+          user_id: actorUserId,
+          action: 'status_changed',
+          field: 'status',
+          old_value: oldStatus,
+          new_value: 'done',
+        });
 
-      await db.insert(taskComments).values({
-        org_id: input.org_id,
-        task_id: task.id,
-        user_id: actorUserId,
-        content: commentBody,
+        await tx.insert(taskComments).values({
+          org_id: input.org_id,
+          task_id: task.id,
+          user_id: actorUserId,
+          content: commentBody,
+        });
+
+        await startTaskRules(tx, {
+          orgId: input.org_id, actorUserId, changes: [{ taskId: task.id, start: 'task.status_changed', status: 'done' }],
+        });
+        return true;
       });
+      if (!closed) continue;
 
       result.closed_task_ids.push(task.id);
       try {

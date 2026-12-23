@@ -187,8 +187,9 @@ after switching them off.
 - Updates on how a project is doing.
 - Answers to events (going, maybe, declined) and their meeting links.
 - Links for people outside the workspace.
-- Schedules of agents, and records Deft keeps for its own work, such as those of
-  imports of tasks, email it sent and downloads of a person's data.
+- Schedules of agents, task rules and the web addresses they send to, and
+  records Deft keeps for its own work, such as those of imports of tasks, email
+  it sent and downloads of a person's data.
 - Personal preferences, such as sections of channels, and version history,
   except the saved versions of documents.
 - A document's live-editing state. Its content is in `documents.jsonl` and

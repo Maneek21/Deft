@@ -68,6 +68,7 @@ import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../l
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
+import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
@@ -1001,6 +1002,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     await db.transaction(async (tx) => {
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
+      if (added.length > 0) {
+        await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
+      }
       if (!agent) return;
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
@@ -2389,6 +2393,7 @@ taskRoutes.patch('/:id', async (c) => {
     const statusActivityId = crypto.randomUUID();
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
+    let heldRuleJobIds: string[] = [];
     const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
       if (activityEntries.length === 0) return;
       await executor.insert(taskActivity).values(
@@ -2488,8 +2493,11 @@ taskRoutes.patch('/:id', async (c) => {
           }
         }
         await writeActivity(tx);
+        const ruleChanges: TaskRuleChange[] = [];
+        if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
+        if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
+        const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
         if (typeof updateData.status === 'string') {
-          const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
           const jobId = await enqueueTaskStatusEffects(tx, {
             org_id: user.org_id,
             task_id: taskId,
@@ -2500,9 +2508,12 @@ taskRoutes.patch('/:id', async (c) => {
             activity_id: statusActivityId,
             notice_id: statusNoticeId,
             handed_over: assigneeActuallyChanged,
+            rules_started: true,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
         }
+        const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
+        if (hold) heldRuleJobIds = ruleJobIds;
         return updated;
       });
     } else {
@@ -2647,6 +2658,8 @@ taskRoutes.patch('/:id', async (c) => {
       await releaseTaskStatusEffects(heldEffectsJobId)
         .catch(() => console.warn('[tasks] status effects not released early'));
     }
+    await releaseTaskRules(user.org_id, heldRuleJobIds)
+      .catch(() => console.warn('[tasks] task rules not released early'));
 
     // Whoever has the task open sees the new text.
     if (updateData.description !== undefined) {
@@ -2730,40 +2743,44 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const refusal = await taskAddRefusal(user.org_id, user.id, original.project_id);
     if (refusal) return c.json(refusal, 403);
 
-    const taskNumber = await reserveNextTaskNumber({
-      projectId: original.project_id,
-      orgId: user.org_id,
-    });
-
     const [project] = await db.select({ prefix: projects.prefix, name: projects.name })
       .from(projects).where(eq(projects.id, original.project_id)).limit(1);
 
     const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
     // A copy of a restricted task is hidden from the same people.
     const restriction = await restrictionForCopy(original);
-    const [dup] = await db.insert(tasks).values({
-      org_id: user.org_id,
-      project_id: original.project_id,
-      number: taskNumber,
-      title: original.title + ' (copy)',
-      description: original.description,
-      status: 'backlog',
-      priority: original.priority,
-      assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
-        kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
-      })} then ${original.assignee_id}::text else null end` : null,
-      created_by: user.id,
-      sort_order: 0,
-      metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
-    }).returning();
-
-    // Copy labels
     const originalLabels = await db.select().from(taskLabels).where(eq(taskLabels.task_id, taskId));
-    for (const label of originalLabels) {
-      await db.insert(taskLabels).values({ task_id: dup!.id, label_id: label.label_id }).catch(() => {});
-    }
+    const dup = await db.transaction(async (tx) => {
+      const taskNumber = await reserveNextTaskNumber({
+        projectId: original.project_id,
+        orgId: user.org_id,
+        executor: tx,
+      });
+      const [copy] = await tx.insert(tasks).values({
+        org_id: user.org_id,
+        project_id: original.project_id,
+        number: taskNumber,
+        title: original.title + ' (copy)',
+        description: original.description,
+        status: 'backlog',
+        priority: original.priority,
+        assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
+          kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
+        })} then ${original.assignee_id}::text else null end` : null,
+        created_by: user.id,
+        sort_order: 0,
+        metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
+      }).returning();
 
-    await db.insert(taskActivity).values({ org_id: user.org_id, task_id: dup!.id, user_id: user.id, action: 'created' });
+      // Copy labels
+      if (originalLabels.length > 0) {
+        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.label_id }))).onConflictDoNothing();
+      }
+
+      await tx.insert(taskActivity).values({ org_id: user.org_id, task_id: copy!.id, user_id: user.id, action: 'created' });
+      await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([copy!]) });
+      return copy;
+    });
 
     // An agent hears about its copy as about a new task. Someone else's
     // personal agent is left out of it, and the person is told.
