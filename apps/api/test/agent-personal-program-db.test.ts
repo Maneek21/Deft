@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
@@ -28,6 +29,7 @@ import {
   AGENT_CHANNEL_PROTOCOL_VERSION, AGENT_CHANNEL_REQUIRED_RUNTIME_CAPABILITIES, issueAgentChannelToken, publishAgentChannelEvent,
 } from '../src/lib/agent-channel.js';
 import { PERSONAL_PROGRAM_CAPABILITY, programPolls, resetPersonalProgram } from '../src/lib/agent-personal-program.js';
+import { contentFreeErrorHandler } from '../src/lib/content-free-error-handler.js';
 import { resolveAgentEmployeeMessageTargets } from '../src/lib/dispatch-agent-message.js';
 import { PERSONAL_PROGRAM_CAPABILITY as DECLARED, runCli, type FetchLike, type SpawnLike } from '../../../packages/agent-bridge/src/index.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -37,6 +39,7 @@ const orgId = randomUUID(), owner = randomUUID(), agent = randomUUID(), employee
 let bearer = '';
 const app = new Hono();
 app.route('/channel', agentChannelRoutes);
+app.onError(contentFreeErrorHandler);
 
 before(async () => {
   await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${orgId}, 'One window', ${`window-${orgId}`})`);
@@ -220,31 +223,125 @@ for (const timing of ['after', 'before']) {
   });
 }
 
-test('a notification during a queue check does not start a second check or end the hold', async () => {
+/** A wait whose looks the test answers one by one. */
+function waitByHand(signal: AbortSignal) {
+  const looks: { answer: (found: boolean) => void; fail: () => void }[] = [];
+  const done = programPolls.wait({ org_id: orgId, employee_id: employeeId }, signal, () => new Promise((answer, reject) => {
+    looks.push({ answer, fail: () => reject(new Error('no database')) });
+  }));
+  return { looks, done };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('notices during a queue check lead to one more check and do not end the hold', async () => {
   const controller = new AbortController();
-  let checks = 0;
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
-  const poll = programPolls.wait({ org_id: orgId, employee_id: employeeId }, controller.signal, async () => {
-    checks++;
-    await blocked;
-    return false;
-  });
+  const { looks, done } = waitByHand(controller.signal);
   try {
     programPolls.notify(orgId, employeeId);
     programPolls.notify(orgId, employeeId);
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(checks, 1);
-    release();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(checks, 1);
+    programPolls.notify(orgId, employeeId);
+    await settle();
+    assert.equal(looks.length, 1);
+    looks[0]!.answer(false);
+    await settle();
+    assert.equal(looks.length, 2, 'the notices are not lost');
+    looks[1]!.answer(false);
+    await settle();
+    assert.equal(looks.length, 2);
     assert.equal(programPolls.size, 1);
   } finally {
-    release();
     controller.abort();
-    await poll;
+    assert.equal(await done, false);
   }
 });
+
+for (const ending of ['deadline', 'abort', 'found']) {
+  test(`a wait that is ending (${ending}) starts no new check`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const controller = new AbortController();
+    const { looks, done } = waitByHand(controller.signal);
+    programPolls.notify(orgId, employeeId);
+    if (ending === 'abort') {
+      looks[0]!.answer(false);
+      await settle();
+      controller.abort();
+    } else {
+      programPolls.notify(orgId, employeeId);
+      if (ending === 'deadline') t.mock.timers.tick(5000);
+      looks[0]!.answer(ending === 'found');
+    }
+    // Ask at every step while the wait winds down.
+    for (let i = 0; i < 10; i++) {
+      programPolls.notify(orgId, employeeId);
+      await Promise.resolve();
+    }
+    assert.equal(await done, ending === 'found');
+    assert.equal(looks.length, 1);
+    assert.equal(programPolls.size, 0);
+  });
+}
+
+test('a wait answers false after an abort even if a check finds something in the same tick', async () => {
+  for (const order of ['found first', 'abort first']) {
+    const controller = new AbortController();
+    const { looks, done } = waitByHand(controller.signal);
+    programPolls.notify(orgId, employeeId);
+    if (order === 'abort first') controller.abort();
+    looks[0]!.answer(true);
+    if (order === 'found first') {
+      await Promise.resolve();
+      controller.abort();
+    }
+    assert.equal(await done, false, order);
+  }
+});
+
+test('one failed check is tried again at the next beat, two in a row end the wait', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { looks, done } = waitByHand(new AbortController().signal);
+  const ended = assert.rejects(done, /no database/);
+  t.mock.timers.tick(1000);
+  programPolls.notify(orgId, employeeId);
+  looks[0]!.fail();
+  await settle();
+  programPolls.notify(orgId, employeeId);
+  assert.equal(looks.length, 1, 'a notice does not hurry the second try');
+  t.mock.timers.tick(1000);
+  assert.equal(looks.length, 2);
+  looks[1]!.answer(false);
+  await settle();
+  t.mock.timers.tick(1000);
+  looks[2]!.fail();
+  await settle();
+  assert.equal(programPolls.size, 1, 'a good check in between starts the count again');
+  t.mock.timers.tick(1000);
+  looks[3]!.fail();
+  await ended;
+  assert.equal(programPolls.size, 0);
+});
+
+for (const broken of ['deadline', 'beat', 'listener']) {
+  test(`a wait whose ${broken} cannot be set up leaves nothing behind`, async (t) => {
+    const live = new Set<unknown>();
+    for (const [start, stop] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']] as const) {
+      const begin = globalThis[start] as (...args: unknown[]) => unknown, end = globalThis[stop] as (timer: unknown) => void;
+      t.mock.method(globalThis, start, (...args: unknown[]) => {
+        if (broken === (start === 'setTimeout' ? 'deadline' : 'beat')) throw new Error('cannot set up');
+        const timer = begin(...args);
+        live.add(timer);
+        return timer;
+      });
+      t.mock.method(globalThis, stop, (timer: unknown) => { live.delete(timer); end(timer); });
+    }
+    const signal = new AbortController().signal;
+    if (broken === 'listener') t.mock.method(signal, 'addEventListener', () => { throw new Error('cannot set up'); });
+    const removed = t.mock.method(signal, 'removeEventListener');
+    await assert.rejects(programPolls.wait({ org_id: orgId, employee_id: employeeId }, signal, async () => false), /cannot set up/);
+    const left = [programPolls.size, live.size, removed.mock.calls.length];
+    t.mock.restoreAll();
+    assert.deepEqual(left, [0, 0, 1]);
+  });
+}
 
 test('the first poll after connect or a long sleep answers immediately and the default rhythm waits', async (t) => {
   const window = program('cadence');
@@ -552,44 +649,127 @@ test('a warm idle check reads current authority without locking or writing', asy
   assert.ok(await connection().then(row => row.last_seen_at!.getTime() > Date.now() - 15_000));
 });
 
-test('waiting agents share one check a second, and each gets only its own question', async (t) => {
-  const first = { employeeId, bearer };
-  const second = { employeeId: randomUUID(), user: randomUUID() };
-  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified)
-    VALUES (${second.user}, ${`${second.user}@test.invalid`}, 'Codex', 'agent', true, true)`);
-  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${orgId}, ${second.user}, 'member', true)`);
-  await db.execute(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, runtime_kind)
-    VALUES (${second.employeeId}, ${orgId}, ${second.user}, 'Codex', ${`codex-${second.employeeId}`}, 'custom', 'test', true, true, ${owner}, 'codex')`);
-  try {
-    const one = program('one');
-    await one.connect();
-    bearer = (await issueAgentChannelToken({ orgId, employeeId: second.employeeId, createdBy: owner, employeeName: 'Codex' })).raw;
-    const two = program('two');
-    bearer = first.bearer;
-    await two.connect();
-    await heardSecondsAgo(2);
-    const query = t.mock.method(pg.Client.prototype, 'query');
-    const polls = [one.look(), two.look()];
-    await waitForPolls(2);
-    const entry = query.mock.calls.length;
-    await new Promise(resolve => setTimeout(resolve, 2500));
-    const checks = query.mock.calls.length - entry;
-    query.mock.restore();
-    assert.equal(entry, 2);
-    assert.equal(checks, 2);
-    const id = await ask('for the first agent');
-    assert.equal((await polls[0]!).body.events[0]?.id, id);
-    assert.deepEqual((await polls[1]!).body.events, []);
-  } finally {
-    bearer = first.bearer;
-    for (const table of ['agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens']) {
-      await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE agent_employee_id = ${second.employeeId}`);
-    }
-    await db.execute(sql`DELETE FROM agent_employees WHERE id = ${second.employeeId}`);
-    await db.execute(sql`DELETE FROM org_members WHERE user_id = ${second.user}`);
-    await db.execute(sql`DELETE FROM users WHERE id = ${second.user}`);
+/** Another agent with its own key, in this workspace or in one of its own. */
+async function withSecondAgent(
+  ownWorkspace: boolean,
+  run: (second: { orgId: string; employeeId: string; window: ReturnType<typeof program>; ask: (content: string) => Promise<string> }) => Promise<void>,
+) {
+  const id = randomUUID(), user = randomUUID(), org = ownWorkspace ? randomUUID() : orgId;
+  if (ownWorkspace) {
+    await db.execute(sql`INSERT INTO orgs (id, name, slug) VALUES (${org}, 'Other workspace', ${`window-${org}`})`);
+    await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${org}, ${owner}, 'owner', true)`);
   }
-});
+  const space = ownWorkspace ? randomUUID() : room;
+  await db.execute(sql`INSERT INTO users (id, email, name, kind, is_agent, email_verified)
+    VALUES (${user}, ${`${user}@test.invalid`}, 'Codex', 'agent', true, true)`);
+  await db.execute(sql`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (${randomUUID()}, ${org}, ${user}, 'member', true)`);
+  await db.execute(sql`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, is_active, created_by, runtime_kind)
+    VALUES (${id}, ${org}, ${user}, 'Codex', ${`codex-${id}`}, 'custom', 'test', true, true, ${owner}, 'codex')`);
+  if (ownWorkspace) {
+    await db.execute(sql`UPDATE users SET agent_employee_id = ${id} WHERE id = ${user}`);
+    await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${space}, ${org}, 'room', 'public', ${owner})`);
+    await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${space}, ${owner}), (${randomUUID()}, ${space}, ${user})`);
+  }
+  const first = bearer;
+  try {
+    bearer = (await issueAgentChannelToken({ orgId: org, employeeId: id, createdBy: owner, employeeName: 'Codex' })).raw;
+    const window = program('two');
+    bearer = first;
+    await window.connect();
+    await db.execute(sql`UPDATE agent_channel_connections SET last_seen_at = clock_timestamp() - interval '2 seconds' WHERE agent_employee_id = ${id}`);
+    await run({ orgId: org, employeeId: id, window, ask: async (content) => {
+      const messageId = randomUUID();
+      await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (${messageId}, ${org}, ${space}, ${owner}, ${content})`);
+      const { event } = await publishAgentChannelEvent({
+        orgId: org, employeeId: id, kind: 'message.created', sourceKind: 'message', sourceId: messageId, spaceId: space, actorUserId: owner,
+        payload: { content }, idempotencyKey: `message:${messageId}:employee:${id}`,
+      });
+      return event!.id;
+    } });
+  } finally {
+    bearer = first;
+    for (const table of ['agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens', 'agent_channel_events']) {
+      await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE agent_employee_id = ${id}`);
+    }
+    await db.execute(sql`UPDATE users SET agent_employee_id = null WHERE id = ${user}`);
+    if (ownWorkspace) {
+      await db.execute(sql`DELETE FROM messages WHERE org_id = ${org}`);
+      await db.execute(sql`DELETE FROM space_members WHERE space_id = ${space}`);
+      await db.execute(sql`DELETE FROM spaces WHERE id = ${space}`);
+    }
+    await db.execute(sql`DELETE FROM agent_employees WHERE id = ${id}`);
+    await db.execute(sql`DELETE FROM org_members WHERE user_id = ${user} OR (org_id = ${org} AND org_id <> ${orgId})`);
+    await db.execute(sql`DELETE FROM users WHERE id = ${user}`);
+    if (ownWorkspace) await db.execute(sql`DELETE FROM orgs WHERE id = ${org}`);
+  }
+}
+
+for (const ownWorkspace of [false, true]) {
+  test(`waiting agents in ${ownWorkspace ? 'two workspaces' : 'one workspace'} share one check a second, and each gets only its own question`, async (t) => {
+    await withSecondAgent(ownWorkspace, async (second) => {
+      const one = program('one');
+      await one.connect();
+      await heardSecondsAgo(2);
+      // A new connection sets itself up first, and that is not part of a look.
+      await Promise.all([db.execute(sql`SELECT pg_sleep(0.05)`), db.execute(sql`SELECT pg_sleep(0.05)`)]);
+      const query = t.mock.method(pg.Client.prototype, 'query');
+      const polls = [one.look(), second.window.look()];
+      await waitForPolls(2);
+      const entry = query.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      const checks = query.mock.calls.length - entry;
+      query.mock.restore();
+      assert.equal(entry, 2);
+      assert.equal(checks, 2);
+      const id = await ask('for the first agent');
+      assert.equal((await polls[0]!).body.events[0]?.id, id);
+      assert.equal(programPolls.size, 1, 'the second agent still waits');
+      if (ownWorkspace) {
+        const other = await second.ask('for the second agent');
+        assert.deepEqual((await polls[1]!).body.events.map((event: { id: string }) => event.id), [other]);
+      } else assert.deepEqual((await polls[1]!).body.events, []);
+    });
+  });
+}
+
+for (const failures of [1, 2]) {
+  test(`when the shared check fails ${failures === 1 ? 'once, nobody gets an error and work is still found' : 'twice in a row, the waits end with an error'}`, async (t) => {
+    await withSecondAgent(true, async (second) => {
+      const one = program('one');
+      await one.connect();
+      await heardSecondsAgo(2);
+      const log = t.mock.method(console, 'error', () => {});
+      const polls = [one.look(), second.window.look()];
+      await waitForPolls(2);
+      const original = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+      let failed = 0;
+      const query = t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+        if (failed >= failures) return original.apply(this, args);
+        failed++;
+        const error = new Error('connection lost');
+        const callback = args.at(-1);
+        if (typeof callback === 'function') return void setImmediate(callback as (error: Error) => void, error);
+        return Promise.reject(error);
+      });
+      for (let i = 0; i < 300 && failed < failures; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const lines = log.mock.calls.map(call => call.arguments).filter(line => String(line[0]).startsWith('[agent-channel] shared queue check failed'));
+      log.mock.restore();
+      query.mock.restore();
+      assert.equal(failed, failures);
+      assert.deepEqual(lines, Array.from({ length: failures }, () => ['[agent-channel] shared queue check failed']));
+      if (failures === 2) {
+        assert.deepEqual((await Promise.all(polls)).map(result => result.status), [500, 500]);
+        assert.equal(programPolls.size, 0);
+        return;
+      }
+      assert.equal(programPolls.size, 2);
+      const ids = [await ask('after the failure'), await second.ask('for the other one')];
+      const results = await Promise.all(polls);
+      assert.deepEqual(results.map(result => [result.status, result.body.events[0]?.id]), ids.map(id => [200, id]));
+    });
+  });
+}
 
 for (const [change, status, code] of [
   ['revoked key', 401, 'UNAUTHORIZED'], ['paused agent', 403, 'AGENT_PAUSED'], ['takeover', 409, 'AGENT_STARTED_ELSEWHERE'],
@@ -681,6 +861,43 @@ test('a remembered key still has to match the submitted key and the active row',
   } finally {
     await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = null WHERE id = ${id}`);
   }
+});
+
+test('a wrong key with a known prefix is compared once per request and refused as before', async (t) => {
+  const window = program('key');
+  await window.connect();
+  const original = bearer;
+  bearer = original.slice(0, -1) + (original.endsWith('a') ? 'b' : 'a');
+  const wrong = program('wrong');
+  bearer = original;
+  const compare = t.mock.method(bcrypt, 'compare');
+  const refusal = { status: 401, body: { error: 'Invalid channel bearer token', code: 'UNAUTHORIZED' } };
+  assert.deepEqual(await wrong.look(), refusal);
+  assert.equal(compare.mock.calls.length, 1);
+  assert.deepEqual(await wrong.look(), refusal);
+  assert.equal(compare.mock.calls.length, 2, 'nothing is remembered for the next request');
+  // The key of a removed agent is looked for among the ended ones too.
+  await db.execute(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${employeeId}`);
+  assert.deepEqual(await wrong.look(), refusal);
+  assert.equal(compare.mock.calls.length, 3);
+});
+
+test('two keys with the same prefix both work', async () => {
+  await withSecondAgent(true, async (second) => {
+    const original = bearer;
+    const twin = original.slice(0, 18) + randomUUID().replaceAll('-', '');
+    await db.execute(sql`UPDATE agent_channel_tokens SET token_prefix = ${twin.slice(0, 18)}, token_hash = ${await bcrypt.hash(twin, 4)}
+      WHERE agent_employee_id = ${second.employeeId}`);
+    bearer = twin;
+    const other = program('two');
+    bearer = original;
+    const window = program('one');
+    assert.equal((await window.connect()).status, 200);
+    assert.equal((await other.connect()).status, 200);
+    for (const look of [window.look, other.look]) assert.deepEqual([(await look()).status, (await look()).body.events], [200, []]);
+    const ids = [await ask('for the first key'), await second.ask('for the second key')];
+    assert.deepEqual([(await window.look()).body.events[0]?.id, (await other.look()).body.events[0]?.id], ids);
+  });
 });
 
 test('a second start takes over at once, and the first finishes its answer without holding up the next', async () => {
@@ -1095,8 +1312,15 @@ test('shutdown drains held polls and admits no more', async () => {
     return slowRead;
   });
   await inFlight;
+  const byHand = waitByHand(new AbortController().signal);
+  programPolls.notify(orgId, employeeId);
   const start = performance.now();
+  byHand.looks[0]!.answer(true);
+  await Promise.resolve();
   programPolls.stop();
+  programPolls.notify(orgId, employeeId);
+  assert.equal(await byHand.done, false, 'stopping wins over a find in the same tick');
+  assert.equal(byHand.looks.length, 1);
   await blocked;
   release();
   const id = await ask('while stopping');

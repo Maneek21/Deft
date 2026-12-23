@@ -329,6 +329,10 @@ export async function checkHeldQueue(tokenId: string) {
     nextRead = { tokenIds, rows: Promise.resolve().then(() => {
       nextRead = null;
       return readHeldQueues([...tokenIds]);
+    }).catch((error: unknown) => {
+      // Said once here, not once for every program that waits on it.
+      console.error('[agent-channel] shared queue check failed');
+      throw error;
     }) };
   }
   nextRead.tokenIds.add(tokenId);
@@ -338,7 +342,7 @@ export async function checkHeldQueue(tokenId: string) {
 // No connection is held between checks. All held polls look on the same beat,
 // so one read a second serves them all. Notifications prompt an extra look
 // without moving the regular checks for missed commits and expired leases.
-const held = new Set<{ agent: AgentKey; wake: () => void; check: () => void }>();
+const held = new Set<{ agent: AgentKey; end: () => void; notice: () => void; check: () => void }>();
 let stopping = false;
 let beat: ReturnType<typeof setInterval> | undefined;
 
@@ -348,54 +352,74 @@ export const programPolls = {
   get stopping() { return stopping; },
   stop() {
     stopping = true;
-    for (const poll of held) poll.wake();
+    for (const poll of held) poll.end();
   },
   notify(orgId: string, employeeId: string) {
-    for (const { agent, check } of held) {
-      if (agent.org_id === orgId && agent.employee_id === employeeId) check();
+    for (const { agent, notice } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) notice();
     }
   },
   /**
    * True when `changed` found something. After five seconds the program asks
    * again: a longer hold would leave a dead connection more time to take work.
+   * One failed look is tried again at the next beat; a second in a row ends the wait.
    */
   async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
     if (stopping || signal.aborted || held.size >= this.limit) return false;
-    let wake!: () => void;
-    let check!: () => void;
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const ready = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     let found = false;
     let checking = false;
-    let late = false;
-    const ready = new Promise<void>((resolve, reject) => {
-      wake = resolve;
-      check = async () => {
-        if (checking) return;
-        checking = true;
-        try {
-          if (await changed()) {
-            found = true;
-            resolve();
-          }
-        } catch (error) {
+    let noticed = false;
+    let failed = false;
+    // Once set, no new look starts.
+    let ending = false;
+    // The caller is gone or the server stops: whatever a look finds now is for the next poll.
+    let cancelled = false;
+    const end = () => {
+      cancelled = true;
+      ending = true;
+      resolve();
+    };
+    const check = async () => {
+      if (checking || ending) return;
+      checking = true;
+      noticed = false;
+      try {
+        found = await changed();
+        failed = false;
+        if (found) ending = true;
+      } catch (error) {
+        if (failed) {
+          ending = true;
           reject(error);
-        } finally {
-          checking = false;
-          if (late) resolve();
         }
-      };
-    });
-    const poll = { agent, wake, check };
-    // A look that has already started may have seen a question.
-    const deadline = setTimeout(() => {
-      late = true;
-      if (!checking) wake();
-    }, 5000);
-    held.add(poll);
-    beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
-    signal.addEventListener('abort', wake, { once: true });
+        failed = true;
+      } finally {
+        checking = false;
+        if (ending) resolve();
+      }
+      // After a failure the next beat looks for the notice too.
+      if (noticed && !failed) void check();
+    };
+    const notice = () => {
+      noticed = true;
+      if (!failed) void check();
+    };
+    const poll = { agent, end, notice, check };
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
+      held.add(poll);
+      beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
+      deadline = setTimeout(() => {
+        ending = true;
+        // A look that has already started may have seen a question.
+        if (!checking) resolve();
+      }, 5000);
+      signal.addEventListener('abort', end, { once: true });
       await ready;
-      return found;
+      return found && !cancelled;
     } finally {
       held.delete(poll);
       if (!held.size) {
@@ -403,7 +427,7 @@ export const programPolls = {
         beat = undefined;
       }
       clearTimeout(deadline);
-      signal.removeEventListener('abort', wake);
+      signal.removeEventListener('abort', end);
     }
   },
 };

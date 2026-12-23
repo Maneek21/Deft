@@ -52,6 +52,7 @@ import {
   updateAgentChannelCursor,
   type AgentChannelPrincipal,
   type AgentChannelAdapterMode,
+  type RefusedKeyRows,
 } from '../lib/agent-channel.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { executeSendMessage, executeTaskUpdate, verifyParentMessageMatches } from '../lib/mcp-tools/writes.js';
@@ -383,6 +384,7 @@ async function resolveChannelPrincipal(
   c: Context,
   callerSlug?: string | null,
   onUnhealthy?: Parameters<typeof resolveAgentChannelBearer>[1],
+  refused?: RefusedKeyRows,
 ): Promise<AgentChannelPrincipal | Response> {
   const bearer = extractBearer(c.req.header('Authorization'));
   if (!bearer) {
@@ -390,7 +392,7 @@ async function resolveChannelPrincipal(
   }
 
   try {
-    const resolved = await resolveAgentChannelBearer(bearer, onUnhealthy);
+    const resolved = await resolveAgentChannelBearer(bearer, onUnhealthy, refused);
     if (callerSlug && resolved.employee_slug !== callerSlug) {
       return errorResponse(c, 403, 'FORBIDDEN', `Declared caller_employee_slug "${callerSlug}" is not registered for this channel token`);
     }
@@ -728,7 +730,10 @@ agentChannelRoutes.get('/connect', async (c) => {
   });
 });
 
-agentChannelRoutes.get('/events', async (c) => await answerIdlePoll(c) ?? readChannelEvents(c));
+agentChannelRoutes.get('/events', async (c) => {
+  const refused: RefusedKeyRows = new Map();
+  return await answerIdlePoll(c, refused) ?? readChannelEvents(c, refused);
+});
 
 type PollMode = Exclude<ReturnType<typeof channelCompatibility>, Response>;
 
@@ -759,13 +764,13 @@ function emptyPoll(c: Context, compatibility: PollMode, older = false) {
  * for work, or a key, agent or program that may not have it, it returns null
  * and the request starts again below with fresh authority.
  */
-async function answerIdlePoll(c: Context, afterWait = false): Promise<Response | null> {
+async function answerIdlePoll(c: Context, refused: RefusedKeyRows, afterWait = false): Promise<Response | null> {
   const bearer = extractBearer(c.req.header('Authorization'));
   const compatibility = channelCompatibility(c);
   const workerId = channelWorkerId(c.req.query('worker_id') ?? '');
   if (!bearer || isResponse(compatibility) || !workerId || c.req.query('kind')?.trim()) return null;
   const { personal, legacy } = pollKind(compatibility, false);
-  const queue = await findIdlePoll(bearer, workerId, personal, compatibility.adapterMode);
+  const queue = await findIdlePoll(bearer, workerId, personal, compatibility.adapterMode, refused);
   const callerSlug = c.req.query('caller_employee_slug');
   if (!queue || (callerSlug && callerSlug !== queue.employee_slug)) return null;
   if (queue.available || !(personal || legacy || queue.runtime_kind === 'hermes')) return null;
@@ -790,13 +795,13 @@ async function answerIdlePoll(c: Context, afterWait = false): Promise<Response |
     });
     if (closed()) return emptyPoll(c, compatibility);
     // A notification is only a hint. Repeat the entire request once with fresh authority.
-    if (changed) return (heartbeatOnly ? await answerIdlePoll(c, true) : null) ?? readChannelEvents(c, true);
+    if (changed) return (heartbeatOnly ? await answerIdlePoll(c, refused, true) : null) ?? readChannelEvents(c, refused, true);
   }
   return emptyPoll(c, compatibility, older);
 }
 
-async function readChannelEvents(c: Context, afterWait = false): Promise<Response> {
-  const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'));
+async function readChannelEvents(c: Context, refused: RefusedKeyRows, afterWait = false): Promise<Response> {
+  const principal = await resolveChannelPrincipal(c, c.req.query('caller_employee_slug'), undefined, refused);
   if (isResponse(principal)) return principal;
   const compatibility = channelCompatibility(c);
   if (isResponse(compatibility)) return compatibility;

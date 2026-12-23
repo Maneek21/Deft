@@ -343,11 +343,18 @@ const verifiedKeys = new Map<string, { digest: Buffer; until: number }>();
 const MAX_VERIFIED_KEYS = 512;
 const VERIFIED_KEY_MS = 60_000;
 
-async function matchesChannelKey(bearer: string, row: { token_id: string; token_hash: string }) {
+/** Rows, by id and hash, that the key of one request does not match. Never kept for another request. */
+export type RefusedKeyRows = Map<string, string>;
+
+async function matchesChannelKey(bearer: string, row: { token_id: string; token_hash: string }, refused?: RefusedKeyRows) {
+  if (refused?.get(row.token_id) === row.token_hash) return false;
   const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
   const recent = verifiedKeys.get(row.token_id);
   if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return true;
-  if (!await bcrypt.compare(bearer, row.token_hash)) return false;
+  if (!await bcrypt.compare(bearer, row.token_hash)) {
+    refused?.set(row.token_id, row.token_hash);
+    return false;
+  }
   verifiedKeys.delete(row.token_id);
   if (verifiedKeys.size >= MAX_VERIFIED_KEYS) {
     const oldest = verifiedKeys.keys().next().value;
@@ -364,11 +371,13 @@ async function recordKeyUse(row: { org_id: string; token_id: string }) {
 }
 
 /** The queue behind a key that may poll. Undefined for any other key: the ordinary path says why. */
-export async function findIdlePoll(bearer: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode) {
+export async function findIdlePoll(
+  bearer: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode, refused: RefusedKeyRows,
+) {
   if (!bearer.startsWith('deft_ch_') || bearer.length < 18) return undefined;
   for (const row of await readIdlePolls(bearer.slice(0, 18), workerId, personal, mode)) {
     // eslint-disable-next-line no-await-in-loop
-    if (!await matchesChannelKey(bearer, row)) continue;
+    if (!await matchesChannelKey(bearer, row, refused)) continue;
     if (row.record_use) await recordKeyUse(row);
     const { token_id, token_hash: _, trust_level, ...rest } = row;
     return { ...rest, channel_token_id: token_id, trust_level: trust_level as AgentChannelPrincipal['trust_level'] };
@@ -379,6 +388,7 @@ export async function findIdlePoll(bearer: string, workerId: string, personal: b
 export async function resolveAgentChannelBearer(
   bearer: string,
   onUnhealthy?: (agent: Pick<AgentChannelPrincipal, 'org_id' | 'employee_id' | 'employee_slug'>) => Promise<void>,
+  refused: RefusedKeyRows = new Map(),
 ): Promise<AgentChannelPrincipal> {
   if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
@@ -413,7 +423,7 @@ export async function resolveAgentChannelBearer(
 
   for (const row of candidates) {
     // eslint-disable-next-line no-await-in-loop
-    const ok = await matchesChannelKey(bearer, row);
+    const ok = await matchesChannelKey(bearer, row, refused);
     if (!ok) continue;
     if (row.is_deleted) throw agentRemovedError();
     if (row.unhealthy) {
@@ -439,7 +449,7 @@ export async function resolveAgentChannelBearer(
 
   // Removing an agent ends its keys. Only someone who held one is told so.
   const ended = await db
-    .select({ token_hash: agentChannelTokens.token_hash })
+    .select({ token_id: agentChannelTokens.id, token_hash: agentChannelTokens.token_hash })
     .from(agentChannelTokens)
     .innerJoin(agentEmployees, eq(agentChannelTokens.agent_employee_id, agentEmployees.id))
     .where(and(
@@ -447,6 +457,7 @@ export async function resolveAgentChannelBearer(
       eq(agentEmployees.is_deleted, true),
     ));
   for (const row of ended) {
+    if (refused.get(row.token_id) === row.token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
     if (await bcrypt.compare(bearer, row.token_hash)) throw agentRemovedError();
   }
