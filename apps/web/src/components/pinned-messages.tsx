@@ -165,8 +165,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
               Couldn&apos;t unpin the message. Try again.
             </div>
           )}
-          {items.map(({ pin, parts }) => {
-            return (
+          {items.map(({ pin, parts }) => (
               <div
                 key={pin.id}
                 className="pinned-dropdown-item relative flex gap-3 px-3 py-3 md:px-5"
@@ -186,12 +185,12 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
                       {formatShortDate(pin.created_at)}
                     </span>
                   </div>
-                  <p className="text-[14px] leading-[21px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                  <p className={`text-[14px] leading-[21px] [overflow-wrap:anywhere] ${parts.some((part) => part.kind === 'link' || part.kind === 'ref') ? 'max-md:leading-[28px] pointer-coarse:leading-[28px]' : ''}`} style={{ color: 'var(--on-surface-variant)' }}>
                     {parts.map((part, index) => {
                       if (part.kind === 'text') return part.text;
                       if (part.kind === 'person') return <NativeReferenceName key={index} kind="person" id={part.id} />;
                       if (part.kind === 'ref') return <span key={index} className="relative"><NativeReferenceChip kind={part.refKind} id={part.id} /></span>;
-                      // The space above and below is for a finger; it moves no line.
+                      // The space above and below is for a finger; it moves no line, and the taller lines keep one link off the next.
                       return <MessageLink key={index} link={part} onFollow={close} className="relative underline max-md:py-3 pointer-coarse:py-3">{part.label}</MessageLink>;
                     })}
                   </p>
@@ -204,8 +203,7 @@ export function PinnedBar({ spaceId, pins, onUnpinned, onGoTo, expanded, onExpan
                   Unpin
                 </button>
               </div>
-            );
-          })}
+          ))}
         </div>
       )}
     </>

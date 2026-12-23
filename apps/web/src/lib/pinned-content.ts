@@ -140,16 +140,18 @@ function cut(parts: readonly PinnedPart[], limit: number, keepLinks: boolean): P
 /** For the bar's one line: the words, the first links to stand after them, and how many more there are. */
 export function barContent(parts: readonly PinnedPart[]): { text: PinnedText[]; links: Array<PinnedLink | PinnedRef>; more: number } {
   const links = parts.filter((part) => part.kind === 'link' || part.kind === 'ref');
-  const said = parts.some((part) => part.kind === 'person' || (part.kind === 'text' && /[\p{L}\p{N}\p{S}]/u.test(part.text)));
+  const says = (part: PinnedPart) => part.kind === 'person' || (part.kind === 'text' && /[\p{L}\p{N}\p{S}]/u.test(part.text));
+  const first = parts.findIndex((part) => part.kind === 'link' || part.kind === 'ref');
+  // Links that end the message, all of them shown, follow its words as they are: "Read" and then the link.
+  const ends = first >= 0 && links.length <= BAR_LINKS && !parts.slice(first).some(says);
+  const said = ends ? parts.slice(0, first) : parts;
   const words: PinnedPart[] = [];
-  if (said) {
-    parts.forEach((part, index) => {
+  if (said.some(says)) {
+    said.forEach((part, index) => {
       if (part.kind === 'text' || part.kind === 'person') words.push(part);
       else if (part.kind === 'link' && !part.bare) words.push({ kind: 'text', text: part.label });
       // An address stands with the links: its place in a sentence is marked, its place at the end is not.
-      else if (parts.slice(index + 1).some((next) => next.kind === 'person' || (next.kind === 'link' && !next.bare) || (next.kind === 'text' && next.text.trim()))) {
-        words.push({ kind: 'text', text: '…' });
-      }
+      else if (said.slice(index + 1).some((next) => says(next) || (next.kind === 'link' && !next.bare))) words.push({ kind: 'text', text: '…' });
     });
   }
   return { text: cut(tidy(words), BAR_TEXT, false) as PinnedText[], links: links.slice(0, BAR_LINKS), more: Math.max(0, links.length - BAR_LINKS) };

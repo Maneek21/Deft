@@ -52,6 +52,8 @@ test('the bar shows three links and says how many more there are', () => {
 
 test('the bar does not say an address twice, nor words that are only a link', () => {
   assert.equal(words(barContent(pinnedParts('Board: https://b.test/2')).text as PinnedPart[]), 'Board:');
+  assert.equal(words(barContent(pinnedParts('Read [the plan](https://b.test/2), [the budget](https://b.test/3).')).text as PinnedPart[]), 'Read');
+  assert.equal(words(barContent(pinnedParts('Read [the plan](https://b.test/2) today')).text as PinnedPart[]), 'Read the plan today');
   assert.deepEqual(barContent(pinnedParts('[the plan](https://b.test/2)')).text, []);
   assert.deepEqual(barContent(pinnedParts('https://b.test/2')).text, []);
 });

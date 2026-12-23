@@ -220,6 +220,11 @@ test('on a phone every link takes a finger, and the bar is at most two lines abo
     const under = await list.boundingBox();
     assert.equal(Math.round(under.y), Math.round(box.y + box.height));
     assert.ok((await list.locator('a[href="https://e.test/5"]').boundingBox()).height >= 40);
+    // Links on lines right under each other: a tap in the middle of one reaches that one.
+    assert.deepEqual(await list.locator('p a').evaluateAll((all: HTMLElement[]) => all.filter((a) => {
+      const box = a.getClientRects()[0]!;
+      return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) !== a;
+    }).map((a) => a.textContent)), []);
     await page.evaluate(() => { (window as any).__pins = (window as any).__pins.slice(1); });
     await page.evaluate(() => (window as any).__deftDeliver('pins:updated', { space_id: 's1' }));
     await bar.getByText('No links here').waitFor();
