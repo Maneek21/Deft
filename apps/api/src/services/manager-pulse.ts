@@ -12,8 +12,7 @@ import {
 import { eq, and, gte, sql } from 'drizzle-orm';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
-import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
-import { teamPeople, workloadByPerson } from '../lib/team-workload.js';
+import { teamPeople, workloadByPerson, workloadDays } from '../lib/team-workload.js';
 
 type HealthStatus = 'green' | 'yellow' | 'red';
 
@@ -62,14 +61,13 @@ export async function generateManagerPulse(
 
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-  // The pulse is the manager's, so a task is overdue once its day has ended
-  // for them (lib/task-dates.ts).
-  const today = calendarDayInZone(await resolveViewerTimezone({ userId: managerId, orgId }), 0, now);
-
+  // The health word stands beside the numbers of the Team card, so it goes by
+  // the same tasks and the same days, the workspace's (lib/team-workload.ts).
   // Only tasks the manager may see (lib/task-visibility.ts), each for everyone it is assigned to.
-  const workload = await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId)], days: { today, week_end: today } });
+  const workload = await workloadByPerson(orgId, {
+    readable: [visibleTaskCondition(managerId)], days: await workloadDays(orgId), finishedDays: 7,
+  });
 
   const healthCards: HealthCard[] = [];
   const actionItems: ActionItem[] = [];
@@ -106,6 +104,7 @@ export async function generateManagerPulse(
       .where(
         and(
           eq(agentNudges.org_id, orgId),
+          eq(tasks.is_deleted, false),
           // Only nudges about tasks the manager may see (lib/task-visibility.ts).
           visibleTaskSql(managerId),
           eq(agentNudges.user_id, member.userId),
@@ -166,20 +165,7 @@ export async function generateManagerPulse(
     healthCards.push(card);
 
     // Track wins — tasks completed this week
-    const [completedRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.org_id, orgId),
-          eq(tasks.assignee_id, member.userId),
-          // The pulse is the manager's: only tasks they may see (lib/task-visibility.ts).
-          visibleTaskSql(managerId),
-          eq(tasks.status, 'done'),
-          gte(tasks.updated_at, oneWeekAgo),
-        ),
-      );
-    const completedThisWeek = Number(completedRow?.count ?? 0);
+    const completedThisWeek = workload.get(member.userId)?.done ?? 0;
     if (completedThisWeek > 0) {
       wins.push(`${member.name} completed ${completedThisWeek} task(s) this week`);
     }

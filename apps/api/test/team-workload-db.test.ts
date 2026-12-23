@@ -8,13 +8,17 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { format } from 'node:util';
+import { DrizzleQueryError } from 'drizzle-orm';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { parseCsvMatrix } from '@deft/sheet-schema';
 import { managerRoutes } from '../src/routes/manager.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { authMiddleware } from '../src/middleware/auth.js';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { env } from '../src/lib/env.js';
+import { generateManagerPulse } from '../src/services/manager-pulse.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import { issueScopedEmployeeMcpToken } from '../src/lib/mcp-token.js';
@@ -34,7 +38,7 @@ const nameOf = (who: string) => `${who} ${run}`;
 const project = randomUUID(), scoped = randomUUID(), archived = randomUUID(), deletedProject = randomUUID(), foreign = randomUUID();
 const employee = randomUUID(), scopedEmployee = randomUUID();
 const tokens: Record<string, string> = {};
-let agentKey = '';
+let agentKey = '', deletedTask = '';
 
 const app = new Hono();
 app.use('/api/*', authMiddleware);
@@ -44,13 +48,13 @@ const get = (who: string, path: string) => app.request(path, { headers: { Author
 const day = (offset: number) => calendarDayInZone(WORKSPACE_TZ, offset);
 
 let number = 0;
-type Task = { title: string; to?: string | null; also?: string[]; status?: string; due?: number; in?: string; org?: string; parent?: string; restricted?: boolean; template?: boolean; deleted?: boolean; doneDaysAgo?: number };
+type Task = { title: string; to?: string | null; also?: string[]; status?: string; due?: number; in?: string; org?: string; parent?: string; restricted?: boolean; template?: boolean; deleted?: boolean; doneDaysAgo?: number; madeDaysAgo?: number };
 async function task(t: Task): Promise<string> {
   const id = randomUUID();
-  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, assignee_id, created_by, due_date, parent_task_id, metadata, is_template, is_deleted)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, assignee_id, created_by, due_date, parent_task_id, metadata, is_template, is_deleted, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() - make_interval(days => $14))`,
   [id, t.org ?? org, t.in ?? project, ++number, t.title, t.status ?? 'todo', t.to ?? null, t.org ? outsider : admin, t.due === undefined ? null : `${day(t.due)}T00:00:00.000Z`,
-    t.parent ?? null, t.restricted ? JSON.stringify({ visibility: 'restricted' }) : null, t.template ?? false, t.deleted ?? false]);
+    t.parent ?? null, t.restricted ? JSON.stringify({ visibility: 'restricted' }) : null, t.template ?? false, t.deleted ?? false, t.madeDaysAgo ?? 0]);
   for (const user of t.also ?? []) await c.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [id, user]);
   if (t.doneDaysAgo !== undefined) {
     await c.query(`INSERT INTO task_activity (id, org_id, task_id, action, field, old_value, new_value, created_at)
@@ -90,10 +94,15 @@ before(async () => {
   await task({ title: 'done late', to: member, also: [mate], status: 'done', due: -3, doneDaysAgo: 3 });
   await task({ title: 'done long ago', to: member, status: 'done', due: -40, doneDaysAgo: 30 });
   await task({ title: 'cancelled', to: member, status: 'cancelled', due: -3 });
+  await task({ title: 'made as done', to: guest, status: 'done', madeDaysAgo: 3 });
+  await task({ title: 'made as done long ago', to: guest, status: 'done', madeDaysAgo: 30 });
+  await task({ title: 'made as done, opened and finished again', to: guest, status: 'done', madeDaysAgo: 5, doneDaysAgo: 3 });
+  await task({ title: 'made as done, finished again long ago', to: guest, status: 'done', madeDaysAgo: 40, doneDaysAgo: 30 });
   // None of these are in a task list.
+  await task({ title: 'deleted, done', to: member, status: 'done', deleted: true, doneDaysAgo: 2 });
   await task({ title: 'subtask', to: member, due: -1, parent });
   await task({ title: 'template', to: member, due: -1, template: true });
-  await task({ title: 'deleted', to: member, due: -1, deleted: true });
+  deletedTask = await task({ title: 'deleted', to: member, due: -1, deleted: true });
   await task({ title: 'archived project', to: member, due: -1, in: archived });
   await task({ title: 'deleted project', to: member, due: -1, in: deletedProject });
   // Admin made it, member has it, nobody else may see it.
@@ -110,6 +119,8 @@ before(async () => {
 });
 
 after(async () => {
+  await c.query('DELETE FROM team_health_snapshots WHERE org_id = $1', [org]);
+  await c.query('DELETE FROM agent_nudges WHERE org_id = $1', [org]);
   for (const id of [org, otherOrg]) {
     await c.query('DELETE FROM task_activity WHERE org_id = $1', [id]);
     await c.query('DELETE FROM audit_log WHERE org_id = $1', [id]).catch(() => undefined);
@@ -143,6 +154,40 @@ test('the card counts each person\'s tasks, co-assignees too, by the workspace\'
   assert.deepEqual(counts(of(body, guest)), [0, 0, 0]);
   assert.deepEqual(body.people.map((person) => person.user_id), [member, mate, admin, guest],
     'most overdue first; not the viewer, an agent, or anyone deactivated or removed');
+});
+
+test('the health word beside a person goes by the same tasks and days as the numbers', async () => {
+  for (const who of [member, mate]) {
+    await c.query(`INSERT INTO agent_nudges (id, org_id, user_id, task_id, nudge_type, message) VALUES (gen_random_uuid()::text, $1, $2, $3, 'stalled', 'Stalled')`, [org, who, deletedTask]);
+  }
+  const key = env.ANTHROPIC_API_KEY;
+  env.ANTHROPIC_API_KEY = '';
+  const pulse = await generateManagerPulse(owner, org).finally(() => { env.ANTHROPIC_API_KEY = key; });
+  const body = await card('owner');
+  assert.equal(pulse.healthCards.length, body.people.length);
+  for (const health of pulse.healthCards) {
+    const person = of(body, health.userId)!;
+    assert.deepEqual([health.activeTasks, health.overdueTasks], [person.active, person.overdue], person.name);
+    assert.deepEqual(health.blockers, [], 'a deleted task holds nobody up');
+    if (person.overdue > 0) assert.equal(health.status, 'yellow', person.name);
+  }
+  assert.deepEqual(pulse.wins, [`${nameOf('guest')} completed 2 task(s) this week`, `${nameOf('mate')} completed 1 task(s) this week`, `${nameOf('member')} completed 1 task(s) this week`]);
+});
+
+test('a failed read is logged by its code and the database\'s message, without the query', async (t) => {
+  const failing = new Hono();
+  failing.use('*', async (ctx, next) => { ctx.set('user' as never, { id: owner, org_id: org } as never); await next(); });
+  failing.route('/', managerRoutes);
+  const cause = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+  t.mock.method(db, 'select', () => { throw new DrizzleQueryError('select the title', [nameOf('member')], cause); });
+  const logged: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => { logged.push(format(...args)); });
+  const res = await failing.request('/team-workload');
+  assert.equal(res.status, 500);
+  assert.equal((await res.json()).code, 'INTERNAL_ERROR');
+  assert.equal(logged.length, 1);
+  assert.match(logged[0]!, /code=57014.*canceling statement due to statement timeout/);
+  assert.ok(!logged[0]!.includes('select the title') && !logged[0]!.includes(nameOf('member')), logged[0]);
 });
 
 test('a restricted task counts only for a viewer who may see it', async () => {
@@ -239,10 +284,12 @@ test('Defty\'s workload has the card\'s overdue and due-this-week numbers, and w
   assert.deepEqual(row(seven, 'member'), { user_name: nameOf('member'), todo: 4, in_progress: 1, in_review: 1, overdue: 3, due_this_week: 2, done: 1, total: 7 });
   assert.deepEqual(row(seven, 'mate'), { user_name: nameOf('mate'), todo: 3, in_progress: 0, in_review: 0, overdue: 1, due_this_week: 2, done: 1, total: 4 });
   assert.equal(row(seven, 'bot')!.overdue, 1, 'agents stay in this answer');
+  assert.deepEqual(['gone', 'removed'].map((who) => row(seven, who)), [undefined, undefined], 'not someone deactivated or removed');
   const month = (await executeToolCall('get_team_workload', { days: 45 }, org, owner)).result as ToolRow[];
   assert.equal(row(month, 'member')!.done, 2);
   const day1 = (await executeToolCall('get_team_workload', { days: 1 }, org, owner)).result as ToolRow[];
   assert.equal(row(day1, 'member')!.done, 0);
+  assert.deepEqual([day1, seven, month].map((rows) => row(rows, 'guest')?.done ?? 0), [0, 2, 4], 'a task made as done is finished on the day it was made, once');
   const refused = await executeToolCall('get_team_workload', {}, org, guest);
   assert.equal(refused.result.code, 'NOT_AVAILABLE_TO_GUESTS');
 });
@@ -251,6 +298,8 @@ test('an employee\'s team_workload keeps to its projects and passes the days on'
   const ctx = (id: string, slug: string) => ({ org_id: org, employee_id: id, employee_slug: `${slug}-${run}`, trust_level: 'standard' as const });
   const all = payload(await teamWorkload({ days: 45 }, ctx(employee, 'helper')) as never) as ToolRow[];
   assert.deepEqual([row(all, 'member')!.overdue, row(all, 'member')!.due_this_week, row(all, 'member')!.done], [3, 2, 2]);
+  assert.equal(row(all, 'bot')!.overdue, 1);
+  assert.deepEqual(['gone', 'removed'].map((who) => row(all, who)), [undefined, undefined]);
   const few = payload(await teamWorkload({}, ctx(scopedEmployee, 'scoped')) as never) as ToolRow[];
   assert.deepEqual(few.map((entry) => [entry.user_name, entry.due_this_week, entry.total]), [[nameOf('mate'), 1, 1]]);
 });
