@@ -127,7 +127,7 @@ function bestGap(n: number, m: number, score: (i: number, j: number) => number):
 }
 
 /** Match type and text first, then pair edited children by type only within the remaining gaps. */
-function blockMatches(before: JSONContent[], after: JSONContent[], budget: Budget) {
+export function blockMatches(before: JSONContent[], after: JSONContent[], budget: Budget) {
   const key = (child: JSONContent) => child.type + ':' + jsonToText(child);
   const a = before.map(key);
   const b = after.map(key);
