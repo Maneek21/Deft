@@ -2,8 +2,8 @@ import { Extension, type AnyExtension, type JSONContent, type MarkdownToken } fr
 import { MarkdownManager } from '@tiptap/markdown';
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { BLOCK_ID_COMMENT, ensureBlockIds } from './blocks';
-import { emptyDocument, plainJson } from './convert';
-import { claimsEmbed, embedPlainLink } from './embeds';
+import { embedsAsLinks, emptyDocument, plainJson } from './convert';
+import { claimsEmbed, embedFromRef, embedPlainLink } from './embeds';
 import { HEADING_LEVELS, documentSchemaExtensions, getDocumentSchema } from './extensions';
 import { htmlToJson, jsonToHtml, parseHtmlInWindowForImport, withLockedHtmlWindow } from './html';
 import type { Window as HappyWindow } from 'happy-dom';
@@ -35,7 +35,7 @@ const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(
 // backslash in the input is always escaped along with the rest.
 const escapeImageText = (value: string) => value.replace(/[\\[\]]/g, '\\$&');
 /** The text of an embed's link: every character Markdown or HTML could read as markup is escaped. */
-const escapeLinkText = (value: string) => value.replace(/[\\`*_{}[\]<>&~|!#]/g, '\\$&');
+const escapeLinkText = (value: string) => value.replace(/[\\`*_{}[\]()<>&~|!#]/g, '\\$&');
 const escapeTitle = (value: string) => value.replace(/[\\"]/g, '\\$&');
 /** A link destination: inside `<…>` when it holds whitespace or an angle bracket, otherwise bare. */
 const escapeDestination = (url: string) =>
@@ -64,8 +64,8 @@ function imageFromToken(token: MarkdownToken): JSONContent {
   return {
     type: 'image',
     attrs: {
-      // Markdown holds an embed as a plain link, never as an image.
-      src: file || claimsEmbed(href) ? null : href || null,
+      // A well-formed reference becomes a plain link once the whole document is read (embedsAsLinks).
+      src: file || (claimsEmbed(href) && !embedFromRef(href)) ? null : href || null,
       alt: token.text ? unescapeMarkdown(String(token.text)) : null,
       title: token.title || null,
       fileId: file || null,
@@ -157,6 +157,13 @@ function emptyBlockMarkdown(node: JSONContent): string {
   return node.type === 'heading' ? '#'.repeat(Number(node.attrs?.level) || 1) : '&nbsp;';
 }
 
+/** Every embed inside a paragraph, so its link stands on lines of its own in a list too. What is written as HTML does this itself (jsonToHtml). */
+function embedInParagraph(node: JSONContent): JSONContent {
+  if (embedPlainLink(node)) return { type: 'paragraph', content: [node] };
+  if (!node.content || node.type === Callout.name || node.type === Toggle.name) return node;
+  return { ...node, content: node.content.map(embedInParagraph) };
+}
+
 /**
  * The document as Markdown, top-level blocks separated by a blank line.
  * With `blockIds`, it runs `ensureBlockIds` on a copy first, so every
@@ -169,7 +176,7 @@ export function jsonToMarkdown(json: JSONContent, opts: { blockIds?: boolean } =
   const source = opts.blockIds ? ensureBlockIds(json) : json;
   const parts: string[] = [];
   for (const node of source.content ?? []) {
-    const body = markdown.serialize({ type: 'doc', content: [node] }).replace(/^\n+|\n+$/g, '');
+    const body = markdown.serialize({ type: 'doc', content: [embedInParagraph(node)] }).replace(/^\n+|\n+$/g, '');
     const id: unknown = node.attrs?.id;
     if (opts.blockIds && typeof id === 'string') parts.push(`<!-- block:${id} -->\n${body || emptyBlockMarkdown(node)}`);
     else if (body) parts.push(body);
@@ -267,7 +274,7 @@ export function markdownToJson(markdown: string): JSONContent {
   const parsed = markdownManager().parse(markdown);
   const content = liftBlocksOutOfTextblocks(cleanParsed(applyBlockIds(parsed.content ?? [])));
   if (!content.length) return emptyDocument();
-  return plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content })));
+  return embedsAsLinks(plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content }))));
 }
 
 /** Strips UTF-8 BOM and YAML front matter (`--- ... ---`) from the start of a Markdown file. */
@@ -306,7 +313,7 @@ export function markdownToJsonForImport(
       const parsed = markdownManager().parse(cleaned);
       const content = liftBlocksOutOfTextblocks(cleanParsed(applyBlockIds(parsed.content ?? [])));
       const json = content.length
-        ? plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content })))
+        ? embedsAsLinks(plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content }))))
         : emptyDocument();
       return { json, dropped: ctx.dropped, htmlBlocksTruncated: ctx.htmlBlocksTruncated };
     } finally {

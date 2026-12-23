@@ -13,6 +13,7 @@ export {
   applyJsonToYDoc,
   jsonToText,
   jsonToYDoc,
+  normalizeJson,
   removeFileImageSources,
   withoutFileImageSources,
   yDocToJson,

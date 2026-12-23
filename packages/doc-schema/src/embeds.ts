@@ -23,8 +23,13 @@ const VIDEO = /^(?:(youtube)\/([A-Za-z0-9_-]{11})|(loom)\/([a-f0-9]{32}))(?:\/([
 /** The addresses a frame may load from; the page policy (apps/web/next.config.ts) lists the same three. */
 export const EMBED_FRAME_ORIGINS = ['https://embed.figma.com', 'https://www.youtube-nocookie.com', 'https://www.loom.com'] as const;
 
-/** The longest name the editor lets someone type. */
+/** The longest name an embed has, whoever wrote it. */
 export const EMBED_NAME_MAX = 200;
+
+/** A name on one line: cut to the limit first (never through a character's two halves), then its spacing. */
+function embedName(value: string): string {
+  return value.slice(0, EMBED_NAME_MAX).replace(/[\uD800-\uDBFF]$/, '').replace(/\s+/g, ' ').trim();
+}
 
 export const SITE_NAMES = { figma: 'Figma', youtube: 'YouTube', loom: 'Loom' } as const;
 
@@ -47,8 +52,24 @@ export function embedFromRef(src: unknown): Embed | null {
   return typeof src === 'string' && src.startsWith(SCHEME) ? parseRef(src.slice(SCHEME.length)) : null;
 }
 
-/** True for a `src` that claims to be a reference, well formed or not. */
-export const claimsEmbed = (src: unknown): boolean => typeof src === 'string' && src.trimStart().toLowerCase().startsWith(SCHEME);
+/** True for a `src` that claims to be a reference, well formed or not, whatever spaces and control characters come first. */
+export const claimsEmbed = (src: unknown): boolean =>
+  typeof src === 'string' && src.replace(/^[\s\p{Cc}]+/u, '').slice(0, SCHEME.length).toLowerCase() === SCHEME;
+
+/**
+ * The attributes of an image with a reference that must be stored otherwise,
+ * with the value to store (null: none): a reference that isn't in its exact
+ * form, any title, where an address could be kept, and a name over the limit.
+ */
+export function embedAttributeFixes(attrs: Record<string, unknown>): Record<string, string | null> {
+  if (!claimsEmbed(attrs.src)) return {};
+  const fixes: Record<string, string | null> = {};
+  if (attrs.title != null) fixes.title = null;
+  if (!embedFromRef(attrs.src)) fixes.src = null;
+  else if (attrs.alt != null && typeof attrs.alt !== 'string') fixes.alt = null;
+  else if (typeof attrs.alt === 'string' && attrs.alt.length > EMBED_NAME_MAX) fixes.alt = embedName(attrs.alt) || null;
+  return fixes;
+}
 
 /** `90`, `90s`, `1m30s` or `1h2m3s` in seconds; null for none, zero or anything else. */
 function startSeconds(value: string | null): number | null {
@@ -61,22 +82,35 @@ function startSeconds(value: string | null): number | null {
 const FIGMA_KINDS: Readonly<Record<string, string>> = { file: 'design', design: 'design', proto: 'proto', board: 'board' };
 const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'www.youtube-nocookie.com']);
 
+/** True for the path or query of a Figma branch: another file than the one its address starts with. */
+function namesFigmaBranch(url: URL, title: string): boolean {
+  let name = title;
+  try {
+    name = decodeURIComponent(title);
+  } catch {
+    // Not an encoding: the title as it is.
+  }
+  return name.trim().toLowerCase() === 'branch' || [...url.searchParams.keys()].some((key) => /^branch/i.test(key));
+}
+
+/** The reference an address of one of the known forms gives: each has an exact number of parts, a slash at the end apart. */
 function refFromUrl(url: URL): string | null {
-  const [first = '', second = '', third] = url.pathname.split('/').slice(1);
-  const start = startSeconds(url.searchParams.get('t') ?? url.searchParams.get('start'));
+  const parts = url.pathname.replace(/\/$/, '').split('/').slice(1);
+  const [first = '', second = '', third = ''] = parts;
+  const start = startSeconds(url.searchParams.get('t') || url.searchParams.get('start'));
   const at = start ? `/${start}` : '';
   if (url.hostname === 'figma.com' || url.hostname === 'www.figma.com' || url.hostname === 'embed.figma.com') {
-    // A branch is another file than the one its address starts with.
-    const kind = Object.hasOwn(FIGMA_KINDS, first) && third !== 'branch' ? FIGMA_KINDS[first] : null;
-    return kind ? `figma/${kind}/${second}` : null;
+    // The kind and the key, then the file's title or nothing.
+    if ((parts.length !== 2 && parts.length !== 3) || !Object.hasOwn(FIGMA_KINDS, first) || namesFigmaBranch(url, third)) return null;
+    return `figma/${FIGMA_KINDS[first]}/${second}`;
   }
-  if (url.hostname === 'youtu.be') return `youtube/${first}${at}`;
+  if (url.hostname === 'youtu.be') return parts.length === 1 ? `youtube/${first}${at}` : null;
   if (YOUTUBE_HOSTS.has(url.hostname)) {
-    if (first === 'watch') return `youtube/${url.searchParams.get('v') ?? ''}${at}`;
-    return ['embed', 'shorts', 'live'].includes(first) ? `youtube/${second}${at}` : null;
+    if (first === 'watch') return parts.length === 1 ? `youtube/${url.searchParams.get('v') ?? ''}${at}` : null;
+    return parts.length === 2 && ['embed', 'shorts', 'live'].includes(first) ? `youtube/${second}${at}` : null;
   }
   if (url.hostname === 'loom.com' || url.hostname === 'www.loom.com') {
-    return first === 'share' || first === 'embed' ? `loom/${second}${at}` : null;
+    return parts.length === 2 && (first === 'share' || first === 'embed') ? `loom/${second}${at}` : null;
   }
   return null;
 }
@@ -85,6 +119,8 @@ function refFromUrl(url: URL): string | null {
 export function embedFromAddress(text: string): Embed | null {
   const address = text.trim();
   if (!address || address.length > 2_000 || /\s/.test(address)) return null;
+  // Anything before an "@" in the host's place is a user name, an empty one too.
+  if (/^(?:[a-z][a-z0-9+.-]*:)?[\\/]*[^\\/?#]*@/i.test(address)) return null;
   let url: URL;
   try {
     url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(address) ? address : `https://${address}`);
@@ -135,12 +171,12 @@ export function embedOfNode(node: EmbedNode): { embed: Embed; name: string } | n
   if (node.type !== 'image' || node.attrs?.fileId) return null;
   const embed = embedFromRef(node.attrs?.src);
   if (!embed) return null;
-  return { embed, name: typeof node.attrs?.alt === 'string' ? node.attrs.alt.replace(/\s+/g, ' ').trim() : '' };
+  return { embed, name: typeof node.attrs?.alt === 'string' ? embedName(node.attrs.alt) : '' };
 }
 
 /** The node an embed is stored as. */
 export function embedNode(embed: Embed, name = ''): { type: 'image'; attrs: { src: string; alt: string | null } } {
-  return { type: 'image', attrs: { src: `${SCHEME}${embedRef(embed)}`, alt: name.replace(/\s+/g, ' ').trim() || null } };
+  return { type: 'image', attrs: { src: `${SCHEME}${embedRef(embed)}`, alt: embedName(name) || null } };
 }
 
 /** The plain link an embed is everywhere but in an open document: its name, else what it is, and its address. */

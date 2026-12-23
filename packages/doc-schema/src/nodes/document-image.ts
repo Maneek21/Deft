@@ -34,8 +34,9 @@ const fileIdOf = (el: HTMLElement): string | null =>
  * `img[data-file-id]` as well as plain `img[src]`.
  *
  * An embed (../embeds.ts) is an image whose `src` is a `deft-embed:`
- * reference. Its HTML and its copied text are a plain link; Deft reads the
- * reference back from the paragraph around that link, under the same check.
+ * reference. Its HTML and its copied text are a plain link; the editor reads
+ * the reference back from the paragraph around that link, under the same
+ * check, so a paste keeps it. HTML the API reads never makes one (html.ts).
  */
 export const DocumentImage = Image.extend({
   addAttributes() {
@@ -65,7 +66,7 @@ export const DocumentImage = Image.extend({
         priority: 60,
         getAttrs: (el: HTMLElement) => {
           const embed = embedFromRef(`deft-embed:${el.getAttribute('data-deft-embed')}`);
-          return embed ? { ...embedNode(embed).attrs, alt: el.getAttribute('data-name'), title: null, fileId: null } : false;
+          return embed ? { ...embedNode(embed, el.getAttribute('data-name') ?? '').attrs, title: null, fileId: null } : false;
         },
       },
     ];

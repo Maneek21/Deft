@@ -82,7 +82,7 @@ import {
 } from '@deft/db/documents';
 import {
   BUILT_IN_TEMPLATES, EMPTY_DOCUMENT, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, templateJson, withFreshBlockIds,
-  withoutFileImageSources, type BuiltInTemplateKey,
+  normalizeJson, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
   createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
@@ -347,7 +347,8 @@ function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
 
 /**
  * A new document's stored content (rule C2: the one content write here):
- * `json`, or an empty document, with block ids, its text and its size: the
+ * `json`, or an empty document, as the document schema reads it (an attribute
+ * it doesn't have is left out), with block ids, its text and its size: the
  * byte length of its encoded Yjs state, as every store measures it (F7).
  * ydoc_state stays null until the first live load (F7). Content outside the
  * document schema is refused, and so is content larger than the live size
@@ -361,7 +362,7 @@ function initialContent(json: JSONContent | undefined) {
   } catch {
     throw invalid('The document content isn’t valid');
   }
-  const contentJson = ensureBlockIds(withoutFileImageSources(source));
+  const contentJson = ensureBlockIds(normalizeJson(source));
   const ydoc = jsonToYDoc(contentJson);
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
