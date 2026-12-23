@@ -19,7 +19,11 @@ before(async () => {
 import { createRoot } from 'react-dom/client';
 import { AgentSchedules, OwnAgentSchedules } from ${JSON.stringify(path.join(web, 'src/components/agent-schedules.tsx'))};
 import { SentBySchedule } from ${JSON.stringify(path.join(web, 'src/components/sent-by-schedule.tsx'))};
-const views = { agent: [AgentSchedules, { agentId: 'e1' }], own: [OwnAgentSchedules, {}], mark: [SentBySchedule, { metadata: window.__metadata }] };
+import { decorateSpaceChatHtml } from ${JSON.stringify(path.join(web, 'src/lib/chat-links.ts'))};
+import { sanitizeHtml } from ${JSON.stringify(path.join(web, 'src/lib/sanitize.ts'))};
+import { ThreadMessageContent } from ${JSON.stringify(path.join(web, 'src/components/thread-panel.tsx'))};
+const Room = ({ content }) => createElement('div', { dangerouslySetInnerHTML: { __html: sanitizeHtml(decorateSpaceChatHtml(content)) } });
+const views = { room: [Room, { content: window.__metadata }], thread: [ThreadMessageContent, { content: window.__metadata }], agent: [AgentSchedules, { agentId: 'e1' }], own: [OwnAgentSchedules, {}], mark: [SentBySchedule, { metadata: window.__metadata }] };
 createRoot(document.getElementById('root')).render(createElement(...views[window.__view]));`,
       resolveDir: web, loader: 'tsx',
     },
@@ -46,7 +50,7 @@ const listOf = (schedules: object[], over: object = {}) => ({
   agent: { id: 'e1', name: 'Casey', own_program: true, can_add: true }, rooms: [{ id: 'r1', name: '#ops' }], timezone: 'Asia/Tokyo', webhooks: [{ id: 'w1', label: 'Shop' }], schedules, ...over,
 });
 
-async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown) {
+async function mount(view: string, api: (method: string, url: URL, body: any) => { status?: number; body: unknown }, metadata?: unknown, hash = '') {
   const tab = await browser.newPage({ viewport: { width: 390, height: 844 } });
   tab.setDefaultTimeout(6000);
   const sent: Array<[string, string, any]> = [];
@@ -59,7 +63,8 @@ async function mount(view: string, api: (method: string, url: URL, body: any) =>
     const answer = api(method, url, body);
     return route.fulfill({ status: answer.status ?? 200, contentType: 'application/json', body: JSON.stringify(answer.body) });
   });
-  await tab.goto('http://127.0.0.1/page');
+  if (hash) await tab.clock.install();
+  await tab.goto(`http://127.0.0.1/page${hash}`);
   await tab.evaluate(([v, m]: [string, unknown]) => { (window as any).__view = v; (window as any).__metadata = m; }, [view, metadata]);
   await tab.addScriptTag({ content: script });
   return { tab, sent };
@@ -159,6 +164,67 @@ test('Personal AI connections names each own agent, and nothing without one', as
   await none.tab.waitForTimeout(300);
   assert.equal(await none.tab.locator('#root').textContent(), '');
   await none.tab.close();
+});
+
+test('a run that was skipped is said in the list, and the last day in plain words', async () => {
+  const now = new Date(), run = (waiting: boolean) => ({ at: new Date(now.getTime() - 86_400_000 * 3).toISOString(), message_id: 'm1', space_id: 'r1', waiting, waiting_state: null });
+  for (const [over, says] of [
+    [{ last_skipped_at: now.toISOString(), last_run: run(true) }, /^Skipped today at \d+:\d\d [AP]M: the last run is still waiting for an answer\.$/],
+    [{ last_skipped_at: now.toISOString(), last_run: run(false) }, /^Skipped today at .*: the last run was still waiting for an answer\.$/],
+    [{ ends_soon: true, ends_at: now.toISOString() }, /^It ends today at \d+:\d\d [AP]M\.$/],
+    [{ ends_soon: true, ends_at: new Date(now.getTime() + 86_400_000 * 3).toISOString() }, /^It ends on \w+day, \w+ \d+ at \d+:\d\d [AP]M\.$/],
+  ] as const) {
+    const { tab } = await mount('agent', () => ({ body: listOf([schedule(over)]) }));
+    await tab.getByText(says).waitFor();
+    await tab.close();
+  }
+  const earlier = { last_skipped_at: new Date(now.getTime() - 86_400_000 * 4).toISOString(), last_run: run(false) };
+  const { tab } = await mount('agent', () => ({ body: listOf([schedule(earlier)]) }));
+  await tab.getByText('Last run').waitFor();
+  assert.equal(await tab.getByText(/Skipped/).count(), 0);
+  await tab.close();
+});
+
+test('each of two agents has a section of its own, and the page asks as often as for one', async () => {
+  const asks = async (agents: object[]) => {
+    let asked = 0;
+    const { tab } = await mount('own', (_method, url) => {
+      if (url.pathname.endsWith('/agents')) return { body: { agents } };
+      asked += 1;
+      return { body: listOf([]) };
+    }, null, '#schedules-e2');
+    await tab.getByText('No schedules yet.').nth(agents.length - 1).waitFor();
+    const ids = await tab.locator('section').evaluateAll((all: Element[]) => all.map((each) => each.id));
+    asked = 0;
+    await tab.clock.runFor(4 * 60_000);
+    await tab.waitForTimeout(200);
+    await tab.close();
+    return { asked, ids };
+  };
+  const one = await asks([{ id: 'e1', name: 'Casey' }]);
+  const two = await asks([{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }]);
+  assert.deepEqual(two.ids, ['schedules-e1', 'schedules-e2']);
+  assert.deepEqual([one.asked, two.asked], [8, 8]);
+});
+
+test('a notice\'s link opens the section of its agent', async () => {
+  const { tab } = await mount('own', (_method, url) => url.pathname.endsWith('/agents') ? { body: { agents: [{ id: 'e1', name: 'Casey' }, { id: 'e2', name: 'Robin' }] } }
+    : { body: listOf(url.searchParams.get('agent_employee_id') === 'e1' ? Array.from({ length: 12 }, (_, i) => schedule({ id: `s${i}` })) : [schedule()]) }, null, '#schedules-e2');
+  await tab.waitForFunction(() => { const top = document.getElementById('schedules-e2')?.getBoundingClientRect().top; return window.scrollY > 0 && top !== undefined && top < window.innerHeight; });
+  await tab.close();
+});
+
+test('a mention of an agent with signs in its name reads as the name, in the room and in the thread', async () => {
+  // As apps/api/src/lib/agent-schedules.ts writes the name.
+  for (const [written, name] of [['Ops &gt; Infra', 'Ops > Infra'], ['Bot &lt;1&gt;', 'Bot <1>'], ['R&amp;D &#124; Lab', 'R&D | Lab'], ['&lt;@x&#124;y&gt;', '<@x|y>'], ['&lt;b&gt;Bo&lt;/b&gt;', '<b>Bo</b>']] as const) {
+    for (const view of ['room', 'thread']) {
+      const { tab } = await mount(view, () => ({ body: {} }), `<p><@u1|${written}> Go on</p>`);
+      const chip = tab.locator('p > span');
+      await chip.waitFor();
+      assert.deepEqual([await chip.textContent(), await tab.locator('p').textContent(), await tab.locator('b').count()], [`@${name}`, `@${name} Go on`, 0], `${view}: ${name}`);
+      await tab.close();
+    }
+  }
 });
 
 test('only a message that a schedule posted is marked', async () => {

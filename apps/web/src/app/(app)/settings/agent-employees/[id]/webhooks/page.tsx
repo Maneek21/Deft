@@ -27,6 +27,8 @@ type Webhook = {
   last_fired_at: string | null;
   fire_count: number;
   created_at: string;
+  /** Whether calls start a schedule, start nothing while its schedules are off, or no schedule uses it. */
+  schedules: 'on' | 'off' | null;
 };
 
 type Agent = PersonalAgentFacts & AgentContact & { id: string; name: string; is_active: boolean; management?: AgentManagement };
@@ -233,6 +235,11 @@ export default function WebhooksPage() {
                       {w.fire_count} fires{w.last_fired_at ? ` · last ${new Date(w.last_fired_at).toLocaleString()}` : ' · never fired'} ·
                       created {new Date(w.created_at).toLocaleDateString()}
                     </div>
+                    {w.schedules && (
+                      <p className="mt-1 text-xs text-[var(--on-surface)]">
+                        {w.schedules === 'on' ? 'Calls start a schedule.' : 'Calls start nothing now: its schedule is not on.'}
+                      </p>
+                    )}
                   </div>
                   {!personalNote && (
                     <button

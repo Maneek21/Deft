@@ -397,6 +397,17 @@ test('an agent started with the setup code is said to start only on a schedule, 
   await tab.close();
 });
 
+test('the Webhooks page says which webhooks start a schedule', async () => {
+  const hook = (id: string, schedules: string | null) => ({ id, agent_employee_id: 'fern', slug: `slug-${id}`, label: id, enabled: true, last_fired_at: null, fire_count: 0, created_at: '2026-12-01T00:00:00Z', schedules });
+  const { tab } = await mount(`${LIST}/[id]/webhooks`, 'admin', ({ path: at }) => (at === '/api/agent-webhooks' ? { webhooks: [hook('Orders', 'on'), hook('Old', 'off'), hook('Other', null)] }
+    : at === '/api/agent-employees/fern' ? agent('fern', 'Fern') : undefined), 'fern');
+  const row = (label: string) => tab.locator('.deft-soft-card').filter({ has: tab.getByText(label, { exact: true }) });
+  await row('Orders').getByText('Calls start a schedule.', { exact: true }).waitFor();
+  await row('Old').getByText('Calls start nothing now: its schedule is not on.', { exact: true }).waitFor();
+  assert.equal(await row('Other').getByText(/Calls start/).count(), 0);
+  await tab.close();
+});
+
 // ── People ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const stats = { spaces: 0, assigned_tasks_open: 0, assigned_tasks_total: 0, led_projects: 0, wiki_pages: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 };

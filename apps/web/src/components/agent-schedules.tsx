@@ -7,7 +7,7 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { bringIntoView, read, send } from '@/lib/settings-request';
-import { at, scheduleTimes, threadHref, waitingText, webhookName, WEEKDAYS, type AgentSchedule, type AgentScheduleList, type Repeats } from '@/lib/agent-schedules';
+import { at, endsText, schedulesSectionId, scheduleTimes, skippedText, threadHref, waitingText, webhookName, WEEKDAYS, type AgentSchedule, type AgentScheduleList, type Repeats } from '@/lib/agent-schedules';
 
 const REFRESH_MS = 30_000;
 const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> = {
@@ -21,7 +21,7 @@ const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> =
  * An agent's schedules: at each one's time Deft posts its prompt in a room as the person who made it, and the agent
  * answers there. Shown to whoever may manage the agent; the API decides, and for anybody else this shows nothing.
  */
-export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: string; title?: string }) {
+export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRESH_MS }: { agentId: string; title?: string; refreshMs?: number }) {
   const [list, setList] = useState<AgentScheduleList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -32,7 +32,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
   const headingId = useId();
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const addButton = useRef<HTMLButtonElement>(null);
+  const sectionId = schedulesSectionId(agentId);
 
   const load = useCallback(async () => {
     const answer = await read<AgentScheduleList>(api.get(`/api/agent-schedules?agent_employee_id=${encodeURIComponent(agentId)}`));
@@ -44,16 +44,16 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
   useEffect(() => {
     void load();
     const again = () => { if (document.visibilityState === 'visible') void load(); };
-    const timer = setInterval(again, REFRESH_MS);
+    const timer = setInterval(again, refreshMs);
     window.addEventListener('focus', again);
     return () => { clearInterval(timer); window.removeEventListener('focus', again); };
-  }, [load]);
+  }, [load, refreshMs]);
 
   // A notice links here before the list is there.
   const ready = list !== null;
   useEffect(() => {
-    if (ready && window.location.hash === '#schedules') section.current?.scrollIntoView({ block: 'start' });
-  }, [ready]);
+    if (ready && window.location.hash === `#${sectionId}`) section.current?.scrollIntoView({ block: 'start' });
+  }, [ready, sectionId]);
 
   // Whether the agent has taken a run is known a moment after it is posted.
   const later = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -85,7 +85,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
   if (hidden) return null;
   const agent = list?.agent;
   return (
-    <section id="schedules" ref={section} aria-labelledby={headingId} className="scroll-mt-4">
+    <section id={sectionId} ref={section} aria-labelledby={headingId} className="scroll-mt-4">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-64">
           <h2 id={headingId} ref={heading} tabIndex={-1} className="deft-section-title text-[var(--on-surface)] [overflow-wrap:anywhere] focus:outline-none">{title}</h2>
@@ -95,7 +95,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
           </p>
         </div>
         {agent?.can_add && (
-          <button ref={addButton} type="button" onClick={() => setEditing('new')} className="deft-btn deft-btn-secondary">
+          <button type="button" onClick={() => setEditing('new')} className="deft-btn deft-btn-secondary">
             <Plus size={16} aria-hidden /> Add schedule
           </button>
         )}
@@ -122,6 +122,7 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
           {list.schedules.map((schedule) => {
             const status = STATUS[schedule.status];
             const waiting = waitingText(schedule, agent);
+            const skipped = skippedText(schedule);
             const thread = threadHref(schedule.last_run);
             const on = schedule.status === 'active' || schedule.status === 'paused';
             // Many rows have the same buttons: each says which prompt it is for.
@@ -158,9 +159,10 @@ export function AgentSchedules({ agentId, title = 'Schedules' }: { agentId: stri
                     {waiting}{on && ' The next run is skipped until it is answered.'}
                   </p>
                 )}
+                {skipped && <p className="mt-2 text-xs text-[var(--on-surface-variant)]">{skipped}</p>}
                 {(schedule.ends_soon || schedule.status === 'ended') && schedule.status !== 'stopped' && (
                   <p className="mt-2 text-xs text-[var(--on-surface)]">
-                    {schedule.status === 'ended' ? 'It ended after 90 days.' : `It ends on ${at(schedule.ends_at)}.`}
+                    {schedule.status === 'ended' ? 'It ended after 90 days.' : endsText(schedule)}
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -346,5 +348,6 @@ export function OwnAgentSchedules() {
       </div>
     );
   }
-  return <>{agents.map((agent) => <AgentSchedules key={agent.id} agentId={agent.id} title={`Schedules for ${agent.name}`} />)}</>;
+  // Each asks less often the more there are, so the page as a whole asks as often as for one.
+  return <>{agents.map((agent) => <AgentSchedules key={agent.id} agentId={agent.id} title={`Schedules for ${agent.name}`} refreshMs={REFRESH_MS * agents.length} />)}</>;
 }

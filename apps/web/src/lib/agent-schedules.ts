@@ -55,6 +55,23 @@ export const webhookName = (webhook: { label: string | null }): string => webhoo
 
 export const at = (time: string): string => `${formatDayLabel(time)}, ${formatMessageTime(time)}`;
 
+/** The section of one agent's schedules, which a notice links to (apps/api/src/lib/agent-schedules.ts). */
+export const schedulesSectionId = (agentId: string): string => `schedules-${agentId}`;
+
+/** The same inside a sentence: "today at 9:00 AM", "on Monday, Jan 4 at 9:00 AM". */
+function dayAndTime(time: string): string {
+  const day = formatDayLabel(time);
+  return `${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : `on ${day}`} at ${formatMessageTime(time)}`;
+}
+
+export const endsText = (schedule: Pick<AgentSchedule, 'ends_at'>): string => `It ends ${dayAndTime(schedule.ends_at)}.`;
+
+/** When a run was passed over since the last one was made, or null. */
+export function skippedText({ last_skipped_at: skipped, last_run: run }: Pick<AgentSchedule, 'last_skipped_at' | 'last_run'>): string | null {
+  if (!skipped || !run || Date.parse(skipped) <= Date.parse(run.at)) return null;
+  return `Skipped ${dayAndTime(skipped)}: the last run ${run.waiting ? 'is' : 'was'} still waiting for an answer.`;
+}
+
 /** Why the last run has no answer yet, or null when it has one. */
 export function waitingText(schedule: Pick<AgentSchedule, 'last_run'>, agent: { name: string; own_program: boolean }): string | null {
   if (!schedule.last_run?.waiting) return null;
