@@ -540,6 +540,7 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  highlightIsReply = false,
   highlightVisit = 0,
   threadLies = 'beside',
   onNoteRoom,
@@ -551,6 +552,8 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** It is in the thread beside the channel, so the channel opens at its end. */
+  highlightIsReply?: boolean;
   /** Another number goes to that message again. */
   highlightVisit?: number;
   /** How the thread's panel stands with this conversation. */
@@ -1203,11 +1206,12 @@ export function SpaceChat({
     }
   };
 
+  const goToMessageId = highlightIsReply ? undefined : highlightMessageId;
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
     // A room opened a moment ago shows what it last showed while it is read. A link to one message waits for the read.
     const history = visitRoomHistory<Message>(sessionCacheScope, spaceId);
-    const kept = highlightMessageId ? [] : history.kept;
+    const kept = goToMessageId ? [] : history.kept;
     keptRef.current = { ids: new Set(kept.map((message) => message.id)) };
     if (kept.length > 0) listEnd.open(true);
     let answered = false;
@@ -1267,15 +1271,15 @@ export function SpaceChat({
     function positionInitialHistory() {
       answered = true;
       // Kept messages opened at their end already; a person who has scrolled since stays there.
-      if (kept.length === 0) listEnd.open(!highlightMessageId);
-      if (highlightMessageId) {
+      if (kept.length === 0) listEnd.open(!goToMessageId);
+      if (goToMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
           if (cancelled || !visit.isCurrent()) return;
-          const el = document.querySelector(`[data-message-id="${highlightMessageId}"]`);
+          const el = document.querySelector(`[data-message-id="${goToMessageId}"]`);
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedId(highlightMessageId);
+            setHighlightedId(goToMessageId);
             // Clear highlight after animation
             setTimeout(() => {
               if (!cancelled && visit.isCurrent()) setHighlightedId(null);
@@ -1297,7 +1301,7 @@ export function SpaceChat({
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and

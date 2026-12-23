@@ -175,6 +175,17 @@ for (const [from, at] of [['the channel', '/chat?space=s1'], ['a link to one mes
   });
 }
 
+test('a link from outside to a reply reads the channel once, opens it at its end and opens the thread', async () => {
+  const { page, close } = await open({ reply: '<p>In the thread</p>' }, { at: '/chat?space=s1&message=reply&thread=m40' });
+  try {
+    await page.getByRole('button', { name: 'Close thread' }).waitFor();
+    await page.waitForFunction(() => location.search === '?space=s1&thread=m40');
+    await page.waitForTimeout(300);
+    assert.equal(await historyReads(page), 1);
+    assert.equal(await page.locator('[data-message-id="m60"]').first().evaluate((row: HTMLElement) => row.getBoundingClientRect().bottom < window.innerHeight), true);
+  } finally { await close(); }
+});
+
 test('a link to a message still goes there after a thread was open over the channel', async () => {
   const { page, bar, close } = await open({ reply: '<p>In the thread</p>' }, { at: '/chat?space=s1&message=m45' });
   try {
@@ -342,7 +353,7 @@ test('on a phone every site named in brackets can be read', async () => {
     const links = await bar.locator('[data-pinned-links] a').evaluateAll((all: HTMLElement[]) => all.map((a) => { const { left, right, top, bottom } = a.getBoundingClientRect(); return { left, right, top, bottom }; }));
     boxes.forEach((box, n) => {
       assert.ok(box.x + box.width <= 390 && box.x + box.width <= links[n].right + 0.5, 'inside its link');
-      links.forEach((link, m) => assert.ok(m === n || link.left >= box.x + box.width || link.right <= box.x || link.top >= box.y + box.height || link.bottom <= box.y, 'not over another link'));
+      links.forEach((link: any, m: number) => assert.ok(m === n || link.left >= box.x + box.width || link.right <= box.x || link.top >= box.y + box.height || link.bottom <= box.y, 'not over another link'));
     });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     assert.deepEqual(errors, []);

@@ -51,12 +51,12 @@ export default function ChatPage() {
   }
   // The message the channel was last sent to. A thread that opens or closes over the channel, also with a link to one of
   // its replies, sends it nowhere: what it shows stays. `visit` counts the links, so one followed again goes there again.
-  const linkedMessageId = urlMessageId && (!urlThreadId || urlThreadId === urlMessageId) ? urlMessageId : null;
-  const [sentTo, setSentTo] = useState({ urlSpaceId, urlThreadId, linkedMessageId, messageId: linkedMessageId, visit: 0 });
-  if (sentTo.urlSpaceId !== urlSpaceId || sentTo.urlThreadId !== urlThreadId || sentTo.linkedMessageId !== linkedMessageId) {
-    const stays = !linkedMessageId && sentTo.urlSpaceId === urlSpaceId && !!(urlThreadId || sentTo.urlThreadId);
-    setSentTo({ urlSpaceId, urlThreadId, linkedMessageId, messageId: stays ? sentTo.messageId : linkedMessageId,
-      visit: linkedMessageId && linkedMessageId !== sentTo.linkedMessageId ? sentTo.visit + 1 : sentTo.visit });
+  const isReply = !!urlMessageId && !!urlThreadId && urlThreadId !== urlMessageId;
+  const [sentTo, setSentTo] = useState({ urlSpaceId, urlThreadId, urlMessageId, messageId: urlMessageId, isReply, visit: 0 });
+  if (sentTo.urlSpaceId !== urlSpaceId || sentTo.urlThreadId !== urlThreadId || sentTo.urlMessageId !== urlMessageId) {
+    const stays = sentTo.urlSpaceId === urlSpaceId && (isReply || (!urlMessageId && !!(urlThreadId || sentTo.urlThreadId)));
+    setSentTo({ urlSpaceId, urlThreadId, urlMessageId, ...(stays ? { messageId: sentTo.messageId, isReply: sentTo.isReply } : { messageId: urlMessageId, isReply }),
+      visit: !stays && urlMessageId && urlMessageId !== sentTo.urlMessageId ? sentTo.visit + 1 : sentTo.visit });
   }
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
@@ -210,6 +210,7 @@ export default function ChatPage() {
             spaceTopic={activeSpace.topic}
             spaceDescription={activeSpace.description}
             highlightMessageId={sentTo.messageId || undefined}
+            highlightIsReply={sentTo.isReply}
             highlightVisit={sentTo.visit}
             threadLies={threadLies}
             onNoteRoom={setNoteRoom}
