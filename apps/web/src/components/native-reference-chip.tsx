@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { FileText } from 'lucide-react';
 import { nativeMentionRef, type NativeMentionKind } from '@deft/shared';
-import { resolveNativeReference, nativeMentionSessionKey, type NativeProjection } from '@/lib/native-mentions';
+import { nativeMentionSessionKey, watchNativeReference, type NativeProjection, type NativeReferenceAnswer } from '@/lib/native-mentions';
 import { UserProfileCard } from './user-profile-card';
 import { useChatContext } from '@/lib/chat-context';
 
@@ -37,19 +37,11 @@ export function NativeReferenceLabel({ item, onOpen, onRequest, children }: {
 
 export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id: string }) {
   const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
-  const [resolved, setResolved] = useState<{ key: string; item: NativeProjection } | null>(null);
+  const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const { openDmWith } = useChatContext();
   const key = nativeMentionSessionKey();
-  useEffect(() => {
-    let live = true;
-    const update = () => { const session = nativeMentionSessionKey();
-      void resolveNativeReference(ref).then(item => { if (live) setResolved({ key: session, item }); }); };
-    update();
-    window.addEventListener('focus', update);
-    const timer = setInterval(update, 30_000);
-    return () => { live = false; clearInterval(timer); window.removeEventListener('focus', update); };
-  }, [ref]);
+  useEffect(() => watchNativeReference(ref, setResolved), [ref]);
   const item = resolved?.key === key ? resolved.item : null;
   if (!item) return <span className={css} style={style}>@…</span>;
   if (item.state !== 'available') return <span className={css} style={style}>Unavailable reference</span>;

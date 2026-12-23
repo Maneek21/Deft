@@ -5,10 +5,14 @@ import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { keepingRefusal, listWorked, LoadError } from '@/lib/load-error';
 import { getSocket } from '@/lib/socket';
+import { groupReloads } from '@/lib/visible-refresh';
 import { publishInboxCount } from '@/hooks/use-inbox-count';
 import { useAuth } from '@/lib/auth-context';
 import type { ApprovalFacts } from '@/lib/approval-action';
 import { sessionSWRKey, sessionSWRPath, sessionSWRScope, isActiveSessionCacheKey, getActiveSessionCacheScope } from '@/lib/session-cache';
+
+/** After the first live notice, later ones reload the open list at most this often. What the person does reloads it at once. */
+const EVENT_RELOAD_MS = 3_000;
 
 export type AttentionLane = 'needs_you' | 'updates';
 export type AttentionState =
@@ -127,11 +131,13 @@ export function useAttention(options: {
     if (!token || !sessionCacheScope) return;
     const socket = getSocket(token);
     const refresh = () => { if (getActiveSessionCacheScope() === sessionCacheScope) void mutate(); };
-    socket.on('attention:new', refresh);
-    socket.on('attention:updated', refresh);
+    const reloads = groupReloads(refresh, EVENT_RELOAD_MS);
+    socket.on('attention:new', reloads.ask);
+    socket.on('attention:updated', reloads.ask);
     return () => {
-      socket.off('attention:new', refresh);
-      socket.off('attention:updated', refresh);
+      reloads.stop();
+      socket.off('attention:new', reloads.ask);
+      socket.off('attention:updated', reloads.ask);
     };
   }, [mutate, sessionCacheScope]);
 
