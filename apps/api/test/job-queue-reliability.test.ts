@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { jobQueue } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 import {
@@ -11,6 +11,7 @@ import {
   ensureCronJob,
   failJob,
   pruneFinishedJobs,
+  QUEUE_NAMES,
   renewJobLease,
   type QueueName,
 } from '../src/lib/queues.js';
@@ -330,4 +331,32 @@ test('retention prunes only sufficiently old terminal jobs', async () => {
     .from(jobQueue)
     .where(sql`${jobQueue.id} IN (${recentCompletedId}, ${pendingId})`);
   assert.deepEqual(new Set(survivors.map((row) => row.id)), new Set([recentCompletedId, pendingId]));
+});
+
+test('the scheduled queue claims what tells people of a message before older periodic and AI jobs', async (t) => {
+  const orgs = [crypto.randomUUID(), crypto.randomUUID()];
+  t.after(async () => { await db.delete(jobQueue).where(inArray(jobQueue.org_id, orgs)); });
+  const queued: Array<[string, string]> = [
+    ['people-graph', orgs[0]!], ['weekly-digest', orgs[0]!], ['message-alerts', orgs[0]!], ['chat-knowledge-batch', orgs[0]!],
+    ['notification-attention-sync', orgs[1]!], ['attention-delivery', orgs[0]!], ['message-alerts', orgs[1]!],
+  ];
+  for (const [at, [name, orgId]] of queued.entries()) {
+    await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, name, { at }, { orgId });
+    await db.execute(sql`UPDATE job_queue SET created_at = now() - interval '1 day' + ${at} * interval '1 minute' WHERE org_id = ${orgId} AND data->>'at' = ${String(at)}`);
+  }
+  // Other tests' jobs may be waiting in this queue: they are put back as they were.
+  const claimed: Array<[string, string]> = [];
+  await db.execute(sql`UPDATE job_queue SET run_at = run_at + interval '1 day' WHERE queue = ${QUEUE_NAMES.SCHEDULED_JOBS} AND status = 'pending' AND org_id IS DISTINCT FROM ${orgs[0]!} AND org_id IS DISTINCT FROM ${orgs[1]!}`);
+  try {
+    for (;;) {
+      const job = await dequeueJob(QUEUE_NAMES.SCHEDULED_JOBS);
+      if (!job) break;
+      claimed.push([job.name, job.orgId!]);
+      await completeJob(job.id, job.lockToken);
+    }
+  } finally {
+    await db.execute(sql`UPDATE job_queue SET run_at = run_at - interval '1 day' WHERE queue = ${QUEUE_NAMES.SCHEDULED_JOBS} AND status = 'pending' AND org_id IS DISTINCT FROM ${orgs[0]!} AND org_id IS DISTINCT FROM ${orgs[1]!}`);
+  }
+  // Among themselves, and among the others, still by age, whichever workspace they are of.
+  assert.deepEqual(claimed, [2, 4, 5, 6, 0, 1, 3].map((at) => queued[at]));
 });

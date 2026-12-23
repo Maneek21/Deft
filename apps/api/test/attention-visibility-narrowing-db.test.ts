@@ -1267,6 +1267,16 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
         shownTotal += now.length;
       }
     }
+    // One statement for everyone's items, each checked for its own owner, shows each person what the reference shows them.
+    const owners = new Map((await db.select({ id: attentionItems.id, owner: attentionItems.user_id }).from(attentionItems)
+      .where(and(eq(attentionItems.org_id, orgId), sql`${attentionItems.id} NOT LIKE 'bulk-%'`))).map((row) => [row.id, row.owner]));
+    for (const [scopeName, scope] of everyScopeShape()) {
+      const expected: string[] = [];
+      for (const person of Object.values(people)) expected.push(...(await shown(referenceVisibleAttentionCondition, person, scope)).filter((id) => owners.get(id) === person));
+      const together = await db.select({ id: attentionItems.id }).from(attentionItems).where(and(eq(attentionItems.org_id, orgId),
+        inArray(attentionItems.id, [...owners.keys()]), visibleAttentionCondition(sql`${attentionItems.user_id}`, scope)));
+      assert.deepEqual(together.map((row) => row.id).sort(), expected.sort(), `everyone at once, ${scopeName}`);
+    }
     assert.ok(compared >= 60 * 8 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
     // The added items reach both outcomes for the guest, under the whole rule.
     const guestWhole = new Set(await shown(visibleAttentionCondition, people.guest, 'all'));

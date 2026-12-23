@@ -36,6 +36,7 @@ import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../src/lib/reply-notification-text.js';
 import { storeLinkPreviews } from '../src/routes/messages.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const url = safeTestDatabaseUrl();
 const orgId = randomUUID();
@@ -84,6 +85,7 @@ async function places(actor: string): Promise<Record<string, string>> {
 async function post(actor: string, space: string, content: string, parentId?: string): Promise<string> {
   const response = await call(actor, 'POST', `/api/messages/${space}`, parentId ? { content, parent_id: parentId } : { content });
   assert.equal(response.status, 201, response.text);
+  await settleMessageAlerts(orgId);
   return response.json.id as string;
 }
 

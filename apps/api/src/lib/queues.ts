@@ -94,7 +94,11 @@ function inferOrgId(data: Record<string, unknown>, explicit: string | null | und
   return null;
 }
 
+/** What tells a person of a message: claimed before the periodic and AI jobs of the scheduled queue. */
+const ALERT_JOB_NAMES: readonly string[] = ['message-alerts', 'notification-attention-sync', 'attention-delivery'];
+
 export function jobPriorityRank(queueName: QueueName | string, jobName: string): number {
+  if (queueName === QUEUE_NAMES.SCHEDULED_JOBS && ALERT_JOB_NAMES.includes(jobName)) return 2;
   if (queueName !== QUEUE_NAMES.AGENT_JOBS) return 3;
   if (['agent-reply', 'agent-employee-message', 'agent-employee-task'].includes(jobName)) return 0;
   if (['employee-trigger', 'agent-employee-trigger', 'plan-executor'].includes(jobName)) return 1;
@@ -294,6 +298,7 @@ export async function dequeueJob(
         CASE
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name IN ('agent-reply', 'agent-employee-message', 'agent-employee-task') THEN 0
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name IN ('employee-trigger', 'agent-employee-trigger', 'plan-executor') THEN 1
+          WHEN queue = ${QUEUE_NAMES.SCHEDULED_JOBS} AND name IN (${sql.join(ALERT_JOB_NAMES.map((name) => sql`${name}`), sql`, `)}) THEN 2
           WHEN queue = ${QUEUE_NAMES.AGENT_JOBS} AND name = ${OBSERVE_CHAT_MESSAGE_JOB} THEN 5
           ELSE 3
         END,

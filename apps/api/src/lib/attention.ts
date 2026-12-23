@@ -105,7 +105,7 @@ const SHARED_CHECK = 'shared check';
 
 /** The access rule of each source type that has one, for reader `userId`. */
 const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
-  ((userId: string, sourceTypes: AttentionSourceScope) => SQL) | typeof SHARED_CHECK>> = {
+  ((userId: string | SQL, sourceTypes: AttentionSourceScope) => SQL) | typeof SHARED_CHECK>> = {
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
   task: (userId) => sql`(${guestTaskChecksSql(userId, sql`${attentionItems.source_id}`)})`,
@@ -199,6 +199,9 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
 
 /**
  * Whether `userId` may see an attention item (the Inbox's visibility rule).
+ * `userId` may be a column of the statement: with the item's own `user_id`,
+ * one statement asks for many people's items, each under its owner
+ * (`filterVisibleAttentionItemsForDelivery`).
  *
  * PostgreSQL plans every branch of the condition whatever the row, and a
  * backend keeps the memory planning took until its connection closes. Pass
@@ -222,7 +225,7 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
  * answers are those of the rule asked in both places
  * (test/fixtures/attention-rule-170-reference.ts holds that rule).
  */
-export function visibleAttentionCondition(userId: string, sourceTypes: AttentionSourceScope) {
+export function visibleAttentionCondition(userId: string | SQL, sourceTypes: AttentionSourceScope) {
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
   const types = isReadScope(sourceTypes) ? sourceTypes.types : sourceTypes;
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
@@ -278,13 +281,13 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
 }
 
 /** A guest's checks on the task `taskId` names: they may see the task, and its project (task-visibility.ts, project-visibility.ts). */
-function guestTaskChecksSql(userId: string, taskId: SQL): SQL {
+function guestTaskChecksSql(userId: string | SQL, taskId: SQL): SQL {
   return sql`NOT ${taskHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}
     AND NOT ${taskProjectHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}`;
 }
 
 /** An agent's help request names no task the reader may not see (its rule without the guest's checks). */
-function agentHelpTaskSql(userId: string): SQL {
+function agentHelpTaskSql(userId: string | SQL): SQL {
   return sql`NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
       AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)`;
@@ -808,14 +811,74 @@ async function raisedAttentionItem(draft: AttentionDraft, executor: Pick<typeof 
   return existingItem ?? null;
 }
 
+/**
+ * A thread has one entry for all its replies (thread-reply-notifications.ts,
+ * message-alerts.ts), which shows the latest. Reads, for the drafts of thread
+ * replies, which was posted later, and the entries that already show a later
+ * one: such an entry is not changed back, nor opened again once read. An entry
+ * whose reply was deleted shows nothing, so it is free to take.
+ */
+async function threadReplyOrder(drafts: readonly AttentionDraft[], executor: Pick<typeof db, 'select'>) {
+  const replies = drafts.filter((draft) => draft.sourceType === 'message'
+    && /^(?:mention|thread):/.test(draft.dedupeKey) && !draft.dedupeKey.endsWith(`:${draft.sourceId}`));
+  if (replies.length === 0) return { isLater: () => false, shownLater: () => undefined };
+  const orgIds = [...new Set(replies.map((draft) => draft.orgId))];
+  const entries = await executor.select().from(attentionItems).where(and(
+    inArray(attentionItems.org_id, orgIds),
+    inArray(attentionItems.user_id, [...new Set(replies.map((draft) => draft.userId))]),
+    inArray(attentionItems.dedupe_key, [...new Set(replies.map((draft) => draft.dedupeKey))]),
+    eq(attentionItems.source_type, 'message'),
+  ));
+  const messageIds = new Set([...replies.map((draft) => draft.sourceId), ...entries.map((entry) => entry.source_id)]);
+  const posted = await executor.select({ id: messages.id, is_deleted: messages.is_deleted }).from(messages)
+    .where(and(inArray(messages.org_id, orgIds), inArray(messages.id, [...messageIds])))
+    .orderBy(messages.created_at, messages.id);
+  const place = new Map(posted.map((message, at) => [message.id, at]));
+  const deleted = new Set(posted.filter((message) => message.is_deleted).map((message) => message.id));
+  const entryOf = new Map(entries.map((entry) => [`${entry.org_id}\u0000${entry.user_id}\u0000${entry.dedupe_key}`, entry]));
+  /** Whether message `id` was posted after the draft's own, and is still there. */
+  const isLater = (id: string, draft: AttentionDraft): boolean =>
+    !deleted.has(id) && (place.get(id) ?? -1) > (place.get(draft.sourceId) ?? Infinity);
+  const shownLater = (draft: AttentionDraft): typeof attentionItems.$inferSelect | undefined => {
+    const entry = entryOf.get(draftIdentity(draft));
+    return entry && isLater(entry.source_id, draft) ? entry : undefined;
+  };
+  return { isLater, shownLater };
+}
+
+/** Counts events on an entry that goes on showing a later one. */
+async function countEarlierReplies(item: { id: string; org_id: string }, count: number, executor: Pick<typeof db, 'update'>): Promise<void> {
+  await executor.update(attentionItems).set({ event_count: sql`${attentionItems.event_count} + ${count}` })
+    .where(and(eq(attentionItems.id, item.id), eq(attentionItems.org_id, item.org_id)));
+}
+
+/** The record that this source event is on that item, so it is never raised twice. */
+function sourceEventOf(draft: AttentionDraft, itemId: string): typeof attentionEvents.$inferInsert {
+  return {
+    org_id: draft.orgId,
+    attention_item_id: itemId,
+    user_id: draft.userId,
+    event_type: 'source_event',
+    source_event_id: draft.sourceEventId,
+    payload: { source_type: draft.sourceType, source_id: draft.sourceId },
+  };
+}
+
 export async function upsertAttentionItem(
   draft: AttentionDraft,
-  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert'>;
+  options: { deliver?: boolean; executor?: Pick<typeof db, 'select' | 'insert' | 'update'>;
     afterCommit?: (effect: () => Promise<void>) => void } = {},
 ): Promise<typeof attentionItems.$inferSelect | null> {
   const executor = options.executor ?? db;
   const raised = await raisedAttentionItem(draft, executor);
   if (raised !== undefined) return raised;
+
+  const later = (await threadReplyOrder([draft], executor)).shownLater(draft);
+  if (later) {
+    await countEarlierReplies(later, 1, executor);
+    await executor.insert(attentionEvents).values(sourceEventOf(draft, later.id)).onConflictDoNothing();
+    return later;
+  }
 
   const now = draft.occurredAt ?? new Date();
   const [item] = await executor
@@ -871,14 +934,7 @@ export async function upsertAttentionItem(
 
   await executor
     .insert(attentionEvents)
-    .values({
-      org_id: draft.orgId,
-      attention_item_id: item.id,
-      user_id: draft.userId,
-      event_type: 'source_event',
-      source_event_id: draft.sourceEventId,
-      payload: { source_type: draft.sourceType, source_id: draft.sourceId },
-    })
+    .values(sourceEventOf(draft, item.id))
     .onConflictDoNothing();
 
   const deliver = async () => {
@@ -977,14 +1033,27 @@ export async function syncNotificationsToAttention(
         inArray(attentionItems.id, existingEvents.map((event) => event.attention_item_id)))) : [];
     if (pendingDrafts.length === 0) return { projected: [], items: existingItems };
 
+    const order = await threadReplyOrder(pendingDrafts, tx);
     const grouped = new Map<string, { draft: AttentionDraft; eventCount: number }>();
     for (const draft of pendingDrafts) {
       const key = draftIdentity(draft);
       const existing = grouped.get(key);
-      grouped.set(key, { draft, eventCount: (existing?.eventCount ?? 0) + 1 });
+      grouped.set(key, {
+        draft: existing && order.isLater(existing.draft.sourceId, draft) ? existing.draft : draft,
+        eventCount: (existing?.eventCount ?? 0) + 1,
+      });
+    }
+    // Entries that show a later reply already: these replies are recorded on them, nothing else changes.
+    const itemIdByIdentity = new Map<string, string>();
+    for (const [key, { draft, eventCount }] of grouped) {
+      const later = order.shownLater(draft);
+      if (!later) continue;
+      await countEarlierReplies(later, eventCount, tx);
+      itemIdByIdentity.set(key, later.id);
+      grouped.delete(key);
     }
 
-    const projected = await tx
+    const projected = grouped.size === 0 ? [] : await tx
       .insert(attentionItems)
       .values(Array.from(grouped.values()).map(({ draft, eventCount }) => ({
         org_id: draft.orgId,
@@ -1034,21 +1103,11 @@ export async function syncNotificationsToAttention(
         },
       })
       .returning();
-    const itemByIdentity = new Map(projected.map((item) => [
-      `${item.org_id}\u0000${item.user_id}\u0000${item.dedupe_key}`,
-      item,
-    ]));
+    for (const item of projected) itemIdByIdentity.set(`${item.org_id}\u0000${item.user_id}\u0000${item.dedupe_key}`, item.id);
 
     await tx
       .insert(attentionEvents)
-      .values(pendingDrafts.map((draft) => ({
-        org_id: draft.orgId,
-        attention_item_id: itemByIdentity.get(draftIdentity(draft))!.id,
-        user_id: draft.userId,
-        event_type: 'source_event',
-        source_event_id: draft.sourceEventId,
-        payload: { source_type: draft.sourceType, source_id: draft.sourceId },
-      })))
+      .values(pendingDrafts.map((draft) => sourceEventOf(draft, itemIdByIdentity.get(draftIdentity(draft))!)))
       .onConflictDoNothing();
 
     const projectedIds = new Set(projected.map((item) => item.id));
@@ -1083,23 +1142,22 @@ async function scheduleVisibleNotificationItems(items: Array<typeof attentionIte
   });
 }
 
-async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
-  const groups = new Map<string, Array<typeof attentionItems.$inferSelect>>();
-  for (const item of items) {
-    const key = `${item.org_id}:${item.user_id}`;
-    groups.set(key, [...(groups.get(key) ?? []), item]);
-  }
-  const visible: Array<typeof attentionItems.$inferSelect> = [];
-  for (const group of groups.values()) {
-    const first = group[0]!;
-    const versions = new Map(group.map((item) => [item.id, item.version]));
-    const rows = await db.select().from(attentionItems).where(and(
-      eq(attentionItems.org_id, first.org_id), eq(attentionItems.user_id, first.user_id),
-      inArray(attentionItems.id, group.map((item) => item.id)), visibleAttentionCondition(first.user_id, attentionSourceTypesOf(group)),
-    ));
-    visible.push(...rows.filter((item) => versions.get(item.id) === item.version));
-  }
-  return visible;
+/**
+ * Of `items`, just made for any number of people, the current rows their
+ * owners may see: each row is checked for its own `user_id`, all in one
+ * statement. A row that changed since is left out.
+ */
+export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
+  if (items.length === 0) return [];
+  const rows = await db.select().from(attentionItems).where(and(
+    lockedAttentionIdsSql(items.map((item) => item.id)),
+    visibleAttentionCondition(sql`${attentionItems.user_id}`, attentionSourceTypesOf(items)),
+  ));
+  const visible = new Map(rows.map((row) => [row.id, row]));
+  return items.flatMap((item) => {
+    const row = visible.get(item.id);
+    return row && row.org_id === item.org_id && row.user_id === item.user_id && row.version === item.version ? [row] : [];
+  });
 }
 
 /**

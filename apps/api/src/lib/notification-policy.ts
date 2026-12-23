@@ -307,7 +307,8 @@ export async function createNotificationsIfAllowed(
     }
     return [];
   }
-  const inserted = await db.insert(notifications).values(allowed).returning();
+  const insert = db.insert(notifications).values(allowed);
+  const inserted = options.onConflictDoNothing ? await insert.onConflictDoNothing().returning() : await insert.returning();
   const insertedAt = performance.now();
   const byOrg = new Map<string, Array<typeof notifications.$inferSelect>>();
   for (const notification of inserted) {

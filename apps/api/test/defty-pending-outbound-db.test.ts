@@ -20,7 +20,7 @@ let seeded = false;
 let viewerId = memberId;
 const app = new Hono();
 app.use('*', async (c, next) => {
-  c.set('user', { id: viewerId, org_id: orgId, email: `${viewerId}@example.test` } as any);
+  c.set('user', { id: viewerId, org_id: orgId, email: `${viewerId}@example.test`, role: viewerId === ownerId ? 'owner' : 'member' } as any);
   await next();
 });
 

@@ -265,6 +265,7 @@ test('a posted document is stored as an id only: no title in the answer, the liv
   }
   const { rows: [stored] } = await fx.client.query('SELECT metadata FROM messages WHERE id = $1', [message.id]);
   assert.deepEqual(stored.metadata, { documents: [{ id: posted.document }, { id: open }] });
+  await (await import('./fixtures/message-alerts.js')).settleMessageAlerts(fx.orgId);
   const { rows: notifications } = await fx.client.query(`SELECT title, body, metadata FROM notifications
     WHERE org_id = $1 AND metadata->>'message_id' = $2`, [fx.orgId, message.id]);
   assert.ok(notifications.length > 0, 'the chat’s members were notified');

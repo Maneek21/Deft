@@ -60,7 +60,8 @@ export function currentUserSpaceAuthoritySql(orgId: SQLWrapper, userId: SQLWrapp
 
 /**
  * `currentEmployeeSpaceAuthoritySql` and, for a reader, `currentUserSpaceAuthoritySql`
- * on the same room, through one copy of the rule for both people.
+ * on the same room, through one copy of the rule for both people. A person reads
+ * a public room they have not joined only as an active member of its workspace.
  */
 function sourceRoomOpenSql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: SQLWrapper, readerUserId: SQLWrapper | undefined, purpose: SourcePurpose): SQL {
   if (!readerUserId) return currentEmployeeSpaceAuthoritySql(orgId, employeeId, spaceId, purpose);
@@ -75,7 +76,11 @@ function sourceRoomOpenSql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: S
         where not exists (select 1 from space_members seat where seat.space_id = source_room.id and seat.user_id = viewer.user_id)
           -- An agent reads every public room, whatever its account says. A guest does not.
           and (case when viewer.is_employee then source_room.type = 'public'
-            else ${publicSpaceVisibleSql(sql`source_room.type`, sql`source_room.org_id`, sql`viewer.user_id`)} end) is not true
+            else ${publicSpaceVisibleSql(sql`source_room.type`, sql`source_room.org_id`, sql`viewer.user_id`)}
+              and (exists (select 1 from org_members reader_membership where reader_membership.org_id = source_room.org_id
+                  and reader_membership.user_id = viewer.user_id and reader_membership.is_active = true)
+                or exists (select 1 from users reader_agent where reader_agent.id = viewer.user_id
+                  and (reader_agent.kind <> 'human' or reader_agent.is_agent = true))) end) is not true
       )
   )`;
 }

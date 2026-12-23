@@ -18,6 +18,7 @@ import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { setupSocket } from '../src/socket.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -58,6 +59,7 @@ async function post(actor: string, space: string, content: string, parent?: stri
   });
   const data = await res.json() as { id: string };
   assert.equal(res.status, 201, JSON.stringify(data));
+  await settleMessageAlerts(org);
   return data.id;
 }
 /** Every notification about message `id`, by recipient. */
