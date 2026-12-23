@@ -3,9 +3,12 @@ import { sql, type SQL } from 'drizzle-orm';
 /**
  * How many assistant replies one workspace may run at once: one fewer than
  * the worker runs jobs at once (DEFT_WORKER_BATCH_SIZE, default 5, read as in
- * workers/index.ts), so one busy workspace always leaves a slot for other
- * work. At least one. Holds for one API process claiming jobs: two claims in
- * different processes can each see a free place and together go over it.
+ * workers/index.ts), so the replies of one busy workspace leave a slot for
+ * other work. Picture previews do not take that last slot (pollQueueBatch in
+ * workers/index.ts); only one that already ran when the last reply came can
+ * hold it, until it ends. At least one. Holds for one API process claiming
+ * jobs: two claims in different processes can each see a free place and
+ * together go over it.
  */
 export function agentRepliesPerWorkspace(batchSize: string | undefined): number {
   const slots = Number.parseInt(batchSize ?? '5', 10);

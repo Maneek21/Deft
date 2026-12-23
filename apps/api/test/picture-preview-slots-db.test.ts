@@ -1,5 +1,6 @@
 // Picture preview jobs in the worker (workers/index.ts): two are claimed at
-// most, the others wait in the queue untouched, and other work keeps running.
+// most and never for the last free slot, the others wait in the queue
+// untouched, and other work keeps running.
 // Run: DATABASE_URL and DEFT_TEST_DATABASE_URL set to a disposable database,
 //   pnpm --filter @deft/api exec tsx --test --test-force-exit test/picture-preview-slots-db.test.ts
 import assert from 'node:assert/strict';
@@ -79,5 +80,75 @@ test('two previews at most are claimed; the rest wait untouched, other jobs run,
     assert.ok((await rows()).every((row) => row.status === 'completed' && Number(row.attempts) === 1));
   } finally {
     for (const finish of running.values()) finish();
+  }
+});
+
+/** Jobs of this file run until they are let go; `seen` keeps every start, in order. */
+function heldJobs() {
+  const running = new Map<string, () => void>();
+  const seen: string[] = [];
+  const overrides = { resolveHandler: async (_queue: string, name: string) => async (job: { data: Record<string, unknown>; orgId?: string | null }) => {
+    if (job.orgId !== org) return;
+    const key = `${name}:${String(job.data.file_id ?? job.data.n)}`;
+    seen.push(key);
+    await new Promise<void>((resolve) => { running.set(key, resolve); });
+    running.delete(key);
+  } };
+  const names = () => [...running.keys()].sort();
+  const finish = () => { for (const end of running.values()) end(); };
+  return { seen, overrides, names, finish };
+}
+
+test('four replies of one workspace and another job run while previews queued before them wait; then the previews run', { skip }, async () => {
+  await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${org}`);
+  const held = heldJobs();
+  try {
+    for (let i = 0; i < 4; i += 1) await enqueuePicturePreview(org, `early-${i}`);
+    await enqueue(QUEUE, 'embed-content', { n: 'other' }, { orgId: org });
+    for (let i = 0; i < 4; i += 1) {
+      await enqueue(QUEUE, 'agent-reply', { n: i, spaceId: 'space', messageId: `message-${i}`, parentId: `thread-${i}` }, { orgId: org });
+    }
+    const first = _pollQueueBatchForTest(QUEUE, held.overrides);
+    await eventually(() => held.names().length === 5, 'five jobs did not run together');
+    assert.deepEqual(held.names(), ['agent-reply:0', 'agent-reply:1', 'agent-reply:2', 'agent-reply:3', 'embed-content:other']);
+    const waiting = (await rows()).filter((row) => row.name === PICTURE_PREVIEW_JOB);
+    assert.deepEqual(waiting.map((row) => [row.status, Number(row.attempts)]), Array.from({ length: 4 }, () => ['pending', 0]));
+    held.finish();
+    assert.equal(await first, true);
+    for (const pair of [[0, 1], [2, 3]]) {
+      const poll = _pollQueueBatchForTest(QUEUE, held.overrides);
+      await eventually(() => held.names().length === 2, 'two previews did not run together');
+      assert.deepEqual(held.names(), pair.map((i) => `${PICTURE_PREVIEW_JOB}:early-${i}`));
+      held.finish();
+      assert.equal(await poll, true);
+    }
+    assert.equal(held.seen.length, 9, 'each job ran once');
+    assert.ok((await rows()).every((row) => row.status === 'completed' && Number(row.attempts) === 1));
+  } finally {
+    held.finish();
+  }
+});
+
+test('with other jobs in four slots a preview waits, and it runs once they end', { skip }, async () => {
+  await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${org}`);
+  const held = heldJobs();
+  try {
+    for (let i = 0; i < 4; i += 1) await enqueue(QUEUE, 'embed-content', { n: i }, { orgId: org });
+    await enqueuePicturePreview(org, 'late');
+    const first = _pollQueueBatchForTest(QUEUE, held.overrides);
+    await eventually(() => held.names().length >= 4, 'the four other jobs did not run together');
+    held.finish();
+    // The poll left the preview out and says so: a freed slot polls again.
+    assert.equal(await first, true);
+    assert.deepEqual([...held.seen].sort(), ['embed-content:0', 'embed-content:1', 'embed-content:2', 'embed-content:3']);
+    assert.deepEqual((await rows()).filter((row) => row.name === PICTURE_PREVIEW_JOB).map((row) => [row.status, Number(row.attempts)]), [['pending', 0]]);
+    const next = _pollQueueBatchForTest(QUEUE, held.overrides);
+    await eventually(() => held.names().length === 1, 'the preview did not run');
+    assert.deepEqual(held.names(), [`${PICTURE_PREVIEW_JOB}:late`]);
+    held.finish();
+    await next;
+    assert.ok((await rows()).every((row) => row.status === 'completed' && Number(row.attempts) === 1));
+  } finally {
+    held.finish();
   }
 });

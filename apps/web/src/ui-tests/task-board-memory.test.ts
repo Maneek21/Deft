@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
-import { setActiveSessionCacheScope } from './session-cache';
-import { clearSessionLocalData } from './session-local-data';
-import { boardsGeneration, forgetBoard, forgetBoards, keepBoard, keepProjects, KEPT_BOARDS_MAX, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from './task-board-memory';
+import { setActiveSessionCacheScope } from '../lib/session-cache';
+import { clearSessionLocalData } from '../lib/session-local-data';
+import { boardsGeneration, forgetBoard, forgetBoards, keepBoard, keepProjects, KEPT_BOARDS_MAX, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '../lib/task-board-memory';
 
 const [HERE, THERE] = ['org-1:priya', 'org-2:priya'];
 beforeEach(() => { clearSessionLocalData(); setActiveSessionCacheScope(HERE); });

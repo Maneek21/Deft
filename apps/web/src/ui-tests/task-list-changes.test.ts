@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTaskListChanges, createTaskMarks, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from './task-list-changes';
-import type { RefetchClock } from './task-view-refresh';
+import { createTaskListChanges, createTaskMarks, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '../lib/task-list-changes';
+import type { RefetchClock } from '../lib/task-view-refresh';
 
 type Row = { id: string; updated_at: string; sort_order: number; title?: string };
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();

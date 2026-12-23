@@ -718,7 +718,10 @@ async function processAttentionProjectionGroup(
 const reservedQueueSlots = new Map<QueueName, number>();
 /** Picture previews are made one at a time (lib/picture-preview.ts): one runs and
  * the next waits beside it, so they follow each other at once. Any more stay
- * unclaimed in the queue, and one slot is always left for other work. */
+ * unclaimed in the queue. A preview is also never claimed for the last free
+ * slot (see pollQueueBatch), so previews beside one workspace's replies
+ * (lib/agent-reply-limit.ts) leave that slot for other work. A preview that
+ * already runs when the replies come may finish: it is short. */
 const MAX_PREVIEW_SLOTS = Math.max(1, Math.min(2, WORKER_BATCH_SIZE - 1));
 let previewSlots = 0;
 const processingInFlight = new Set<Promise<void>>();
@@ -758,7 +761,7 @@ function queueBatchSize(queueName: QueueName): number {
   return queueName === QUEUE_NAMES.TASK_EFFECTS ? Math.min(TASK_EFFECTS_BATCH_SIZE, WORKER_BATCH_SIZE) : WORKER_BATCH_SIZE;
 }
 
-/** Resolves true when the poll stopped at capacity (work may be waiting), or left previews out for theirs. */
+/** Resolves true when the poll stopped at capacity (work may be waiting), or left previews out (over their limit, or only the last slot free). */
 async function pollQueueBatch(
   queueName: QueueName,
   opts?: { claimWhenStopped?: boolean; processOverrides?: WorkerProcessOverrides; backgroundDispatch?: boolean },
@@ -774,7 +777,9 @@ async function pollQueueBatch(
     if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
     reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
     try {
-      const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS;
+      // The slot reserved above is the last free one: not for a preview, unless it is the only slot there is.
+      const lastSlot = batchSize > 1 && (reservedQueueSlots.get(queueName) ?? 0) >= batchSize;
+      const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS || lastSlot;
       const job = await dequeueJob(queueName, {
         leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS,
         ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
