@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { db } from '../lib/db.js';
-import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, tasks, users, wikiPages } from '@deft/db/schema';
+import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, taskTemplates, tasks, users, wikiPages } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { eq, and, desc, inArray, notInArray, or, isNull, sql } from 'drizzle-orm';
 import type { AuthUser } from '../middleware/auth.js';
@@ -107,7 +107,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     ...events.flatMap(embeddedTaskIds),
   ];
 
-  const [messages, noteIds, documentIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
+  const [messages, noteIds, documentIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds, templateIds] = await Promise.all([
     loadMessagesForReader(idsOf('message'), user.id, user.org_id),
     // Notes are documents on this branch. An entry about a note is read by the rule notes had
     // (lib/legacy-note-rule.ts) AND, where the note moved to a document, by that document's own access check:
@@ -140,6 +140,9 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     // A reminder is its owner's alone.
     readableIds(idsOf('reminder'), (ids) => db.select({ id: reminders.id }).from(reminders)
       .where(and(eq(reminders.org_id, user.org_id), inArray(reminders.id, ids), eq(reminders.user_id, user.id)))),
+    // Everyone but a guest sees the workspace's own task templates (lib/task-templates.ts), and no guest reads this log.
+    readableIds(idsOf('task_template'), (ids) => db.select({ id: taskTemplates.id }).from(taskTemplates)
+      .where(and(eq(taskTemplates.org_id, user.org_id), inArray(taskTemplates.id, ids)))),
   ]);
 
   return (event: AuditEvent): boolean => {
@@ -159,6 +162,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
         return ids.length > 0 && ids.every((id) => visibleTaskIds.has(id));
       }
       case 'reminder': return reminderIds.has(event.entity_id);
+      case 'task_template': return templateIds.has(event.entity_id);
       default: return PASS_THROUGH_ENTITY_TYPES.has(event.entity_type);
     }
   };

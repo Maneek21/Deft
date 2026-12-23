@@ -423,3 +423,46 @@ test('a team that links a workspace template does not name it to a guest', async
     assert.equal(context.includes(`Linked ${run}`) || context.includes('Old shape'), sees, `assistant, ${who}`);
   }
 });
+
+test('a guest who leads a team gets for a workspace template what they get for an unknown id', async () => {
+  const team = randomUUID();
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by, lead_user_id) VALUES ($1, $2, 'ttl led', $3, 'org', $4, $5)`, [team, org, `ttl-led-${run}`, owner, guest]);
+  await c.query(`INSERT INTO team_members (id, org_id, team_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, $3, 'lead')`, [org, team, guest]);
+  const link = (who: string, id: string, label?: string) => call(who, 'POST', `/api/teams/${team}/resources`, { resource_type: 'task_template', resource_id: id, ...(label ? { label } : {}) });
+  try {
+    const unknown = await link(guest, 'nothing');
+    assert.equal(unknown.status, 400);
+    const refused = await link(guest, oldShape);
+    assert.deepEqual([refused.status, refused.body], [unknown.status, unknown.body]);
+    assert.equal(await count('team_resources WHERE team_id = $1', [team]), 0);
+    assert.equal((await link(owner, oldShape, `Linked ${run}`)).status, 201);
+    const linked = await link(guest, oldShape);
+    assert.deepEqual([linked.status, linked.body], [unknown.status, unknown.body], 'also when it is linked');
+    assert.equal((await link(owner, oldShape)).body.label, `Linked ${run}`);
+    assert.equal((await link(guest, 'template_bundled_launch-campaign')).status, 201, 'a built-in one can be linked');
+    const deleted = await make();
+    assert.equal((await call(author, 'DELETE', `${BASE}/${deleted.id}`)).status, 200);
+    assert.equal((await link(owner, deleted.id)).status, 400);
+  } finally {
+    await c.query(`DELETE FROM team_members WHERE team_id = $1`, [team]);
+  }
+});
+
+test('the audit log says what happened to a template, also once it is deleted', async () => {
+  const template = await make(author, { name: 'Logged' });
+  const renamed = await call(author, 'PATCH', `${BASE}/${template.id}`, { expected_updated_at: template.updated_at, name: 'Logged again' });
+  assert.equal(renamed.status, 200);
+  assert.equal((await call(author, 'DELETE', `${BASE}/${template.id}`)).status, 200);
+  for (const who of [owner, admin]) {
+    const log = await call(who, 'GET', `/api/audit?entity_type=task_template&entity_id=${template.id}`);
+    assert.equal(log.status, 200, log.text);
+    assert.deepEqual(log.body.map((entry: any) => [entry.action, entry.before_state?.name, entry.after_state?.name, entry.content_omitted]), [
+      ['task_template_deleted', 'Logged again', undefined, undefined],
+      ['task_template_updated', 'Logged', 'Logged again', undefined],
+      ['task_template_created', undefined, 'Logged', undefined],
+    ]);
+    assert.deepEqual(log.body[1].metadata, { changed: ['name'] });
+  }
+  assert.equal((await call(member, 'GET', '/api/audit?entity_type=task_template')).status, 403);
+  assert.deepEqual((await call(outsider, 'GET', `/api/audit?entity_type=task_template&entity_id=${template.id}`)).body, []);
+});

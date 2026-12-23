@@ -34,7 +34,7 @@ import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
-import { templateHiddenFromGuestSql } from '../lib/task-templates.js';
+import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const teamRoutes = new Hono();
@@ -220,7 +220,7 @@ async function storedResource(orgId: string, type: ResourceType, id: string): Pr
   return documentId ? { type: 'document', id: documentId } : null;
 }
 
-/** `viewerId`, when given, must be able to open a document (lib/document-access.ts); a hidden one answers like a missing one. */
+/** `viewerId`, when given, must be able to see the resource; a hidden one answers like a missing one. */
 async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: string, viewerId?: string) {
   switch (type) {
     case 'space': {
@@ -266,7 +266,9 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: taskTemplates.id })
         .from(taskTemplates)
-        .where(and(eq(taskTemplates.id, id), eq(taskTemplates.is_deleted, false), or(eq(taskTemplates.org_id, orgId), isNull(taskTemplates.org_id))))
+        .where(and(eq(taskTemplates.id, id), viewerId
+          ? visibleTemplateSql(viewerId, orgId)
+          : and(eq(taskTemplates.is_deleted, false), or(eq(taskTemplates.org_id, orgId), isNull(taskTemplates.org_id)))))
         .limit(1);
       return Boolean(row);
     }
