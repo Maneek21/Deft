@@ -1,4 +1,5 @@
 import { employeeOwnerSql } from './agent-owner-rule.js';
+import { signOffForAgent } from './task-sign-offs.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
@@ -897,6 +898,7 @@ async function executeToolCallFor(
             url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
           })),
           allowed_next_statuses: allowedNextStatuses(task.status, resolvedConfig),
+          sign_off: await signOffForAgent(orgId, task.id),
           comments,
           activity,
         },

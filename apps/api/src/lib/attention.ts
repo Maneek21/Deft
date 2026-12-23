@@ -617,6 +617,12 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceType = 'task';
       sourceId = taskId ?? notification.id;
       dedupeKey = explicitDedupe ?? `task-update:${sourceId}`;
+      // A sign-off (lib/task-sign-offs.ts) is an item of its own: another change of the task does not close it.
+      if (metadataString(metadata, 'sign_off_id')) {
+        lane = metadata.action_required === true ? 'needs_you' : 'updates';
+        sourceType = 'notification';
+        sourceId = metadataString(metadata, 'sign_off_id')!;
+      }
       break;
     case 'blocked':
       lane = 'needs_you';

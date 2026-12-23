@@ -69,6 +69,7 @@ import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
+import { signOffMarkSql, textVersionSql } from '../lib/task-sign-offs.js';
 
 export const taskRoutes = new Hono();
 
@@ -366,6 +367,7 @@ taskRoutes.get('/my', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_prefix: projects.prefix,
     })
@@ -700,6 +702,7 @@ taskRoutes.get('/table', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -1161,6 +1164,8 @@ taskRoutes.get('/:id', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      text_version: textVersionSql,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_deleted: projects.is_deleted,
       project_prefix: projects.prefix,
@@ -1811,6 +1816,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,

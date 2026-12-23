@@ -39,6 +39,7 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { signOffMarkSql } from '../lib/task-sign-offs.js';
 
 export const projectRoutes = new Hono();
 
@@ -622,6 +623,7 @@ async function listProjectTasks(c: any) {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
