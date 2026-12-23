@@ -9,7 +9,7 @@ import { AnchoredOverlay } from '@/components/overlay-primitives';
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
 import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
-import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
@@ -20,7 +20,7 @@ import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
-import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
+import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel, type KnowledgeMark } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
 import { onMemberJoined } from '@/lib/public-spaces';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
@@ -56,7 +56,7 @@ import {
   Forward,
   ScrollText,
 } from 'lucide-react';
-import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -487,6 +487,10 @@ function getEmbeddedFiles(content: string): FileAttachment[] {
   return parseFileMarkers(content).files;
 }
 
+const plainMessageText = (content: string) => stripHtml(content);
+
+const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
+
 /** Detect clip marker in message content: [[clip:clipId:status]] */
 function parseClipMarker(content: string): { clipId: string; status: string } | null {
   const match = content.match(/\[\[clip:([^:]+):([^\]]+)\]\]/);
@@ -517,6 +521,7 @@ function ApprovalContinuationControl({
 }
 
 const NO_NOTE_IDS: readonly string[] = [];
+const NO_MEMBERS: RowMembers = [];
 
 export function SpaceChat({
   spaceId,
@@ -786,8 +791,6 @@ export function SpaceChat({
     }
   };
 
-  const plainMessageText = (content: string) => stripHtml(content);
-
   const openTaskFromMessage = async (msg: Message) => {
     const request = ++taskRequest.current;
     const { title, text } = await messageTaskText(msg.content, async (ref) => {
@@ -840,8 +843,6 @@ export function SpaceChat({
     const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
     return () => window.cancelAnimationFrame(frame);
   }, [reminderMenuId]);
-
-  const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
   const saveMessageToKnowledge = async (msg: Message) => {
     const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
@@ -1690,10 +1691,20 @@ export function SpaceChat({
   };
   // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
-  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
-  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
+
+  // What the rows do, always as of the latest draw, through functions that never change: a row need not be drawn again
+  // for them (MessageRow).
+  const rowActions = useSteadyActions<RowActions>({
+    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
+    captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
+  });
+  // The words for a day and a time change at midnight.
+  const today = dateKeyInUserTimezone(new Date());
 
   return (
     <FileDropZone onUploadComplete={handleFileUploadComplete} uploadFiles={uploadFiles}>
@@ -1935,579 +1946,52 @@ export function SpaceChat({
               && msg.user_id !== user?.id;
 
             return (
-              <div key={rowKeys.current.get(msg.id) ?? msg.id} data-message-id={msg.id}>
-                {/* Day separator */}
-                {showDaySeparator && (
-                  <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
-                      {formatDayLabel(msg.created_at)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Unread messages divider */}
-                {showUnreadDivider && (
-                  <div className="flex items-center gap-3 my-3 px-4">
-                    <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                    <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
-                      New messages
-                    </span>
-                    <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
-                  </div>
-                )}
-
-                {/* System message */}
-                {isSystemMessage && (
-                  <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
-                    <span
-                      className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
-                      data-agent-note={settledNote ? 'settled' : undefined}
-                      style={settledNote ? {
-                        // Settled: the agent answered. Muted, with no fill, in the note's own place.
-                        color: 'var(--outline)',
-                        backgroundColor: 'transparent',
-                      } : {
-                        color: 'var(--on-surface-variant)',
-                        backgroundColor: 'var(--surface-container-low)',
-                      }}
-                    >
-                      {settledNote
-                        ? <span className="message-content">{settledNote}</span>
-                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false)}
-                    </span>
-                  </div>
-                )}
-
-                {/* Message row */}
-                {!isSystemMessage && <div
-                  className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlightedId === msg.id ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
-                  data-sending={isSending ? '' : undefined}
-                  style={{
-                    background: highlightedId === msg.id ? 'var(--accent-subtle)' : 'transparent',
-                    marginTop: grouped || i === 0 || showDaySeparator ? '0px' : '6px',
-                    transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
-                  }}
-                  onMouseEnter={() => setHoveredId(msg.id)}
-                  onMouseMove={() => {
-                    if (hoveredId !== msg.id) setHoveredId(msg.id);
-                  }}
-                  onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
-                  onBlurCapture={(event) => {
-                    // Not when the focus stays in the message, or comes back to it with the window.
-                    const row = event.currentTarget;
-                    if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
-                    setFocusedId((current) => (current === msg.id ? null : current));
-                  }}
-                  onMouseLeave={() => { if (moreMenuId !== msg.id && emojiPickerMsgId !== msg.id) setHoveredId(null); }}
-                >
-                  {isSending && <span className="sr-only">Sending</span>}
-                  {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
-                  {hasActions && (
-                    <button
-                      type="button"
-                      aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
-                      className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
-                      style={{ color: 'var(--outline)' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMoreMenuId(null);
-                        setMobileActionMsg(msg);
-                      }}
-                    >
-                      <MoreHorizontal size={16} strokeWidth={1.8} />
-                      <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
-                    </button>
-                  )}
-
-                  {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
-                      its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
-                  {hasActions && (
-                    <div
-                      role={isHovered ? 'toolbar' : undefined}
-                      aria-label={isHovered ? 'Message actions' : undefined}
-                      onKeyDown={moveInToolbar}
-                      className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
-                      style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
-                    >
-                      {isHovered && <>
-                      {/* React button */}
-                      <div className="relative">
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className="deft-icon-button"
-                          aria-expanded={emojiPickerMsgId === msg.id}
-                          title="React"
-                          onClick={() => setEmojiPickerMsgId(emojiPickerMsgId === msg.id ? null : msg.id)}
-                        >
-                          <Smile size={16} strokeWidth={1.5} />
-                        </button>
-                        {emojiPickerMsgId === msg.id && (
-                          <EmojiPicker
-                            onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
-                            onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
-                          />
-                        )}
-                      </div>
-
-                      {/* Reply button */}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        title="Reply"
-                        onClick={() => setThreadMessage(msg)}
-                      >
-                        <MessageSquare size={16} strokeWidth={1.5} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
-                        title={msg.is_pinned ? 'Unpin' : 'Pin'}
-                        onClick={() => void togglePinForMessage(msg)}
-                      >
-                        <Pin size={16} strokeWidth={1.5} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        style={{ color: savedMessageIds.has(msg.id) ? 'var(--primary)' : undefined }}
-                        title={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'}
-                        onClick={() => toggleBookmark(msg.id)}
-                      >
-                        <Bookmark size={16} strokeWidth={1.5} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} />
-                      </button>
-
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className="deft-icon-button"
-                        title="Create task"
-                        onClick={() => void openTaskFromMessage(msg)}
-                      >
-                        <CheckSquare size={16} strokeWidth={1.5} />
-                      </button>
-                      </>}
-
-                      <div className="relative">
-                        <button
-                          type="button"
-                          className="deft-icon-button"
-                          aria-expanded={moreMenuId === msg.id}
-                          title="More"
-                          aria-label="More message actions"
-                          onClick={(event) => {
-                            if (moreMenuId === msg.id) {
-                              setMoreMenuId(null);
-                            } else {
-                              moreButtonRef.current = event.currentTarget;
-                              setReminderMenuId(null);
-                              setMoreMenuId(msg.id);
-                            }
-                          }}
-                        >
-                          <MoreHorizontal size={16} strokeWidth={1.5} />
-                        </button>
-                        {moreMenuId === msg.id && (
-                          <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
-                            <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
-                            {msg.user_id === user?.id && (
-                              <button type="button" role="menuitem"
-                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
-                              >
-                                <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
-                              </button>
-                            )}
-                            <button type="button" role="menuitem" onClick={() => {
-                              void copyMessageLink(msg);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              void markUnread(msg.id);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              const plain = plainMessageText(msg.content).slice(0, 200);
-                              setQuotedMessage({ userName: msg.user_name, content: plain });
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              setForwardMsgId(msg.id);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => {
-                              void saveMessageToKnowledge(msg);
-                              setMoreMenuId(null);
-                            }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                              <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
-                            </button>
-                            <button type="button" role="menuitem"
-                              onClick={() => {
-                                void captureRecentDiscussion();
-                                setMoreMenuId(null);
-                              }}
-                              disabled={capturingDiscussion}
-                              className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                            >
-                              <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
-                            </button>
-                            <div>
-                              <button type="button" role="menuitem" aria-expanded={reminderMenuId === msg.id} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                onClick={(e) => { e.stopPropagation(); setReminderMenuId(reminderMenuId === msg.id ? null : msg.id); }}>
-                                <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
-                              </button>
-                              {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
-                              {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
-                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
-                                  className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
-                                  {choice.label}
-                                </button>
-                              ))}
-                            </div>
-                            {msg.user_id === user?.id && (
-                              <button type="button" role="menuitem"
-                                className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
-                                style={{ color: 'var(--danger)' }}
-                                onClick={() => {
-                                  setDeleteConfirmId(msg.id);
-                                  setMoreMenuId(null);
-                                }}
-                              >
-                                <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
-                              </button>
-                            )}
-                            </MenuKeys>
-                          </AnchoredOverlay>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {grouped ? (
-                    <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
-                      <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
-                        <div className="flex items-center justify-center gap-1 pt-[3px]">
-                          {isHovered && (
-                            <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
-                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {/* Beside a name the time is whole; here only the digits fit. */}
-                              {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
-                            </span>
-                          )}
-                        </div>
-                        {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
-                            own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
-                        <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
-                            The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
-                        {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
-                        {msg.is_deleted ? (
-                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
-                        ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
-                        ) : (
-                          <>
-                            {(() => {
-                              const clipInfo = parseClipMarker(msg.content);
-                              const meta = (msg as any).metadata;
-                              if (clipInfo) {
-                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
-                                return (
-                                  <>
-                                    <ClipCard
-                                      clipId={clipInfo.clipId}
-                                      clipStatus={meta?.clip_status || clipInfo.status}
-                                      clipSummary={meta?.clip_summary}
-                                      clipDuration={meta?.clip_duration_s}
-                                      clipUserName={meta?.clip_user_name}
-                                      clipHasTranscript={meta?.clip_has_transcript}
-                                    />
-                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
-                                    <KnowledgeDotLine mark={knowledgeMark} />
-                                  </>
-                                );
-                              }
-                              return (
-                                <>
-                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    {msg.edited_at && <EditedIndicator messageId={msg.id} />}
-                                  </div>
-                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
-                                  <KnowledgeDotLine mark={knowledgeMark} />
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
-                                    <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
-                                  ))}
-                                  <MessageDocuments
-                                    metadata={meta}
-                                    sessionScope={sessionCacheScope}
-                                    spaceId={spaceId}
-                                    spaceName={spaceName}
-                                    isDm={isDm}
-                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
-                                    text={msg.content}
-                                    author={messageAuthor(msg, orgMembers)}
-                                    selfId={user?.id ?? null}
-                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
-                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
-                                      const next = { ...current };
-                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
-                                      return next;
-                                    })}
-                                  />
-                                </>
-                              );
-                            })()}
-                            {(() => {
-                              const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-                              const blocks = meta.agent_blocks as AgentBlock[] | undefined;
-                              const citations = meta.citations as AgentCitation[] | null | undefined;
-                              const model = meta.model as string | null | undefined;
-                              const tokensIn = meta.tokens_in as number | null | undefined;
-                              const tokensOut = meta.tokens_out as number | null | undefined;
-                              if (!blocks && !citations && !model) return null;
-                              return (
-                                <AgentMessageBlocks
-                                  blocks={blocks ?? null}
-                                  citations={citations ?? null}
-                                  model={model ?? null}
-                                  tokens_in={tokensIn ?? null}
-                                  tokens_out={tokensOut ?? null}
-                                  document_edits={meta.document_edits}
-                                />
-                              );
-                            })()}
-                            <ApprovalContinuationControl
-                              show={continuationGate.show}
-                              disabled={continuationGate.disabled}
-                              onContinue={() => { void continueAfterApproval(msg.id); }}
-                            />
-                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
-                              <Fragment key={action.id}>
-                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
-                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
-                                <AgentActionCard
-                                  action={action}
-                                  variant="compact"
-                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
-                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
-                                  keepIn={sourceId}
-                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
-                                />
-                              </Fragment>
-                            ))}
-                            <MessageReactions
-                              reactions={msg.reactions}
-                              userId={user?.id}
-                              onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                              onAdd={(emoji) => handleReaction(msg.id, emoji)}
-                              emojiPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
-                              onToggleEmojiPicker={() => setEmojiPickerMsgId(emojiPickerMsgId === `reactions-${msg.id}` ? null : `reactions-${msg.id}`)}
-                              onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
-                              orgMembers={orgMembers}
-                            />
-                            <ThreadIndicator
-                              replyCount={msg.reply_count}
-                              latestReplyAt={msg.latest_reply_at}
-                              hasUnread={(msg as any).has_unread_thread_replies}
-                              onClick={() => setThreadMessage(msg)}
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ) : (
-                    <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
-                      <div className="relative h-8 w-8 flex-shrink-0 self-start">
-                        <div
-                          className="cursor-pointer hover:opacity-80"
-                          onClick={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                          }}
-                        >
-                          <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
-                        </div>
-                        {sender.kind === 'human' && (presence.get(msg.user_id) === 'online' || presence.get(msg.user_id) === 'idle') && (
-                          <div
-                            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
-                            style={{
-                              background: presence.get(msg.user_id) === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
-                              border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
-                            }}
-                          />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                          <button
-                            type="button"
-                            // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
-                            className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
-                            style={{ color: 'var(--on-surface)' }}
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
-                            }}
-                          >
-                            {personName(msg.user_name)}
-                          </button>
-                          {sender.isAgent && <AIBadge />}
-                          {sender.isAgent && <AgentStateNote state={agentStates.get(msg.user_id)} />}
-                          {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
-                          <span className="inline-flex items-baseline whitespace-nowrap">
-                            <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
-                              title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
-                              {formatMessageTime(msg.created_at)}
-                            </span>
-                            <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
-                          </span>
-                          {msg.is_pinned && (
-                            <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
-                          )}
-                        </div>
-                        {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
-                        <div className="pointer-coarse:relative">
-                        {msg.is_deleted ? (
-                          <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
-                        ) : editingId === msg.id ? (
-                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
-                        ) : (
-                          <>
-                            {(() => {
-                              const clipInfo = parseClipMarker(msg.content);
-                              const meta = (msg as any).metadata;
-                              if (clipInfo) {
-                                // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
-                                return (
-                                  <>
-                                    <ClipCard
-                                      clipId={clipInfo.clipId}
-                                      clipStatus={meta?.clip_status || clipInfo.status}
-                                      clipSummary={meta?.clip_summary}
-                                      clipDuration={meta?.clip_duration_s}
-                                      clipUserName={meta?.clip_user_name}
-                                      clipHasTranscript={meta?.clip_has_transcript}
-                                    />
-                                    <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
-                                    <KnowledgeDotLine mark={knowledgeMark} />
-                                  </>
-                                );
-                              }
-                              return (
-                                <>
-                                  <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
-                                    {msg.edited_at && <EditedIndicator messageId={msg.id} />}
-                                  </div>
-                                  {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
-                                  <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContentForMessage(msg)}`} />
-                                  <KnowledgeDotLine mark={knowledgeMark} />
-                                  <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
-                                    <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
-                                  ))}
-                                  <MessageDocuments
-                                    metadata={meta}
-                                    sessionScope={sessionCacheScope}
-                                    spaceId={spaceId}
-                                    spaceName={spaceName}
-                                    isDm={isDm}
-                                    promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
-                                    text={msg.content}
-                                    author={messageAuthor(msg, orgMembers)}
-                                    selfId={user?.id ?? null}
-                                    onPromptClosed={(documentId) => setPostingPrompts((current) => {
-                                      const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
-                                      const next = { ...current };
-                                      if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
-                                      return next;
-                                    })}
-                                  />
-                                </>
-                              );
-                            })()}
-                            {(() => {
-                              const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
-                              const blocks = meta.agent_blocks as AgentBlock[] | undefined;
-                              const citations = meta.citations as AgentCitation[] | null | undefined;
-                              const model = meta.model as string | null | undefined;
-                              const tokensIn = meta.tokens_in as number | null | undefined;
-                              const tokensOut = meta.tokens_out as number | null | undefined;
-                              if (!blocks && !citations && !model) return null;
-                              return (
-                                <AgentMessageBlocks
-                                  blocks={blocks ?? null}
-                                  citations={citations ?? null}
-                                  model={model ?? null}
-                                  tokens_in={tokensIn ?? null}
-                                  tokens_out={tokensOut ?? null}
-                                  document_edits={meta.document_edits}
-                                />
-                              );
-                            })()}
-                            <ApprovalContinuationControl
-                              show={continuationGate.show}
-                              disabled={continuationGate.disabled}
-                              onContinue={() => { void continueAfterApproval(msg.id); }}
-                            />
-                            {(placedActions.get(msg.id) ?? []).map(({ sourceId, action }) => (
-                              <Fragment key={action.id}>
-                                {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
-                                <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
-                                <AgentActionCard
-                                  action={action}
-                                  variant="compact"
-                                  onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
-                                  onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
-                                  keepIn={sourceId}
-                                  onInUse={(inUse) => reportInUse(action.id, inUse)}
-                                />
-                              </Fragment>
-                            ))}
-                            <MessageReactions
-                              reactions={msg.reactions}
-                              userId={user?.id}
-                              onToggle={(emoji) => toggleReaction(msg.id, emoji)}
-                              onAdd={(emoji) => handleReaction(msg.id, emoji)}
-                              emojiPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
-                              onToggleEmojiPicker={() => setEmojiPickerMsgId(emojiPickerMsgId === `reactions-${msg.id}` ? null : `reactions-${msg.id}`)}
-                              onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
-                              orgMembers={orgMembers}
-                            />
-                            <ThreadIndicator
-                              replyCount={msg.reply_count}
-                              latestReplyAt={msg.latest_reply_at}
-                              hasUnread={(msg as any).has_unread_thread_replies}
-                              onClick={() => setThreadMessage(msg)}
-                            />
-                          </>
-                        )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>}
-              </div>
+              <MessageRow
+                key={rowKeys.current.get(msg.id) ?? msg.id}
+                act={rowActions}
+                msg={msg}
+                sender={sender}
+                words={displayContentForMessage(msg)}
+                today={today}
+                first={i === 0}
+                grouped={grouped}
+                showDaySeparator={showDaySeparator}
+                showUnreadDivider={Boolean(showUnreadDivider)}
+                isSystemMessage={isSystemMessage}
+                settledNote={settledNote}
+                isSending={isSending}
+                hasActions={hasActions}
+                hovered={hoveredId === msg.id}
+                isHovered={isHovered}
+                highlighted={highlightedId === msg.id}
+                menuOpen={moreMenuId === msg.id}
+                remindOpen={reminderMenuId === msg.id}
+                pickerOpen={emojiPickerMsgId === msg.id}
+                reactionPickerOpen={emojiPickerMsgId === `reactions-${msg.id}`}
+                capturingDiscussion={moreMenuId === msg.id && capturingDiscussion}
+                saved={savedMessageIds.has(msg.id)}
+                editing={editingId === msg.id}
+                editContent={editingId === msg.id ? editContent : ''}
+                editError={editingId === msg.id ? editError : null}
+                continueShown={continuationGate.show}
+                continueDisabled={continuationGate.disabled}
+                knowledgeMark={knowledgeMark}
+                presenceState={presence.get(msg.user_id)}
+                agentState={agentStates.get(msg.user_id)}
+                previews={linkPreviews.get(msg.id)}
+                prompts={postingPrompts[msg.id]}
+                placed={placedActions.get(msg.id)}
+                orgMembers={orgMembers.length > 0 ? orgMembers : NO_MEMBERS}
+                userId={user?.id}
+                sessionScope={sessionCacheScope}
+                spaceId={spaceId}
+                spaceName={spaceName}
+                isDm={isDm}
+                broadcasts={broadcasts}
+                over={over}
+                moreButtonRef={moreButtonRef}
+                scrollContainerRef={scrollContainerRef}
+              />
             );
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
@@ -2896,6 +2380,712 @@ export function SpaceChat({
     </FileDropZone>
   );
 }
+
+type RowMembers = ReturnType<typeof useChatContext>['orgMembers'];
+type RowAction = Parameters<RowActions['decide']>[1];
+
+/** What a message's row does. */
+type RowActions = {
+  setHoveredId: React.Dispatch<React.SetStateAction<string | null>>;
+  setFocusedId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMoreMenuId: React.Dispatch<React.SetStateAction<string | null>>;
+  setReminderMenuId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEmojiPickerMsgId: React.Dispatch<React.SetStateAction<string | null>>;
+  setMobileActionMsg: React.Dispatch<React.SetStateAction<Message | null>>;
+  setEditingId: React.Dispatch<React.SetStateAction<string | null>>;
+  setEditContent: React.Dispatch<React.SetStateAction<string>>;
+  setDeleteConfirmId: React.Dispatch<React.SetStateAction<string | null>>;
+  setForwardMsgId: React.Dispatch<React.SetStateAction<string | null>>;
+  setQuotedMessage: (quoted: { userName: string; content: string }) => void;
+  setProfileCard: (card: { userId: string; rect: { top: number; left: number; bottom: number } }) => void;
+  setLightboxSrc: React.Dispatch<React.SetStateAction<string | null>>;
+  setPostingPrompts: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  setThreadMessage: (message: Message) => void;
+  handleEdit: (id: string) => Promise<void>;
+  handleReaction: (id: string, emoji: string) => Promise<void>;
+  toggleReaction: (id: string, emoji: string) => Promise<void>;
+  togglePinForMessage: (message: Message) => Promise<void>;
+  toggleBookmark: (id: string) => Promise<void>;
+  openTaskFromMessage: (message: Message) => Promise<void>;
+  copyMessageLink: (message: Message) => Promise<void>;
+  markUnread: (id: string) => Promise<void>;
+  saveMessageToKnowledge: (message: Message) => Promise<void>;
+  captureRecentDiscussion: () => Promise<void>;
+  setMessageReminder: (message: Message, choice: ReminderChoice) => Promise<void>;
+  continueAfterApproval: (id: string) => Promise<void>;
+  decide: ReturnType<typeof useRetainedApprovalFailures>['decide'];
+  refreshApprovals: () => void;
+  reportInUse: ReturnType<typeof useHeldPlacement>['reportInUse'];
+};
+
+/** The same functions on every draw, each doing what the latest one given does. */
+function useSteadyActions<T extends { [K in keyof T]: (...args: never[]) => unknown }>(now: T): T {
+  const latest = useRef(now);
+  useLayoutEffect(() => { latest.current = now; });
+  const [steady] = useState(() => Object.fromEntries((Object.keys(now) as Array<keyof T>)
+    .map((name) => [name, (...args: never[]) => latest.current[name](...args)])) as T);
+  return steady;
+}
+
+type MessageRowProps = {
+  act: RowActions;
+  msg: Message;
+  sender: ReturnType<typeof messageSender>;
+  /** The message as it reads now: an agent's changes when its approval is settled. */
+  words: string;
+  /** Today's date where the person is; the row's day and time words follow it. */
+  today: string;
+  first: boolean;
+  grouped: boolean;
+  showDaySeparator: boolean;
+  showUnreadDivider: boolean;
+  isSystemMessage: boolean;
+  settledNote: string | undefined;
+  isSending: boolean;
+  hasActions: boolean;
+  /** The pointer is over it. `isHovered`: its tools show, for that or another reason. */
+  hovered: boolean;
+  isHovered: boolean;
+  highlighted: boolean;
+  menuOpen: boolean;
+  remindOpen: boolean;
+  pickerOpen: boolean;
+  reactionPickerOpen: boolean;
+  capturingDiscussion: boolean;
+  saved: boolean;
+  editing: boolean;
+  editContent: string;
+  editError: string | null;
+  continueShown: boolean;
+  continueDisabled: boolean;
+  knowledgeMark: KnowledgeMark | undefined;
+  presenceState: 'online' | 'idle' | 'offline' | undefined;
+  agentState: ReturnType<ReturnType<typeof useAgentStates>['get']>;
+  previews: LinkPreview[] | undefined;
+  prompts: string[] | undefined;
+  placed: ReadonlyArray<{ sourceId: string; action: RowAction }> | undefined;
+  orgMembers: RowMembers;
+  userId: string | undefined;
+  sessionScope: string | null;
+  spaceId: string;
+  spaceName: string;
+  isDm: boolean;
+  broadcasts: boolean;
+  over: boolean;
+  moreButtonRef: React.RefObject<HTMLButtonElement | null>;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+};
+
+/** Whether two draws of a row would be the same: every prop is, or holds the same sender, or the same cards. */
+function sameRow(before: MessageRowProps, after: MessageRowProps): boolean {
+  return (Object.keys(after) as Array<keyof MessageRowProps>).every((name) => {
+    if (Object.is(before[name], after[name])) return true;
+    if (name === 'sender') return before.sender.kind === after.sender.kind && before.sender.isAgent === after.sender.isAgent && before.sender.isDefty === after.sender.isDefty;
+    if (name !== 'placed') return false;
+    const was = before.placed ?? [];
+    const is = after.placed ?? [];
+    return was.length === is.length && was.every((one, at) => one.sourceId === is[at]!.sourceId && one.action === is[at]!.action);
+  });
+}
+
+/**
+ * One message in the list. It is drawn again only when something it shows changes: whatever it draws from is a prop,
+ * and what it does goes through `act`.
+ */
+const MessageRow = memo(function MessageRow({
+  act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
+  hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
+  editing, editContent, editError, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
+  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, over, moreButtonRef, scrollContainerRef,
+}: MessageRowProps) {
+  const {
+    setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
+    setEditingId, setEditContent, setDeleteConfirmId, setForwardMsgId, setQuotedMessage, setProfileCard,
+    setLightboxSrc, setPostingPrompts, setThreadMessage, handleEdit, handleReaction, toggleReaction,
+    togglePinForMessage, toggleBookmark, openTaskFromMessage, copyMessageLink, markUnread, saveMessageToKnowledge,
+    captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
+  } = act;
+  const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
+  // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
+  const clearOfPanel = over ? 'md:pr-[400px]' : '';
+  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
+  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
+  return (
+    <div data-message-id={msg.id}>
+      {/* Day separator */}
+      {showDaySeparator && (
+        <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
+          <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
+            {formatDayLabel(msg.created_at)}
+          </span>
+        </div>
+      )}
+
+      {/* Unread messages divider */}
+      {showUnreadDivider && (
+        <div className="flex items-center gap-3 my-3 px-4">
+          <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
+          <span className="text-[12px] font-semibold" style={{ color: 'var(--danger)' }}>
+            New messages
+          </span>
+          <div className="flex-1 h-px" style={{ background: 'var(--status-red)' }} />
+        </div>
+      )}
+
+      {/* System message */}
+      {isSystemMessage && (
+        <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
+          <span
+            className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
+            data-agent-note={settledNote ? 'settled' : undefined}
+            style={settledNote ? {
+              // Settled: the agent answered. Muted, with no fill, in the note's own place.
+              color: 'var(--outline)',
+              backgroundColor: 'transparent',
+            } : {
+              color: 'var(--on-surface-variant)',
+              backgroundColor: 'var(--surface-container-low)',
+            }}
+          >
+            {settledNote
+              ? <span className="message-content">{settledNote}</span>
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false)}
+          </span>
+        </div>
+      )}
+
+      {/* Message row */}
+      {!isSystemMessage && <div
+        className={`relative px-3 -mx-2 md:-mx-1 rounded-[var(--radius-md)] ${highlighted ? 'message-highlight' : ''} ${isSending ? 'opacity-60' : ''}`}
+        data-sending={isSending ? '' : undefined}
+        style={{
+          background: highlighted ? 'var(--accent-subtle)' : 'transparent',
+          marginTop: grouped || first || showDaySeparator ? '0px' : '6px',
+          transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
+        }}
+        onMouseEnter={() => setHoveredId(msg.id)}
+        onMouseMove={() => {
+          if (!hovered) setHoveredId(msg.id);
+        }}
+        onFocusCapture={(event) => { if (event.target.matches(':focus-visible')) setFocusedId(msg.id); }}
+        onBlurCapture={(event) => {
+          // Not when the focus stays in the message, or comes back to it with the window.
+          const row = event.currentTarget;
+          if (row.contains(event.relatedTarget) || row.contains(document.activeElement)) return;
+          setFocusedId((current) => (current === msg.id ? null : current));
+        }}
+        onMouseLeave={() => { if (!menuOpen && !pickerOpen) setHoveredId(null); }}
+      >
+        {isSending && <span className="sr-only">Sending</span>}
+        {/* Mobile action button — always visible on touch. A captured message's green dot is a badge on it. */}
+        {hasActions && (
+          <button
+            type="button"
+            aria-label={knowledgeActionsLabel('Open message actions', knowledgeMark)}
+            className="md:hidden flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full absolute top-0 right-0 z-[1]"
+            style={{ color: 'var(--outline)' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMoreMenuId(null);
+              setMobileActionMsg(msg);
+            }}
+          >
+            <MoreHorizontal size={16} strokeWidth={1.8} />
+            <KnowledgeBadge mark={knowledgeMark} className="right-2.5 top-2.5" />
+          </button>
+        )}
+
+        {/* The tools of a message (desktop only). They show under the pointer, and when Tab reaches the message:
+            its "…" is always there as the one Tab stop, and the arrow keys move through the others. */}
+        {hasActions && (
+          <div
+            role={isHovered ? 'toolbar' : undefined}
+            aria-label={isHovered ? 'Message actions' : undefined}
+            onKeyDown={moveInToolbar}
+            className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+            style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
+          >
+            {isHovered && <>
+            {/* React button */}
+            <div className="relative">
+              <button
+                type="button"
+                tabIndex={-1}
+                className="deft-icon-button"
+                aria-expanded={pickerOpen}
+                title="React"
+                onClick={() => setEmojiPickerMsgId(pickerOpen ? null : msg.id)}
+              >
+                <Smile size={16} strokeWidth={1.5} />
+              </button>
+              {pickerOpen && (
+                <EmojiPicker
+                  onSelect={(emoji) => { setHoveredId(null); void handleReaction(msg.id, emoji); }}
+                  onClose={() => { setEmojiPickerMsgId(null); setHoveredId(null); }}
+                />
+              )}
+            </div>
+
+            {/* Reply button */}
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              title="Reply"
+              onClick={() => setThreadMessage(msg)}
+            >
+              <MessageSquare size={16} strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              style={{ color: msg.is_pinned ? 'var(--primary)' : undefined }}
+              title={msg.is_pinned ? 'Unpin' : 'Pin'}
+              onClick={() => void togglePinForMessage(msg)}
+            >
+              <Pin size={16} strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              style={{ color: saved ? 'var(--primary)' : undefined }}
+              title={saved ? 'Remove from saved' : 'Save for later'}
+              onClick={() => toggleBookmark(msg.id)}
+            >
+              <Bookmark size={16} strokeWidth={1.5} fill={saved ? 'currentColor' : 'none'} />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              className="deft-icon-button"
+              title="Create task"
+              onClick={() => void openTaskFromMessage(msg)}
+            >
+              <CheckSquare size={16} strokeWidth={1.5} />
+            </button>
+            </>}
+
+            <div className="relative">
+              <button
+                type="button"
+                className="deft-icon-button"
+                aria-expanded={menuOpen}
+                title="More"
+                aria-label="More message actions"
+                onClick={(event) => {
+                  if (menuOpen) {
+                    setMoreMenuId(null);
+                  } else {
+                    moreButtonRef.current = event.currentTarget;
+                    setReminderMenuId(null);
+                    setMoreMenuId(msg.id);
+                  }
+                }}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} />
+              </button>
+              {menuOpen && (
+                <AnchoredOverlay open onClose={() => { setMoreMenuId(null); setHoveredId(null); }} anchorRef={moreButtonRef} viewportRef={scrollContainerRef} width={236} role="menu" ariaLabel="More message actions">
+                  <MenuKeys returnRef={moreButtonRef} onLeave={() => setMoreMenuId(null)}>
+                  {msg.user_id === userId && (
+                    <button type="button" role="menuitem"
+                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      onClick={() => { setEditingId(msg.id); setEditContent(msg.content); setMoreMenuId(null); }}
+                    >
+                      <Pencil size={16} strokeWidth={1.7} aria-hidden /> Edit
+                    </button>
+                  )}
+                  <button type="button" role="menuitem" onClick={() => {
+                    void copyMessageLink(msg);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Copy size={16} strokeWidth={1.7} aria-hidden /> Copy link
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    void markUnread(msg.id);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    const plain = plainMessageText(msg.content).slice(0, 200);
+                    setQuotedMessage({ userName: msg.user_name, content: plain });
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    setForwardMsgId(msg.id);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <Forward size={16} strokeWidth={1.7} aria-hidden /> Forward
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => {
+                    void saveMessageToKnowledge(msg);
+                    setMoreMenuId(null);
+                  }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
+                    <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(messageHasAttachments(msg))}
+                  </button>
+                  <button type="button" role="menuitem"
+                    onClick={() => {
+                      void captureRecentDiscussion();
+                      setMoreMenuId(null);
+                    }}
+                    disabled={capturingDiscussion}
+                    className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                  >
+                    <ScrollText size={16} strokeWidth={1.7} aria-hidden /> Capture recent discussion
+                  </button>
+                  <div>
+                    <button type="button" role="menuitem" aria-expanded={remindOpen} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      onClick={(e) => { e.stopPropagation(); setReminderMenuId(remindOpen ? null : msg.id); }}>
+                      <Clock size={16} strokeWidth={1.7} aria-hidden /> Remind me
+                    </button>
+                    {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
+                    {remindOpen && REMINDER_CHOICES.map((choice, index) => (
+                      <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                        className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
+                        {choice.label}
+                      </button>
+                    ))}
+                  </div>
+                  {msg.user_id === userId && (
+                    <button type="button" role="menuitem"
+                      className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]"
+                      style={{ color: 'var(--danger)' }}
+                      onClick={() => {
+                        setDeleteConfirmId(msg.id);
+                        setMoreMenuId(null);
+                      }}
+                    >
+                      <Trash2 size={16} strokeWidth={1.7} aria-hidden /> Delete
+                    </button>
+                  )}
+                  </MenuKeys>
+                </AnchoredOverlay>
+              )}
+            </div>
+          </div>
+        )}
+
+        {grouped ? (
+          <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+            <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
+              <div className="flex items-center justify-center gap-1 pt-[3px]">
+                {isHovered && (
+                  <span className="deft-num whitespace-nowrap text-[11px]" style={{ color: 'var(--outline)' }}
+                    title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                    {/* Beside a name the time is whole; here only the digits fit. */}
+                    {formatMessageTime(msg.created_at).replace(/\s*[AP]M$/i, '')}
+                  </span>
+                )}
+              </div>
+              {/* With a mouse, the dot of a message whose end takes none (a clip, a list, code): a place of its
+                  own in the gutter, under the hover time's digits, so the time coming and going never moves it. */}
+              <span data-knowledge-time="" className="absolute left-2 top-3 inline-flex empty:hidden max-md:hidden pointer-coarse:hidden" />
+            </div>
+            <div className="flex-1 min-w-0">
+              {/* A phone's "…" has this corner to itself: the words go round it, and the message is as high as it.
+                  The corner is the same with a green dot (a badge on the "…"), so a capture moves no word. */}
+              {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+              {msg.is_deleted ? (
+                <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
+              ) : editing ? (
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+              ) : (
+                <>
+                  {(() => {
+                    const clipInfo = parseClipMarker(msg.content);
+                    const meta = (msg as any).metadata;
+                    if (clipInfo) {
+                      // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
+                      return (
+                        <>
+                          <ClipCard
+                            clipId={clipInfo.clipId}
+                            clipStatus={meta?.clip_status || clipInfo.status}
+                            clipSummary={meta?.clip_summary}
+                            clipDuration={meta?.clip_duration_s}
+                            clipUserName={meta?.clip_user_name}
+                            clipHasTranscript={meta?.clip_has_transcript}
+                          />
+                          <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                          <KnowledgeDotLine mark={knowledgeMark} />
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {msg.edited_at && <EditedIndicator messageId={msg.id} />}
+                        </div>
+                        {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                        <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
+                        <KnowledgeDotLine mark={knowledgeMark} />
+                        <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
+                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                          <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
+                        ))}
+                        <MessageDocuments
+                          metadata={meta}
+                          sessionScope={sessionScope}
+                          spaceId={spaceId}
+                          spaceName={spaceName}
+                          isDm={isDm}
+                          promptIds={msg.user_id === userId ? prompts : undefined}
+                          text={msg.content}
+                          author={messageAuthor(msg, orgMembers)}
+                          selfId={userId ?? null}
+                          onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                            const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                            const next = { ...current };
+                            if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                            return next;
+                          })}
+                        />
+                      </>
+                    );
+                  })()}
+                  {(() => {
+                    const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
+                    const blocks = meta.agent_blocks as AgentBlock[] | undefined;
+                    const citations = meta.citations as AgentCitation[] | null | undefined;
+                    const model = meta.model as string | null | undefined;
+                    const tokensIn = meta.tokens_in as number | null | undefined;
+                    const tokensOut = meta.tokens_out as number | null | undefined;
+                    if (!blocks && !citations && !model) return null;
+                    return (
+                      <AgentMessageBlocks
+                        blocks={blocks ?? null}
+                        citations={citations ?? null}
+                        model={model ?? null}
+                        tokens_in={tokensIn ?? null}
+                        tokens_out={tokensOut ?? null}
+                        document_edits={meta.document_edits}
+                      />
+                    );
+                  })()}
+                  <ApprovalContinuationControl
+                    show={continueShown}
+                    disabled={continueDisabled}
+                    onContinue={() => { void continueAfterApproval(msg.id); }}
+                  />
+                  {(placed ?? []).map(({ sourceId, action }) => (
+                    <Fragment key={action.id}>
+                      {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                      <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                      <AgentActionCard
+                        action={action}
+                        variant="compact"
+                        onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
+                        onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                        keepIn={sourceId}
+                        onInUse={(inUse) => reportInUse(action.id, inUse)}
+                      />
+                    </Fragment>
+                  ))}
+                  <MessageReactions
+                    reactions={msg.reactions}
+                    userId={userId}
+                    onToggle={(emoji) => toggleReaction(msg.id, emoji)}
+                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    emojiPickerOpen={reactionPickerOpen}
+                    onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
+                    onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
+                    orgMembers={orgMembers}
+                  />
+                  <ThreadIndicator
+                    replyCount={msg.reply_count}
+                    latestReplyAt={msg.latest_reply_at}
+                    hasUnread={(msg as any).has_unread_thread_replies}
+                    onClick={() => setThreadMessage(msg)}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+            <div className="relative h-8 w-8 flex-shrink-0 self-start">
+              <div
+                className="cursor-pointer hover:opacity-80"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                }}
+              >
+                <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
+              </div>
+              {sender.kind === 'human' && (presenceState === 'online' || presenceState === 'idle') && (
+                <div
+                  className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full"
+                  style={{
+                    background: presenceState === 'online' ? 'var(--status-green)' : 'var(--status-amber)',
+                    border: `2px solid ${isHovered ? 'var(--surface)' : 'var(--background)'}`,
+                  }}
+                />
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              {(hasActions || isSending) && <span aria-hidden="true" data-phone-room="" className="float-right h-10 w-8 md:hidden" />}
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <button
+                  type="button"
+                  // By touch the name and the picture are one target, 44px high at the picture; the message's words lie over its end.
+                  className="min-w-0 break-words text-left text-[14px] font-semibold leading-[21px] cursor-pointer hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-left-11 pointer-coarse:before:-top-1.5 pointer-coarse:before:right-0 pointer-coarse:before:h-11 pointer-coarse:before:content-['']"
+                  style={{ color: 'var(--on-surface)' }}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setProfileCard({ userId: msg.user_id, rect: { top: rect.top, left: rect.left, bottom: rect.bottom } });
+                  }}
+                >
+                  {personName(msg.user_name)}
+                </button>
+                {sender.isAgent && <AIBadge />}
+                {sender.isAgent && <AgentStateNote state={agentState} />}
+                {/* The time, and with a mouse the dot of a message whose end takes none: they wrap together. */}
+                <span className="inline-flex items-baseline whitespace-nowrap">
+                  <span className="deft-num text-[12px]" style={{ color: 'var(--outline)' }}
+                    title={formatTimeWithSenderZone(msg.created_at, msg.user_timezone, msg.user_name)}>
+                    {formatMessageTime(msg.created_at)}
+                  </span>
+                  <span data-knowledge-time="" className="ml-2 inline-flex self-center empty:hidden max-md:hidden pointer-coarse:hidden" />
+                </span>
+                {msg.is_pinned && (
+                  <span className="text-[12px]" style={{ color: 'var(--outline)' }}>pinned</span>
+                )}
+              </div>
+              {/* By touch over the end of the name's target, so a link in the first line is pressed as itself. */}
+              <div className="pointer-coarse:relative">
+              {msg.is_deleted ? (
+                <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>This message was deleted</p>
+              ) : editing ? (
+                <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} error={editError} />
+              ) : (
+                <>
+                  {(() => {
+                    const clipInfo = parseClipMarker(msg.content);
+                    const meta = (msg as any).metadata;
+                    if (clipInfo) {
+                      // A saved clip has its dot too: beside the time with a mouse, on a line under the card by touch.
+                      return (
+                        <>
+                          <ClipCard
+                            clipId={clipInfo.clipId}
+                            clipStatus={meta?.clip_status || clipInfo.status}
+                            clipSummary={meta?.clip_summary}
+                            clipDuration={meta?.clip_duration_s}
+                            clipUserName={meta?.clip_user_name}
+                            clipHasTranscript={meta?.clip_has_transcript}
+                          />
+                          <MessageEndDot mark={knowledgeMark} words={msg.content} inline={false} />
+                          <KnowledgeDotLine mark={knowledgeMark} />
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
+                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {msg.edited_at && <EditedIndicator messageId={msg.id} />}
+                        </div>
+                        {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
+                        <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
+                        <KnowledgeDotLine mark={knowledgeMark} />
+                        <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
+                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                          <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
+                        ))}
+                        <MessageDocuments
+                          metadata={meta}
+                          sessionScope={sessionScope}
+                          spaceId={spaceId}
+                          spaceName={spaceName}
+                          isDm={isDm}
+                          promptIds={msg.user_id === userId ? prompts : undefined}
+                          text={msg.content}
+                          author={messageAuthor(msg, orgMembers)}
+                          selfId={userId ?? null}
+                          onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                            const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                            const next = { ...current };
+                            if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                            return next;
+                          })}
+                        />
+                      </>
+                    );
+                  })()}
+                  {(() => {
+                    const meta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
+                    const blocks = meta.agent_blocks as AgentBlock[] | undefined;
+                    const citations = meta.citations as AgentCitation[] | null | undefined;
+                    const model = meta.model as string | null | undefined;
+                    const tokensIn = meta.tokens_in as number | null | undefined;
+                    const tokensOut = meta.tokens_out as number | null | undefined;
+                    if (!blocks && !citations && !model) return null;
+                    return (
+                      <AgentMessageBlocks
+                        blocks={blocks ?? null}
+                        citations={citations ?? null}
+                        model={model ?? null}
+                        tokens_in={tokensIn ?? null}
+                        tokens_out={tokensOut ?? null}
+                        document_edits={meta.document_edits}
+                      />
+                    );
+                  })()}
+                  <ApprovalContinuationControl
+                    show={continueShown}
+                    disabled={continueDisabled}
+                    onContinue={() => { void continueAfterApproval(msg.id); }}
+                  />
+                  {(placed ?? []).map(({ sourceId, action }) => (
+                    <Fragment key={action.id}>
+                      {/* Where this card, receipt or kept failure sits, and the message it was asked in; never shown. */}
+                      <span hidden data-approval-place={action.id} data-approval-source={sourceId} />
+                      <AgentActionCard
+                        action={action}
+                        variant="compact"
+                        onApprove={(mark) => decide(sourceId, action, 'approve', refreshApprovals, mark)}
+                        onReject={() => decide(sourceId, action, 'reject', refreshApprovals)}
+                        keepIn={sourceId}
+                        onInUse={(inUse) => reportInUse(action.id, inUse)}
+                      />
+                    </Fragment>
+                  ))}
+                  <MessageReactions
+                    reactions={msg.reactions}
+                    userId={userId}
+                    onToggle={(emoji) => toggleReaction(msg.id, emoji)}
+                    onAdd={(emoji) => handleReaction(msg.id, emoji)}
+                    emojiPickerOpen={reactionPickerOpen}
+                    onToggleEmojiPicker={() => setEmojiPickerMsgId(reactionPickerOpen ? null : `reactions-${msg.id}`)}
+                    onCloseEmojiPicker={() => setEmojiPickerMsgId(null)}
+                    orgMembers={orgMembers}
+                  />
+                  <ThreadIndicator
+                    replyCount={msg.reply_count}
+                    latestReplyAt={msg.latest_reply_at}
+                    hasUnread={(msg as any).has_unread_thread_replies}
+                    onClick={() => setThreadMessage(msg)}
+                  />
+                </>
+              )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>}
+    </div>
+  );
+}, sameRow);
 
 /** Reactions row below a message */
 function MessageReactions({
