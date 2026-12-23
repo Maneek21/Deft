@@ -1,8 +1,7 @@
 import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, gte, inArray, count, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
@@ -158,22 +157,26 @@ dashboardRoutes.get('/', async (c) => {
 
         // One statement for the chats with unread ones: each one's count and its last message. A chat with nothing
         // unread has no row. The chats' ids go as one value, so the statement is the same at any number of chats.
-        const topLevel = and(eq(messages.is_deleted, false), sql`${messages.parent_id} IS NULL`);
-        const unreadToMe = sql`${messages.created_at} > ${roomReadMarker(user.id)} and ${messages.user_id} != ${user.id}`;
-        const counted = db.$with('counted').as(db.select({
-          space_id: messages.space_id,
-          count: sql<number>`(count(*) filter (where ${unreadToMe}))::int`.as('unread_count'),
-          last_at: sql`max(${messages.created_at})`.as('last_at'),
-        })
+        // A message carries its chat's workspace, which leads the index both reads of a chat use
+        // (message_top_level_org_space_created_idx).
+        const inChat = and(
+          eq(messages.org_id, user.org_id),
+          eq(messages.space_id, spaceMembers.space_id),
+          eq(messages.is_deleted, false),
+          isNull(messages.parent_id),
+        );
+        // Only messages after the read marker are read. It is compared in SQL to keep its microseconds, and without
+        // one the whole chat is unread, as roomReadMarker (lib/room-read-marker.ts) has it.
+        const unread = db.select({ count: sql<number>`count(*)::int`.as('unread_count') })
           .from(messages)
           .where(and(
-            sql`${messages.space_id} = any(${sql.param(userSpaces.map((s) => s.space_id))}::text[])`,
-            topLevel,
+            inChat,
+            sql`${messages.created_at} > COALESCE(${spaceMembers.last_read_at}, 'epoch'::timestamp)`,
+            sql`${messages.user_id} != ${user.id}`,
           ))
-          .groupBy(messages.space_id));
+          .as('unread');
         // The last message: the newest, and of messages with one time the one with the highest id. Every chat's is
         // read by this rule, on the card or not, since all of them share one lookup of mention names below.
-        // `last_at` is the newest time, given so that only the messages of that time are looked at.
         const latest = db.select({
           content: messages.content,
           user_name: users.name,
@@ -181,22 +184,25 @@ dashboardRoutes.get('/', async (c) => {
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, counted.space_id), eq(messages.created_at, counted.last_at), topLevel))
+          .where(inChat)
           .orderBy(desc(messages.created_at), desc(messages.id))
           .limit(1)
           .as('latest');
         const found = userSpaces.length > 0
-          ? await db.with(counted)
-              .select({
-                space_id: counted.space_id,
-                count: counted.count,
-                content: latest.content,
-                user_name: latest.user_name,
-                created_at: latest.created_at,
-              })
-              .from(counted)
+          ? await db.select({
+              space_id: spaceMembers.space_id,
+              count: unread.count,
+              content: latest.content,
+              user_name: latest.user_name,
+              created_at: latest.created_at,
+            })
+              .from(spaceMembers)
+              .innerJoinLateral(unread, sql`${unread.count} > 0`)
               .innerJoinLateral(latest, sql`true`)
-              .where(sql`${counted.count} > 0`)
+              .where(and(
+                eq(spaceMembers.user_id, user.id),
+                sql`${spaceMembers.space_id} = any(${sql.param(userSpaces.map((s) => s.space_id))}::text[])`,
+              ))
           : [];
         const foundOf = new Map(found.map((row) => [row.space_id, row]));
         // In the order of the person's chats, which is what equal times keep after the sort below.
