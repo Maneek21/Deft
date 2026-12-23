@@ -274,6 +274,8 @@ const READ_AHEAD_MAX_AGE_MS = 5_000;
 /** How long the sign-in check, and a read sent with it, waits for its answer. */
 export const SIGN_IN_CHECK_TIMEOUT_MS = 10_000;
 onSessionEnd(() => readsAhead.clear());
+/** Whether `path` was asked for ahead and not taken yet: a `get` of it then answers sooner than any other read. */
+export const hasReadAhead = (path: string): boolean => readsAhead.has(path);
 
 class ApiClient {
   private accessToken: string | null = null;

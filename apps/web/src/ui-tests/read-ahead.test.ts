@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach, mock } from 'node:test';
-import { api } from '../lib/api';
+import { api, hasReadAhead } from '../lib/api';
 import { CLIENT_ERROR_PATH, resetErrorTelemetryForTest } from '../lib/error-telemetry';
 import { firstReadsFor } from '../lib/first-reads';
 
@@ -46,9 +46,13 @@ beforeEach(() => {
 
 test('the first get takes the answer, the next one asks', async () => {
   const { count } = serve(says('ahead'), says('later'));
+  assert.equal(hasReadAhead(PATH), false);
   api.readAhead(PATH);
+  assert.equal(hasReadAhead(PATH), true, 'while it is on its way');
   await settle();
+  assert.equal(hasReadAhead(PATH), true, 'and until it is taken');
   assert.deepEqual(await read(), { status: 200, text: 'ahead' });
+  assert.equal(hasReadAhead(PATH), false);
   assert.equal(count(), 1);
   assert.deepEqual(await read(), { status: 200, text: 'later' });
 });

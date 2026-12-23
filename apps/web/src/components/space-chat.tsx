@@ -11,7 +11,7 @@ import { supportsChatBroadcasts } from '@/lib/mention-suggestions';
 
 import React, { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { api } from '@/lib/api';
+import { api, hasReadAhead } from '@/lib/api';
 import { agentAccessNotice, onAddAgentToRoom, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -1188,14 +1188,16 @@ export function SpaceChat({
     async function load() {
       // Once the join is handled the catch-up below reads the history, and
       // that one read misses nothing: it takes this one's place. This one
-      // reads when the join is slow, the socket is down, or no join is due.
+      // reads when the join is slow, the socket is down, or no join is due, and
+      // at once when its answer was asked for with the sign-in check.
+      const path = `/api/messages/${spaceId}`;
       const token = localStorage.getItem('deft-access-token');
-      if (token) await openingJoinHandled(getSocket(token), spaceId);
+      if (token && !hasReadAhead(path)) await openingJoinHandled(getSocket(token), spaceId);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       const waited = ticket;
       ticket = reads.begin();
       reads.settle(waited);
-      const res = await api.get(`/api/messages/${spaceId}`);
+      const res = await api.get(path);
       forgetIfRefused(spaceId, res.status);
       if (cancelled || !visit.isCurrent() || !reads.isLatest(ticket)) return;
       if (!res.ok) {
