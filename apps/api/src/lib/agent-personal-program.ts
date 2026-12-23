@@ -7,6 +7,7 @@ import { and, eq, inArray, isNull, not, sql, type SQLWrapper } from 'drizzle-orm
 import { agentChannelConnections, agentChannelTokens, agentEmployees } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
+import { isPersonalAgentSql } from './personal-agent-rule.js';
 import type { AgentChannelAdapterMode, AgentChannelPrincipal } from './agent-channel.js';
 
 /** Channel clients and manual MCP claims have distinct worker names. */
@@ -43,10 +44,19 @@ export function personalEmployeeSql() {
 /** Who owns the `agent_employees` row `alias` now, and whether it answers only them. */
 export function agentOwnership(alias: string) {
   const column = (name: string) => sql.raw(`${alias}.${name}`);
+  const liveOwner = currentAgentOwnerSql({ orgId: column('org_id'), ownerId: column('created_by'), overrides: column('heartbeat_overrides') });
   return {
-    liveOwner: currentAgentOwnerSql({ orgId: column('org_id'), ownerId: column('created_by'), overrides: column('heartbeat_overrides') }),
+    liveOwner,
+    /** Who may read and decide its proposals. For a member's personal agent never anyone else, not even once they have left. */
+    reviewer: sql<string | null>`coalesce(${liveOwner}, case when ${isPersonalAgentSql(column('heartbeat_overrides'))} then ${column('created_by')} end)`,
     personal: answersOnlyItsOwnerSql({ orgId: column('org_id'), employeeId: column('id'), runtimeKind: column('runtime_kind') }),
   };
+}
+
+/** On agent_employees: a member's personal agent that may do nothing now, because its owner may not or the workspace has them off. */
+export function personalAgentBlockedSql() {
+  const column = (name: string) => sql.raw(`agent_employees.${name}`);
+  return sql<boolean>`(${isPersonalAgentSql(column('heartbeat_overrides'))} and ${agentOwnership('agent_employees').liveOwner} is null)`;
 }
 
 /** A running program is heard at least every 20 seconds; after this it has gone. */
@@ -263,7 +273,7 @@ const employeeOfKey = and(
 /** Whether to record that a key is in use, at most every 15 seconds. */
 export const channelKeyUseDueSql = sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`;
 const keyColumns = { org_id: agentChannelTokens.org_id, employee_id: agentChannelTokens.agent_employee_id };
-const mayPoll = and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), eq(agentEmployees.unhealthy, false));
+const mayPoll = and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), eq(agentEmployees.unhealthy, false), not(personalAgentBlockedSql()));
 
 /**
  * Read-only hint. A question arriving just afterwards waits for the next

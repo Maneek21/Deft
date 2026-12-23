@@ -8,7 +8,7 @@ import { isGuestRole, peopleViewer, personVisibleSql, type PeopleViewer } from '
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
-import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx } from '../lib/agent-management.js';
+import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx, type ManagedAgent } from '../lib/agent-management.js';
 import {
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
@@ -93,6 +93,7 @@ import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-prefli
 import { currentAgentOwnerId, currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
 import { stopSchedulesInTx, tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
+import { findPersonalAgent, FIXED_AGENT_REFUSAL, isPausedByAdmin, isPersonalAgent, PAUSED_BY_ADMIN_MESSAGE, personalAgentProgram } from '../lib/personal-agent-rule.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -107,6 +108,53 @@ import {
 } from '../lib/defty-identity.js';
 
 export const agentEmployeeRoutes = new Hono();
+
+// A member's own Claude or Codex (lib/personal-agents.ts) is private. Decided
+// here for every route of one agent, so a route added later is closed too:
+// others see who owns it, how it is doing and, as an owner or admin, may
+// pause, resume and delete it. Its owner reads it, and changes it only the
+// same three ways; the rest is in Personal AI connections.
+const PERSONAL_AGENT_STATES = new Set(['POST pause', 'POST resume', 'DELETE ']);
+agentEmployeeRoutes.use('/:id/*', async (c, next) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const agent = await findPersonalAgent(user.org_id, id, db);
+  if (!agent) return next();
+  const rest = c.req.path.slice(c.req.path.indexOf(id) + id.length).replace(/^\/|\/$/g, '');
+  const changesState = PERSONAL_AGENT_STATES.has(`${c.req.method} ${rest}`);
+  const reads = c.req.method === 'GET' || c.req.method === 'HEAD';
+  if (changesState || (reads && (rest === '' || agent.ownerId === user.id))) return next();
+  return c.json({ error: reads ? 'Only its owner can see this.' : FIXED_AGENT_REFUSAL, code: 'PERSONAL_AGENT_PRIVATE' }, 403);
+});
+
+/** Pausing, resuming and deleting take an owner or admin, or the member whose own personal agent it is. The write checks again. */
+async function mayChangeState(user: { id: string; org_id: string }, id: string): Promise<boolean> {
+  const role = await getOrgRole(user.id, user.org_id);
+  if (role === 'owner' || role === 'admin') return true;
+  return role === 'member' && (await findPersonalAgent(user.org_id, id, db))?.ownerId === user.id;
+}
+
+/**
+ * What anybody but its owner gets of a personal agent: whose it is, which
+ * program and whether it runs. `counts` is for owners and admins. It names
+ * what is sent, so a new column stays private until someone adds it here.
+ */
+const PERSONAL_AGENT_FIELDS = [
+  'id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'runtime_kind', 'role', 'job_title', 'is_active', 'created_by', 'created_at',
+  'personal_agent', 'management', 'owner_left', 'access_profile', 'program_status', 'program_access', 'viewer_can_use',
+  'heartbeat_enabled', 'wake_mode', 'is_byoa',
+];
+const PERSONAL_AGENT_COUNTS = [
+  'trust_level', 'unhealthy', 'daily_action_count', 'max_daily_actions', 'channel_status', 'channel_last_seen_at', 'last_mcp_call_at',
+];
+/** Null only without the mark, so an agent marked with a program this version does not know stays private too. */
+const personalAgentMark = (overrides: unknown) => (isPersonalAgent(overrides) ? personalAgentProgram(overrides) ?? 'other' : null);
+function personalAgentForOthers<T extends object>(row: T, viewer: { id: string; role?: string | null }): T {
+  const full = row as Record<string, unknown>;
+  if (!full.personal_agent || (full.access_profile as { owner_user_id?: string | null } | undefined)?.owner_user_id === viewer.id) return row;
+  const counts = viewer.role === 'owner' || viewer.role === 'admin' ? PERSONAL_AGENT_COUNTS : [];
+  return Object.fromEntries([...PERSONAL_AGENT_FIELDS, ...counts].filter((key) => key in full).map((key) => [key, full[key]])) as T;
+}
 
 /** A refusal from the agent-management choke point (lib/agent-management.ts). */
 function managementRefused(c: Context, refusal: AgentManagementRefusal) {
@@ -126,7 +174,7 @@ function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?
   if (visible.heartbeat_overrides && typeof visible.heartbeat_overrides === 'object' && !Array.isArray(visible.heartbeat_overrides)) {
     const {
       owner_left: _internal, trigger_owners: _triggerOwners,
-      heartbeat_owner: _heartbeatOwner, heartbeat_revision: _heartbeatRevision, ...settings
+      heartbeat_owner: _heartbeatOwner, heartbeat_revision: _heartbeatRevision, personal_agent: _mark, paused_by_admin: _pausedBy, ...settings
     } = visible.heartbeat_overrides as Record<string, unknown>;
     visible.heartbeat_overrides = isOwnAgent((row as AgentAccessEmployeeShape).runtime_kind)
       ? mergeAccessPolicyIntoHeartbeatOverrides(settings, { preset: 'private' })
@@ -241,13 +289,14 @@ agentEmployeeRoutes.get('/', async (c) => {
         const manager = user.role === 'owner' || user.role === 'admin';
         return rows.map(({ ownerLeft, ...row }) => ({
           ...employeeForViewer(row, user, ownerLeft),
+          personal_agent: personalAgentMark(row.heartbeat_overrides),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
           ...(manager && { owner_left: ownerLeft }),
           access_profile: namedAgentProfile(row, ownerLeft, ownerNames),
         }));
       });
 
-    if (!rows.length || (!wantsStats && !wantsSidebar && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer));
+    if (!rows.length || (!wantsStats && !wantsSidebar && !rows.some(row => isOwnAgent(row.runtime_kind)))) return c.json(rows.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
 
     const channelRows = await db
       .select({
@@ -272,13 +321,14 @@ agentEmployeeRoutes.get('/', async (c) => {
         program_status: program.recovery,
         program_access: program.access,
         viewer_can_use: program.viewerCanUse,
-        ...(!program.viewerCanUse && {
+        // An owner or admin sees how much a personal agent does, not what.
+        ...(!program.viewerCanUse && !(row.personal_agent && (user.role === 'owner' || user.role === 'admin')) && {
           daily_action_count: undefined, max_daily_actions: undefined,
           daily_cost_cents: undefined, daily_budget_cents: undefined,
         }),
       };
     });
-    if (!wantsStats && !wantsSidebar) return c.json(employees.map(agentForViewer));
+    if (!wantsStats && !wantsSidebar) return c.json(employees.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
 
     // Pending approvals of each employee that this viewer can review.
     const pendingMap = await reviewableApprovalCountsByEmployee(user);
@@ -288,7 +338,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         pending_action_count: pendingMap.get(emp.id) ?? 0,
         channel_status: channelMap.get(emp.id)?.status ?? null,
         channel_last_seen_at: channelMap.get(emp.id)?.last_seen_at ?? null,
-      })));
+      })).map((row) => personalAgentForOthers(row, user)));
     }
 
     // 24h session turn stats: count, last_turn_at, avg latency.
@@ -374,7 +424,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       };
     });
 
-    return c.json(enriched.map(agentForViewer));
+    return c.json(enriched.map(agentForViewer).map((row) => personalAgentForOthers(row, user)));
   } catch (err) {
     console.error('Failed to list agent employees:');
     return c.json({ error: 'Failed to list agent employees', code: 'INTERNAL_ERROR' }, 500);
@@ -686,12 +736,13 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
     const ownerNames = await agentOwnerNames(viewer, user.org_id, [employee]);
-    return c.json({
+    return c.json(personalAgentForOthers({
       ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
+      personal_agent: personalAgentMark(employee.heartbeat_overrides),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
       access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
-    });
+    }, user));
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -812,7 +863,7 @@ function uniqueEmployeeSlug(base: string, taken: (slug: string) => boolean): str
   return `${base}-${crypto.randomUUID()}`;
 }
 
-function mcpEndpointUrl(): string {
+export function mcpEndpointUrl(): string {
   return `${publicApiBase()}/api/mcp/v1`;
 }
 
@@ -820,7 +871,7 @@ function hermesMcpEndpointUrl(): string {
   return `${publicApiBase()}/api/mcp/hermes/v1`;
 }
 
-function agentChannelEndpointUrl(): string {
+export function agentChannelEndpointUrl(): string {
   return `${publicApiBase()}/api/agent-channel/v1`;
 }
 
@@ -2943,6 +2994,13 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
 
 // ═══ DELETE (soft) ═══
 
+/** A member deletes only their own personal agent, and not to get around an owner's or admin's pause. */
+async function requireOwnRemoval(tx: AgentManagementTx, orgId: string, agent: ManagedAgent) {
+  const own = agent.ownedByActor ? await findPersonalAgent(orgId, agent.employeeId, tx) : null;
+  if (!own) return refuseAgentManagement({ status: 403, error: 'Only owners or admins can delete an employee', code: 'FORBIDDEN' });
+  if (isPausedByAdmin(own.overrides)) return refuseAgentManagement({ status: 403, error: PAUSED_BY_ADMIN_MESSAGE, code: 'FORBIDDEN' });
+}
+
 agentEmployeeRoutes.delete('/:id', async (c) => {
   try {
     const user = c.get('user');
@@ -2950,8 +3008,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
 
     // Phase 10 — Settings page gates this behind ConfirmDangerous (user
     // types the slug). owner/admin only on the destructive path.
-    const role = await getOrgRole(user.id, user.org_id);
-    if (role !== 'owner' && role !== 'admin') {
+    if (!(await mayChangeState(user, id))) {
       return c.json(
         { error: 'Only owners or admins can delete an employee', code: 'FORBIDDEN' },
         403,
@@ -2975,7 +3032,8 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     // The agent's membership ends on the membership locked path
     // (lib/membership-guard.ts), under the choke point's locks.
     let stoppedSchedules: StoppedSchedule[] = [];
-    const managed = await manageAgent({ userId: user.id, changes: { deleteAgent: true }, orgId: user.org_id, requiresOwner: false, retireAccount: true }, id, async (tx, agent) => {
+    const managed = await manageAgent({ userId: user.id, changes: { deleteAgent: true }, orgId: user.org_id, requiresOwner: false, retireAccount: true, memberAccess: 'creator' }, id, async (tx, agent) => {
+      if (!agent.actorIsManager) await requireOwnRemoval(tx, user.org_id, agent);
       if (!agent.userId) return refuseAgentManagement({ status: 404, error: 'Agent employee not found', code: 'NOT_FOUND' });
       stoppedSchedules = await stopSchedulesInTx(tx, user.org_id, 'agent_gone', { employeeIds: [id] });
       // A clone shares its source's user (POST /:id/clone). While another
@@ -3026,6 +3084,14 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
         .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
       await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
         .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
+      // Every personal agent starts with a direct message. One never used goes with it.
+      if (agent.personalAgent) {
+        await tx.update(spaces).set({ is_archived: true }).where(and(
+          eq(spaces.org_id, user.org_id), eq(spaces.type, 'dm'),
+          inArray(spaces.id, tx.select({ id: spaceMembers.space_id }).from(spaceMembers).where(eq(spaceMembers.user_id, agent.userId))),
+          sql`not exists (select 1 from messages said where said.space_id = ${spaces.id})`,
+        ));
+      }
       await tx.update(users).set({ is_agent: false }).where(eq(users.id, agent.userId));
       await tx
         .update(orgMembers)
@@ -3095,12 +3161,11 @@ agentEmployeeRoutes.post('/:id/pause', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const role = await getOrgRole(user.id, user.org_id);
-    if (role !== 'owner' && role !== 'admin') {
+    if (!(await mayChangeState(user, id))) {
       return c.json({ error: 'Only owners or admins can pause agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'paused');
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id, memberAccess: 'creator' }, id, 'paused');
     if (!managed.ok) return managementRefused(c, managed);
     return c.json({ success: true, is_active: false });
   } catch (err) {
@@ -3116,12 +3181,11 @@ agentEmployeeRoutes.post('/:id/resume', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    const role = await getOrgRole(user.id, user.org_id);
-    if (role !== 'owner' && role !== 'admin') {
+    if (!(await mayChangeState(user, id))) {
       return c.json({ error: 'Only owners or admins can resume agent employees', code: 'FORBIDDEN' }, 403);
     }
 
-    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id }, id, 'active');
+    const managed = await changeAgentState({ userId: user.id, orgId: user.org_id, memberAccess: 'creator' }, id, 'active');
     if (!managed.ok) return managementRefused(c, managed);
     return c.json({ success: true, is_active: true });
   } catch (err) {

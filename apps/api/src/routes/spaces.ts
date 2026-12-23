@@ -1,3 +1,4 @@
+import { personalAgentRowSql } from '../lib/personal-agent-rule.js';
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
@@ -61,6 +62,12 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     const removed = await tx.delete(spaceMembers)
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
       .returning();
+    // Their own Claude and Codex sit only where they do, and leave with them.
+    const ownAgents = removed.length ? (await tx.delete(spaceMembers).where(and(
+      eq(spaceMembers.space_id, spaceId),
+      inArray(spaceMembers.user_id, tx.select({ id: agentEmployees.user_id }).from(agentEmployees)
+        .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, userId), personalAgentRowSql))),
+    )).returning({ id: spaceMembers.user_id })).map((seat) => seat.id) : [];
     await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
@@ -70,7 +77,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     const closedActions = removed.length ? await closeLostRoomActionsInTx(tx, { orgId, requesterId: userId }) : [];
     // Drives and documents (rule C3): what the chat was given (drive
     // memberships, links, shares) leaves with the person, in this transaction.
-    const change = { orgId, spaceId, userIds: [userId] };
+    const change = { orgId, spaceId, userIds: [userId, ...ownAgents] };
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
     return { removed, closedActions, documentLoss, stoppedWork };
   });
@@ -746,10 +753,15 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
-    const [member] = await db.insert(spaceMembers).values({
-      space_id: spaceId,
-      user_id,
-    }).returning();
+    const member = await db.transaction(async (tx) => {
+      // The person who adds may leave at this moment. Their removal takes the
+      // same lock, and takes their own Claude or Codex with them, so read
+      // their seat again under it.
+      await lockRoomAccessChange(tx, user.org_id, user.id);
+      if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      return (await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).returning())[0]!;
+    });
+    if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
     // W2-LIFE-003: the added person's open screens show the room at once.
     emitSpaceMemberAdded(user.org_id, user_id, spaceId);

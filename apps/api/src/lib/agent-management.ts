@@ -2,8 +2,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { orgMemberPrivilegeHistory } from '@deft/db/two-step';
-import { currentAgentOwnerId, currentEmployeeOwnerSql } from './agent-owner-rule.js';
+import { currentAgentOwnerId, employeeOwnerSql } from './agent-owner-rule.js';
 import { isOwnAgent, personalEmployeeSql } from './agent-personal-program.js';
+import { FIXED_AGENT_REFUSAL, personalAgentRowSql } from './personal-agent-rule.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { isProtectedMembership } from './membership-guard.js';
@@ -65,6 +66,9 @@ export type ManagedAgent = {
   protected: boolean;
   ownerLeft: boolean;
   personal: boolean;
+  /** A member's own Claude or Codex (lib/personal-agents.ts), whose settings are fixed. */
+  personalAgent: boolean;
+  actorIsManager: boolean;
   ownedByActor: boolean;
 };
 
@@ -80,7 +84,7 @@ class Refused extends Error {
 }
 
 export function agentOwnerLeftSql(orgId: string) {
-  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${currentEmployeeOwnerSql(orgId)} is null`;
+  return sql<boolean>`${agentEmployees.runtime_kind} <> ${DEFTY_SYSTEM_RUNTIME_KIND} and ${employeeOwnerSql(orgId)} is null`;
 }
 
 /**
@@ -111,7 +115,7 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   const [current] = await tx.select({
     userId: agentEmployees.user_id, created_by: agentEmployees.created_by,
     ownerLeft: agentOwnerLeftSql(actor.orgId),
-    personal: personalEmployeeSql(),
+    personal: personalEmployeeSql(), personalAgent: personalAgentRowSql,
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, actor.orgId), eq(agentEmployees.id, employeeId))).limit(1);
   if (current && current.userId !== employee.user_id && retryMovedAccount) {
     return authorizeAgentManagement(tx, actor, employeeId, false);
@@ -123,9 +127,15 @@ export async function authorizeAgentManagement(tx: AgentManagementTx, actor: Man
   if (isProtected && role !== 'owner' && actor.memberAccess !== 'skillMetadata') throw new Refused({ status: 403, error: PROTECTED_AGENT_REFUSAL, code: 'FORBIDDEN' });
   const agent = {
     employeeId: employee.id, userId: employee.user_id, protected: isProtected,
-    ownerLeft: current.ownerLeft, personal: current.personal,
+    ownerLeft: current.ownerLeft, personal: current.personal, personalAgent: current.personalAgent,
+    actorIsManager: role === 'owner' || role === 'admin',
     ownedByActor: currentAgentOwnerId(current, current.ownerLeft) === actor.userId,
   };
+  if (agent.personalAgent) {
+    const refusal = fixedAgentRefusal(agent, role, actor.changes);
+    if (refusal) refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: refusal });
+    return agent;
+  }
   if (actor.startsWorkFor === employeeId) requireCurrentOwner(agent);
   const runtime = actor.changes?.runtime_kind;
   const personal = agent.personal || (typeof runtime === 'string' && isOwnAgent(runtime));
@@ -153,7 +163,20 @@ async function lockedManagerRole(tx: AgentManagementTx, actor: ManagementActor) 
   return acting.role;
 }
 
+const OWNER_CHANGES = new Set(['is_active', 'deleteAgent', 'setupCode', 'cancel']);
+const ADMIN_CHANGES = new Set(['is_active', 'deleteAgent']);
+
+/** The only changes a member's own Claude or Codex takes. Anything not listed, also a field added later, is refused to everyone. */
+function fixedAgentRefusal(agent: ManagedAgent, role: string, changes: ManagementActor['changes']): string | null {
+  if (role === 'member' && !agent.ownedByActor) return PERSONAL_AGENT_CHANGE_REFUSAL;
+  const fields = Object.keys(changes ?? {});
+  const allowed = (set: Set<string>) => fields.length > 0 && fields.every((field) => set.has(field));
+  if (agent.ownedByActor ? allowed(OWNER_CHANGES) : allowed(ADMIN_CHANGES)) return null;
+  return agent.ownedByActor ? FIXED_AGENT_REFUSAL : 'An owner or admin can pause, resume or delete a personal agent, and nothing else.';
+}
+
 export function requireCurrentOwner(agent: ManagedAgent) {
+  if (agent.ownerLeft && agent.personalAgent) refuseAgentManagement({ status: 409, error: 'Its owner has left. You can delete it.', code: 'OWNER_LEFT' });
   if (agent.ownerLeft) refuseAgentManagement({ status: 409, error: OWNER_LEFT_MESSAGE, code: 'OWNER_LEFT' });
 }
 
@@ -187,12 +210,14 @@ export async function personalAccountRefusal(
 ): Promise<string | null> {
   if (userIds.length === 0) return null;
   const agents = await reader.select({
-    owner: sql<string | null>`${currentEmployeeOwnerSql(orgId)}`,
-    ownerLeft: agentOwnerLeftSql(orgId), personal: sql<boolean>`${personalEmployeeSql()}`,
+    owner: sql<string | null>`${employeeOwnerSql(orgId)}`,
+    ownerLeft: agentOwnerLeftSql(orgId), personal: sql<boolean>`${personalEmployeeSql()}`, personalAgent: personalAgentRowSql,
   }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.user_id, [...userIds]), eq(agentEmployees.is_deleted, false)));
-  const refused = agents.filter((agent) => !personalChangeAllowed({ ...agent, ownedByActor: agent.owner === actorId }, undefined));
+  // Its role, teams and projects are fixed for its owner too.
+  const refused = agents.filter((agent) => agent.personalAgent || !personalChangeAllowed({ ...agent, ownedByActor: agent.owner === actorId }, undefined));
   if (refused.length === 0) return null;
+  if (refused.some((agent) => agent.personalAgent)) return FIXED_AGENT_REFUSAL;
   if (act === 'team') return 'Only the owner of this personal agent can add it to a team or change its role there.';
   if (act === 'project') return 'Only the owner of this personal agent can make it the lead of a project.';
   return refused.some((agent) => agent.ownerLeft)

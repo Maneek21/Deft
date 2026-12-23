@@ -19,9 +19,9 @@ const STATUS: Record<AgentSchedule['status'], { label: string; tone: string }> =
 
 /**
  * An agent's schedules: at each one's time Deft posts its prompt in a room as the person who made it, and the agent
- * answers there. Shown to whoever may manage the agent; the API decides, and for anybody else this shows nothing.
+ * answers there. For the owners and admins of a shared agent; the API decides, and for anybody else this shows nothing.
  */
-export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRESH_MS }: { agentId: string; title?: string; refreshMs?: number }) {
+export function AgentSchedules({ agentId }: { agentId: string }) {
   const [list, setList] = useState<AgentScheduleList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -37,17 +37,19 @@ export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRE
   const load = useCallback(async () => {
     const answer = await read<AgentScheduleList>(api.get(`/api/agent-schedules?agent_employee_id=${encodeURIComponent(agentId)}`));
     if (answer.ok) setList(answer.data);
-    setHidden(answer.ok ? !answer.data.agent : answer.refused);
-    setFailed(answer.ok || answer.refused ? null : answer.reason);
+    // Not for this person, or not for this agent: one that answers only its owner has none.
+    const none = !answer.ok && (answer.refused || answer.code === 'NOT_FOUND');
+    setHidden(answer.ok ? !answer.data.agent : none);
+    setFailed(answer.ok || none ? null : answer.reason);
   }, [agentId]);
 
   useEffect(() => {
     void load();
     const again = () => { if (document.visibilityState === 'visible') void load(); };
-    const timer = setInterval(again, refreshMs);
+    const timer = setInterval(again, REFRESH_MS);
     window.addEventListener('focus', again);
     return () => { clearInterval(timer); window.removeEventListener('focus', again); };
-  }, [load, refreshMs]);
+  }, [load]);
 
   // A notice links here before the list is there.
   const ready = list !== null;
@@ -88,10 +90,9 @@ export function AgentSchedules({ agentId, title = 'Schedules', refreshMs = REFRE
     <section id={sectionId} ref={section} aria-labelledby={headingId} className="scroll-mt-4">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-64">
-          <h2 id={headingId} ref={heading} tabIndex={-1} className="deft-section-title text-[var(--on-surface)] [overflow-wrap:anywhere] focus:outline-none">{title}</h2>
+          <h2 id={headingId} ref={heading} tabIndex={-1} className="deft-section-title text-[var(--on-surface)] [overflow-wrap:anywhere] focus:outline-none">Schedules</h2>
           <p className="mt-1 text-sm text-[var(--on-surface-variant)]">
             At the time you choose, Deft posts your prompt in a room as you. The agent answers in its thread.
-            {agent?.own_program && ' Claude Code and Codex answer only while their window is open on your computer.'}
           </p>
         </div>
         {agent?.can_add && (
@@ -328,26 +329,4 @@ function ScheduleForm({ agent, list, schedule, onClose, onSaved }: {
       </form>
     </AppDialog>
   );
-}
-
-/** For Personal AI connections: the schedules of the Claude Code or Codex a person runs themselves. Nothing without one. */
-export function OwnAgentSchedules() {
-  const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([]);
-  const [failed, setFailed] = useState(false);
-  const load = useCallback(async () => {
-    const answer = await read<{ agents: Array<{ id: string; name: string }> }>(api.get('/api/agent-schedules/agents'));
-    setFailed(!answer.ok);
-    if (answer.ok) setAgents(answer.data.agents ?? []);
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-  if (failed) {
-    return (
-      <div role="alert" className="deft-soft-card flex flex-wrap items-center justify-between gap-3 p-3 text-sm text-[var(--on-surface)]">
-        Could not load the schedules of your agents.
-        <button type="button" onClick={() => void load()} className="deft-btn deft-btn-secondary deft-btn-sm">Try again</button>
-      </div>
-    );
-  }
-  // Each asks less often the more there are, so the page as a whole asks as often as for one.
-  return <>{agents.map((agent) => <AgentSchedules key={agent.id} agentId={agent.id} title={`Schedules for ${agent.name}`} refreshMs={REFRESH_MS * agents.length} />)}</>;
 }

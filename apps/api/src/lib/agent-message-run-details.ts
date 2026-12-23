@@ -1,5 +1,6 @@
+import { isPersonalAgentSql } from './personal-agent-rule.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { agentActions, messages, orgMembers, users } from '@deft/db/schema';
+import { agentActions, agentEmployees, messages, orgMembers, users } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { avatarAddress, AVATAR_ADDRESS_SOCKETS, AVATAR_STORED_SOCKETS } from './avatar-address.js';
@@ -179,7 +180,19 @@ function resultActionId(metadata: unknown): string | typeof UNRESOLVABLE_ACTION 
 
 /** Ids of the given messages whose run details this viewer may receive. */
 export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: readonly DetailMessage[]): Promise<Set<string>> {
-  return (await runDetailAudiences([viewer], rows)).get(viewer.id)!;
+  const audience = (await runDetailAudiences([viewer], rows)).get(viewer.id)!;
+  const authors = [...new Set(rows.flatMap((row) => (audience.has(row.id) ? [row.user_id] : [])))];
+  if (authors.length === 0) return audience;
+  const withheld = new Set((await db.select({ id: agentEmployees.user_id }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, viewer.org_id), inArray(agentEmployees.user_id, authors), othersPersonalAgentSql(sql`${viewer.id}`),
+  ))).map((row) => row.id));
+  for (const row of rows) if (withheld.has(row.user_id)) audience.delete(row.id);
+  return audience;
+}
+
+/** On agent_employees: somebody else's own Claude or Codex. What it did for an answer is its owner's alone. */
+function othersPersonalAgentSql(viewerId: SQL): SQL {
+  return sql`(${isPersonalAgentSql(sql`agent_employees.heartbeat_overrides`)} AND agent_employees.created_by IS DISTINCT FROM ${viewerId})`;
 }
 
 /**
@@ -459,14 +472,18 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   try {
     const sockets = await io.in(room).fetchSockets();
     const userIds = [...new Set(sockets.map((socket) => socketUser(socket.rooms, input.orgId)).filter((id): id is string => Boolean(id)))];
-    const members = userIds.length ? await db.select({ user_id: orgMembers.user_id, role: orgMembers.role }).from(orgMembers).where(and(
+    const members = userIds.length ? await db.select({
+      user_id: orgMembers.user_id, role: orgMembers.role,
+      withheld: sql<boolean>`EXISTS (SELECT 1 FROM agent_employees WHERE agent_employees.org_id = ${input.orgId}
+        AND agent_employees.user_id = ${input.message.user_id} AND ${othersPersonalAgentSql(sql.raw('org_members.user_id'))})`,
+    }).from(orgMembers).where(and(
       eq(orgMembers.org_id, input.orgId), inArray(orgMembers.user_id, userIds), eq(orgMembers.is_active, true),
     )) : [];
     // Each viewer with details gets their own copy when it cites documents:
     // only those they can open, by their current title (rule C4).
     const citedDocuments = documentCitationIds(full.metadata);
     const allowed = new Map<string, typeof full>();
-    const viewers = members.map((member) => ({ id: member.user_id, org_id: input.orgId, role: member.role }));
+    const viewers = members.filter((member) => !member.withheld).map((member) => ({ id: member.user_id, org_id: input.orgId, role: member.role }));
     const audience = await agentRunDetailViewers(viewers, input.message);
     for (const viewer of viewers) {
       if (!audience.has(viewer.id)) continue;

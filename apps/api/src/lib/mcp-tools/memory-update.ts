@@ -34,6 +34,7 @@ import {
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
 import { employeeCanAccessSpace } from './employee-space-access.js';
+import { PERSONAL_NOTES_REFUSAL } from './personal-access.js';
 import { raiseApprovalAttention } from '../speed-inbox-refresh.js';
 
 type Executor = Pick<typeof db, 'select'>;
@@ -152,6 +153,9 @@ export async function executeMemoryUpdate(
       if (!page || !(await employeeReachesPage(page, ctx, shadowUserId, { executor: tx, lock: true }))) {
         return { error: pageNotFound(args.slug) };
       }
+
+      // Checked before (personal-access.ts), and again here: a note can move meanwhile.
+      if (ctx.room?.personal && page.scope !== 'user') return { error: PERSONAL_NOTES_REFUSAL };
 
       const guardError = memoryUpdateApprovalGuardError(
         page,

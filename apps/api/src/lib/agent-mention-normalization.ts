@@ -5,6 +5,8 @@ export type AgentMentionIdentity = {
   handleAliases?: string[];
   ownedBySender?: boolean;
   mayUse?: boolean;
+  /** Handles this agent does not answer to for this sender. */
+  withoutHandles?: readonly string[];
 };
 import { stripNativeMentionAtoms } from '@deft/shared';
 import { HANDLE_TOKEN, replaceHandles } from './conversation-text.js';
@@ -41,7 +43,7 @@ export function aliasesForAgent(agent: AgentMentionIdentity) {
   return Array.from(new Set(
     [agent.slug, agent.name, ...(agent.handleAliases ?? [])]
       .map((value) => value.trim().toLowerCase())
-      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value)),
+      .filter((value) => HANDLE_TOKEN.test(value) && !isReservedAgentHandle(value) && !agent.withoutHandles?.includes(value)),
   ));
 }
 

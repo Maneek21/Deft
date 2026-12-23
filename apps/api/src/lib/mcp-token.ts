@@ -13,12 +13,14 @@
 import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { eq, and, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
+import { eq, and, isNotNull, isNull, not, notExists, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
 import { agentEmployees, mcpTokens, orgMembers } from '@deft/db/schema';
 import type { TrustLevel } from './mcp-tools/types.js';
 import { OAuthMcpError, personalScopesForRole, resolveOAuthAccessToken, resolveUnambiguousOAuthToken, withApprovalScopeGuard } from './oauth-mcp.js';
+import { personalAgentBlockedSql } from './agent-personal-program.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { VerifiedBearerCache, firstMatchInOrder, verifiedBearerKey } from './verified-bearer-cache.js';
 
 const BCRYPT_ROUNDS = 10;
@@ -66,6 +68,8 @@ export type GatewayEmployee = {
   disabled_tools: string[];
   unhealthy: boolean;
   unhealthy_reason: string | null;
+  /** A member's personal agent (lib/personal-agents.ts). */
+  personal_agent?: true;
 };
 
 export type ResolvedGateway = {
@@ -199,6 +203,8 @@ export async function issueScopedEmployeeMcpToken(params: {
   createdBy?: string;
   scopes?: readonly EmployeeMcpAppScope[];
   resourceScopes?: readonly EmployeeMcpResourceScope[];
+  /** For a personal agent, which reads no App: leaves out read:modules. */
+  withoutModules?: boolean;
   rawToken?: string;
   revokeExisting?: boolean;
   bcryptRounds?: number;
@@ -212,9 +218,10 @@ export async function issueScopedEmployeeMcpToken(params: {
     throw new Error('issueScopedEmployeeMcpToken: unsupported employee MCP resource scope');
   }
   // App discovery/invocation authorizes both the module-backed resource and
-  // the App operation. First-class employee credentials therefore always
-  // carry the base module-read scope, while every App scope remains opt-in.
-  const scopes: EmployeeMcpScope[] = ['read:modules', ...requestedResourceScopes, ...requestedAppScopes];
+  // the App operation. First-class employee credentials therefore carry the
+  // base module-read scope, except those of a personal agent, while every
+  // App scope remains opt-in.
+  const scopes: EmployeeMcpScope[] = [...(params.withoutModules ? [] : ['read:modules' as const]), ...requestedResourceScopes, ...requestedAppScopes];
   const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);
@@ -393,6 +400,8 @@ async function lookupGatewayToken(bearer: string, clientSource?: ClientSource): 
     isNotNull(agentEmployees.mcp_token_hash),
     eq(agentEmployees.is_active, true),
     eq(agentEmployees.is_deleted, false),
+    // A personal agent only ever has first-class keys, checked with its owner below.
+    not(personalAgentRowSql),
     // Any prefix can become a scoped key during a scan. Exclude mirrored
     // hashes, including revoked keys, on initial, warm and confirmation reads.
     notExists(db.select({ id: mcpTokens.id }).from(mcpTokens).where(and(
@@ -610,11 +619,13 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
           user_id: agentEmployees.user_id,
           authorization_version: agentEmployees.app_run_authorization_version,
           membership_version: orgMembers.app_run_authorization_version,
+          personal_agent: personalAgentRowSql,
         }).from(mcpTokens).leftJoin(agentEmployees, and(
           eq(agentEmployees.org_id, mcpTokens.org_id),
           eq(agentEmployees.id, mcpTokens.agent_employee_id),
           eq(agentEmployees.is_active, true),
           eq(agentEmployees.is_deleted, false),
+          not(personalAgentBlockedSql()),
         )).leftJoin(orgMembers, and(
           eq(orgMembers.org_id, mcpTokens.org_id), eq(orgMembers.user_id, agentEmployees.user_id),
         )).where(exactCredential).limit(1);
@@ -637,6 +648,7 @@ export async function resolveMcpPrincipal(bearer: string, clientSource?: ClientS
             disabled_tools: employee.disabled_tools ?? [],
             unhealthy: employee.unhealthy,
             unhealthy_reason: employee.unhealthy_reason,
+            ...(employee.personal_agent ? { personal_agent: true as const } : {}),
           }],
         };
         firstClassAuthentications.set(agent, Object.freeze({

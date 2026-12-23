@@ -1,3 +1,4 @@
+import { isPersonalAgent, personalAgentsOnFor } from '../lib/personal-agent-rule.js';
 import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -32,7 +33,7 @@ import {
   webSessions,
 } from '@deft/db/schema';
 import { env } from '../lib/env.js';
-import { currentEmployeeOwnerSql } from '../lib/agent-owner-rule.js';
+import { employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
@@ -936,7 +937,7 @@ memberRoutes.get('/', async (c) => {
       agent_wake_mode: agentEmployees.wake_mode,
       agent_is_active: agentEmployees.is_active,
       agent_runtime_kind: agentEmployees.runtime_kind,
-      agent_creator: currentEmployeeOwnerSql(user.org_id),
+      agent_creator: employeeOwnerSql(user.org_id),
       agent_heartbeat_overrides: agentEmployees.heartbeat_overrides,
       agent_channel_status: agentChannelConnections.status,
       agent_channel_last_seen_at: agentChannelConnections.last_seen_at,
@@ -988,9 +989,12 @@ memberRoutes.get('/', async (c) => {
     // An owner the viewer cannot see may still be an active workspace member.
     const ownerLeft = user.role === 'owner' || user.role === 'admin' ? await agentsWhoseOwnerLeft(user.org_id, members.flatMap((m) =>
       m.agent_employee_id ? [{ id: m.agent_employee_id }] : [])) : null;
+    const personalOn = members.some((m) => isPersonalAgent(m.agent_heartbeat_overrides)) && await personalAgentsOnFor(user.org_id, db);
     const result = members.map(({ agent_employee_id, agent_creator, agent_heartbeat_overrides, agent_channel_status, agent_channel_last_seen_at, agent_connected_as, ...member }, index) => {
       // is_defty is read before a guest's view hides the email address.
-      const agentHandleAliases = readAgentHandleAliases(agent_heartbeat_overrides);
+      // @claude never means somebody else's own agent.
+      const personalAgent = isPersonalAgent(agent_heartbeat_overrides);
+      const agentHandleAliases = personalAgent && agent_creator !== user.id ? [] : readAgentHandleAliases(agent_heartbeat_overrides);
       const isEmployeeAgent = Boolean(member.agent_slug);
       const lastSeenMs = agent_channel_last_seen_at ? new Date(agent_channel_last_seen_at).getTime() : 0;
       const agentChannelConnected = isEmployeeAgent
@@ -1004,7 +1008,7 @@ memberRoutes.get('/', async (c) => {
       const ownerAlone = isEmployeeAgent && isOnlyForItsOwner(
         { runtime_kind: member.agent_runtime_kind, heartbeat_overrides: agent_heartbeat_overrides }, isPersonalProgram(agent_connected_as),
       );
-      const canInvoke = isEmployeeAgent && (!ownerAlone || agent_creator === user.id) && canUserInvokeAgent({
+      const canInvoke = isEmployeeAgent && (!personalAgent || personalOn) && (!ownerAlone || agent_creator === user.id) && canUserInvokeAgent({
         policy: policies[index]!, ownerUserId: agent_creator ?? '', actorUserId: user.id, actorTeamIds,
       });
       const m = {

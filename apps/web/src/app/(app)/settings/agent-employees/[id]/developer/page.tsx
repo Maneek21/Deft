@@ -666,7 +666,7 @@ export default function DeveloperPage() {
         </section>
       )}
 
-      {!needsOwner && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
+      {!needsOwner && !ownAgent && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field

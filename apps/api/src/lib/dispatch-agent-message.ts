@@ -1,4 +1,5 @@
 import { and, eq, inArray, ne, notExists, sql } from 'drizzle-orm';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { agentChannelEvents, agentEmployees, jobQueue, spaceMembers, spaces } from '@deft/db/schema';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
@@ -98,6 +99,9 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
         id: agentEmployees.id,
         active: agentEmployees.is_active,
         ownerLeft: agentOwnerLeftSql(params.orgId),
+        // A member's own Claude or Codex answers only in rooms it was added to, public ones too.
+        needsSeat: personalAgentRowSql,
+        seated: sql<boolean>`exists (select 1 from space_members seat where seat.space_id = ${params.spaceId} and seat.user_id = agent_employees.user_id)`,
         user_id: agentEmployees.user_id,
         created_by: agentEmployees.created_by,
         heartbeat_overrides: agentEmployees.heartbeat_overrides,
@@ -118,7 +122,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       // An ordinary pause can hold a question. A takeover must not inherit it.
       if ((!employee.active && employee.ownerLeft) || !(await canActorInvokeEmployee(params.orgId, employee, params.actorUserId))) {
         refusedUserIds.push(employee.user_id);
-      } else if (!accessibleUserIds || accessibleUserIds.has(employee.user_id)) {
+      } else if (employee.needsSeat ? employee.seated : !accessibleUserIds || accessibleUserIds.has(employee.user_id)) {
         allowedIds.push(employee.id);
       } else {
         absentUserIds.push(employee.user_id);
@@ -126,8 +130,8 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
     }
     return {
       employeeIds: allowedIds, isDirect, followed: false, ...(refusedUserIds.length > 0 ? { refusedUserIds } : {}),
-      // Any member of a private room may add someone to it; a direct message is between the people in it.
-      ...(absentUserIds.length > 0 ? { absent: { userIds: absentUserIds, canAdd: space.type === 'private' } } : {}),
+      // Any member of a room may add someone to it; a direct message is between the people in it.
+      ...(absentUserIds.length > 0 ? { absent: { userIds: absentUserIds, canAdd: space.type === 'private' || space.type === 'public' } } : {}),
     };
   }
 

@@ -10,7 +10,7 @@ import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
-import { accessHints, agentAccessLine, agentAccessNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
+import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -1582,7 +1582,7 @@ taskRoutes.post('/:id/comments', async (c) => {
     });
 
     // Only the person who wrote it reads this.
-    const accessNotice = await agentAccessNotice(user.org_id, user.id, mentionedAgentUserIds);
+    const accessNotice = await mentionNotice(user.org_id, user.id, mentionedAgentUserIds, parsed.data.content);
     return c.json({
       ...comment,
       user_name: userData?.name ?? null,

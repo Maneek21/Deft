@@ -17,7 +17,7 @@ import {
 import { docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { folderIdLinkVisibleSql, highestRoleSql, roleAtLeast, visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql, type DocRole } from './document-access.js';
 import { endDriveAccessOnDepartureInTx } from './drives.js';
-import { stopSchedulesInTx, type StoppedSchedule } from './agent-schedules.js';
+import { lockSchedulesInTx, stopSchedulesInTx, type StoppedSchedule } from './agent-schedules.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
@@ -89,6 +89,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
+  await lockSchedulesInTx(tx, orgId, { ownerId: memberId, employeeIds: [...pausedEmployeeIds, ...agents.filter(agent => agent.user_id === memberId).map(agent => agent.id)] });
   const stoppedSchedules = [
     ...await stopSchedulesInTx(tx, orgId, 'owner_left', { employeeIds: [], ownerId: memberId }),
     ...await stopSchedulesInTx(tx, orgId, 'agent_gone', { employeeIds: agents.filter(agent => agent.user_id === memberId).map(agent => agent.id) }),

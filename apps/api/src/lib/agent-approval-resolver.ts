@@ -181,6 +181,7 @@ async function appRunApprovalResolver(): Promise<PostgresAppRunApprovalResolver>
 import { isAgentActionDisabled, stoppedAgentMessage } from './agent-tool-policy.js';
 import { deliveryLine } from './agent-delivery-line.js';
 import { mayRunApprovedAction } from './agent-personal-work.js';
+import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { agentManagementView, agentOwnerLeftSql } from './agent-management.js';
 import { OWNER_LEFT_MESSAGE } from './agent-access-policy.js';
 import {
@@ -1767,12 +1768,15 @@ async function approveActionLocked(
   await reviewerRecheckPoint('before_execute', actionId);
   let toolResult: ToolResult;
   let caughtError: Error | null = null;
+  let personalRefusal: string | null = null;
   try {
     const actionParams = (row.params ?? {}) as Record<string, unknown>;
     const sourceReaderUserId = captureSourceUserId(row);
     if (!await mayRunApprovedAction(row, resumesRecordedDecision ? row.approved_by_user_id : approverUserId)
       || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
+    } else if ((personalRefusal = await personalActionRefusal(row.org_id, actionId))) {
+      toolResult = { content: [{ type: 'text', text: personalRefusal }], isError: true };
     } else if (
       isNativeAction
       && (!MCP_ACTION_KINDS.has(row.action) || (isModuleMutation && !ctx))

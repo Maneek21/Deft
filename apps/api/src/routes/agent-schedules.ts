@@ -2,7 +2,6 @@
  * Schedules that start an agent (lib/agent-schedules.ts, which decides who may
  * do what).
  *   GET    /api/agent-schedules?agent_employee_id=  - an agent's schedules, and the rooms one can use
- *   GET    /api/agent-schedules/agents              - the caller's own personal agents
  *   POST   /api/agent-schedules                     - create
  *   PATCH  /api/agent-schedules/:id                 - edit
  *   POST   /api/agent-schedules/:id/pause | resume | run | keep-going
@@ -12,7 +11,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { AgentScheduleRow } from '@deft/db/agent-schedules';
 import {
-  createSchedule, deleteSchedule, editSchedule, keepScheduleGoing, listSchedules, ownPersonalAgents, pauseSchedule, resumeSchedule, runScheduleNow, ScheduleRefusal,
+  createSchedule, deleteSchedule, editSchedule, keepScheduleGoing, listSchedules, pauseSchedule, resumeSchedule, runScheduleNow, ScheduleRefusal,
 } from '../lib/agent-schedules.js';
 import { boundedTextIdSchema } from '../lib/input-text.js';
 import { isValidTimezone } from '../lib/task-dates.js';
@@ -58,8 +57,6 @@ agentScheduleRoutes.get('/', (c) => answer(c, async () => {
   if (!id.success) return c.json(INVALID, 400);
   return c.json(await listSchedules(personOf(c), id.data));
 }));
-
-agentScheduleRoutes.get('/agents', (c) => answer(c, async () => c.json({ agents: await ownPersonalAgents(personOf(c)) })));
 
 const saved = (c: Context, row: AgentScheduleRow, status: 200 | 201 = 200) =>
   c.json({ schedule: { id: row.id, status: row.status, next_run_at: row.next_run_at, ends_at: row.ends_at } }, status);

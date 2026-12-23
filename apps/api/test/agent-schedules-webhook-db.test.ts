@@ -78,8 +78,8 @@ const posted = async (room: string) => (await ws.run(sql`SELECT m.id, m.user_id,
   FROM messages m LEFT JOIN files f ON f.message_id = m.id WHERE m.space_id = ${room} AND m.metadata->>'kind' IS DISTINCT FROM 'system_note' ORDER BY m.created_at`)).rows as any[];
 
 async function setup(whose = owner) {
-  const agent = await ws.agent('Helper', whose, { preset: 'private' });
-  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${agent.id}`);
+  const agent = await ws.agent('Helper', whose);
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'hermes' WHERE id = ${agent.id}`);
   const room = await ws.room('private', [whose, agent.userId]);
   const hook = await hookFor(agent.id, whose);
   const made = await request(whose, 'POST', '/schedules', {

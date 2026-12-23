@@ -12,10 +12,14 @@ import { agentChannelConnections, agentEmployees, orgMembers, users } from '@def
 import { canActorInvokeEmployee, isOnlyForItsOwner, type AgentAccessEmployeeShape } from './agent-access-policy.js';
 import { isPersonalProgram } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
-import { currentEmployeeOwnerSql, eligibleAgentOwner } from './agent-owner-rule.js';
+import { eligibleAgentOwner, employeeOwnerSql } from './agent-owner-rule.js';
 import { db } from './db.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import type { AgentTaskDispatchResult } from './dispatch-agent-task.js';
+import { plainHandles } from './conversation-text.js';
+import { loadOrgMentionCollisionContext } from './agent-mention-context.js';
+import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
+import { isPersonalAgent, personalAgentsOnFor, PERSONAL_PROGRAM_LABEL, PERSONAL_PROGRAMS } from './personal-agent-rule.js';
 import { peopleViewer, personVisibleSql, type PeopleViewer } from './people-visibility.js';
 
 export const askForAccess = (ownerName: string | null | undefined): string => `Ask ${ownerName?.trim() || 'an admin'} for access`;
@@ -24,6 +28,36 @@ export const askForAccess = (ownerName: string | null | undefined): string => `A
 export const answersOnly = (ownerName: string | null | undefined): string => `Answers only ${ownerName?.trim() || 'its owner'}`;
 
 type Agent = Pick<AgentAccessEmployeeShape, 'created_by' | 'heartbeat_overrides' | 'project_ids'> & { id: string };
+
+/**
+ * For the sender alone, after a plain @claude or @codex that meant nobody:
+ * they can connect their own. Null when it reached an agent, when a person has
+ * that name, and for a guest or a workspace with personal agents off. Never throws.
+ */
+export async function connectOwnNotice(orgId: string, senderId: string, content: string): Promise<string | null> {
+  const handles = plainHandles(content);
+  const asked = PERSONAL_PROGRAMS.filter((program) => handles.includes(program));
+  if (asked.length === 0) return null;
+  try {
+    const { activeEmployees, competingHumanNames, connectsOwn } = await loadOrgMentionCollisionContext(orgId, senderId, content);
+    if (!connectsOwn) return null;
+    const people = new Set(competingHumanNames.map((name) => name.toLowerCase()));
+    const lines = asked.flatMap((program) => {
+      const reached = normalizePlainAgentMentions(`@${program}`, activeEmployees, competingHumanNames).resolvedUserIds.length > 0;
+      return reached || people.has(program) ? [] : [`@${program} reached nobody. Connect your own ${PERSONAL_PROGRAM_LABEL[program]} in Settings, Personal AI connections.`];
+    });
+    return lines.join(' ') || null;
+  } catch {
+    console.error('[agent-access-hint] could not say how to connect an own agent');
+    return null;
+  }
+}
+
+/** The private line under what someone just wrote: agents that will not answer them, and how to connect their own. */
+export async function mentionNotice(orgId: string, senderId: string, agentUserIds: readonly string[], content: string): Promise<string | null> {
+  const lines = await Promise.all([agentAccessNotice(orgId, senderId, agentUserIds), connectOwnNotice(orgId, senderId, content)]);
+  return lines.filter(Boolean).join(' ') || null;
+}
 
 /** Whom to ask, by employee id, for each of `agents` the reader may not use. The caller passes only agents the reader may see. */
 export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]): Promise<Map<string, string>> {
@@ -34,7 +68,7 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
   }
   if (!refused.length) return new Map();
   const rows = await db.select({
-    id: agentEmployees.id, ownerId: currentEmployeeOwnerSql(viewer.orgId),
+    id: agentEmployees.id, ownerId: employeeOwnerSql(viewer.orgId),
     runtime_kind: agentEmployees.runtime_kind, heartbeat_overrides: agentEmployees.heartbeat_overrides,
     project_ids: agentEmployees.project_ids, connected_as: agentChannelConnections.metadata,
   }).from(agentEmployees)
@@ -45,11 +79,16 @@ export async function accessHints(viewer: PeopleViewer, agents: readonly Agent[]
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eligibleAgentOwner(viewer.orgId)))
     .where(and(inArray(users.id, ownerIds), eq(users.kind, 'human'), personVisibleSql(viewer, users.id)));
   const names = new Map(owners.map((owner) => [owner.id, owner.name]));
+  const off = rows.some((row) => isPersonalAgent(row.heartbeat_overrides)) && !(await personalAgentsOnFor(viewer.orgId, db));
   return new Map(rows.map(row => {
+    if (off && isPersonalAgent(row.heartbeat_overrides) && row.ownerId === viewer.userId) return [row.id, PERSONAL_AGENTS_OFF];
     const onlyOwner = row.ownerId && isOnlyForItsOwner(row, isPersonalProgram(row.connected_as));
     return [row.id, (onlyOwner ? answersOnly : askForAccess)(names.get(row.ownerId ?? ''))];
   }));
 }
+
+/** Said to its owner while the workspace has personal agents off. */
+const PERSONAL_AGENTS_OFF = 'Personal agents are off in this workspace';
 
 export function agentAccessLine(name: string, hint: string): string {
   return hint.startsWith('Answers only ') ? `${name} a${hint.slice(1)}.` : `${name} won’t respond. ${hint}.`;
