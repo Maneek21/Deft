@@ -98,7 +98,8 @@ export async function submitDocumentImport(
     });
     const body = await res.json().catch(() => null) as { import?: DocumentImportReport; error?: unknown; code?: unknown } | null;
     if (res.ok && body?.import) {
-      return { ok: true, report: body.import };
+      // An older server, during an update, answers without the two lists.
+      return { ok: true, report: { ...body.import, skipped: body.import.skipped ?? [], notes: body.import.notes ?? [] } };
     }
     const byCode = typeof body?.code === 'string' ? MESSAGES_BY_CODE.get(body.code) : undefined;
     return {

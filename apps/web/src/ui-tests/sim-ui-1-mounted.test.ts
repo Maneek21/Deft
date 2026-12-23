@@ -697,3 +697,37 @@ test('importing a zip: a second try asks first, and the report names what was sk
   assert.deepEqual(errors, []);
   await tab.close();
 });
+
+test('importing a zip: an answer without the lists of an older server still shows, and a list the browser does not copy is selected instead', async () => {
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(Page.DocumentImportDialog, {
+    open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {},
+  })`);
+  const older = {
+    format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: null, folders_created: 0, images_imported: 0, skipped_csvs: [], skipped_other_files: [],
+    documents: [{ id: 'doc-1', title: 'Doc 1', drive_id: 'drive-1', folder_id: null, parent_document_id: null, version_id: 'v' }],
+    dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+  };
+  for (const [report, summary] of [
+    [older, '1 doc imported.'],
+    [{ ...older, skipped: [{ name: 'Offer.pdf', reason: 'pdf', detail: 'PDF file' }], notes: [] }, '1 doc imported, 1 file skipped.'],
+  ] as const) {
+    const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+      if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+      if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
+      return method === 'POST' && p === '/api/documents/import' ? { status: 201, body: { import: report } } : undefined;
+    });
+    await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refused'); } } })`);
+    await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+    await tab.getByRole('button', { name: 'Import', exact: true }).click();
+    await tab.getByText(summary, { exact: true }).waitFor({ timeout: 5_000 });
+    const copy = tab.getByRole('button', { name: 'Copy list', exact: true });
+    if (report === older) assert.equal(await copy.count(), 0);
+    else {
+      await copy.click();
+      await tab.getByRole('status').getByText('Couldn’t copy it. The list is selected: copy it yourself.', { exact: true }).waitFor();
+      assert.match(await tab.evaluate(() => String(window.getSelection())), /Offer\.pdf\s*PDF file/);
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  }
+});
