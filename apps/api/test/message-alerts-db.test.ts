@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import test, { after, before, beforeEach } from 'node:test';
+import test, { after, before, beforeEach, mock } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
@@ -28,6 +28,8 @@ let io: { close(): Promise<void>; to(target: string | string[]): { emit(event: s
 const emitted: Array<{ room: string; event: string; payload: any }> = [];
 const q = (text: string, values: unknown[] = []) => client.query(text, values);
 let room = '';
+/** Reads of lib/message-alerts.ts made to fail, by name. */
+const broken = new Set<'broadcast' | 'keywords'>();
 
 async function request(actor: string, method: string, path: string, body?: unknown) {
   const app = new Hono();
@@ -53,6 +55,25 @@ async function runAlerts(messageId: string, retry = false) {
   const { sendMessageAlerts } = await import('../src/lib/message-alerts.js');
   await sendMessageAlerts((await jobOf(messageId))[0].data, { retry });
 }
+/** The job's next attempt, which must finish it. */
+async function tryAgain(messageId: string) {
+  await q("UPDATE job_queue SET run_at=now() WHERE name='message-alerts' AND data->>'messageId'=$1", [messageId]);
+  assert.equal(await settleMessageAlerts(org), 1);
+}
+/** Refuses the notices `condition` (on NEW) describes, while `run` runs. */
+async function refusing(condition: string, run: () => Promise<unknown>) {
+  await q(`CREATE FUNCTION refuse_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF ${condition} THEN RAISE EXCEPTION 'not now'; END IF; RETURN NEW; END $$`);
+  await q('CREATE TRIGGER refuse_notice BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION refuse_notice()');
+  try { await run(); } finally {
+    await q('DROP TRIGGER refuse_notice ON notifications');
+    await q('DROP FUNCTION refuse_notice');
+  }
+}
+const watch = (name: (typeof names)[number], keyword: string) =>
+  q('UPDATE users SET notification_preferences=$2 WHERE id=$1', [P[name], JSON.stringify({ keywords: [keyword] })]);
+const threadEntry = async (name: (typeof names)[number], key: string) =>
+  (await q('SELECT source_id, body, state, event_count, version FROM attention_items WHERE org_id=$1 AND user_id=$2 AND dedupe_key=$3', [org, P[name], key])).rows;
 async function syncInbox() {
   const { handleNotificationAttentionSync } = await import('../src/workers/handlers/notification-attention-sync.js');
   const { rows } = await q("DELETE FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync' RETURNING data", [org]);
@@ -68,6 +89,18 @@ before(async () => {
     await q("INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,'human',false)", [P[name], `${P[name]}@example.test`, name]);
     await q("INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,'member')", [randomUUID(), org, P[name]]);
   }
+  const broadcast = { ...await import('../src/lib/chat-broadcast.js') };
+  mock.module(new URL('../src/lib/chat-broadcast.ts', import.meta.url).href, { namedExports: { ...broadcast,
+    broadcastMentionRecipients: async (...args: Parameters<typeof broadcast.broadcastMentionRecipients>) => {
+      if (broken.has('broadcast')) throw new Error('not now');
+      return broadcast.broadcastMentionRecipients(...args);
+    } } });
+  const keywords = { ...await import('../src/lib/keyword-alerts.js') };
+  mock.module(new URL('../src/lib/keyword-alerts.ts', import.meta.url).href, { namedExports: { ...keywords,
+    notifyKeywordWatchers: async (...args: Parameters<typeof keywords.notifyKeywordWatchers>) => {
+      if (broken.has('keywords')) throw new Error('not now');
+      return keywords.notifyKeywordWatchers(...args);
+    } } });
   route = (await import('../src/routes/messages.js')).messageRoutes as unknown as Hono;
   io = (await import('../src/socket.js')).setupSocket(createServer()) as never;
   const to = io.to.bind(io);
@@ -90,6 +123,7 @@ beforeEach(async () => {
   // Jobs a test ran by hand stay queued.
   await q("DELETE FROM job_queue WHERE org_id=$1", [org]);
   emitted.length = 0;
+  broken.clear();
 });
 
 after(async () => {
@@ -164,18 +198,11 @@ test('an attempt that stopped before the Inbox entries is finished by the next',
 test('a notice that cannot be made does not stop the others, and the job tries again', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const id = await post(P.Ada, `${mention('Ben')} ${mention('Cara')} hello`);
-  await q(`CREATE FUNCTION refuse_ben_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-    IF NEW.user_id = '${P.Ben}' THEN RAISE EXCEPTION 'not now'; END IF; RETURN NEW; END $$`);
-  await q('CREATE TRIGGER refuse_ben_notice BEFORE INSERT ON notifications FOR EACH ROW EXECUTE FUNCTION refuse_ben_notice()');
-  try { await settleMessageAlerts(org); } finally {
-    await q('DROP TRIGGER refuse_ben_notice ON notifications');
-    await q('DROP FUNCTION refuse_ben_notice');
-  }
+  await refusing(`NEW.user_id = '${P.Ben}'`, () => settleMessageAlerts(org, 'pending'));
   assert.deepEqual(await toldAs(id), ['Cara:mention', 'Dev:message', 'Eli:message']);
   const [job] = await jobOf(id);
   assert.deepEqual([job.status, job.attempts], ['pending', 1]);
-  await q('UPDATE job_queue SET run_at=now() WHERE id=$1', [job.id]);
-  await settleMessageAlerts(org);
+  await tryAgain(id);
   assert.deepEqual(await toldAs(id), ['Ben:mention', 'Cara:mention', 'Dev:message', 'Eli:message']);
   assert.equal((await jobOf(id))[0].status, 'completed');
 });
@@ -271,4 +298,177 @@ test('a job claimed before the room was told waits for it', async (t) => {
   announced();
   await alerts;
   assert.equal((await notices(id)).length, 4);
+});
+
+test('a broadcast whose people could not be read tells the room at the next attempt, as a mention', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await watch('Ben', 'crates');
+  const id = await post(P.Ada, '@all the crates are here');
+  broken.add('broadcast');
+  await settleMessageAlerts(org, 'pending');
+  assert.deepEqual(await toldAs(id), ['Ben:mention'], 'only the keyword alert, which a broadcast does not change');
+  broken.clear();
+  await tryAgain(id);
+  assert.deepEqual(await toldAs(id), ['Ben:mention', 'Cara:mention', 'Dev:mention', 'Eli:mention']);
+});
+
+test('keyword alerts that could not be read: no thread or room notice until the next attempt', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(P.Ada, 'Who can take Friday?');
+  await post(P.Ben, 'I can.', parent);
+  await post(P.Cara, 'I can too.', parent);
+  await settleMessageAlerts(org);
+  await watch('Ben', 'crates');
+  const top = await post(P.Ada, 'the crates are here');
+  const reply = await post(P.Dev, 'and the crates?', parent);
+  broken.add('keywords');
+  await settleMessageAlerts(org, 'pending');
+  assert.deepEqual(await toldAs(top), []);
+  assert.deepEqual(await toldAs(reply), ['Ada:mention'], 'the author of the thread has a notice of their own');
+  broken.clear();
+  await q("UPDATE job_queue SET run_at=now() WHERE org_id=$1 AND name='message-alerts'", [org]);
+  assert.equal(await settleMessageAlerts(org), 2);
+  assert.deepEqual(await toldAs(top), ['Ben:mention', 'Cara:message', 'Dev:message', 'Eli:message']);
+  assert.deepEqual(await toldAs(reply), ['Ada:mention', 'Ben:mention', 'Cara:message']);
+  assert.equal((await notices(top))[0]!.title, 'Ada said "crates" in #yard');
+});
+
+test('a watcher whose keyword alert failed gets it at the next attempt, not a room or thread notice before', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(P.Ada, 'Who can take Friday?');
+  await post(P.Ben, 'I can.', parent);
+  await post(P.Cara, 'I can too.', parent);
+  await settleMessageAlerts(org);
+  await watch('Ben', 'crates');
+  const top = await post(P.Ada, 'the crates are here');
+  const reply = await post(P.Dev, 'and the crates?', parent);
+  await refusing("NEW.title LIKE '% said %'", () => settleMessageAlerts(org, 'pending'));
+  assert.deepEqual(await toldAs(top), ['Cara:message', 'Dev:message', 'Eli:message']);
+  assert.deepEqual(await toldAs(reply), ['Ada:mention', 'Cara:message']);
+  await q("UPDATE job_queue SET run_at=now() WHERE org_id=$1 AND name='message-alerts'", [org]);
+  assert.equal(await settleMessageAlerts(org), 2);
+  assert.deepEqual(await toldAs(top), ['Ben:mention', 'Cara:message', 'Dev:message', 'Eli:message']);
+  assert.deepEqual(await toldAs(reply), ['Ada:mention', 'Ben:mention', 'Cara:message']);
+});
+
+test('someone in the room without a membership of the workspace is not told; an agent that is a member is', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await q('DELETE FROM org_members WHERE org_id=$1 AND user_id=$2', [org, P.Eli]);
+  await q("UPDATE users SET kind='agent', is_agent=true WHERE id=$1", [P.Dev]);
+  try {
+    const plain = await post(P.Ada, 'the crates are here');
+    const tagged = await post(P.Ada, `${mention('Eli')} the crates are here`);
+    await settleMessageAlerts(org);
+    assert.deepEqual(await toldAs(plain), ['Ben:message', 'Cara:message', 'Dev:message']);
+    assert.deepEqual(await toldAs(tagged), ['Ben:message', 'Cara:message', 'Dev:message']);
+  } finally {
+    await q("UPDATE users SET kind='human', is_agent=false WHERE id=$1", [P.Dev]);
+    await q("INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,'member')", [randomUUID(), org, P.Eli]);
+  }
+});
+
+test('@here in a reply is plain words: nobody online is recorded, and only the thread is told', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(P.Ada, 'Who can take Friday?');
+  await settleMessageAlerts(org);
+  const reply = await post(P.Ben, '@here can anyone?', parent);
+  const [job] = await jobOf(reply);
+  assert.deepEqual(Object.keys(job.data).sort(), ['mentionedUserIds', 'messageId', 'nativeRecipientIds', 'orgId', 'spaceId']);
+  assert.equal((await q('SELECT max_attempts FROM job_queue WHERE id=$1', [job.id])).rows[0].max_attempts, 8);
+  await settleMessageAlerts(org);
+  assert.deepEqual(await toldAs(reply), ['Ada:mention']);
+});
+
+test('two quick messages are told of in order, though the first one\'s live event is late', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { announcingMessage } = await import('../src/lib/message-alerts.js');
+  const first = await post(P.Ada, 'the crates are here');
+  const second = await post(P.Ada, 'all nine of them');
+  const announced = announcingMessage(first);
+  const alerts = [runAlerts(first), runAlerts(second)];
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(await toldAs(second), [], 'the second waits for the first');
+  announced();
+  await Promise.all(alerts);
+  const told = emitted.filter((one) => one.event === 'notification:new' && one.room.endsWith(P.Ben)).map((one) => one.payload.link);
+  assert.deepEqual(told.map((link) => [first, second].find((id) => link.includes(id))), [first, second]);
+});
+
+for (const read of [false, true]) {
+  test(`an older reply told again after a newer one leaves the thread's entry on the newer one${read ? ', and read' : ''}`, async (t) => {
+    if (unavailable) return t.skip(unavailable);
+    const parent = await post(P.Ada, 'Who can take Friday?');
+    await post(P.Ben, 'Not me.', parent);
+    await settleMessageAlerts(org);
+    await syncInbox();
+    const older = await post(P.Cara, 'I can.', parent);
+    // Ada's own notice (made one by one) and Ben's (made with the others') both fail for now.
+    await refusing('true', () => settleMessageAlerts(org, 'pending'));
+    const newer = await post(P.Cara, 'Me too.', parent);
+    await settleMessageAlerts(org);
+    await syncInbox();
+    if (read) await q("UPDATE attention_items SET state='open_seen', seen_at=now() WHERE org_id=$1", [org]);
+    const keys = [['Ada', `mention:${parent}`], ['Ben', `thread:${parent}`]] as const;
+    const before = await Promise.all(keys.map(([name, key]) => threadEntry(name, key)));
+    for (const rows of before) assert.deepEqual(rows.map((row) => [row.source_id, row.body, row.state]), [[newer, 'Me too.', read ? 'open_seen' : 'open_unseen']]);
+
+    emitted.length = 0;
+    await tryAgain(older);
+    await syncInbox();
+    assert.deepEqual(await toldAs(older), ['Ada:mention', 'Ben:message']);
+    const after = await Promise.all(keys.map(([name, key]) => threadEntry(name, key)));
+    assert.deepEqual(after, before.map((rows) => rows.map((row) => ({ ...row, event_count: row.event_count + 1 }))));
+    assert.deepEqual(emitted.filter((one) => one.event.startsWith('attention:')), []);
+    // Told once more, nothing moves and nothing is counted twice.
+    await runAlerts(older, true);
+    assert.deepEqual(await Promise.all(keys.map(([name, key]) => threadEntry(name, key))), after);
+  });
+}
+
+test('replies whose Inbox entries are made together leave the latest one in the entry', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(P.Ada, 'Who can take Friday?');
+  await post(P.Ben, 'Not me.', parent);
+  await settleMessageAlerts(org);
+  const older = await post(P.Cara, 'I can.', parent);
+  const newer = await post(P.Dev, 'Me too.', parent);
+  await settleMessageAlerts(org);
+  await q("DELETE FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync'", [org]);
+  const { syncNotificationsToAttention } = await import('../src/lib/attention.js');
+  const { messageAlertId } = await import('../src/lib/message-alerts.js');
+  const { db } = await import('../src/lib/db.js');
+  const { notifications } = await import('@deft/db/schema');
+  const { eq } = await import('drizzle-orm');
+  const rowOf = async (id: string) => (await db.select().from(notifications).where(eq(notifications.id, messageAlertId(id, P.Ben))))[0]!;
+  await syncNotificationsToAttention([await rowOf(newer), await rowOf(older)]);
+  assert.deepEqual((await threadEntry('Ben', `thread:${parent}`)).map((row) => [row.source_id, row.event_count]), [[newer, 2]]);
+});
+
+test('an entry whose later reply was deleted is free for the older one', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await post(P.Ada, 'Who can take Friday?');
+  const older = await post(P.Cara, 'I can.', parent);
+  await refusing('true', () => settleMessageAlerts(org, 'pending').catch(() => {}));
+  await q("UPDATE job_queue SET run_at=now() + interval '1 hour' WHERE org_id=$1 AND data->>'messageId'=$2", [org, older]);
+  const newer = await post(P.Dev, 'Me too.', parent);
+  await settleMessageAlerts(org);
+  await q('UPDATE messages SET is_deleted=true WHERE id=$1', [newer]);
+  await tryAgain(older);
+  assert.deepEqual((await threadEntry('Ada', `mention:${parent}`)).map((row) => row.source_id), [older]);
+});
+
+test('a message deleted while its notices are being made is not read again for its new words', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post(P.Ada, 'the crates are here');
+  const editor = new pg.Client({ connectionString: url });
+  await editor.connect();
+  try {
+    await editor.query('BEGIN');
+    await editor.query("UPDATE messages SET content='gone', is_deleted=true WHERE id=$1", [id]);
+    const alerts = runAlerts(id);
+    while ((await notices(id)).length < 4) await new Promise((resolve) => setTimeout(resolve, 10));
+    await editor.query('COMMIT');
+    await alerts;
+  } finally { await editor.end(); }
+  for (const notice of await notices(id)) assert.equal(notice.body, 'the crates are here');
 });

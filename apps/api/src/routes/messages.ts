@@ -602,6 +602,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
         await enqueueMessageAlerts(tx, {
           orgId: user.org_id, spaceId, messageId: insertedMessage.id, mentionedUserIds, nativeRecipientIds, content: normalizedContent,
+          parentId: parsed.data.parent_id ?? null,
         });
         announced?.();
         announced = announcingMessage(insertedMessage.id);

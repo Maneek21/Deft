@@ -32,7 +32,7 @@ export type MessageAlertsJob = {
   mentionedUserIds: string[];
   /** Those told by the native mention publication instead (native-mentions.ts). */
   nativeRecipientIds: string[];
-  /** For an @here: who was online when it was posted. */
+  /** For an @here at the top level (a reply tells its thread only): who was online when it was posted. */
   onlineUserIds?: string[];
 };
 
@@ -40,14 +40,14 @@ export type MessageAlertsJob = {
  * Queues the notices of a new chat message in the message's own transaction,
  * so a saved message always has them. Sent by sendMessageAlerts.
  */
-export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'onlineUserIds'> & { content: string }): Promise<void> {
-  const { content, ...data } = input;
+export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'onlineUserIds'> & { content: string; parentId: string | null }): Promise<void> {
+  const { content, parentId, ...data } = input;
   const { here, all } = parseBroadcast(content);
-  const job: MessageAlertsJob = here && !all
+  const job: MessageAlertsJob = here && !all && !parentId
     ? { ...data, onlineUserIds: getOnlineUserIds(input.orgId).filter((id) => getUserStatus(input.orgId, id) === 'online') }
     : data;
   await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, MESSAGE_ALERTS_JOB, job, {
-    executor: tx, orgId: input.orgId, dedupeKey: `${MESSAGE_ALERTS_JOB}:${input.messageId}`, maxAttempts: 5,
+    executor: tx, orgId: input.orgId, dedupeKey: `${MESSAGE_ALERTS_JOB}:${input.messageId}`, maxAttempts: 8,
   });
 }
 
@@ -86,7 +86,7 @@ export function messageAlertId(messageId: string, userId: string): string {
 
 const lastInRoom = new Map<string, Promise<void>>();
 
-/** One message of a room at a time, in the order claimed: the later of two replies stays the one an Inbox entry shows. */
+/** One message of a room at a time, in the order claimed: two quick messages are told of in the order they were posted. */
 async function inRoomOrder(spaceId: string, run: () => Promise<void>): Promise<void> {
   const earlier = lastInRoom.get(spaceId) ?? Promise.resolve();
   const mine = earlier.then(run, run);
@@ -114,11 +114,16 @@ async function readMessage(orgId: string, spaceId: string, messageId: string) {
  * nobody hears of one deleted meanwhile.
  *
  * Safe to run again: messageAlertId. A step that fails does not stop the
- * others; the job then fails, and its next attempt tells whoever is left.
+ * others; the job then fails, and its next attempt tells whoever is left. A
+ * person has one notice of a message, so nobody gets a lesser one in place of
+ * one that could not be made or decided: they wait for the next attempt.
  */
 export async function sendMessageAlerts(job: MessageAlertsJob, options: { retry?: boolean } = {}): Promise<void> {
-  await messageAnnounced(job.messageId);
-  await inRoomOrder(job.spaceId, () => alertPeople(job, options.retry === true));
+  await inRoomOrder(job.spaceId, async () => {
+    // Within the room's turn: a later message whose live event is out already waits for this one.
+    await messageAnnounced(job.messageId);
+    await alertPeople(job, options.retry === true);
+  });
 }
 
 async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void> {
@@ -138,9 +143,10 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
 
   const [parent] = parentId ? await db.select({ user_id: messages.user_id }).from(messages)
     .where(and(eq(messages.id, parentId), eq(messages.org_id, orgId), eq(messages.space_id, spaceId))).limit(1) : [];
-  // Whoever came to the room after the message, or is no longer active in the workspace, is not told.
-  const notToTell = sql<boolean>`COALESCE(${orgMembers.is_active} = false
-    OR ${spaceMembers.joined_at} > (SELECT posted.created_at FROM ${messages} posted WHERE posted.id = ${messageId}), false)`;
+  // Whoever came to the room after the message, or has no active membership of the workspace, is not told.
+  const notToTell = sql<boolean>`(${orgMembers.is_active} IS DISTINCT FROM true
+    OR COALESCE(${spaceMembers.joined_at} > (SELECT posted.created_at FROM ${messages} posted
+      WHERE posted.id = ${messageId} AND posted.org_id = ${orgId}), false))`;
   const members = await db.select({ user_id: spaceMembers.user_id, left_out: notToTell }).from(spaceMembers)
     .leftJoin(orgMembers, and(eq(orgMembers.user_id, spaceMembers.user_id), eq(orgMembers.org_id, orgId)))
     // The whole room only for a message that tells the whole room.
@@ -163,19 +169,20 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
 
   // A top-level @all / @here from a full member reaches its people as a mention
   // (the room notice below). A keyword watcher it matches gets the keyword
-  // alert instead, which is also a mention: nobody gets two notices.
+  // alert instead, which is also a mention: nobody gets two notices. Null: not known in this attempt.
+  const online = new Set(job.onlineUserIds);
   const promoted = parentId ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
-    (_org, userId) => (job.onlineUserIds ?? []).includes(userId) ? 'online' : 'offline')
-    .catch(() => { failed = true; console.error('[message-alerts] the people of a broadcast could not be read'); return new Set<string>(); });
+    (_org, userId) => online.has(userId) ? 'online' : 'offline')
+    .catch(() => { failed = true; console.error('[message-alerts] the people of a broadcast could not be read'); return null; });
 
   // Keyword alerts, after the mentions: whoever a keyword matched is left out
-  // of the thread and room notices below, so each person gets one alert.
+  // of the thread and room notices below, so each person gets one alert. Null: not known in this attempt.
   const keywordMatched = await notifyKeywordWatchers({
     orgId, spaceId, space, messageId, parentId, senderName, content: posted, body, noticeId,
     // A reply's parent author has their own notice.
     excludeUserIds: [...nobody, ...mentionedUserIds, ...nativeRecipientIds, ...(parent ? [parent.user_id] : [])],
     onFailure: () => { failed = true; console.error('[message-alerts] a keyword alert could not be made'); },
-  }).catch(() => { failed = true; console.error('[message-alerts] keyword alerts could not be made'); return new Set<string>(); });
+  }).catch(() => { failed = true; console.error('[message-alerts] keyword alerts could not be made'); return null; });
 
   if (parentId) {
     if (parent && !nobody.includes(parent.user_id) && !mentionedUserIds.includes(parent.user_id)) {
@@ -191,13 +198,13 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
         if (notice) await emitVisibleNotifications([notice]).catch(() => console.error('[message-alerts] a reply notice could not be shown live'));
       } catch { failed = true; console.error('[message-alerts] a reply notice could not be made'); }
     }
-    if (parent) {
+    if (parent && keywordMatched) {
       await notifyThreadRepliers({
         orgId, spaceId, space, parentId, replyId: messageId, senderName, body, noticeId,
         excludeUserIds: [...nobody, ...mentionedUserIds, ...nativeRecipientIds, ...keywordMatched, parent.user_id],
       }).catch(() => { failed = true; console.error('[message-alerts] earlier repliers could not be told'); });
     }
-  } else {
+  } else if (promoted && keywordMatched) {
     const told = new Set([...nobody, ...mentionedUserIds, ...keywordMatched]);
     const recipients = members.map((member) => member.user_id).filter((userId) => !told.has(userId));
     await alertRoom({ orgId, spaceId, space, messageId, senderName, body, recipients, promoted, noticeId })
@@ -260,7 +267,8 @@ async function projectNotices(orgId: string, spaceId: string, messageId: string,
  * an edit in progress; a later one finds the notices itself.
  */
 async function followEdit(input: { orgId: string; spaceId: string; parentId: string | null; messageId: string; shown: string }): Promise<void> {
-  const [now] = await db.select({ content: messages.content }).from(messages).where(eq(messages.id, input.messageId)).for('share');
+  const [now] = await db.select({ content: messages.content }).from(messages)
+    .where(and(eq(messages.id, input.messageId), eq(messages.org_id, input.orgId), eq(messages.is_deleted, false))).for('share');
   if (!now || now.content === input.shown) return;
   const mentionedUserIds = await resolveMentionedUserIds(plainMentionMarkers(now.content), input.orgId);
   await db.transaction((tx) => refreshMessageNoticeText(tx, {

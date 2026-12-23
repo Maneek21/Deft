@@ -43,7 +43,8 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
  * a mention: do-not-disturb, a muted room, chat alerts turned off.
  *
  * Returns everyone whose keyword matched, told or not, so the caller leaves
- * them out of the message's other notices: one alert per message.
+ * them out of the message's other notices: one alert per message. That holds
+ * for an alert that could not be made too: the next attempt makes it.
  */
 export async function notifyKeywordWatchers(input: {
   orgId: string;
@@ -93,6 +94,7 @@ export async function notifyKeywordWatchers(input: {
   for (const watcher of watchers) {
     const keyword = matchedKeyword(text, savedKeywords(watcher.preferences, watcher.legacy), patterns);
     if (!keyword) continue;
+    matched.add(watcher.user_id);
     try {
       const notification = await createNotificationIfAllowed({
         id: input.noticeId(watcher.user_id),
@@ -111,9 +113,6 @@ export async function notifyKeywordWatchers(input: {
         // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
         // Unlike a tag, a muted room stays silent.
       }, { channel: 'chat', spaceId: input.spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
-      // Told, or held back by their own settings: either way not told again by the room or thread notice.
-      // An alert that failed to be made leaves them to that notice instead.
-      matched.add(watcher.user_id);
       if (notification) created.push(notification);
     } catch {
       input.onFailure();
