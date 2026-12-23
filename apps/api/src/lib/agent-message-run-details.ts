@@ -61,8 +61,8 @@ export function pendingActionMarkers(value: unknown): unknown {
  * Metadata keys of agent messages (Defty replies, approval confirmations and
  * results, provider/failure notices, agent documents) that every member of the
  * space may receive: identity, status, the reply's own text and model usage.
- * `agent_blocks`, `tool_calls`, `defty_pending` and `pending_actions` are
- * projected field by field below. Every other key (sources, result copies,
+ * `agent_blocks`, `tool_calls`, `defty_pending`, `web_search` and
+ * `pending_actions` are projected field by field below. Every other key (sources, result copies,
  * error text, warnings, diagnostics, metrics, the action graph, and any key a
  * future writer adds) is delivered only to the action audience.
  */
@@ -122,6 +122,8 @@ function withoutRunDetails(metadata: Record<string, any>): Record<string, any> {
     out.defty_pending = pending;
   }
   if (Object.hasOwn(metadata, 'pending_actions')) out.pending_actions = pendingActionMarkers(metadata.pending_actions);
+  // Everyone learns that the answer used the web; the words searched for are the asker's.
+  if (isRecord(metadata.web_search)) out.web_search = metadata.web_search.failed === true ? { failed: true } : {};
   return out;
 }
 

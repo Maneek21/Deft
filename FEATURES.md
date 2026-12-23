@@ -176,6 +176,8 @@ Deft supports provider-neutral AI configuration:
 
 Provider keys are optional. Core workspace functionality remains available without AI. Configured models can receive prompts and workspace context; embedding/transcription providers can receive text/audio. Personal MCP clients use their own provider settings. See [AI data flow](docs/self-hosting.md#ai-data-flow).
 
+Defty can search the web once an owner or admin adds a Tavily key. It is off by default. See [web search for Defty](docs/self-hosting.md#web-search-for-defty).
+
 ## Self-hosting and operations
 
 - Docker Compose stack for web, API, PostgreSQL, initialization, doctor, and smoke checks

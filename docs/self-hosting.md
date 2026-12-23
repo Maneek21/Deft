@@ -651,6 +651,27 @@ calendar, and auth remain usable. Model-driven extraction and Defty reasoning
 need a provider; deterministic capture paths may still run. A personal MCP client
 can supply its own AI independently of Deft's provider configuration.
 
+### Web search for Defty
+
+Defty can look something up on the web through [Tavily](https://tavily.com). It is off until an
+owner or admin adds the workspace's own Tavily key in **Settings → AI configuration → Web search**.
+Deft tries the key with one search, keeps it encrypted and never shows it again. The switch turns web
+search off at once, and the key can be deleted.
+
+- Defty searches only while it answers a mention or a direct message from an owner, admin or member. It
+  does not search for guests or agents, in threads it follows, or in summaries, standups, plans and
+  other background work.
+- Defty sends the words it searches for to `https://api.tavily.com`: one line of at most 200
+  characters. Deft takes out links into the workspace, ids, task keys, email addresses and the name of
+  the person who asked. Defty is told to search with general words, but the model chooses them.
+- The answer says that it used the web. The person who asked, and owners and admins in the room, also
+  see the words and the pages found.
+- Results are outside text: at most 5 pages, each with its title, address and a short excerpt. After a
+  search, Defty changes nothing by itself in that answer. Tasks, messages and other proposals wait for
+  approval, document edits wait as suggestions, and it does not save memories or draft plans.
+- An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
+  10 seconds. If it does not work, Defty answers without it.
+
 ## Environment Variables
 
 | Variable | Required | Purpose | Default |
