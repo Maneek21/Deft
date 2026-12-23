@@ -143,8 +143,11 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
     assert.deepEqual(texts[name]!.filter((text) => /"notifications"|"attention_/.test(text)), [], name);
   }
 
-  // The Inbox entries of a message are checked for everyone in one statement, however many people it tells.
-  assert.equal(texts['a message, its jobs']!.filter((text) => /^select .* from "attention_items"/s.test(text)).length, 1);
+  // The Inbox entries of a message are checked for everyone in one statement, however many people it tells, after one
+  // short read of what they name, so that statement holds no check of a page, a mention, a document or a task.
+  const entryReads = texts['a message, its jobs']!.filter((text) => /^select .* from "attention_items"/s.test(text));
+  assert.deepEqual(entryReads.map((text) => text.startsWith('select distinct ') ? 'what they name' : 'who may see them'), ['what they name', 'who may see them']);
+  assert.doesNotMatch(entryReads[1]!, /wiki_pages|native_mention_deliveries|document_shares|jsonb_each_text/);
 
   // An agent's reply: the message twice, the members once, then at most two statements for each of the four roles online.
   assert.ok(cost['an agent reply to 5 people']! <= 3 + 2 * 4, String(cost['an agent reply to 5 people']));
