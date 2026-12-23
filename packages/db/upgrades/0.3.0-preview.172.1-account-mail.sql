@@ -15,6 +15,7 @@ CREATE TABLE public.user_mail (
   missed_off_at timestamp with time zone,
   last_used_at timestamp,
   missed_asked_at timestamp with time zone,
+  missed_tried_at timestamp with time zone,
   missed_answered_at timestamp with time zone,
   created_at timestamp NOT NULL DEFAULT now(),
   updated_at timestamp NOT NULL DEFAULT now(),

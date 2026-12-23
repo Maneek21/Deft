@@ -6,14 +6,20 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import pg from 'pg';
 import { userMail } from '@deft/db/account-mail';
-import { DEFAULT_NOTIFICATION_PREFERENCES, messages, notifications, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
+import { attentionItems, DEFAULT_NOTIFICATION_PREFERENCES, messages, notifications, orgMembers, spaceMembers, spaces, threadReads, users } from '@deft/db/schema';
+import { syncNotificationToAttention } from '../src/lib/attention.js';
 import { db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
-import { forgetMailPauseForTest, mailRequestId } from '../src/lib/hosted-mail.js';
-import { sendMissedMail } from '../src/lib/missed-mail.js';
+import { forgetMailPauseForTest, hostedMailDeps, mailRequestId } from '../src/lib/hosted-mail.js';
+import { missedMailLimits, sendMissedMail } from '../src/lib/missed-mail.js';
+import { authMiddleware } from '../src/middleware/auth.js';
+import { attentionRoutes } from '../src/routes/attention.js';
+import { messageRoutes } from '../src/routes/messages.js';
+import { spaceRoutes } from '../src/routes/spaces.js';
 import { accountMailWorld, type Name } from './fixtures/account-mail.js';
 import { HOSTED_ENV, SELF_HOSTED_ENV } from './fixtures/telemetry.js';
 
@@ -25,6 +31,11 @@ const dms = {} as Record<Name, string>;
 
 before(async () => {
   world = await accountMailWorld();
+  // Where people read: with the sign-in the API asks for.
+  for (const [path, routes] of [['/api/spaces', spaceRoutes], ['/api/messages', messageRoutes], ['/api/attention', attentionRoutes]] as const) {
+    world.app.use(`${path}/*`, authMiddleware);
+    world.app.route(path, routes);
+  }
   room = crypto.randomUUID();
   await db.insert(spaces).values({ id: room, org_id: world.orgId, name: 'planning', type: 'private', created_by: world.id.owner });
   await db.insert(spaceMembers).values((['owner', 'admin', 'member', 'guest', 'removed', 'agent'] as const).map((name) => ({ space_id: room, user_id: world.id[name] })));
@@ -34,11 +45,16 @@ before(async () => {
     await db.insert(spaceMembers).values([{ space_id: dms[name], user_id: world.id.owner }, { space_id: dms[name], user_id: world.id[name] }]);
   }
 });
-after(async () => { await world.close(); });
+after(async () => {
+  await db.delete(threadReads).where(inArray(threadReads.user_id, Object.values(world.id)));
+  await world.close();
+});
 beforeEach(async () => {
   world.fresh();
   await db.delete(userMail);
   await db.delete(notifications).where(eq(notifications.org_id, world.orgId));
+  await db.delete(attentionItems).where(eq(attentionItems.org_id, world.orgId));
+  await db.delete(threadReads).where(inArray(threadReads.user_id, Object.values(world.id)));
   await db.delete(messages).where(eq(messages.org_id, world.orgId));
   await db.update(spaceMembers).set({ last_read_at: null, notification_level: 'all' }).where(inArray(spaceMembers.space_id, [room, ...Object.values(dms)]));
   await db.update(users).set({ last_seen_at: null, status_text: null, timezone: 'UTC', notification_preferences: DEFAULT_NOTIFICATION_PREFERENCES })
@@ -62,7 +78,7 @@ const sent = () => world.service.personMails;
 async function later(name: Name, hours: number) {
   const row = (await world.mark(name))!;
   const back = (at: Date | null) => at && new Date(at.getTime() - hours * HOUR);
-  await db.update(userMail).set({ last_used_at: back(row.last_used_at), missed_asked_at: back(row.missed_asked_at), missed_answered_at: back(row.missed_answered_at) })
+  await db.update(userMail).set({ last_used_at: back(row.last_used_at), missed_asked_at: back(row.missed_asked_at), missed_tried_at: back(row.missed_tried_at), missed_answered_at: back(row.missed_answered_at) })
     .where(eq(userMail.user_id, world.id[name]));
 }
 
@@ -161,8 +177,7 @@ test('no answer: asked again later with the same request, also after a restart, 
   forgetMailPauseForTest();
   await sendMissedMail();
   assert.equal(sent().length, 2, 'not at once: another pass may still be asking');
-  const askedAt = (await world.mark('member'))!.missed_asked_at!;
-  await db.update(userMail).set({ missed_asked_at: new Date(askedAt.getTime() - 10 * 60_000) });
+  await later('member', 1 / 6);
   await sendMissedMail();
   assert.equal(sent().length, 3);
   await sendMissedMail();
@@ -174,12 +189,28 @@ test('no answer: asked again later with the same request, also after a restart, 
   assert.equal(sent().length, 3, 'they are back');
 });
 
+test('two passes at once take up a retry once, and the next one waits', async () => {
+  await away('member');
+  await dm('member', 5);
+  await db.update(userMail).set({ missed_asked_at: ago(1), missed_answered_at: null });
+  world.service.delayMs = 30;
+  world.service.always = 'refused connection';
+  await Promise.all([sendMissedMail(), sendMissedMail(), sendMissedMail()]);
+  assert.equal(sent().length, 2, 'both tries of one pass');
+  forgetMailPauseForTest();
+  await sendMissedMail();
+  assert.equal(sent().length, 2, 'not again within two minutes');
+  await db.update(userMail).set({ missed_tried_at: ago(0.05) });
+  await sendMissedMail();
+  assert.equal(sent().length, 4);
+});
+
 test('a retry is the same email to the hosting service', async () => {
   await away('member');
   await dm('member', 5);
   await db.update(userMail).set({ missed_asked_at: ago(1), missed_answered_at: null });
   await sendMissedMail();
-  await db.update(userMail).set({ missed_answered_at: null });
+  await db.update(userMail).set({ missed_tried_at: ago(0.05), missed_answered_at: null });
   await sendMissedMail();
   assert.equal(sent().length, 2);
   assert.deepEqual(sent()[1], sent()[0]);
@@ -244,6 +275,106 @@ test('only what the person can still see and has not read counts', async () => {
   await mention('member', 5);
   await sendMissedMail();
   assert.deepEqual([sent()[0]!.unread_count, sent()[0]!.mention_count], [2, 1]);
+});
+
+const as = (name: Name, path: string) => world.session(name).then((token) => world.call('POST', path, { as: token, body: {} }));
+
+test('a mention read in its room or its thread is not unread', async () => {
+  await away('member');
+  const top = await mention('member', 8);
+  const reply = await mention('member', 7, room, top);
+  await sendMissedMail();
+  assert.equal(sent()[0]!.mention_count, 2);
+
+  const again = async () => {
+    world.fresh();
+    await db.update(userMail).set({ missed_asked_at: null, missed_tried_at: null, missed_answered_at: null });
+    await sendMissedMail();
+    return sent()[0]?.mention_count ?? 0;
+  };
+  assert.equal((await as('admin', `/api/spaces/${room}/read`)).status, 200);
+  assert.equal(await again(), 2, 'read by somebody else');
+  assert.equal((await as('member', `/api/spaces/${room}/read`)).status, 200);
+  assert.equal(await again(), 1, 'the room was read, the thread was not');
+  assert.equal((await as('member', `/api/messages/${top}/thread-read`)).status, 200);
+  assert.equal(await again(), 0);
+  assert.ok((await db.select().from(notifications).where(eq(notifications.user_id, world.id.member))).every((notice) => !notice.is_read), 'the notices still say unread');
+  await db.update(threadReads).set({ last_read_at: ago(7.5) }).where(eq(threadReads.parent_message_id, top));
+  assert.equal(await again(), 1, `a reply after the mark: ${reply}`);
+});
+
+test('a mention seen in the Inbox is not unread', async () => {
+  await away('member');
+  await mention('member', 8);
+  await mention('member', 7);
+  const notices = await db.select().from(notifications).where(eq(notifications.user_id, world.id.member));
+  const items = [];
+  for (const notice of notices) items.push(await syncNotificationToAttention(notice, { deliver: false }));
+  assert.equal((await as('member', `/api/attention/${items[0]!.id}/seen`)).status, 200);
+  await sendMissedMail();
+  assert.equal(sent()[0]!.mention_count, 1);
+  world.fresh();
+  await db.update(userMail).set({ missed_asked_at: null, missed_tried_at: null, missed_answered_at: null });
+  assert.equal((await as('member', `/api/attention/${items[1]!.id}/resolve`)).status, 200);
+  await sendMissedMail();
+  assert.equal(sent().length, 0);
+});
+
+test('a pass looks closely only at people with something old enough waiting', async (t) => {
+  for (const name of ['owner', 'admin', 'member', 'guest'] as const) await away(name);
+  await dm('member', 5);
+  await dm('admin', 3);
+  const transactions: string[] = [];
+  const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+  t.mock.method(pg.Client.prototype, 'query', function counted(this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string }).text ?? '';
+    if (/^begin/i.test(text) || /for update/i.test(text)) transactions.push(text);
+    return query.apply(this, args);
+  });
+  await sendMissedMail();
+  assert.deepEqual(sent().map((mail) => mail.person_id), [world.id.member]);
+  assert.equal(transactions.length, 2, 'one transaction and one lock, for the one person');
+  transactions.length = 0;
+  await sendMissedMail();
+  assert.equal(transactions.length, 0, 'nothing waits: nothing is locked');
+});
+
+test('a pass ends by number and by time, and the next one goes on', async () => {
+  const saved = { ...missedMailLimits };
+  try {
+    for (const name of ['admin', 'member', 'guest'] as const) { await away(name); await dm(name, 5); }
+    missedMailLimits.emails = 2;
+    await sendMissedMail();
+    assert.equal(sent().length, 2);
+    await sendMissedMail();
+    assert.equal(new Set(sent().map((mail) => mail.person_id)).size, 3);
+    world.fresh();
+    await db.update(userMail).set({ missed_asked_at: null, missed_tried_at: null, missed_answered_at: null });
+    Object.assign(missedMailLimits, { emails: 100, ms: 40 });
+    world.service.delayMs = 50;
+    hostedMailDeps.triesMs = [2_000];
+    await sendMissedMail();
+    assert.equal(sent().length, 1, 'no new one once the time is over');
+  } finally { Object.assign(missedMailLimits, saved); }
+});
+
+test('the end of the job ends the request, and the same email is asked for later', async () => {
+  await away('member');
+  await dm('member', 5);
+  world.service.always = 'hang';
+  hostedMailDeps.triesMs = [20_000, 20_000];
+  const job = new AbortController();
+  setTimeout(() => job.abort(), 300);
+  const startedAt = performance.now();
+  await sendMissedMail(job.signal);
+  assert.ok(performance.now() - startedAt < 5_000, 'it did not wait for the request');
+  assert.equal(sent().length, 1, 'no second try');
+  const { request_id: id } = sent()[0]!;
+  world.service.always = 202;
+  await later('member', 1 / 6);
+  await sendMissedMail();
+  assert.equal(sent().length, 2, 'and no pause: the service was not at fault');
+  assert.notEqual(id, undefined);
 });
 
 test('messages of another workspace never count', async () => {

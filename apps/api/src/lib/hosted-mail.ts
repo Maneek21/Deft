@@ -57,10 +57,14 @@ export type MailKind = 'invite' | 'confirm' | 'password_reset' | 'unread';
 
 /**
  * What the hosting service made of a request: 'queued' (202), 'refused' (it
- * will not send it), 'unknown' (it does not offer this email), 'no_answer'
- * (not asked, or no proper answer), or null: there is no such service.
+ * will not send it), 'unknown' (it does not offer this email), 'skipped'
+ * (not asked, because of the pause), 'no_answer' (no proper answer, so it may
+ * have been written down), or null: there is no such service.
  */
-export type MailAnswer = 'queued' | 'refused' | 'unknown' | 'no_answer' | null;
+export type MailAnswer = 'queued' | 'refused' | 'unknown' | 'skipped' | 'no_answer' | null;
+
+/** Nothing was sent, for sure. */
+export const neverSent = (answer: MailAnswer): boolean => answer !== 'queued' && answer !== 'no_answer';
 
 const PAUSE_MS = 60 * 1000;
 
@@ -92,35 +96,39 @@ export function mailRequestId(token: string): string {
 
 // A service that does not answer must not hold up someone inviting a whole
 // team: after a try without a proper answer nobody asks for that kind until this time.
+// Not for a password reset: nobody waits for that one, and one person's try must not cost another theirs.
 const pausedUntil = new Map<MailKind, number>();
 
 export function forgetMailPauseForTest(): void {
   pausedUntil.clear();
 }
 
-export function postToMailService(target: ControlPlaneTarget, path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Response> {
+export function postToMailService(target: ControlPlaneTarget, path: string, body: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
   return hostedMailDeps.fetch(`${target.baseUrl}${path}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ cell_id: target.cellId, ...body }),
     redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
   });
 }
 
 /**
  * Ask for one email. Never throws. `linkStands` says whether the link still
  * counts. It is asked before the second try: by then the link may be used,
- * revoked or replaced, and an email with a dead one must not go out.
+ * revoked or replaced, and an email with a dead one must not go out. Once
+ * `signal` is aborted there is no other try.
  */
-export async function askForMail(kind: MailKind, body: Record<string, unknown>, linkStands: () => Promise<boolean>): Promise<MailAnswer> {
+export async function askForMail(
+  kind: MailKind, body: Record<string, unknown>, linkStands: () => Promise<boolean>, signal?: AbortSignal,
+): Promise<MailAnswer> {
   const target = mailTarget();
   if (!target) return null;
-  if (hostedMailDeps.now() < (pausedUntil.get(kind) ?? 0)) return 'no_answer';
+  if (hostedMailDeps.now() < (pausedUntil.get(kind) ?? 0)) return 'skipped';
   for (const [tried, timeoutMs] of hostedMailDeps.triesMs.entries()) {
     try {
       if (tried > 0 && !await linkStands()) break;
-      const res = await postToMailService(target, '/v1/cells/mail', body, timeoutMs);
+      const res = await postToMailService(target, '/v1/cells/mail', body, timeoutMs, signal);
       await res.body?.cancel().catch(() => undefined);
       if (res.status < 500) {
         pausedUntil.delete(kind);
@@ -130,7 +138,8 @@ export async function askForMail(kind: MailKind, body: Record<string, unknown>, 
     } catch {
       // No answer: it may have been written down, so the second try is the same email.
     }
-    pausedUntil.set(kind, hostedMailDeps.now() + PAUSE_MS);
+    if (signal?.aborted) break;
+    if (kind !== 'password_reset') pausedUntil.set(kind, hostedMailDeps.now() + PAUSE_MS);
   }
   return 'no_answer';
 }
@@ -144,6 +153,7 @@ export function askForPersonMail(mail: {
   expiresAt: Date;
   counts?: { unread_count: number; mention_count: number };
   linkStands: () => Promise<boolean>;
+  signal?: AbortSignal;
 }): Promise<MailAnswer> {
   return askForMail(mail.kind, {
     request_id: mailRequestId(mail.token),
@@ -153,5 +163,5 @@ export function askForPersonMail(mail: {
     token: mail.token,
     expires_at: mail.expiresAt.toISOString(),
     ...mail.counts,
-  }, mail.linkStands);
+  }, mail.linkStands, mail.signal);
 }

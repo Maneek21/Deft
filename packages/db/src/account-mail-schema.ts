@@ -14,8 +14,9 @@ export const userMail = pgTable('user_mail', {
   missed_off_at: timestamp('missed_off_at', { withTimezone: true }),
   /** When the person last used the app; compared with message times, so without a zone like them. */
   last_used_at: timestamp('last_used_at'),
-  /** The last email about missed messages: when it was asked for, and when the hosting service answered. */
+  /** The last email about missed messages: when it was asked for, when it was last tried, and when the hosting service answered. */
   missed_asked_at: timestamp('missed_asked_at', { withTimezone: true }),
+  missed_tried_at: timestamp('missed_tried_at', { withTimezone: true }),
   missed_answered_at: timestamp('missed_answered_at', { withTimezone: true }),
   created_at: timestamp('created_at').defaultNow().notNull(),
   updated_at: timestamp('updated_at').defaultNow().notNull().$onUpdate(() => new Date()),
