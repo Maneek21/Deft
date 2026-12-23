@@ -279,9 +279,12 @@ test('an agent asked in a comment on a document it cannot open: the writer is to
   assert.equal(thread.json.agent_access_notice, EMBER);
   const replies = `/api/documents/${document}/comments/${thread.json.id}/replies`;
   assert.equal((await call(omar, 'POST', replies, { body_json: body(open) })).json.agent_access_notice, EMBER);
+  assert.equal((await call(omar, 'POST', replies, { body_json: body() })).json.agent_access_notice, EMBER, 'a reply that names nobody goes on with Ember, which still cannot read it');
   assert.deepEqual((await call(omar, 'POST', replies, { body_json: body(open, robin) })).json.agent_access_notice.split(/(?<=\.) (?=Ember|Robin)/).sort(), [EMBER, ROBIN],
     'an agent they may not use: whom to ask, not to share it');
-  assert.equal('agent_access_notice' in (await call(omar, 'POST', replies, { body_json: body() })).json, false);
+  const plain = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-b', body_json: body() });
+  assert.equal(plain.status, 201, JSON.stringify(plain.json));
+  assert.equal('agent_access_notice' in plain.json, false, 'nobody was asked');
   assert.equal(await events(), before, 'neither was told');
   assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /can’t open/, 'nobody else reads the line');
 
