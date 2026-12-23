@@ -1,7 +1,8 @@
 // ICS subscription sync — periodically fetches each due ICS feed, parses it,
 // and upserts events into the unified `events` table with source='ics'.
 //
-// Strategy: scan-then-fan-out. The handler runs every minute (cron), finds
+// Strategy: scan-then-fan-out. The handler runs while a feed is due, at most
+// once a minute (workers/index.ts ON_DEMAND_SCANS), finds
 // every active subscription whose `last_synced_at + sync_interval_min` has
 // elapsed, and processes them sequentially. Per-subscription failures stamp
 // `last_error` and don't break the scan.
@@ -10,7 +11,7 @@
 // to feeds with overlapping UIDs don't collide on the unique
 // (source, external_id) index.
 
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../lib/db.js';
 import { icsSubscriptions, events } from '@deft/db/schema';
 import { humanizeIcsError, parseICS } from '../../lib/ics.js';
@@ -18,17 +19,20 @@ import { fetchCalendarFeedText } from '../../lib/public-http-fetch.js';
 import { WorkspaceLimitError } from '../../lib/workspace-limits.js';
 import type { JobData } from '../types.js';
 
-export async function handleIcsSync(_job: JobData): Promise<void> {
-  // Find every active sub that is due. NULL last_synced_at counts as due
-  // (first-run case).
-  const due = await db.execute(sql`
-    SELECT id, org_id, user_id, ics_url, label, sync_interval_min
-    FROM ics_subscriptions
-    WHERE is_active = true
+/** An active feed that is due. NULL last_synced_at counts as due (first-run case). */
+export function calendarFeedDueSql(): SQL {
+  return sql`is_active = true
       AND (
         last_synced_at IS NULL
         OR last_synced_at < (now() - (sync_interval_min || ' minutes')::interval)
-      )
+      )`;
+}
+
+export async function handleIcsSync(_job: JobData): Promise<void> {
+  const due = await db.execute(sql`
+    SELECT id, org_id, user_id, ics_url, label, sync_interval_min
+    FROM ics_subscriptions
+    WHERE ${calendarFeedDueSql()}
     ORDER BY updated_at ASC
     LIMIT 50
   `);

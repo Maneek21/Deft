@@ -166,7 +166,7 @@ into `apps/web/src/components/ai-badge.tsx` and reused by both
 **Event-driven triggers (PostgreSQL scheduled jobs):**
 - Task overdue → DM assignee + alert lead
 - Task stalled 48h → ask for update
-- PR merged → parse `PREFIX-N` refs in title/body, move each matched task (in `todo`, `in_progress`, or `in_review`) to `done` and leave an attribution comment linking the PR. Wired into the GitHub sync path (`apps/api/src/workers/github-sync.ts` → `closeTasksForMergedPR`), which runs on a schedule (`github-sync-scan` job every 60s queues due connections; per-connection interval `DEFT_GITHUB_SYNC_INTERVAL_MIN`, default 10, `0`/`off` disables) and from the manual sync route; runs only on the `pr_opened|pr_closed → pr_merged` transition so re-syncs don't re-fire. Tasks already `done` or `cancelled` are never touched.
+- PR merged → parse `PREFIX-N` refs in title/body, move each matched task (in `todo`, `in_progress`, or `in_review`) to `done` and leave an attribution comment linking the PR. Wired into the GitHub sync path (`apps/api/src/workers/github-sync.ts` → `closeTasksForMergedPR`), which runs on a schedule (a `github-sync-scan` job, run while a connection is due and at most once a minute, queues due connections; per-connection interval `DEFT_GITHUB_SYNC_INTERVAL_MIN`, default 10, `0`/`off` disables) and from the manual sync route; runs only on the `pr_opened|pr_closed → pr_merged` transition so re-syncs don't re-fire. Tasks already `done` or `cancelled` are never touched.
 - Meeting in 15min → generate prep briefing
 - 9am daily → auto-generate standup from activity
 
