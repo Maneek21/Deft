@@ -863,7 +863,7 @@ const press = async (page: any, words: string) => {
   await page.keyboard.type(words);
   await page.keyboard.press('Enter');
 };
-const posted = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__posts.map((post: any) => `${post.room} ${post.body.content.replace(/<[^>]*>/g, '')}`));
+const posted = (page: any): Promise<string[]> => page.evaluate(() => (window as any).__posts.map((post: any) => `${post.room} ${new DOMParser().parseFromString(post.body.content, 'text/html').body.textContent}`));
 const posts = (page: any, count: number) => page.waitForFunction((n: number) => (window as any).__posts.length >= n, count);
 /** Longer than a post that did not wait would take. */
 const quiet = (page: any) => page.waitForTimeout(150);
@@ -964,7 +964,7 @@ const attachNamed = async (page: any, id: string) => {
 };
 /** The files beside the box, in order. */
 const boxFiles = (page: any): Promise<string[]> => page.getByRole('button', { name: /^Remove .*\.txt/ }).evaluateAll((all: Element[]) => all.map((el) => /Remove (?:file |attachment )?(\w+)\.txt/.exec(el.getAttribute('aria-label') ?? '')?.[1]));
-const postedWith = (page: any) => page.evaluate(() => (window as any).__posts.map((post: any) => [post.body.content.replace(/<[^>]*>/g, ''), post.body.file_ids, post.body.document_ids ?? []]));
+const postedWith = (page: any) => page.evaluate(() => (window as any).__posts.map((post: any) => [new DOMParser().parseFromString(post.body.content, 'text/html').body.textContent, post.body.file_ids, post.body.document_ids ?? []]));
 const failure = (page: any, words = 'Too many requests') => page.getByRole('alert').filter({ hasText: words }).waitFor();
 
 test('a waiting message has what was beside the box when Send was pressed: what is added after it is the next one\'s', async (t) => {
