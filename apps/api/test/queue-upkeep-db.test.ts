@@ -9,12 +9,12 @@ import { sql, type SQL } from 'drizzle-orm';
 import pg from 'pg';
 import { db, closeDb } from '../src/lib/db.js';
 import { onQueueNext } from '../src/lib/queue-wake.js';
-import { queuesWithDueJobs, QUEUE_NAMES, type QueueName } from '../src/lib/queues.js';
+import { completeJob, dequeueJob, queuesWithDueJobs, QUEUE_NAMES, type QueueName } from '../src/lib/queues.js';
 import { AppRunMaintenance } from '../src/lib/app-run-maintenance.js';
-import { orgsMissingChatObservations } from '../src/lib/chat-observation.js';
 import { _processDequeuedJobForTest, _runUpkeepForTest, stopWorkers } from '../src/workers/index.js';
 import { cronTriggerDue, handleTriggerDispatch } from '../src/workers/handlers/trigger-dispatch.js';
-import { checkUpkeep, type UpkeepDue } from '../src/workers/upkeep-check.js';
+import { appAutomationScanGoesOn, checkUpkeep, type UpkeepDue } from '../src/workers/upkeep-check.js';
+import { insertBareRow } from './fixtures/bare-row.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 if (!safeTestDatabaseUrl()) throw new Error('queue-upkeep-db needs a disposable test database');
@@ -34,7 +34,7 @@ beforeEach(async () => { await db.execute(sql`DELETE FROM job_queue`); });
 after(async () => {
   await stopWorkers({ timeoutMs: 2_000 });
   await db.execute(sql`DELETE FROM job_queue`);
-  for (const table of ['agent_actions', 'ics_subscriptions', 'connected_accounts', 'org_members']) {
+  for (const table of ['agent_actions', 'ics_subscriptions', 'connected_accounts', 'spaces', 'org_members']) {
     await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE org_id = ${org}`);
   }
   await db.execute(sql`DELETE FROM users WHERE id = ${user}`);
@@ -70,6 +70,22 @@ async function withoutForeignKeys(work: (client: pg.Client) => Promise<void>) {
     await work(client);
   } finally { await client.end(); }
 }
+
+/** The upkeep read keeps its limits, and reads this instead. */
+function lookReads(t: TestContext, statement: string) {
+  const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+  let looks = 0;
+  t.mock.method(pg.Client.prototype, 'query', function replaced(this: pg.Client, ...args: unknown[]) {
+    const text = args[0];
+    if (typeof text !== 'string' || !text.includes('"staleJobs"')) return query.apply(this, args);
+    looks += 1;
+    return query.apply(this, [`${text.slice(0, text.indexOf('SELECT'))}${statement}`, ...args.slice(1)]);
+  });
+  return () => looks;
+}
+/** Statements of the upkeep read (or its stand-in) PostgreSQL is still running. */
+const looksRunning = async (marker: string) => (await rows(sql`SELECT pid FROM pg_stat_activity
+  WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle' AND strpos(query, ${marker}) > 0`)).length;
 
 test('an idle upkeep tick is one statement, and changes nothing', async (t) => {
   await _runUpkeepForTest();
@@ -153,6 +169,7 @@ test('a GitHub connection whose turn has come, and an enabled capture policy, qu
   await _runUpkeepForTest();
   assert.ok((await active('cron:github-sync-scan'))!.in_ms <= 0);
   assert.ok((await active('cron:app-integration-knowledge-repair'))!.in_ms <= 0);
+  await db.execute(sql`DELETE FROM connected_accounts WHERE id = ${account}`);
   await db.execute(sql`DELETE FROM app_integration_capture_policies WHERE id = ${policy}`);
 });
 
@@ -234,6 +251,49 @@ test('a locked table does not hold up a crashed worker\'s job', async () => {
   } finally { await locker.query('ROLLBACK'); await locker.end(); }
 });
 
+test('PostgreSQL ends an upkeep read that waits for a lock or runs long, and the connection keeps its own limits', async (t) => {
+  const code = async () => checkUpkeep({ cron: [], dedupe: [] }).then(() => 'read', (error: { code?: string }) => error.code);
+  const locker = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await locker.connect();
+  try {
+    await locker.query('BEGIN; LOCK TABLE ics_subscriptions IN ACCESS EXCLUSIVE MODE');
+    const started = performance.now();
+    assert.equal(await code(), '55P03', 'lock_timeout');
+    assert.ok(performance.now() - started < 1_000);
+    assert.equal(await looksRunning('staleJobs'), 0);
+  } finally { await locker.query('ROLLBACK'); await locker.end(); }
+
+  lookReads(t, 'SELECT pg_sleep(20)');
+  const started = performance.now();
+  assert.equal(await code(), '57014', 'statement_timeout');
+  assert.ok(performance.now() - started < 2_000);
+  assert.equal(await looksRunning('pg_sleep(20)'), 0);
+  t.mock.restoreAll();
+
+  lookReads(t, `SELECT current_setting('transaction_read_only') AS "readOnly"`);
+  assert.deepEqual(await check(), { readOnly: 'on' });
+  t.mock.restoreAll();
+  const limits = await Promise.all(Array.from({ length: 8 }, () => rows(sql`SELECT current_setting('statement_timeout') AS statement,
+    current_setting('lock_timeout') AS lock, current_setting('transaction_read_only') AS read_only`)));
+  for (const [limit] of limits) assert.deepEqual(limit, { statement: '30s', lock: '0', read_only: 'off' });
+});
+
+test('a tick that finds the last one running does nothing, and stopping waits for that one', async (t) => {
+  await _runUpkeepForTest();
+  const looks = lookReads(t, 'SELECT pg_sleep(1)');
+  let ended = false;
+  const first = _runUpkeepForTest().then(() => { ended = true; });
+  await _runUpkeepForTest();
+  assert.equal(ended, false, 'the second returned at once');
+  await stopWorkers({ timeoutMs: 10_000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ended, true);
+  await first;
+  assert.equal(looks(), 1);
+  await _runUpkeepForTest();
+  assert.equal(looks(), 2, 'the next tick looks again');
+});
+
 test('one look reads which queues have a due job and reports the others\' next moment', async () => {
   const names = ['due', 'later', 'leased', 'empty'].map((name) => `${name}-${randomUUID()}` as QueueName);
   const [due, later, leased] = names;
@@ -253,13 +313,121 @@ test('one look reads which queues have a due job and reports the others\' next m
   }
 });
 
-test('the observation catch-up names only workspaces with an unobserved message', async () => {
-  const space = randomUUID();
-  const message = randomUUID();
-  await db.execute(sql`INSERT INTO spaces (id, org_id, name, created_by) VALUES (${space}, ${org}, 'upkeep', ${user})`);
-  assert.equal((await orgsMissingChatObservations(1_000)).includes(org), false);
-  await db.execute(sql`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (${message}, ${org}, ${space}, ${user}, 'hello there team')`);
-  assert.equal((await orgsMissingChatObservations(1_000)).filter((id) => id === org).length, 1);
-  await db.execute(sql`DELETE FROM messages WHERE id = ${message}`);
-  await db.execute(sql`DELETE FROM spaces WHERE id = ${space}`);
+test('an on-demand scan is not queued again while one is pending or running, and is after one was lost', async (t) => {
+  const [feed, account, policy] = [randomUUID(), randomUUID(), randomUUID()];
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 4, 6, 21, 10) });
+  await db.execute(sql`INSERT INTO ics_subscriptions (id, org_id, user_id, ics_url) VALUES (${feed}, ${org}, ${user}, 'https://calendar.invalid/b.ics')`);
+  await db.execute(sql`INSERT INTO connected_accounts (id, org_id, user_id, provider, access_token_encrypted) VALUES (${account}, ${org}, ${user}, 'github', 'x')`);
+  await withoutForeignKeys(async (client) => {
+    await insertBareRow(client, 'app_integration_capture_policies', { id: policy, org_id: org, owner_user_id: user, enabled: true });
+  });
+  const scans = ({ cronTriggers, calendarFeeds, githubConnections, appKnowledge }: UpkeepDue) =>
+    [cronTriggers, calendarFeeds, githubConnections, appKnowledge];
+  assert.deepEqual(scans(await check()), [true, true, true, true]);
+  await _runUpkeepForTest();
+  for (const key of SCANS) assert.equal((await active(key))?.status, 'pending', key);
+
+  const statements = countStatements(t);
+  for (const status of ['pending', 'running']) {
+    await db.execute(sql`UPDATE job_queue SET status = ${status}, attempts = max_attempts, lock_token = 'held',
+      lock_expires_at = now() + interval '1 minute' WHERE cron_key IN (${sql.join(SCANS.map((key) => sql`${key}`), sql`, `)})`);
+    assert.deepEqual(scans(await check()), [false, false, false, false], status);
+    statements();
+    await _runUpkeepForTest();
+    assert.equal(statements().length, 1, `${status}: the look and nothing else`);
+  }
+
+  await db.execute(sql`UPDATE job_queue SET lock_expires_at = now() - interval '1 second' WHERE status = 'running'`);
+  await _runUpkeepForTest();
+  for (const key of SCANS) assert.equal((await active(key))?.status, 'pending', `${key}: queued in the tick that failed the lost one`);
+
+  await db.execute(sql`DELETE FROM ics_subscriptions WHERE id = ${feed}`);
+  await db.execute(sql`DELETE FROM connected_accounts WHERE id = ${account}`);
+  await db.execute(sql`DELETE FROM app_integration_capture_policies WHERE id = ${policy}`);
+});
+
+test('with App automations off nothing is asked about their scan', async (t) => {
+  const statements = countStatements(t);
+  assert.equal(await appAutomationScanGoesOn(randomUUID()), false);
+  assert.deepEqual(statements(), []);
+});
+
+test('an approved module change is due only while its requester keeps the room it came from', async () => {
+  const [id, room] = [randomUUID(), randomUUID()];
+  await db.execute(sql`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES (${room}, ${org}, 'upkeep', 'private', ${user})`);
+  await db.execute(sql`INSERT INTO space_members (id, space_id, user_id) VALUES (${randomUUID()}, ${room}, ${user})`);
+  await db.execute(sql`INSERT INTO agent_actions (id, org_id, user_id, conversation_id, action, params, approval_tier, approval_status, approved_by_user_id, approved_at)
+    VALUES (${id}, ${org}, ${user}, ${room}, 'module_record_create', '{}'::jsonb, 'quick', 'approved', ${user}, now() - interval '3 minutes')`);
+  assert.equal((await check()).approvals, true);
+  await db.execute(sql`DELETE FROM space_members WHERE space_id = ${room}`);
+  assert.equal((await check()).approvals, false, 'the sweep never picks it');
+  await db.execute(sql`DELETE FROM agent_actions WHERE id = ${id}`);
+});
+
+test('an expired App action payload, and an expired private file, are each due until purged', async () => {
+  const past = { created_at: new Date(Date.now() - 86_400_000).toISOString(), expires_at: new Date(Date.now() - 1_000).toISOString() };
+  const future = { ...past, expires_at: new Date(Date.now() + 86_400_000).toISOString() };
+  const sealed = { ciphertext: Buffer.from('x'), key_version: 'v1', nonce_b64: 'A'.repeat(16), auth_tag_b64: `${'A'.repeat(22)}==`, metadata_envelope: '{}' };
+  const hex = '0'.repeat(64);
+  for (const [table, digests] of [
+    ['app_action_payloads', { snapshot_digest: hex, bytes_digest: hex }],
+    ['app_private_files', { content_digest: hex }],
+  ] as const) {
+    const id = randomUUID();
+    const row = { id, org_id: org, owner_user_id: user, ...sealed, ...digests };
+    await withoutForeignKeys(async (client) => {
+      const due = async () => (await check()).privateState;
+      const remove = () => client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+      await insertBareRow(client, table, { ...row, ...future });
+      assert.equal(await due(), false, `${table}: kept until it expires`);
+      await remove();
+      await insertBareRow(client, table, { ...row, ...past });
+      assert.equal(await due(), true, `${table}: expired`);
+      await client.query(`UPDATE ${table} SET purged_at = now(), ciphertext = NULL, key_version = NULL, nonce_b64 = NULL,
+        auth_tag_b64 = NULL, metadata_envelope = NULL WHERE id = $1`, [id]);
+      assert.equal(await due(), false, `${table}: purged`);
+      await remove();
+    });
+  }
+});
+
+test('a due reply behind another of its room keeps its queue due, and is claimed once that one is done', async () => {
+  const [first, second, room] = [randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, age] of [[first, 2], [second, 1]] as const) {
+    await db.execute(sql`INSERT INTO job_queue (id, org_id, queue, name, data, status, run_at, created_at)
+      VALUES (${id}, ${org}, ${QUEUE_NAMES.AGENT_JOBS}, 'agent-reply', ${JSON.stringify({ spaceId: room })}::jsonb, 'pending', now(),
+        now() - ${age} * interval '1 second')`);
+  }
+  const queues = Object.values(QUEUE_NAMES);
+  const claimed = await dequeueJob(QUEUE_NAMES.AGENT_JOBS);
+  assert.equal(claimed?.id, first);
+  assert.deepEqual(await queuesWithDueJobs(queues), [QUEUE_NAMES.AGENT_JOBS]);
+  assert.equal(await dequeueJob(QUEUE_NAMES.AGENT_JOBS), null, 'one reply per room at a time');
+  assert.deepEqual(await queuesWithDueJobs(queues), [QUEUE_NAMES.AGENT_JOBS], 'asked again at the next look');
+  await completeJob(claimed!.id, claimed!.lockToken);
+  assert.equal((await dequeueJob(QUEUE_NAMES.AGENT_JOBS))?.id, second);
+});
+
+test('each daily job is queued for its next day at the moment its day turns', async (t) => {
+  const at = (day: number, hour: number, ms = 0) => Date.UTC(2033, 2, day, hour) + ms;
+  t.mock.timers.enable({ apis: ['Date'], now: at(9, 12) });
+  const daily = async () => (await rows<{ key: string }>(sql`SELECT COALESCE(cron_key, dedupe_key) AS key FROM job_queue
+    WHERE cron_key LIKE 'agent-daily-reset:%' OR dedupe_key LIKE 'document-%' ORDER BY 1`)).map((row) => row.key);
+  await _runUpkeepForTest();
+  let keys = ['agent-daily-reset:2033-03-10', 'document-history-retention:2033-03-10', 'document-suggestion-expiry:2033-03-10'];
+  assert.deepEqual(await daily(), keys);
+  const statements = countStatements(t);
+  for (const [hour, next] of [
+    [0, 'agent-daily-reset:2033-03-11'], [3, 'document-suggestion-expiry:2033-03-11'], [4, 'document-history-retention:2033-03-11'],
+  ] as const) {
+    t.mock.timers.setTime(at(10, hour, -1));
+    statements();
+    await _runUpkeepForTest();
+    assert.equal(statements().length, 1, `nothing before ${hour}:00`);
+    assert.deepEqual(await daily(), keys);
+    t.mock.timers.setTime(at(10, hour));
+    await _runUpkeepForTest();
+    keys = [...keys, next].sort();
+    assert.deepEqual(await daily(), keys, `at ${hour}:00`);
+  }
 });

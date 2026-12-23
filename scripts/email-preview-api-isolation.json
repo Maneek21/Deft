@@ -100,7 +100,9 @@
     "app-public-cancellation-owner-http-db.test.ts",
     "app-run-engine-db.test.ts",
     "app-run-maintenance-http-db.test.ts",
-    "app-run-maintenance-pool-db.test.ts"
+    "app-run-maintenance-pool-db.test.ts",
+    "queue-upkeep-automations-db.test.ts",
+    "queue-upkeep-db.test.ts"
   ],
   "global_keyring_startup_consumers": [
     "app-action-batch-http-db.test.ts",
@@ -264,6 +266,8 @@
     "email-calendar-invitation-index-db.test.ts",
     "grace-renewal-db.test.ts",
     "module-identity-blob-hostile-db.test.ts",
+    "queue-upkeep-automations-db.test.ts",
+    "queue-upkeep-db.test.ts",
     "restore-access-db.test.ts",
     "restore-access-round2-db.test.ts"
   ]

@@ -20,8 +20,8 @@ import { APP_AUTOMATIONS_ENABLED, APP_RUNS_ENABLED, isAppAttachmentBrokerEnabled
 import { APP_RESOURCE_SYNC_SCAN_CRON, APP_RESOURCE_SYNC_SCAN_JOB, ensureAppResourceSyncScan } from '../lib/app-resource-sync-scanner.js';
 import { APP_AUTOMATION_SCAN_CRON, APP_AUTOMATION_SCAN_INTERVAL_MS, APP_AUTOMATION_SCAN_JOB, ensureAppAutomationScan } from '../lib/app-automation-scan-progress.js';
 import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from './handlers/github-sync-schedule.js';
-import { cronTriggerDue, TRIGGER_DISPATCH_CRON_KEY } from './handlers/trigger-dispatch.js';
-import { appAutomationsToScan, checkUpkeepInTime, type RecurringKeys, type UpkeepDue } from './upkeep-check.js';
+import { cronTriggerDue } from './handlers/trigger-dispatch.js';
+import { appAutomationScanGoesOn, checkUpkeep, SCAN_CRON_KEYS, type RecurringKeys, type UpkeepDue } from './upkeep-check.js';
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
@@ -86,14 +86,14 @@ const RECURRING_CRON_JOBS = Object.entries(CRON_KEYS)
  */
 const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(upkeep: UpkeepDue | null): boolean }> = {
   // Cron triggers (Task 8.7), once a kind's hour has come.
-  'trigger-dispatch': { cronKey: TRIGGER_DISPATCH_CRON_KEY, everyMs: 60_000, due: () => cronTriggerDue() },
-  'ics-sync': { cronKey: 'cron:ics-sync', everyMs: 60_000, due: (upkeep) => upkeep?.calendarFeeds ?? true },
+  'trigger-dispatch': { cronKey: SCAN_CRON_KEYS.cronTriggers, everyMs: 60_000, due: (upkeep) => upkeep?.cronTriggers ?? cronTriggerDue() },
+  'ics-sync': { cronKey: SCAN_CRON_KEYS.calendarFeeds, everyMs: 60_000, due: (upkeep) => upkeep?.calendarFeeds ?? true },
   'app-integration-knowledge-repair': {
-    cronKey: 'cron:app-integration-knowledge-repair', everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
+    cronKey: SCAN_CRON_KEYS.appKnowledge, everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
   },
   // Off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
   [GITHUB_SYNC_SCAN_JOB]: {
-    cronKey: 'cron:github-sync-scan', everyMs: GITHUB_SYNC_SCAN_MS,
+    cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
     due: (upkeep) => githubSyncIntervalMs() > 0 && (upkeep?.githubConnections ?? true),
   },
 };
@@ -604,9 +604,9 @@ async function processDequeuedJob(
     if (job.name === 'app-automation-scan' && job.cronKey === APP_AUTOMATION_SCAN_CRON) {
       if (settledOwned) {
         scanEndedAt.set(job.name, performance.now());
-        // With nothing left to scan the chain ends; the upkeep tick starts it again (queueDueScans).
+        // With nothing left to scan and its pass finished the chain ends; the upkeep tick starts it again (queueDueScans).
         try {
-          if (!succeeded || await appAutomationsToScan()) {
+          if (!succeeded || await appAutomationScanGoesOn(job.id)) {
             await ensureAppAutomationScan({ mode: succeeded ? 'success' : 'failure', completed_job_id: job.id });
           }
         }
@@ -899,10 +899,10 @@ export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<v
 
 /**
  * One upkeep tick: one read says which passes have something to do
- * (upkeep-check.ts), and only those run. When that read fails or is late, all do.
+ * (upkeep-check.ts), and only those run. When that read fails or is too slow, all do.
  */
 async function runStaleMaintenance(): Promise<void> {
-  const due = await checkUpkeepInTime(await recurringKeys());
+  const due = await checkUpkeep(await recurringKeys()).catch(() => null);
   if (!workersRunning) return;
   if (!due) console.warn('[workers] upkeep check failed; running every upkeep pass');
   await Promise.all([
@@ -922,11 +922,22 @@ async function runStaleMaintenance(): Promise<void> {
   ]);
 }
 
+let upkeepRunning = false;
+
+/** The next tick, unless the last one still runs. stopWorkers waits for it. */
+function upkeepTick(): Promise<void> {
+  if (upkeepRunning) return Promise.resolve();
+  upkeepRunning = true;
+  const tick = runStaleMaintenance().finally(() => { upkeepRunning = false; });
+  void trackBackground(tick.catch(() => undefined));
+  return tick;
+}
+
 /** One upkeep tick now, for tests. */
 export async function _runUpkeepForTest(): Promise<void> {
   const wasRunning = workersRunning;
   workersRunning = true;
-  try { await runStaleMaintenance(); } finally { workersRunning = wasRunning; }
+  try { await upkeepTick(); } finally { workersRunning = wasRunning; }
 }
 
 // Notes saved before note_files existed: their images are linked (and the
@@ -1080,9 +1091,9 @@ async function startWorkersInternal(opts?: {
 
   staleCleanupInterval = setInterval(() => {
     if (opts?.disableWorkDispatch) return;
-    void trackBackground(runStaleMaintenance().catch((err) => {
+    void upkeepTick().catch(() => {
       console.warn('[workers] stale lease maintenance failed:');
-    }));
+    });
   }, STALE_CLEANUP_INTERVAL_MS);
   staleCleanupInterval.unref?.();
 

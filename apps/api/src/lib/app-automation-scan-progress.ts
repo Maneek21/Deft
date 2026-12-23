@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { jobQueue } from '@deft/db/schema';
+import { appAutomationDefinitions, jobQueue } from '@deft/db/schema';
+import { eligibleAppAutomationDefinitionSql } from './app-automation-repository.js';
 import { appAutomationScanDatabase } from './app-automation-scan-db.js';
 import { APP_AUTOMATIONS_ENABLED } from './env.js';
 import { QUEUE_NAMES } from './queues.js';
@@ -80,10 +81,10 @@ export async function saveAppAutomationScanProgress(
   }, signal, deadline);
 }
 
-/** Whether a scan could find anything: an active definition, or a fire not settled yet. */
+/** Whether a scan could find anything: a definition it would list now, or a fire not settled yet. */
 export function appAutomationsToScanSql(): SQL {
   if (!APP_AUTOMATIONS_ENABLED) return sql`false`;
-  return sql`(EXISTS (SELECT 1 FROM app_automation_definitions WHERE state = 'active')
+  return sql`(EXISTS (SELECT 1 FROM ${appAutomationDefinitions} WHERE ${eligibleAppAutomationDefinitionSql(new Date())})
     OR EXISTS (SELECT 1 FROM app_automation_fires WHERE state IN ('pending', 'claimed')))`;
 }
 

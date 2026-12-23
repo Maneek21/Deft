@@ -2,10 +2,13 @@
 // something to do. Each condition is the one its own pass selects by, so a
 // pass that is skipped would have found nothing.
 import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { appAutomationScanDatabase } from '../lib/app-automation-scan-db.js';
 import { APP_AUTOMATION_SCAN_CRON, appAutomationsToScanSql } from '../lib/app-automation-scan-progress.js';
+import { APP_AUTOMATIONS_ENABLED } from '../lib/env.js';
 import { staleJobSql } from '../lib/queues.js';
+import { cronTriggerDue, TRIGGER_DISPATCH_CRON_KEY } from './handlers/trigger-dispatch.js';
 
 export type UpkeepDue = {
   /** A running job whose lease ended. */
@@ -15,12 +18,23 @@ export type UpkeepDue = {
   privateState: boolean;
   appRuns: boolean;
   approvals: boolean;
+  // The on-demand scans below: something to do, and none of that scan
+  // pending or running (one whose worker is gone counts as neither).
+  cronTriggers: boolean;
   calendarFeeds: boolean;
   githubConnections: boolean;
   appKnowledge: boolean;
-  /** App automations to scan, and no scan pending or running. */
+  /** The same for the App automation scan, and also when one was lost with its worker. */
   automations: boolean;
 };
+
+/** The active-occurrence key of each on-demand scan (workers/index.ts ON_DEMAND_SCANS). */
+export const SCAN_CRON_KEYS = {
+  cronTriggers: TRIGGER_DISPATCH_CRON_KEY,
+  calendarFeeds: 'cron:ics-sync',
+  githubConnections: 'cron:github-sync-scan',
+  appKnowledge: 'cron:app-integration-knowledge-repair',
+} as const;
 
 export type RecurringKeys = {
   /** Active (pending or running) under this cron key. */
@@ -35,30 +49,39 @@ function missingKeys(keys: readonly string[], present: (key: SQL) => SQL): SQL {
     WHERE NOT EXISTS (SELECT 1 FROM job_queue WHERE ${present(sql`wanted.key`)}))`;
 }
 
-/** Whether an App automation scan has a reason to run again; yes when that cannot be read (its own short limits). */
-export async function appAutomationsToScan(): Promise<boolean> {
+/** No scan pending, and none running that a worker still holds. */
+function noScanActive(cronKey: string): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM job_queue
+    WHERE cron_key = ${cronKey} AND status IN ('pending', 'running') AND NOT (${staleJobSql()}))`;
+}
+
+/**
+ * Whether the App automation scan goes on after this completed one: there is
+ * something to scan, or it did not finish its pass (the next scan would start
+ * from its position, however much later). Yes when that cannot be read (its
+ * own short limits).
+ */
+export async function appAutomationScanGoesOn(completedJobId: string): Promise<boolean> {
+  if (!APP_AUTOMATIONS_ENABLED) return false;
   try {
     return await appAutomationScanDatabase().transaction(async (tx) =>
-      (await tx.execute<{ found: boolean }>(sql`SELECT ${appAutomationsToScanSql()} AS found`)).rows[0]?.found ?? true);
+      (await tx.execute<{ found: boolean }>(sql`SELECT (${appAutomationsToScanSql()} OR NOT EXISTS (SELECT 1 FROM job_queue
+        WHERE id = ${completedJobId} AND data->'automation_scan'->'complete' = 'true'::jsonb)) AS found`)).rows[0]?.found ?? true);
   } catch {
     return true;
   }
 }
 
-/** The read waits for any table it names: past this, every pass runs on its own instead. */
-const UPKEEP_CHECK_TIMEOUT_MS = 2_000;
+/** Every table it names must be free within the first, and the read done within the second. */
+const UPKEEP_CHECK_LOCK_MS = 250;
+const UPKEEP_CHECK_STATEMENT_MS = 1_500;
 
-/** checkUpkeep, or null when it fails or takes too long. */
-export async function checkUpkeepInTime(recurring: RecurringKeys, timeoutMs = UPKEEP_CHECK_TIMEOUT_MS): Promise<UpkeepDue | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
-  try {
-    return await Promise.race([checkUpkeep(recurring).catch(() => null), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
+/**
+ * Throws when the read fails or takes too long; every pass then runs on its own.
+ * PostgreSQL itself ends a slow read, so none is left running on the ordinary
+ * pool. The limits and the read go as one message without parameters: one
+ * round trip, one implicit transaction, over (also when it fails) once this settles.
+ */
 export async function checkUpkeep(recurring: RecurringKeys): Promise<UpkeepDue> {
   const [privateState, appRuns, approvals, calendar, github] = await Promise.all([
     import('../lib/app-private-state-retention.js'),
@@ -68,19 +91,28 @@ export async function checkUpkeep(recurring: RecurringKeys): Promise<UpkeepDue> 
     import('./handlers/github-sync-schedule.js'),
   ]);
   const githubIntervalMs = github.githubSyncIntervalMs();
-  const { rows: [due] } = await db.execute<UpkeepDue>(sql`SELECT
+  const look = sql`SELECT
     EXISTS (SELECT 1 FROM job_queue WHERE ${staleJobSql()}) AS "staleJobs",
     (${missingKeys(recurring.cron, (key) => sql`cron_key = ${key} AND status IN ('pending', 'running')`)}
       OR ${missingKeys(recurring.dedupe, (key) => sql`COALESCE(org_id, '') = '' AND dedupe_key = ${key}`)}) AS "recurringJobs",
     ${privateState.expiredPrivateAppStateSql()} AS "privateState",
     ${appRuns.appRunRecoveryDueSql()} AS "appRuns",
     ${approvals.interruptedApprovalsDueSql()} AS "approvals",
-    EXISTS (SELECT 1 FROM ics_subscriptions WHERE ${calendar.calendarFeedDueSql()}) AS "calendarFeeds",
-    ${githubIntervalMs > 0 ? sql`EXISTS (${github.dueGitHubConnectionsSql(githubIntervalMs)})` : sql`false`} AS "githubConnections",
-    EXISTS (SELECT 1 FROM app_integration_capture_policies WHERE enabled) AS "appKnowledge",
-    (${appAutomationsToScanSql()} AND NOT EXISTS (SELECT 1 FROM job_queue
-      WHERE cron_key = ${APP_AUTOMATION_SCAN_CRON} AND status IN ('pending', 'running'))) AS "automations"
-  `);
+    ${cronTriggerDue() ? noScanActive(SCAN_CRON_KEYS.cronTriggers) : sql`false`} AS "cronTriggers",
+    (${noScanActive(SCAN_CRON_KEYS.calendarFeeds)}
+      AND EXISTS (SELECT 1 FROM ics_subscriptions WHERE ${calendar.calendarFeedDueSql()})) AS "calendarFeeds",
+    ${githubIntervalMs > 0 ? sql`(${noScanActive(SCAN_CRON_KEYS.githubConnections)}
+      AND EXISTS (${github.dueGitHubConnectionsSql(githubIntervalMs)}))` : sql`false`} AS "githubConnections",
+    (${noScanActive(SCAN_CRON_KEYS.appKnowledge)}
+      AND EXISTS (SELECT 1 FROM app_integration_capture_policies WHERE enabled)) AS "appKnowledge",
+    ${APP_AUTOMATIONS_ENABLED ? sql`(EXISTS (SELECT 1 FROM job_queue WHERE cron_key = ${APP_AUTOMATION_SCAN_CRON} AND ${staleJobSql()})
+      OR (${noScanActive(APP_AUTOMATION_SCAN_CRON)} AND ${appAutomationsToScanSql()}))` : sql`false`} AS "automations"`;
+  const text = new PgDialect().sqlToQuery(sql`SET TRANSACTION READ ONLY;
+    SET LOCAL lock_timeout = ${UPKEEP_CHECK_LOCK_MS};
+    SET LOCAL statement_timeout = ${UPKEEP_CHECK_STATEMENT_MS};
+    ${look}`.inlineParams()).sql;
+  const results = await db.$client.query(text) as unknown as Array<{ rows: UpkeepDue[] }>;
+  const due = results.at(-1)?.rows[0];
   if (!due) throw new Error('Upkeep check returned nothing');
   return due;
 }

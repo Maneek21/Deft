@@ -678,7 +678,11 @@ function interruptedApprovalSql(isResolverAction: (action: string) => boolean, m
   )!;
 }
 
-/** Approved module mutations with no outcome recorded. */
+/**
+ * Approved module mutations with no outcome recorded.
+ * DFX3: a resume whose requester lost a room is refused; such rows cannot
+ * run, and must not fill the batch ahead of rows that can.
+ */
 function resumableApprovalSql(resumableNames: readonly string[], minimumAgeMs: number) {
   return and(
     eq(agentActions.approval_status, 'approved'),
@@ -687,13 +691,11 @@ function resumableApprovalSql(resumableNames: readonly string[], minimumAgeMs: n
     isNull(agentActions.app_run_id),
     sql`${agentActions.action} IN (${sql.join(resumableNames.map((name) => sql`${name}`), sql`, `)})`,
     sql`${agentActions.approved_at} < now() - (${minimumAgeMs} * interval '1 millisecond')`,
+    requesterKeepsSourceRoomsSql(),
   )!;
 }
 
-/**
- * Whether recoverInterruptedApprovals has any approval to look at. It may say
- * yes for a resume the pass then refuses (a requester who lost a room).
- */
+/** Whether recoverInterruptedApprovals has any approval to look at. */
 export function approvalSweepDueSql(options: {
   isResolverAction: (action: string) => boolean;
   resolverActionNames: readonly string[];
@@ -900,12 +902,7 @@ async function resumeApprovedModuleActions(options: {
   const candidates = await db
     .select({ id: agentActions.id, org_id: agentActions.org_id })
     .from(agentActions)
-    .where(and(
-      resumableApprovalSql(options.resumableNames, options.minimumAgeMs),
-      // DFX3: a resume whose requester lost a room is refused; such rows
-      // cannot run, and must not fill the batch ahead of rows that can.
-      requesterKeepsSourceRoomsSql(),
-    ))
+    .where(resumableApprovalSql(options.resumableNames, options.minimumAgeMs))
     .orderBy(agentActions.approved_at)
     .limit(options.batchSize);
   let resumed = 0;
