@@ -2,6 +2,8 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { and, eq } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
 import { db } from './db.js';
+import { removeEventReminders } from './event-reminders.js';
+import type { EventRepeat } from './event-repeat.js';
 
 type Transaction = CoreDatabaseTransaction;
 type CalendarInput = {
@@ -9,6 +11,7 @@ type CalendarInput = {
   attendees?: { email: string; displayName?: string; name?: string }[];
   /** As lib/meeting-link.ts stores it. */
   meetingLink?: string | null;
+  repeat?: EventRepeat;
 };
 
 /** Authorization and validation belong to the caller. No notifications or external effects. */
@@ -26,6 +29,7 @@ export async function createNativeCalendarEventInTransaction(tx: Transaction, op
       attendees: (input.attendees ?? []).map(attendee => ({ email: attendee.email,
         displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0] })),
       hangoutLink: input.meetingLink ?? null, status: 'confirmed', allDay: false,
+      ...(input.repeat ? { repeat: input.repeat } : {}),
     },
   }).returning();
   return created!;
@@ -45,5 +49,6 @@ export async function cancelNativeCalendarEventInTransaction(tx: Transaction, op
     ? event.metadata as Record<string, unknown> : {};
   const [updated] = await tx.update(events).set({ metadata: { ...metadata, status: 'canceled' } })
     .where(and(eq(events.id, event.id), eq(events.org_id, options.orgId), eq(events.user_id, options.userId))).returning();
+  await removeEventReminders({ orgId: options.orgId, eventId: event.id }, tx);
   return updated;
 }

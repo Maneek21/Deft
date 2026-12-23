@@ -727,7 +727,7 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE` | `60` | 1 to 10000 | Requests to addresses people give (link previews, calendar feeds) a minute |
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR` | `1000` | 1 to 100000 | The same, an hour |
 | `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES` | `500` | 1 to 1000000 | Scheduled messages waiting at once |
-| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once |
+| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once; one on an event counts once, also when it repeats |
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
 

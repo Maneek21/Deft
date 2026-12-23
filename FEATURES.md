@@ -67,7 +67,8 @@ Choose Light, Dark or Match system and one of six highlight colours in **Setting
 
 ### Calendar
 
-- Native workspace events
+- Native workspace events, also repeating every day, week or month
+- Each person's own reminder on an event
 - Read-only ICS subscriptions and polling sync
 - Month, week, and day views
 - Workspace calendar context available to Defty and scoped MCP clients

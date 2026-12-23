@@ -13,6 +13,9 @@
 // Only a Deft event is answered: not one from a subscribed calendar, not an
 // accepted invitation, not one an app made. People outside the workspace,
 // agents and deactivated people are told nothing.
+//
+// An event that repeats is answered once, for all its dates, until the last of
+// them is over. A notice about it says how it repeats and shows its next date.
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import { attentionEvents, attentionItems, events, nativeCreateRequests, orgMembers, orgs, users } from '@deft/db/schema';
@@ -22,6 +25,7 @@ import { DEFT_EVENT_FIELD_NAMES } from './calendar-event-visibility.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { knownToOrganizerSql, onEventSql } from './event-people.js';
+import { eventRepeat, lastSeriesDate, nextOrLastDate } from './event-repeat.js';
 import { meetingPlaces, type MeetingPlace } from './meeting-link.js';
 import { calendarDayInZone, isValidTimezone } from './task-dates.js';
 
@@ -63,7 +67,27 @@ function timesOf(event: Pick<Event, 'metadata' | 'timestamp'>) {
   return { start, end: read(metadata.end, start), allDay: metadata.allDay === true };
 }
 
-const isOver = (event: Pick<Event, 'metadata' | 'timestamp'>) => timesOf(event).end.getTime() <= Date.now();
+/** When the event is over, a repeating one with its last date; null for one that repeats without an end. */
+function endOf(event: Pick<Event, 'metadata' | 'timestamp'>): Date | null {
+  const repeat = eventRepeat(event.metadata);
+  if (repeat && repeat.until === null && repeat.count === null) return null;
+  const last = repeat && lastSeriesDate(event);
+  return last ? last.end ?? last.start : timesOf(event).end;
+}
+
+const isOver = (event: Pick<Event, 'metadata' | 'timestamp'>) => (endOf(event)?.getTime() ?? Infinity) <= Date.now();
+
+/** What a notice shows of the event's times: a repeating event's next date, or its last. */
+function shownTimes(event: Pick<Event, 'metadata' | 'timestamp'>) {
+  const times = timesOf(event), date = nextOrLastDate(event);
+  return date ? { ...times, start: date.start, end: date.end ?? date.start } : times;
+}
+
+/** How the event repeats, without the dates left out. */
+const rhythmOf = (event: Pick<Event, 'metadata'>) => {
+  const repeat = eventRepeat(event.metadata);
+  return repeat && [repeat.frequency, repeat.until, repeat.count].join();
+};
 /** The form gives whole minutes: seconds alone are not a new time. */
 const minute = (date: Date) => Math.floor(date.getTime() / 60_000);
 
@@ -140,7 +164,8 @@ const noticesOf = (tx: Tx, event: Event) => tx.select().from(attentionItems).whe
 
 /** What a notice says. The page writes the time again in the reader's own time zone, from `start` and `end`. */
 function contentOf(event: Event, notice: Notice, reader: Pick<Person, 'guest' | 'timezone'>, orgZone: string, extra: { body?: string; reply?: EventAnswer | null } = {}) {
-  const { start, end, allDay } = timesOf(event);
+  const { start, end, allDay } = shownTimes(event);
+  const repeats = eventRepeat(event.metadata)?.frequency;
   // 'UTC' is what a profile says before its zone is known (task-dates.ts).
   const own = reader.timezone !== 'UTC' && isValidTimezone(reader.timezone) ? reader.timezone : orgZone;
   const timeZone = allDay ? 'UTC' : own;
@@ -149,12 +174,14 @@ function contentOf(event: Event, notice: Notice, reader: Pick<Person, 'guest' | 
   const until = day.format(start) === day.format(end) ? time.format(end) : `${day.format(end)}, ${time.format(end)}`;
   return {
     title: `${TITLE[notice]}: ${event.title || 'Untitled event'}`,
-    body: extra.body ?? (allDay ? `${day.format(start)}, all day` : `${day.format(start)}, ${time.format(start)} – ${until}`),
+    body: extra.body ?? `${day.format(start)}, ${allDay ? 'all day' : `${time.format(start)} – ${until}`}${repeats ? `, repeats ${repeats}` : ''}`,
     // A guest has no calendar entry for it, and a deleted event has no page.
     link: reader.guest || notice === 'cancelled' ? null
       : `/calendar?view=day&date=${calendarDayInZone(timeZone, 0, start)}&event=${encodeURIComponent(event.id)}`,
     metadata: {
       notice, event_title: event.title || 'Untitled event', start: start.toISOString(), end: end.toISOString(), all_day: allDay,
+      // `over_at`: when its last date ends; null when it goes on without an end.
+      ...(repeats ? { repeats, over_at: endOf(event)?.toISOString() ?? null } : {}),
       ...(extra.reply ? { reply: extra.reply } : {}),
     },
   };
@@ -219,14 +246,17 @@ export async function tellNewEvent(tx: Tx, event: Event, afterCommit: AfterCommi
   return stored;
 }
 
-async function tellChange(tx: Tx, before: Event | null, event: Event, afterCommit: AfterCommit) {
+/** After a change to an event under its lock, with its reminders planned: the people on it are told what they need to know. */
+export async function tellChange(tx: Tx, before: Event | null, event: Event, afterCommit: AfterCommit) {
   if (!(await isAnswered(tx, event))) return;
   const [was, now] = [before && timesOf(before), timesOf(event)];
-  const newTime = was !== null && (minute(was.start) !== minute(now.start) || minute(was.end) !== minute(now.end) || was.allDay !== now.allDay);
+  const newTime = was !== null && (minute(was.start) !== minute(now.start) || minute(was.end) !== minute(now.end) || was.allDay !== now.allDay
+    || rhythmOf(before!) !== rhythmOf(event));
   const already = new Set(before ? attendeesOf(before).map((entry) => emailKey(entry.email)) : []);
   const listed = new Set(attendeesOf(event).map((entry) => emailKey(entry.email)));
   const changedPeople = before !== null && [...already].some((email) => !listed.has(email));
-  const newWords = before !== null && (newTime || before.title !== event.title);
+  // Also when the date a notice shows was left out of a repeating event.
+  const newWords = before !== null && (newTime || before.title !== event.title || shownTimes(before).start.getTime() !== shownTimes(event).start.getTime());
   const over = isOver(event);
   const added = [...listed].some((email) => !already.has(email));
   if (!changedPeople && !newWords && (over || !added)) return;
@@ -275,32 +305,6 @@ export async function tellEventDeleted(tx: Tx, event: Event, afterCommit: AfterC
   }
   const orgZone = told.length > 0 ? await orgZoneOf(tx, event.org_id) : 'UTC';
   for (const person of told) await tell(tx, event, person.id, 'cancelled', contentOf(event, 'cancelled', person, orgZone), afterCommit, true);
-}
-
-type Change<R> = { updates: Partial<typeof events.$inferInsert> } | { refused: R };
-
-/**
- * Changes a native event of `userId` under its lock: `change` gets the event
- * as it is now and answers what to store, or a refusal. Null when they have
- * no such event. The people on it are told what they need to know.
- */
-export async function changeOwnNativeEvent<R>(
-  owner: { orgId: string; userId: string }, eventId: string,
-  change: (event: Event, tx: Tx) => Change<R> | Promise<Change<R>>,
-): Promise<{ event: Event } | { refused: R } | null> {
-  const afterCommit: AfterCommit = [];
-  const result = await db.transaction(async (tx) => {
-    const own = and(eq(events.id, eventId), eq(events.org_id, owner.orgId), eq(events.user_id, owner.userId), eq(events.source, 'native'));
-    const [existing] = await tx.select().from(events).where(own).limit(1).for('update');
-    if (!existing) return null;
-    const outcome = await change(existing, tx);
-    if ('refused' in outcome) return outcome;
-    const [event] = await tx.update(events).set(outcome.updates).where(own).returning();
-    await tellChange(tx, existing, event!, afterCommit);
-    return { event: event! };
-  });
-  for (const effect of afterCommit) await effect();
-  return result;
 }
 
 type ReplyOutcome = { ok: true; response: EventAnswer } | { ok: false; status: 404 | 409; error: string; code: string };
@@ -361,12 +365,19 @@ export async function replyToEvent(caller: { orgId: string; userId: string }, ev
   return outcome;
 }
 
-/** Of the calendar's events, those `caller` is on and can answer now. The events were read with the calendar's own rule. */
-export async function eventsToAnswer(
-  caller: { orgId: string; userId: string },
-  rows: ReadonlyArray<Pick<Event, 'id' | 'source' | 'event_type' | 'metadata' | 'timestamp'> & { viewer_is_owner: boolean }>,
-): Promise<Set<string>> {
-  const others = rows.filter((row) => row.viewer_is_owner === false && isDeftEvent(row) && !isOver(row));
+type CalendarEntry = Pick<Event, 'id' | 'source' | 'event_type' | 'metadata' | 'timestamp'> & { viewer_is_owner: boolean; series?: { start: string; end: string | null } };
+/** An entry of the calendar with the times the event is stored with, which for a date of a repeating event are its first date's. */
+const asStored = (entry: CalendarEntry): CalendarEntry => (entry.series
+  ? { ...entry, timestamp: new Date(entry.series.start), metadata: { ...objectOf(entry.metadata), start: entry.series.start, end: entry.series.end } } : entry);
+
+/**
+ * Of the calendar's events, those `caller` is on and can answer now. The
+ * events were read with the calendar's own rule; each date of a repeating
+ * event is an entry, and all of them have the one answer.
+ */
+export async function eventsToAnswer(caller: { orgId: string; userId: string }, rows: readonly CalendarEntry[]): Promise<Set<string>> {
+  const others = [...new Map(rows.map((row) => [row.id, row])).values()]
+    .filter((row) => row.viewer_is_owner === false && isDeftEvent(row) && !isOver(asStored(row)));
   if (others.length === 0) return new Set();
   const on = (await db.select({ id: events.id }).from(events).where(and(
     eq(events.org_id, caller.orgId), inArray(events.id, others.map((row) => row.id)), onEventSql('events', caller.userId),

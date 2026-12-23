@@ -51,7 +51,8 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
+import { eq, and, ilike, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
@@ -92,7 +93,8 @@ import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { withMeetingChannels } from './meeting-link.js';
-import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
+import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { finishedDaysAsked, workloadByPerson, workloadDays } from './team-workload.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
@@ -916,10 +918,10 @@ async function executeToolCallFor(
       const day = params.date ? String(params.date).slice(0, 10) : today;
       const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
+      const days = { ...bounds, from: day, to: day };
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),
@@ -929,9 +931,10 @@ async function executeToolCallFor(
         conditions.push(ilike(events.title, `%${params.query}%`));
       }
 
-      const rows = await db.select({
+      const read = (onDays: SQL) => db.select({
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
-      }).from(events).where(and(...conditions)).orderBy(events.timestamp).limit(20);
+      }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
+      const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
       // An employee reads as its own member of the workspace, as the condition above does.
       const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
         .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];

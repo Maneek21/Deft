@@ -27,6 +27,17 @@ test('an answer is asked for until the event is over, and never for a cancelled 
   assert.equal(asksForAnswer(invite({}, 'event_replies'), before), false);
 });
 
+test('an event that repeats says so, and is answered until its last date is over', () => {
+  setUserTimezone('UTC');
+  assert.equal(eventNoticeRow(invite({ repeats: 'weekly', over_at: null }))?.body, 'Thursday, December 24, 2026, 6:00 PM – 7:00 PM, repeats weekly');
+  assert.equal(eventNoticeRow(invite({ repeats: 'daily', over_at: null, all_day: true, start: '2026-12-24T00:00:00.000Z' }))?.body, 'Thursday, December 24, 2026, all day, repeats daily');
+  const later = Date.parse('2027-03-01T00:00:00.000Z');
+  assert.equal(asksForAnswer(invite({ repeats: 'weekly', over_at: null }), later), true);
+  assert.equal(asksForAnswer(invite({ repeats: 'weekly', over_at: '2027-04-01T19:00:00.000Z' }), later), true);
+  assert.equal(asksForAnswer(invite({ repeats: 'weekly', over_at: '2027-02-04T19:00:00.000Z' }), later), false);
+  assert.equal(asksForAnswer(invite({ notice: 'cancelled', repeats: 'weekly', over_at: null }), later), false);
+});
+
 test('only the three answers are read as one', () => {
   assert.equal(eventAnswer('tentative'), 'tentative');
   for (const value of ['needsAction', '', null, undefined, 1]) assert.equal(eventAnswer(value), null);

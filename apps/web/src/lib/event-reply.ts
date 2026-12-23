@@ -35,16 +35,22 @@ const isTime = (value: unknown): value is string => typeof value === 'string' &&
 
 /** The inbox row of an invitation, a new time or a cancellation; null for a row that is none of them. */
 export function eventNoticeRow(item: Pick<AttentionItem, 'kind' | 'title' | 'metadata'>): { title: string; body: string } | null {
-  const { start, end, all_day: allDay } = item.metadata ?? {};
+  const { start, end, all_day: allDay, repeats } = item.metadata ?? {};
   if (item.kind !== 'event_invite' || !isTime(start)) return null;
-  if (allDay === true) return { title: item.title, body: `${formatCalendarDateLong(start.slice(0, 10))}, all day` };
+  // One that repeats: the time is its next date's, as it was when the notice was written.
+  const rhythm = repeats === 'daily' || repeats === 'weekly' || repeats === 'monthly' ? `, repeats ${repeats}` : '';
+  if (allDay === true) return { title: item.title, body: `${formatCalendarDateLong(start.slice(0, 10))}, all day${rhythm}` };
   const from = `${formatFullDateLong(new Date(start))}, ${formatEventTime(start)}`;
-  if (!isTime(end)) return { title: item.title, body: from };
-  return { title: item.title, body: `${from} – ${isSameDay(start, end) ? '' : `${formatFullDateLong(new Date(end))}, `}${formatEventTime(end)}` };
+  if (!isTime(end)) return { title: item.title, body: `${from}${rhythm}` };
+  return { title: item.title, body: `${from} – ${isSameDay(start, end) ? '' : `${formatFullDateLong(new Date(end))}, `}${formatEventTime(end)}${rhythm}` };
 }
 
 /** Whether an inbox row still asks for, or lets the person change, their answer. */
 export function asksForAnswer(item: Pick<AttentionItem, 'kind' | 'metadata'>, now = Date.now()): boolean {
-  const { notice, end } = item.metadata ?? {};
-  return item.kind === 'event_invite' && notice !== 'cancelled' && isTime(end) && Date.parse(end) > now;
+  const { notice, end, repeats, over_at: overAt } = item.metadata ?? {};
+  if (item.kind !== 'event_invite' || notice === 'cancelled') return false;
+  // An event that repeats is answered until its last date is over; without an end, always.
+  if (repeats && overAt === null) return true;
+  const last = repeats ? overAt : end;
+  return isTime(last) && Date.parse(last) > now;
 }

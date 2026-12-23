@@ -132,7 +132,7 @@ document's Markdown copy, an image of a Deft file is written as
 | `note_shares.jsonl` | share | `note_id`, `shared_with_user_id`, `permission`, `created_at` |
 | `wiki_pages.jsonl` | page | `id`, `scope`, `space_id`, `type`, `title`, `slug`, `summary`, `content`, `tags`, `user_id`, `created_via`, `version`, `created_at`, `updated_at` |
 | `wiki_links.jsonl` | link | `source_page_id`, `target_page_id`, `context`, `created_at` |
-| `events.jsonl` | event | `id`, `source`, `event_type`, `title`, `body`, `url`, `actor`, `timestamp`, `user_id`, `start`, `end`, `all_day`, `location`, `status`, `attendees` (`email`, `name`), `recurrence` (`start`, `end`, `rrule`, `recurrence_id`, `exdates`), `created_at`, `updated_at` |
+| `events.jsonl` | event | `id`, `source`, `event_type`, `title`, `body`, `url`, `actor`, `timestamp`, `user_id`, `start`, `end`, `all_day`, `location`, `status`, `attendees` (`email`, `name`), `recurrence` (`start`, `end`, `rrule`, `recurrence_id`, `exdates`), `repeat` (`frequency`, `timezone`, `until`, `count`, `skipped`: how an event made in Deft repeats; the event itself is its first date), `created_at`, `updated_at` |
 | `drives.jsonl` | drive | `id`, `name`, `icon`, `kind` (`open`, `private`, `personal`), `owner_user_id` (a personal drive's owner), `default_role` (an open drive's), `agent_suggest_only`, `knowledge_default`, `frozen_at`, `created_by`, `created_at`, `updated_at` |
 | `drive_members.jsonl` | drive member | `drive_id`, `principal_type` (`user` or `space`), `principal_id`, `role` (`full`, `edit`, `comment`, `view`), `is_link`, `added_by`, `created_at` |
 | `doc_folders.jsonl` | folder in a drive | `id`, `drive_id`, `parent_folder_id`, `name`, `position`, `created_by`, `created_at`, `updated_at` |

@@ -17,6 +17,8 @@ import {
   meetingPrepText, RESPONSE_LABEL,
 } from '@/lib/meeting-notes';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
+import { repeatOf, repeatSummary } from '@/lib/event-repeat';
+import { ChoiceList } from '@/components/controls/choice-list';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Callout } from '@/components/controls/callout';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -26,13 +28,14 @@ import ConfirmDialog from '@/components/confirm-dialog';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
-  Clock, Edit2, Trash2,
+  Clock, Edit2, Repeat, Trash2,
 } from 'lucide-react';
 import { CreateEventModal } from './create-event-modal';
 import { EventReply } from './event-reply';
 import { MeetingLinkButton } from './meeting-link-button';
 import { eventAnswer, type EventAnswer } from '@/lib/event-reply';
 import { meetingButton, webAddress } from '@/lib/meeting-link';
+import { EventReminder } from './event-reminder';
 
 type ResponseStatus = keyof typeof RESPONSE_LABEL;
 const responseOf = (status: unknown): ResponseStatus =>
@@ -48,6 +51,34 @@ const RESPONSE_TONE: Record<ResponseStatus, 'done' | 'blocked' | 'review' | 'neu
 
 /** A member as GET /api/members gives it: the people the viewer may see, with the emails a guest may not see masked (null). */
 type VisibleMember = { id: string; name: string | null; email?: string | null; avatar_url?: string | null; kind?: string | null };
+
+/** Deleting from a repeating event: one date, or all of them. */
+function DeleteDatesDialog({ title, dateLabel, onDelete, onCancel }: {
+  title: string; dateLabel: string; onDelete: (onlyThisDate: boolean) => void; onCancel: () => void;
+}) {
+  const [choice, setChoice] = useState<'one' | 'all'>('one');
+  return (
+    <AppDialog
+      onClose={onCancel}
+      title="Delete this repeating event?"
+      description={title}
+      danger
+      width={380}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onCancel} className="deft-btn deft-btn-secondary">Cancel</button>
+          <button type="button" onClick={() => onDelete(choice === 'one')} className="deft-btn deft-btn-danger">Delete</button>
+        </div>
+      }
+    >
+      <ChoiceList name="delete-dates" ariaLabel="What to delete" value={choice} onChange={setChoice}
+        options={[
+          { value: 'one', label: 'Only this date', description: dateLabel },
+          { value: 'all', label: 'All dates', description: 'The whole event, past dates too' },
+        ]} />
+    </AppDialog>
+  );
+}
 
 export function EventDetailModal({
   event, briefText, briefGenerator, onClose, onDeleted, onUpdated, onAnswered,
@@ -93,6 +124,7 @@ export function EventDetailModal({
   const allDay = isAllDayEvent(event);
   const meeting = meetingButton(event);
   const locationLink = webAddress(meta.location);
+  const repeat = repeatOf(event);
   const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
 
@@ -119,12 +151,13 @@ export function EventDetailModal({
   }, [members.data]);
   const nameByEmail = useMemo(() => new Map<string, string>([...memberByEmail].map(([email, member]): [string, string] => [email, member.name])), [memberByEmail]);
 
-  const handleDelete = async () => {
+  const handleDelete = async (onlyThisDate: boolean) => {
     setConfirmingDelete(false);
     setDeleting(true);
     setDeleteFailed(false);
     try {
-      const res = await api.delete(`/api/events/${event.id}`);
+      const which = !event.event_date ? '' : onlyThisDate ? `?date=${event.event_date}` : '?all_dates=true';
+      const res = await api.delete(`/api/events/${event.id}${which}`);
       if (res.ok) onDeleted?.();
       else setDeleteFailed(true);
     } catch {
@@ -137,7 +170,7 @@ export function EventDetailModal({
     if (creatingNotes) return;
     setCreatingNotes(true);
     setNotesError(null);
-    const outcome = await createMeetingNotes(api, event.id, notesDrive?.id ?? null);
+    const outcome = await createMeetingNotes(api, event.id, notesDrive?.id ?? null, event.event_date);
     if (outcome.ok) {
       router.push(meetingNotesHref(outcome.id));
       return;
@@ -219,10 +252,21 @@ export function EventDetailModal({
 
           {event.viewer_can_reply && (
             <section aria-label="Your answer">
-              <p className="mb-1.5 text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>Are you going?</p>
+              <p className="mb-1.5 text-[12px] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>{repeat ? 'Are you going? One answer counts for all dates.' : 'Are you going?'}</p>
               <EventReply eventId={event.id} title={event.title} answer={ownAnswer} onAnswered={(answer) => { setAnswered(answer); onAnswered?.(); }} />
             </section>
           )}
+
+          {/* How it repeats */}
+          {repeat && (
+            <div className="flex items-center gap-2.5">
+              <Repeat size={14} aria-hidden="true" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+              <p className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface)' }}>{repeatSummary(repeat)}</p>
+            </div>
+          )}
+
+          {/* The viewer's own reminder */}
+          {event.event_type === 'calendar_event' && <EventReminder event={event} scope={scope} />}
 
           {/* Location */}
           {meta.location && (
@@ -355,13 +399,17 @@ export function EventDetailModal({
         </div>
       </AppDialog>
 
-      {confirmingDelete && (
+      {confirmingDelete && event.event_date && (
+        <DeleteDatesDialog title={event.title} dateLabel={dateLabel}
+          onDelete={(onlyThisDate) => { void handleDelete(onlyThisDate); }} onCancel={() => setConfirmingDelete(false)} />
+      )}
+      {confirmingDelete && !event.event_date && (
         <ConfirmDialog
           title="Delete this event?"
           message={event.title}
           confirmLabel="Delete"
           danger
-          onConfirm={() => { void handleDelete(); }}
+          onConfirm={() => { void handleDelete(false); }}
           onCancel={() => setConfirmingDelete(false)}
         />
       )}

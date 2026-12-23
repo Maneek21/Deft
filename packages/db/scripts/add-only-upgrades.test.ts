@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -113,6 +113,12 @@ const additive = `
 test('accepts additive fixture with new-table constraints and old-table optional columns', () => {
   assert.deepEqual(findAddOnlyViolations(additive), []);
 });
+test('the two upgrades that index rows by a jsonb key pass', () => {
+  for (const file of ['0.3.0-preview.172.15-event-dates-and-reminders.sql', '0.3.0-preview.172.17-agent-usage-indexes.sql']) {
+    assert.deepEqual(findAddOnlyViolations(readFileSync(new URL(`../upgrades/${file}`, import.meta.url), 'utf8')), [], file);
+  }
+});
+
 test('comments, quoted names and stored routine bodies are not executed SQL', () => {
   assert.deepEqual(findAddOnlyViolations(`
     -- DROP TABLE tasks;

@@ -563,3 +563,111 @@ test('a guest\'s own notice has the way into the meeting, read at that moment', 
   await call(olivia, 'DELETE', `/api/events/${id}`);
   assert.equal(await meetingOf(gus, id), undefined, 'cancelled');
 });
+
+// ─── Events that repeat, and reminders ────────────────────────────────────
+
+const weekly = { frequency: 'weekly', timezone: 'UTC' };
+
+/** A repeating event of Olivia's whose first date was `weeksAgo` weeks ago, at its next date's time tomorrow. */
+async function makeSeries(attendees: string[], repeat: Record<string, unknown> = {}, weeksAgo = 0) {
+  const res = await call(olivia, 'POST', '/api/events', {
+    title: 'Weekly', start: at(24 - weeksAgo * 7 * 24), end: at(25 - weeksAgo * 7 * 24), metadata: on(...attendees), repeat: { ...weekly, ...repeat },
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.id as string;
+}
+const dayOf = (hours: number) => at(hours).slice(0, 10);
+const listed = async (viewer: string, id: string, hours = 24 * 10) => ((await call(viewer, 'GET', `/api/calendar?from=${encodeURIComponent(at(-24 * 30))}&to=${encodeURIComponent(at(hours))}&tz=UTC`)).body.events as any[]).filter((event) => event.id === id);
+
+test('an event that repeats is answered once, for all its dates, until the last is over', async () => {
+  const id = await makeSeries([mia, noah], {}, 3);
+  const notice = await item(mia, id);
+  // Its first date is over; the notice shows the next one and says how it repeats.
+  assert.equal(notice.metadata.start, at(24));
+  assert.deepEqual([notice.metadata.repeats, notice.metadata.over_at], ['weekly', null]);
+  assert.match(notice.body, /, repeats weekly$/);
+  assert.match(notice.link, new RegExp(`&event=${id}$`));
+  const dates = await listed(mia, id);
+  assert.equal(dates.length, 5);
+  assert.deepEqual(new Set(dates.map((date) => date.viewer_can_reply)), new Set([true]));
+  assert.equal((await reply(mia, id, 'accepted')).status, 200);
+  for (const date of await listed(mia, id)) {
+    assert.equal(date.metadata.attendees.find((one: any) => one.email === emailOf(mia)).responseStatus, 'accepted');
+  }
+  const one = await call(mia, 'GET', `/api/calendar/events/${id}`);
+  assert.deepEqual([one.status, one.body.event.timestamp, one.body.event.event_date, one.body.event.viewer_can_reply], [200, at(24), dayOf(24), true]);
+  // The answers of one with an end are over with its last date.
+  const over = await makeSeries([mia], { count: 2 }, 3);
+  assert.deepEqual([await told(over), (await reply(mia, over, 'accepted')).body.code], [[], 'EVENT_PAST']);
+  const going = await makeSeries([mia], { count: 4 }, 3);
+  assert.equal((await item(mia, going)).metadata.over_at, at(25));
+  assert.equal((await reply(mia, going, 'declined')).status, 200);
+  assert.deepEqual((await listed(mia, going)).map((date) => date.viewer_can_reply), [true, true, true, true]);
+});
+
+test('an edit of all dates keeps the answers and tells a new time; one deleted date changes neither answers nor who is asked', async () => {
+  const id = await makeSeries([mia, noah]);
+  assert.equal((await reply(mia, id, 'accepted')).status, 200);
+  const [mias, noahs] = [await item(mia, id), await item(noah, id)];
+  // A page from before events could repeat moves nothing and loses nothing.
+  const older = await edit(id, { start: at(26), end: at(27), metadata: on(mia, noah) });
+  assert.deepEqual([older.status, older.body.code], [409, 'REPEATING_EVENT']);
+  assert.deepEqual(await stored(id), { Mia: 'accepted', Noah: null });
+  assert.equal((await item(noah, id)).version, noahs.version);
+
+  // Only this date: the notices show the next one, and nobody is asked again.
+  assert.equal((await call(olivia, 'DELETE', `/api/events/${id}?date=${dayOf(24)}`)).status, 200);
+  assert.deepEqual(await stored(id), { Mia: 'accepted', Noah: null });
+  const [mia1, noah1] = [await item(mia, id), await item(noah, id)];
+  assert.deepEqual([mia1.state, noah1.state, noah1.metadata.notice, noah1.metadata.start], [mias.state, noahs.state, 'invite', at(24 * 8)]);
+  assert.equal((await listed(mia, id)).length, 1);
+
+  const moved = await edit(id, { start: at(26), end: at(27), all_dates: true });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(await stored(id), { Mia: 'accepted', Noah: null });
+  assert.deepEqual([(await item(mia, id)).metadata.notice, (await item(mia, id)).metadata.reply], ['new_time', 'accepted']);
+  // Another rhythm is another time too.
+  assert.equal((await edit(id, { repeat: { frequency: 'daily' }, all_dates: true })).status, 200);
+  assert.equal((await item(noah, id)).metadata.repeats, 'daily');
+  assert.deepEqual(await stored(id), { Mia: 'accepted', Noah: null });
+
+  assert.equal((await call(olivia, 'DELETE', `/api/events/${id}`)).body.code, 'REPEATING_EVENT');
+  assert.equal((await call(olivia, 'DELETE', `/api/events/${id}?all_dates=true`)).status, 200);
+  assert.deepEqual([(await item(mia, id)).metadata.notice, (await item(noah, id)).metadata.notice], ['cancelled', 'cancelled']);
+});
+
+test('the last date deleted cancels the event for the people on it', async () => {
+  const id = await makeSeries([mia], { count: 1 });
+  assert.equal((await call(olivia, 'DELETE', `/api/events/${id}?date=${dayOf(24)}`)).status, 200);
+  assert.equal((await item(mia, id)).metadata.notice, 'cancelled');
+});
+
+test('a reminder on an event is only for people who still see it, whatever they answered', async () => {
+  const id = await makeSeries([mia, noah]);
+  for (const viewer of [olivia, mia, noah]) assert.equal((await call(viewer, 'PUT', `/api/events/${id}/reminder`, { minutes_before: 10 })).status, 200);
+  assert.equal((await reply(mia, id, 'declined')).status, 200);
+  const reminded = async () => (await c.query('SELECT user_id FROM event_reminders WHERE event_id = $1 AND remind_at IS NOT NULL', [id])).rows
+    .map((row) => people.find(([p]) => p === row.user_id)![1]).sort();
+  assert.deepEqual(await reminded(), ['Mia', 'Noah', 'Olivia']);
+  assert.equal((await edit(id, { metadata: on(mia) })).status, 200);
+  assert.deepEqual(await reminded(), ['Mia', 'Olivia']);
+  assert.deepEqual(await stored(id), { Mia: 'declined' });
+});
+
+test('the channel an event that repeats meets in shows on every date, only to people who can open it', async () => {
+  const room = randomUUID();
+  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'standup', 'private', $3)`, [room, org, olivia]);
+  for (const user of [olivia, mia]) await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, user]);
+  try {
+    const id = await makeSeries([mia, noah]);
+    assert.equal((await edit(id, { meeting_link: { space_id: room } })).status, 200);
+    for (const date of await listed(mia, id)) assert.equal(date.meeting_channel.name, 'standup');
+    for (const date of await listed(noah, id)) assert.deepEqual([date.meeting_channel, date.metadata.hangoutLink], [null, undefined]);
+    // A change without the link leaves it as it is.
+    assert.equal((await edit(id, { start: at(26), end: at(27), all_dates: true })).status, 200);
+    assert.equal((await listed(mia, id))[0].meeting_channel.name, 'standup');
+  } finally {
+    await c.query('DELETE FROM space_members WHERE space_id = $1', [room]);
+    await c.query('DELETE FROM spaces WHERE id = $1', [room]);
+  }
+});

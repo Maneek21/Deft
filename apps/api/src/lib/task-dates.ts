@@ -261,9 +261,9 @@ export function isDueWithinDays(
  * Fetch an org's timezone. Returns 'UTC' on lookup failure so callers can
  * proceed without crashing on a bad/missing org.
  */
-export async function getOrgTimezone(orgId: string): Promise<string> {
+export async function getOrgTimezone(orgId: string, reader: Pick<typeof db, 'select'> = db): Promise<string> {
   try {
-    const [row] = await db
+    const [row] = await reader
       .select({ tz: orgs.timezone })
       .from(orgs)
       .where(eq(orgs.id, orgId))
@@ -293,13 +293,15 @@ export async function resolveViewerTimezone(opts: {
   requestedTz?: string | null;
   userId?: string | null;
   orgId?: string | null;
+  /** The transaction to read in, when the caller holds one. */
+  reader?: Pick<typeof db, 'select'>;
 }): Promise<string> {
   const requested = opts.requestedTz;
   if (isValidTimezone(requested)) return requested;
 
   if (opts.userId) {
     try {
-      const [row] = await db
+      const [row] = await (opts.reader ?? db)
         .select({ tz: users.timezone })
         .from(users)
         .where(eq(users.id, opts.userId))
@@ -311,6 +313,6 @@ export async function resolveViewerTimezone(opts: {
     }
   }
 
-  if (opts.orgId) return getOrgTimezone(opts.orgId);
+  if (opts.orgId) return getOrgTimezone(opts.orgId, opts.reader);
   return DEFAULT_TZ;
 }

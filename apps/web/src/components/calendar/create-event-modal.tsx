@@ -9,16 +9,27 @@ import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
 import { channelIdOf, CLOSED_CHANNEL, meetingLinkChange, webAddress } from '@/lib/meeting-link';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
+import { canRepeat, dayInZone, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, repeatForm, repeatOf, repeatToSave, wholeEvent } from '@/lib/event-repeat';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
 import { AIBadge } from '../ai-badge';
 import { AppDialog } from '../overlay-primitives';
+import { Callout } from '../controls/callout';
 import { useDeftyUserId } from '@/hooks/use-defty-user-id';
 import { useIsGuest } from '@/hooks/use-is-guest';
 
 type OrgMember = { id: string; name: string | null; email: string | null; avatar_url: string | null; kind?: string | null };
 
 const LABEL = 'deft-label mb-1 block';
+
+/** The day in `zone` on which an event at this date and time begins; the date itself while they are not a time yet. */
+function firstDayIn(zone: string, date: string, time: string): string {
+  try {
+    return dayInZone(userWallTimeToIso(date, time), zone);
+  } catch {
+    return date;
+  }
+}
 
 export function CreateEventModal({
   onClose, onCreated, defaultDate, defaultStart, defaultEnd, editEvent,
@@ -35,7 +46,12 @@ export function CreateEventModal({
   const fieldId = useId();
   const todayStr = dateKeyInUserTimezone(today);
 
-  const initial = editEvent ? eventFormDefaults(editEvent) : null;
+  const initial = editEvent ? eventFormDefaults(wholeEvent(editEvent)) : null;
+  const savedRepeat = editEvent ? repeatOf(editEvent) : null;
+  const [repeat, setRepeat] = useState(() => repeatForm(savedRepeat));
+  const repeats = repeat.frequency !== 'none';
+  // A series keeps the time zone it was made in: its days are days there.
+  const zone = savedRepeat?.timezone ?? getUserTimezone();
   const [title, setTitle] = useState(initial?.title ?? '');
   const [date, setDate] = useState(initial?.date ?? defaultDate ?? todayStr);
   const [endDate, setEndDate] = useState(initial?.endDate ?? defaultDate ?? todayStr);
@@ -97,6 +113,9 @@ export function CreateEventModal({
     ? [{ value: linkBefore.channel, label: editEvent?.meeting_channel?.name ? `#${editEvent.meeting_channel.name}` : 'A channel you can’t open' }] : [];
   const linkPlaces = [{ value: '', label: 'A web address' }, ...[...kept, ...channels].map((channel) => ({ ...channel, group: 'Channels' }))];
 
+  /** The first date where the series is. */
+  const firstDay = firstDayIn(zone, date, startTime);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !date || !endDate || !startTime || !endTime || submitting) return;
@@ -108,6 +127,9 @@ export function CreateEventModal({
       const start = userWallTimeToIso(date, startTime);
       const end = userWallTimeToIso(endDate, endTime);
       if (end <= start) throw new Error('End must be after start');
+      const repeatChoice = repeatToSave(repeat, firstDay, zone);
+      if ('error' in repeatChoice) throw new Error(repeatChoice.error);
+      const repeatChanged = editEvent ? JSON.stringify(repeat) !== JSON.stringify(repeatForm(savedRepeat)) : repeats;
 
       const linkChange = meetingLinkChange(linkBefore, link);
       if (linkChange.meeting_link && 'url' in linkChange.meeting_link && webAddress(linkChange.meeting_link.url)?.protocol !== 'https:') {
@@ -133,6 +155,8 @@ export function CreateEventModal({
           })),
         } : undefined,
         ...linkChange,
+        repeat: repeatChanged ? repeatChoice.repeat : undefined,
+        all_dates: savedRepeat ? true : undefined,
       };
       const target = eventSaveTarget(editEvent?.id);
       const intentKey = editEvent ? null : await createIntentRef.current.keyFor(body);
@@ -184,7 +208,11 @@ export function CreateEventModal({
       }
     >
       <form id={`${fieldId}-form`} onSubmit={handleSubmit} className="space-y-3">
+        {savedRepeat && <Callout tone="info">This event repeats. What you change here changes on all its dates.</Callout>}
         <p className="deft-label">Times in {getUserTimezone()}</p>
+        {repeats && zone !== getUserTimezone() && (
+          <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The dates it repeats on are in {zone} time.</p>
+        )}
         <div>
           <label htmlFor={`${fieldId}-title`} className={LABEL}>Title</label>
           <input id={`${fieldId}-title`} ref={inputRef} value={title} onChange={(e) => setTitle(e.target.value)}
@@ -195,7 +223,7 @@ export function CreateEventModal({
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor={`${fieldId}-date`} className={LABEL}>Date</label>
+            <label htmlFor={`${fieldId}-date`} className={LABEL}>{repeats ? 'First date' : 'Date'}</label>
             <input id={`${fieldId}-date`} type="date" value={date} onChange={(e) => {
               const nextDate = e.target.value;
               setEndDate((current) => current === date ? nextDate : current);
@@ -223,6 +251,53 @@ export function CreateEventModal({
             />
           </div>
         </div>
+
+        {(!editEvent || canRepeat(editEvent)) && (
+          <div className="space-y-3">
+            <div className={repeats ? 'grid gap-3 sm:grid-cols-2' : undefined}>
+              <div className="min-w-0">
+                <span className={LABEL} aria-hidden="true">Repeats</span>
+                <MenuSelect ariaLabel="Repeats" fullWidth value={repeat.frequency}
+                  options={[
+                    { value: 'none', label: 'Does not repeat' },
+                    { value: 'daily', label: REPEAT_LABEL.daily },
+                    { value: 'weekly', label: REPEAT_LABEL.weekly },
+                    { value: 'monthly', label: REPEAT_LABEL.monthly },
+                  ]}
+                  onChange={(frequency) => setRepeat((current) => ({ ...current, frequency }))} />
+              </div>
+              {repeats && (
+                <div className="min-w-0">
+                  <span className={LABEL} aria-hidden="true">Ends</span>
+                  <MenuSelect ariaLabel="Ends" fullWidth value={repeat.ends}
+                    options={[{ value: 'never', label: 'Never' }, { value: 'until', label: 'On a date' }, { value: 'count', label: 'After a number of times' }]}
+                    onChange={(ends) => setRepeat((current) => ({ ...current, ends }))} />
+                </div>
+              )}
+            </div>
+            {repeats && repeat.ends === 'until' && (
+              <div>
+                <label htmlFor={`${fieldId}-until`} className={LABEL}>Last date</label>
+                <input id={`${fieldId}-until`} type="date" value={repeat.until} min={firstDay} required
+                  onChange={(e) => { const until = e.target.value; setRepeat((current) => ({ ...current, until })); }}
+                  className="deft-input"
+                />
+              </div>
+            )}
+            {repeats && repeat.ends === 'count' && (
+              <div>
+                <label htmlFor={`${fieldId}-count`} className={LABEL}>Number of times</label>
+                <input id={`${fieldId}-count`} type="number" inputMode="numeric" value={repeat.count} min={1} max={MAX_REPEAT_COUNT} step={1} required
+                  onChange={(e) => { const count = e.target.value; setRepeat((current) => ({ ...current, count })); }}
+                  className="deft-input"
+                />
+              </div>
+            )}
+            {repeat.frequency === 'monthly' && isLateMonthDay(firstDay) && (
+              <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>In a shorter month it is on the last day.</p>
+            )}
+          </div>
+        )}
 
         <div>
           <label htmlFor={`${fieldId}-location`} className={LABEL}>Location</label>
