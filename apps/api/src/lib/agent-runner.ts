@@ -530,7 +530,6 @@ export async function runAgentQuery(params: {
   let systemPrompt = noTools
     ? buildNoToolsSystemPrompt({ orgName, spaceType: params.spaceContext?.type, followed: params.followed, today })
     : buildDeftySystemPrompt({ orgName, spaceType: params.spaceContext?.type, followed: params.followed, today }) + connectionInfo;
-  systemPrompt += `\nCurrent time: ${nowIso}. User/workspace timezone: ${workspaceTimezone}. Resolve relative dates and times in this timezone unless the user explicitly supplies another one.`;
   if (heldAudience) {
     systemPrompt += '\nOther people can read this conversation. Your tools here return only records everyone in it can see. Use only what they return, never records you know of from elsewhere. If a tool says to ask in a direct message, tell the person to ask you in a direct message for that.';
   }
@@ -661,6 +660,11 @@ export async function runAgentQuery(params: {
       platformPolicy,
     );
   }
+
+  // The time changes on every turn, so it comes last: everything before it can
+  // be reused from the provider's prompt cache.
+  const stableSystemPrompt = systemPrompt;
+  systemPrompt += `\nCurrent time: ${nowIso}. User/workspace timezone: ${workspaceTimezone}. Resolve relative dates and times in this timezone unless the user explicitly supplies another one.`;
 
   // The model the requests go to (after any retired-id remap), not the saved
   // setting: message metadata, traces and cost record this. Each reply's
@@ -795,6 +799,7 @@ export async function runAgentQuery(params: {
       response = await createAgentMessage({
       resolved: reasonProvider,
       system: systemPrompt,
+      stableSystem: stableSystemPrompt,
       messages: apiMessages,
       tools: requestedSourceGrounding
         ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name))
