@@ -148,6 +148,7 @@ test('a name with a space in front is said, and a long one is cut without its se
       for (const view of expanded ? OPEN : ['compact-phone', 'compact-laptop']) {
         assert.ok(text(v[view]).includes(` ${said} is sharing their screen`), view);
         assert.match(v[view], new RegExp(`truncate">${said}</span>`));
+        if (expanded) assert.match(v[view], new RegExp(`color:white">${said}</span>`), 'on their small tile too');
         if (!expanded) assert.ok(button(v[view], `Watch ${said}&#x27;s screen`), view);
       }
     }

@@ -364,7 +364,8 @@ function ShareBar({ call, onWatch }: { call: CallView; onWatch?: () => void }) {
   if (!sharingScreen && !(watching && onWatch)) return null;
   return (
     <div
-      className="mb-2 flex items-center gap-2 rounded-xl py-2 pl-3 pr-2"
+      // As wide as the strip it stands on, however long the name is.
+      className="mb-2 flex w-0 min-w-full items-center gap-2 rounded-xl py-2 pl-3 pr-2"
       style={{ background: 'var(--surface-container)', border: `1px solid ${sharingScreen ? 'var(--danger)' : 'var(--ghost-border)'}`, boxShadow: 'var(--shadow-pop)' }}
     >
       <ScreenShare size={16} className="flex-shrink-0" aria-hidden style={{ color: sharingScreen ? 'var(--danger)' : 'var(--on-surface-variant)' }} />
@@ -417,7 +418,7 @@ function VideoGrid({ call, aspect, small }: { call: CallView; aspect: 'portrait'
             <div className="absolute left-1.5 bottom-1.5 right-1.5 flex items-center gap-1 min-w-0" aria-hidden>
               <span className="text-[11px] font-medium truncate px-1.5 py-0.5 rounded"
                 style={{ background: 'rgba(0,0,0,0.55)', color: 'white' }}>
-                {isSelf ? 'You' : name.split(' ')[0]}
+                {isSelf ? 'You' : firstName(name)}
               </span>
               {p.muted && (
                 <span className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0" style={{ background: 'var(--danger-fill)' }}>
@@ -586,7 +587,7 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
                 {/* The avatar says the whole name, muted and speaking. */}
                 <span aria-hidden className="text-[12px] truncate max-w-full text-center font-medium"
                   style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface)' }}>
-                  {name.split(' ')[0]}
+                  {firstName(name)}
                 </span>
               </div>
             );
@@ -851,7 +852,7 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
                 </div>
                 <span aria-hidden className="text-[11px] truncate max-w-[72px] text-center"
                   style={{ color: speaking ? 'var(--status-done-fg)' : 'var(--on-surface-variant)' }}>
-                  {name.split(' ')[0]}
+                  {firstName(name)}
                 </span>
               </div>
             );
