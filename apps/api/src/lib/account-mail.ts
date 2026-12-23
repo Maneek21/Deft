@@ -120,7 +120,7 @@ export async function makeMailLink(
 /** Ask the hosting service for the email of a link just made. A link that was never sent is taken away, so it does not count towards LINKS_PER_HOUR. */
 export async function sendMailLink(kind: LinkKind, link: MadeLink): Promise<MailAnswer> {
   const answer = await askForPersonMail({
-    kind, personId: link.personId, to: link.to, token: link.token, expiresAt: link.expiresAt,
+    kind, requestId: link.id, personId: link.personId, to: link.to, token: link.token, expiresAt: link.expiresAt,
     linkStands: async () => {
       const [row] = await db.select({ id: userMailLinks.id }).from(userMailLinks)
         .innerJoin(users, and(eq(users.id, userMailLinks.user_id), eq(users.email, userMailLinks.email)))

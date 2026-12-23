@@ -7,7 +7,7 @@ import {
 /** The step for `text`, with the caret where `|` stands, or at the end. */
 const step = (text: string) => {
   const at = text.indexOf('|');
-  return nextSearchStep(text.replace('|', ''), at < 0 ? text.length : at);
+  return nextSearchStep(text.replaceAll('|', ''), at < 0 ? text.length : at);
 };
 const kindOf = (text: string) => {
   const found = step(text);
@@ -55,7 +55,7 @@ test('taking a filter out of the text leaves the other words', () => {
   const take = (text: string) => {
     const found = step(text);
     if (found.kind === 'search') throw new Error('no filter');
-    return removeToken(text.replace('|', ''), found.token);
+    return removeToken(text.replaceAll('|', ''), found.token);
   };
   assert.deepEqual(take('from:me launch'), { text: 'launch', caret: 0 });
   assert.deepEqual(take('launch from:me'), { text: 'launch ', caret: 7 });

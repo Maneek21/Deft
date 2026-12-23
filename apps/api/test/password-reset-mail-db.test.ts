@@ -16,7 +16,6 @@ import { db } from '../src/lib/db.js';
 import { encrypt } from '../src/lib/encryption.js';
 import { clearOldAddress } from '../src/lib/account-mail.js';
 import { env } from '../src/lib/env.js';
-import { mailRequestId } from '../src/lib/hosted-mail.js';
 import { lockMembership, recordMembershipChange } from '../src/lib/membership-guard.js';
 import { forgetPasswordResetCallersForTest, passwordResetWorkSettled } from '../src/lib/password-reset-mail.js';
 import { changeWebPassword, verifyWebAccess } from '../src/lib/web-sessions.js';
@@ -66,7 +65,7 @@ test('one answer for everybody; an email only for an active person with a passwo
   assert.equal(world.service.personMails.length, 1);
   const mail = world.service.personMails[0]!;
   assert.deepEqual(mail, {
-    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: mailRequestId(mail.token), person_id: world.id.member, kind: 'password_reset',
+    cell_id: HOSTED_ENV.DEFT_CELL_ID, request_id: jwt.decode(mail.token, { json: true })!.link, person_id: world.id.member, kind: 'password_reset',
     to: world.address('member'), token: mail.token, expires_at: mail.expires_at,
   });
   const left = Date.parse(mail.expires_at) - Date.now();

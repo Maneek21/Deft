@@ -36,7 +36,7 @@ import { addressConfirmedSql, clearOldAddress, type MailTx } from './account-mai
 import { db } from './db.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
 import { env } from './env.js';
-import { askForPersonMail, mailTarget } from './hosted-mail.js';
+import { askForPersonMail, mailRequestId, mailTarget } from './hosted-mail.js';
 import { isConversationMessageSql } from './thread-turns.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { nativeNotificationAccessSql, noticeShapeOf, notificationShapeColumns, type NoticeShape } from './native-mention-visibility.js';
@@ -184,9 +184,10 @@ export async function sendMissedMail(signal?: AbortSignal): Promise<void> {
     const { userId, orgId } = person;
     const iat = Math.floor(claimed.askedAt.getTime() / 1000);
     const exp = iat + LINK_LASTS_S;
+    const token = jwt.sign({ purpose: PURPOSE, id: userId, org_id: orgId, to: addressMark(claimed.email), iat, exp }, env.JWT_SECRET, { algorithm: 'HS256' });
     const answer = await askForPersonMail({
-      kind: 'unread', personId: userId, to: claimed.email, counts: claimed.counts, expiresAt: new Date(exp * 1000),
-      token: jwt.sign({ purpose: PURPOSE, id: userId, org_id: orgId, to: addressMark(claimed.email), iat, exp }, env.JWT_SECRET, { algorithm: 'HS256' }),
+      kind: 'unread', requestId: mailRequestId(token), personId: userId, to: claimed.email, counts: claimed.counts, expiresAt: new Date(exp * 1000),
+      token,
       signal,
       // Back meanwhile, switched off, or no longer in the workspace: not a second time.
       linkStands: async () => {
