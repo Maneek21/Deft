@@ -174,6 +174,7 @@ after switching them off.
 - Anything that was deleted, unsent scheduled messages, and reminders. A
   document in a drive's trash, or in a deleted drive, is deleted; so is the
   note it was moved from, once the document is deleted.
+- Sign-offs of tasks: the requests, the answers and their comments.
 - Notifications, agent actions and approvals, agent run history, AI memory,
   generated briefings and standups.
 - Every credential and secret Deft stores: passwords, sessions, tokens, API

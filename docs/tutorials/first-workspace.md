@@ -40,6 +40,16 @@ Move the task to **In Progress** in Board. Switch to Table and confirm it has th
 
 In Table, **Export CSV** downloads every task that matches the current filters and sort, not only the page on the screen. Subtasks follow their parent, also when only the parent matches. The file holds the tasks you can see, with these columns: Key, Title, Description, Status, Priority, Assignee, Other assignees, Start date, Due date, Estimate, Labels, Project, Parent key, Created, Updated and Completed. **My Tasks** has the same button for the tasks you are assigned to. One export holds up to 10,000 tasks; above that, add a filter.
 
+### Ask somebody to sign off
+
+Anyone who can open a task can choose **Ask for sign-off** on it. Pick one person who can open the task (guests too, never an agent), then either the title and description or one file attached to the task, and add a note if you like. One request can be open at a time, and whoever asked can take it back.
+
+The person you asked finds it in **Notifications** and on the task. Only they can answer: **Sign off**, or **Ask for changes** with a comment. You get the answer in **Notifications**. The status of the task does not change.
+
+A sign-off counts for exactly what was asked about. When the title or description changes, when a file with the same name is added, or when the file is removed, the task says **Changed since** and offers **Ask again**. A file with another name counts as another file. An answer that arrives after such a change is refused. If the person can no longer open the task, it says so and you can ask somebody else.
+
+Cards on the board and rows in the table show a small mark: waiting, signed off, changes wanted or changed since. **Show history** on the task lists every request and answer with names and times. An agent that can read the task sees where the sign-off stands, but not the note or the comment, and it can neither ask nor answer.
+
 ### Bring tasks from another tool
 
 Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.
