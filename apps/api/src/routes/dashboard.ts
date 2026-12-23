@@ -1,6 +1,7 @@
 import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gte, inArray, count, isNull } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, gte, inArray, count, isNull, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
@@ -437,7 +438,7 @@ dashboardRoutes.get('/', async (c) => {
       calendarEvents: async () => {
         let calendarEvents: any[] = [];
         try {
-          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (onDays) => db.select({
+          const read = (onDays: SQL) => db.select({
             id: events.id, title: events.title, url: events.url,
             timestamp: events.timestamp, metadata: events.metadata,
           })
@@ -450,7 +451,8 @@ dashboardRoutes.get('/', async (c) => {
               sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
             ))
             .orderBy(events.timestamp)
-            .limit(DAYS_ROW_LIMIT));
+            .limit(DAYS_ROW_LIMIT);
+          calendarEvents = await eventsOnDays({ start: todayStart, end: todayEnd, from: today, to: today }, (single, repeating) => unionAll(read(single), read(repeating)));
           const invitationOccurrences=await readEmailCalendarOccurrences(db,{org_id:user.org_id,owner_user_id:user.id,from:todayStart,to:todayEnd});
           calendarEvents=[...calendarEvents,...invitationOccurrences].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime()).slice(0,10);
         } catch {}

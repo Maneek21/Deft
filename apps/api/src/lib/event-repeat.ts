@@ -242,14 +242,12 @@ export const DAYS_ROW_LIMIT = 500;
 /**
  * What is on those days, earliest first: the events that do not repeat
  * (eventOnDaysSql, lib/task-dates.ts), and the dates of those that do. `read`
- * reads the events of its reader that a condition allows, up to a limit of its
- * own, so neither kind takes the room of the other.
+ * takes a condition for each kind, and reads both in one statement with a limit
+ * for each (unionAll), so neither takes the room of the other.
  */
-export async function eventsOnDays<T extends EventTimes>(days: Days, read: (onDays: SQL) => PromiseLike<T[]>): Promise<Array<T | EventDate<T>>> {
+export async function eventsOnDays<T extends EventTimes>(days: Days, read: (single: SQL, repeating: SQL) => PromiseLike<T[]>): Promise<Array<T | EventDate<T>>> {
   const began = lt(events.timestamp, new Date(days.end.getTime() + DAY));
-  const [single, repeating] = await Promise.all([
-    read(and(notRepeatingSql, eventOnDaysSql(days))!), read(and(repeatingSql, began, notEndedSql(days.from))!)]);
-  return datesOnDays([...single, ...repeating], days);
+  return datesOnDays(await read(and(notRepeatingSql, eventOnDaysSql(days))!, and(repeatingSql, began, notEndedSql(days.from))!), days);
 }
 
 /** `rows` with each repeating event as its dates on those days, earliest first. An all-day date is on its day in every time zone. */

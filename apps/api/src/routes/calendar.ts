@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, between, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, between, desc, inArray, sql, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { tasks, events, projects, meetingBriefs, reminders, automationRuns, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -40,6 +41,26 @@ calendarRoutes.get('/', async (c) => {
   }
   const { start: from, end: to, from: fromDay, to: toDay } = range;
 
+  const readEvents = (onDays: SQL) => db.select({
+    id: events.id,
+    title: events.title,
+    body: events.body,
+    event_type: events.event_type,
+    url: events.url,
+    timestamp: events.timestamp,
+    metadata: events.metadata,
+    source: events.source,
+    // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
+    viewer_is_owner: sql<boolean>`${events.user_id} = ${user.id}`,
+  }).from(events)
+    .where(and(
+      liveHumanCalendarEventCondition(user.org_id, user.id),
+      onDays,
+      sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+    ))
+    .orderBy(events.timestamp)
+    .limit(CALENDAR_ROW_LIMIT);
+
   // Run three queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
     // Tasks this user is the assignee or a co-assignee of, with due dates in range
@@ -64,25 +85,7 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(tasks.due_date),
 
     // Events for this user in range; each date of a repeating event is an entry of its own.
-    eventsOnDays(range, (onDays) => db.select({
-      id: events.id,
-      title: events.title,
-      body: events.body,
-      event_type: events.event_type,
-      url: events.url,
-      timestamp: events.timestamp,
-      metadata: events.metadata,
-      source: events.source,
-      // An attendee sees someone else's event read-only (calendar-event-visibility.ts).
-      viewer_is_owner: sql<boolean>`${events.user_id} = ${user.id}`,
-    }).from(events)
-      .where(and(
-        liveHumanCalendarEventCondition(user.org_id, user.id),
-        onDays,
-        sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
-      ))
-      .orderBy(events.timestamp)
-      .limit(CALENDAR_ROW_LIMIT)),
+    eventsOnDays(range, (single, repeating) => unionAll(readEvents(single), readEvents(repeating))),
 
     // Documents this user created in range, that they can still open (the
     // notes of the day before the notes move, F15).
