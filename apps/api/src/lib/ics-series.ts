@@ -101,7 +101,7 @@ function listedDates(property: unknown, allDay: boolean, zone: string | undefine
   for (const entry of Array.isArray(property) ? property : [property]) {
     const { val, params } = (typeof entry === 'string' ? { val: entry } : entry ?? {}) as { val?: unknown; params?: { TZID?: unknown } };
     if (typeof val !== 'string') continue;
-    // The list's own zone when it is a known one; Outlook's names are the event's.
+    // The list's own zone when it is a known one; any other name means the event's.
     const listZone = typeof params?.TZID === 'string' && zoneFormat(params.TZID) ? params.TZID : zone;
     for (const match of val.matchAll(/(?:^|,)\s*(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?/g)) {
       const [, year, month, day, hour, minute, second, utc] = match;
