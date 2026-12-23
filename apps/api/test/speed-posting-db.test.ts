@@ -143,6 +143,9 @@ test('statements for one message in a room of 25 with 5 online', async (t) => {
     assert.deepEqual(texts[name]!.filter((text) => /"notifications"|"attention_/.test(text)), [], name);
   }
 
+  // The Inbox entries of a message are checked for everyone in one statement, however many people it tells.
+  assert.equal(texts['a message, its jobs']!.filter((text) => /^select .* from "attention_items"/s.test(text)).length, 1);
+
   // The room is read once: archived, sealed for private context or not.
   const roomReads = texts['a message, answered']!.filter((text) => /select "is_archived"/.test(text));
   assert.equal(roomReads.length, 1);

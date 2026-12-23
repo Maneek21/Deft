@@ -105,7 +105,7 @@ const SHARED_CHECK = 'shared check';
 
 /** The access rule of each source type that has one, for reader `userId`. */
 const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType,
-  ((userId: string, sourceTypes: AttentionSourceScope) => SQL) | typeof SHARED_CHECK>> = {
+  ((userId: string | SQL, sourceTypes: AttentionSourceScope) => SQL) | typeof SHARED_CHECK>> = {
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
   task: (userId) => sql`(${guestTaskChecksSql(userId, sql`${attentionItems.source_id}`)})`,
@@ -199,6 +199,9 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
 
 /**
  * Whether `userId` may see an attention item (the Inbox's visibility rule).
+ * `userId` may be a column of the statement: with the item's own `user_id`,
+ * one statement asks for many people's items, each under its owner
+ * (`filterVisibleAttentionItemsForDelivery`).
  *
  * PostgreSQL plans every branch of the condition whatever the row, and a
  * backend keeps the memory planning took until its connection closes. Pass
@@ -222,7 +225,7 @@ export type AttentionSourceScope = 'all' | readonly string[] | AttentionReadScop
  * answers are those of the rule asked in both places
  * (test/fixtures/attention-rule-170-reference.ts holds that rule).
  */
-export function visibleAttentionCondition(userId: string, sourceTypes: AttentionSourceScope) {
+export function visibleAttentionCondition(userId: string | SQL, sourceTypes: AttentionSourceScope) {
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
   const types = isReadScope(sourceTypes) ? sourceTypes.types : sourceTypes;
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
@@ -278,13 +281,13 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
 }
 
 /** A guest's checks on the task `taskId` names: they may see the task, and its project (task-visibility.ts, project-visibility.ts). */
-function guestTaskChecksSql(userId: string, taskId: SQL): SQL {
+function guestTaskChecksSql(userId: string | SQL, taskId: SQL): SQL {
   return sql`NOT ${taskHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}
     AND NOT ${taskProjectHiddenFromGuestSql(userId, taskId, sql`${attentionItems.org_id}`)}`;
 }
 
 /** An agent's help request names no task the reader may not see (its rule without the guest's checks). */
-function agentHelpTaskSql(userId: string): SQL {
+function agentHelpTaskSql(userId: string | SQL): SQL {
   return sql`NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
       AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)`;
@@ -1083,23 +1086,22 @@ async function scheduleVisibleNotificationItems(items: Array<typeof attentionIte
   });
 }
 
-async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
-  const groups = new Map<string, Array<typeof attentionItems.$inferSelect>>();
-  for (const item of items) {
-    const key = `${item.org_id}:${item.user_id}`;
-    groups.set(key, [...(groups.get(key) ?? []), item]);
-  }
-  const visible: Array<typeof attentionItems.$inferSelect> = [];
-  for (const group of groups.values()) {
-    const first = group[0]!;
-    const versions = new Map(group.map((item) => [item.id, item.version]));
-    const rows = await db.select().from(attentionItems).where(and(
-      eq(attentionItems.org_id, first.org_id), eq(attentionItems.user_id, first.user_id),
-      inArray(attentionItems.id, group.map((item) => item.id)), visibleAttentionCondition(first.user_id, attentionSourceTypesOf(group)),
-    ));
-    visible.push(...rows.filter((item) => versions.get(item.id) === item.version));
-  }
-  return visible;
+/**
+ * Of `items`, just made for any number of people, the current rows their
+ * owners may see: each row is checked for its own `user_id`, all in one
+ * statement. A row that changed since is left out.
+ */
+export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
+  if (items.length === 0) return [];
+  const rows = await db.select().from(attentionItems).where(and(
+    lockedAttentionIdsSql(items.map((item) => item.id)),
+    visibleAttentionCondition(sql`${attentionItems.user_id}`, attentionSourceTypesOf(items)),
+  ));
+  const visible = new Map(rows.map((row) => [row.id, row]));
+  return items.flatMap((item) => {
+    const row = visible.get(item.id);
+    return row && row.org_id === item.org_id && row.user_id === item.user_id && row.version === item.version ? [row] : [];
+  });
 }
 
 /**
