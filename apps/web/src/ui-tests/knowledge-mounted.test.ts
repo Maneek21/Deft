@@ -695,6 +695,79 @@ test('a text the server finds too long is answered in the server\'s own words, a
   assert.deepEqual([...list.errors, ...read.errors, ...panel.errors], []);
 });
 
+test('someone else saved the page first: the draft stays, the new version can be read, and "Save mine anyway" sends its version', async (t) => {
+  for (const { width, height, touch } of [{ width: 1280, height: 900, touch: false }, { width: 360, height: 640, touch: true }]) {
+    let theirs = 2;
+    let shown = 1;
+    let readable = false;
+    const { page, errors } = await open(t, '/knowledge?slug=page-1', { width, height, touch, answers: (method, url) => {
+      if (url.pathname !== '/api/wiki/page-1') return undefined;
+      if (method === 'PATCH') return shown === theirs ? { body: { success: true } } : { status: 409, body: { error: 'x', code: 'PAGE_CHANGED', current_version: theirs } };
+      if (method !== 'GET' || theirs === 2 && shown === 1 && !readable) return undefined;
+      if (!readable) return { status: 500, body: {} };
+      return { body: { ...DETAIL, version: theirs, title: 'Beacon, by Priya', content: 'The service keeps two queues.' } };
+    } });
+    const sent: any[] = [];
+    // The stand-in server accepts the version it holds now, as the real one does.
+    page.on('request', (r: any) => { if (r.method() === 'PATCH') { sent.push(r.postDataJSON()); shown = sent.at(-1).base_version; } });
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const text = page.getByRole('textbox', { name: 'Content' });
+    await text.fill('My own words.');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const notice = page.getByRole('alert').filter({ hasText: 'Someone else saved this page while you were editing. Your text is still here, but it is not saved yet. If you save yours anyway, their text stays in Version History.' });
+    await notice.waitFor();
+    assert.equal(sent[0].base_version, 1);
+    assert.equal(await text.inputValue(), 'My own words.');
+    for (const name of ['See the new version', 'Save mine anyway']) {
+      const at = await box(notice.getByRole('button', { name }));
+      assert.ok(at.x >= 0 && at.x + at.width <= width && at.y + at.height <= height, `${width}px: ${name} is on the screen`);
+    }
+
+    // Saved once more in the meantime: what is shown is what "Save mine anyway" replaces.
+    theirs = 3;
+    await notice.getByRole('button', { name: 'See the new version' }).click();
+    const newer = page.getByRole('dialog', { name: 'The new version' });
+    await newer.getByRole('alert').filter({ hasText: 'The new version could not be loaded.' }).waitFor();
+    assert.ok(await newer.getByRole('button', { name: 'Save mine anyway' }).isDisabled());
+    readable = true;
+    await newer.getByRole('button', { name: 'Try again' }).click();
+    await newer.getByText('The service keeps two queues.').waitFor();
+    await newer.getByRole('heading', { name: 'Beacon, by Priya' }).waitFor();
+    await newer.getByRole('button', { name: 'Back to my draft' }).click();
+    await newer.waitFor({ state: 'detached' });
+    assert.equal(await text.inputValue(), 'My own words.');
+
+    await notice.getByRole('button', { name: 'Save mine anyway' }).click();
+    await text.waitFor({ state: 'detached' });
+    assert.deepEqual(sent.map((body) => body.base_version), [1, 3]);
+    assert.equal(sent[1].content, 'My own words.');
+    assert.equal(await page.getByText('Someone else saved this page').count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('Cancel after someone else saved the page shows their version, and the next edit starts from it', async (t) => {
+  let saved = false;
+  const { page } = await open(t, '/knowledge?slug=page-1', { answers: (method, url) => {
+    if (url.pathname !== '/api/wiki/page-1') return undefined;
+    if (method === 'PATCH') { saved = true; return { status: 409, body: { error: 'x', code: 'PAGE_CHANGED', current_version: 2 } }; }
+    return saved ? { body: { ...DETAIL, version: 2, content: 'The service keeps two queues.' } } : undefined;
+  } });
+  const sent: number[] = [];
+  page.on('request', (r: any) => { if (r.method() === 'PATCH') sent.push(r.postDataJSON().base_version); });
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Someone else saved this page').waitFor();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByText('The service keeps two queues.').waitFor();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await page.getByText('Someone else saved this page').count(), 0);
+  assert.equal(await page.getByRole('textbox', { name: 'Content' }).inputValue(), 'The service keeps two queues.');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Someone else saved this page').waitFor();
+  assert.deepEqual(sent, [1, 2]);
+});
+
 /** A graph with one page that `links` others link to, among `count` pages. */
 const hub = (count: number, links: number) => ({
   mode: 'org', scope_label: 'Company',

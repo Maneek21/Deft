@@ -31,6 +31,7 @@ import {
   burnoutAlerts,
   wikiPages,
   wikiLinks,
+  wikiPageVersions,
   wikiCitations,
   wikiOpsLog,
   agentEmployees,
@@ -2450,20 +2451,24 @@ async function executeToolCallFor(
         if (title) updates.title = title;
         if (summary) updates.summary = summary;
         if (pageType) updates.type = pageType;
-        if (content && content !== existing.content) {
-          updates.content = content;
-          updates.previous_content = existing.content;
-          updates.version = existing.version + 1;
-        }
 
         const outcome = await db.transaction(async (tx) => {
           const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
           if ('notFoundSlug' in linked) return linked;
-          if (isKnowledgePageTooLong(updates.content)) {
-            // Another save may have made an over-limit page shorter in the meantime.
-            const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
-              .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId))).for('no key update');
-            if (isKnowledgePageTooLong(updates.content, current?.content)) return { tooLong: true as const };
+          // Another save may have landed since the first read: compare with the locked row, and keep it in the history.
+          const [current] = await tx.select({
+            title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, version: wikiPages.version,
+          }).from(wikiPages)
+            .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false))).for('no key update');
+          if (!current) return { notFoundSlug: existingSlug as string };
+          if (content && content !== current.content) {
+            if (isKnowledgePageTooLong(content, current.content)) return { tooLong: true as const };
+            updates.content = content;
+            updates.previous_content = current.content;
+          }
+          if (updates.content || (title && title !== current.title)) {
+            updates.version = current.version + 1;
+            await tx.insert(wikiPageVersions).values({ page_id: existing.id, ...current, edited_by: reader.subjectUserId }).onConflictDoNothing();
           }
           if (Object.keys(updates).length > 0) await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
           if (relatedSlugs.length > 0) {
