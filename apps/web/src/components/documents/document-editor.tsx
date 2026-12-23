@@ -250,7 +250,11 @@ export function DocumentEditor({
   const mentionReachState = useMentionReach(editor, editable ? { kind: 'document', id: documentId } : null);
   personTaggedRef.current = mentionReachState.tagged;
   useEffect(() => {
-    if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
+    if (editor && editor.isEditable !== editable) {
+      editor.setEditable(editable, false);
+      // The blocks with buttons of their own hear of it here: setEditable tells them nothing. The text has not changed, so no 'update'.
+      editor.emit('transaction', { editor, transaction: editor.state.tr, appendedTransactions: [] });
+    }
     if (!editable) {
       setLinkPopover(null);
       setEmbedForm(false);

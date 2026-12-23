@@ -4,8 +4,9 @@
 // (@deft/doc-schema's embeds.ts). Nothing is asked of the other site until
 // the viewer presses Load: until then this is a card with words only. Whether
 // it is loaded is the viewer's own and is never written into the document.
-// The frame is sandboxed with what its site needs, sends no referrer and can
-// be closed again. On paper it is a plain link.
+// The frame is sandboxed with what its site needs and can be closed again. It
+// sends no referrer, except to YouTube, whose player refuses to run without
+// one: it gets the workspace's address, never the document's. On paper it is a plain link.
 
 import { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Pencil, Play, Shapes, X } from 'lucide-react';
@@ -48,6 +49,9 @@ export function EmbedBlock({ embed, name, selected = false, onRename }: {
   const site = SITE_NAMES[embed.site];
   const label = embedLabel(embed);
   const title = name || label;
+  // Losing the right to edit ends an unfinished name.
+  if (!onRename && draft !== null) setDraft(null);
+  const sendsAddress = embed.site === 'youtube';
   const frame = embedFrame(embed);
   const Icon = embed.site === 'figma' ? Shapes : Play;
   const show = (next: boolean) => {
@@ -90,7 +94,7 @@ export function EmbedBlock({ embed, name, selected = false, onRename }: {
             </div>
           )}
           <p className={`m-0! ${draft === null ? '' : 'pt-1.5'} text-[12px]! leading-[18px]! text-[var(--on-surface-variant)]`}>
-            {name ? `${label}. ` : ''}{loaded ? `Shown from ${site}.` : `${site} will see that you opened this.`}
+            {name ? `${label}. ` : ''}{loaded ? `Shown from ${site}.` : `${site} will see that you opened this${sendsAddress ? ', and the address of your workspace' : ''}.`}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -107,7 +111,7 @@ export function EmbedBlock({ embed, name, selected = false, onRename }: {
         </div>
       </div>
       {loaded && (
-        <iframe title={`${title} (${site})`} src={frame.src} sandbox={frame.sandbox} referrerPolicy="no-referrer" allow="fullscreen"
+        <iframe title={`${title} (${site})`} src={frame.src} sandbox={frame.sandbox} referrerPolicy={sendsAddress ? 'strict-origin-when-cross-origin' : 'no-referrer'} allow="fullscreen"
           className="block aspect-video w-full border-0 border-t border-[var(--ghost-border)] bg-[var(--surface)]" />
       )}
     </div>

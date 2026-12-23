@@ -94,12 +94,30 @@ export function EmbedForm({ editor, onClose, onNotice }: { editor: Editor; onClo
   );
 }
 
+/** Under the line, or above it when there is no room below; null while the line is out of view. An on-screen keyboard counts as the end of the window. */
+function placeAtLine(line: DOMRect, width: number, height: number): { top: number; left: number } | null {
+  const visual = window.visualViewport;
+  const view = visual ? { top: visual.offsetTop, left: visual.offsetLeft, width: visual.width, height: visual.height }
+    : { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight };
+  const bottom = view.top + view.height;
+  if (line.bottom <= view.top || line.top >= bottom) return null;
+  const below = line.bottom + 4;
+  const top = below + height + 8 <= bottom ? below : line.top - height - 4;
+  return {
+    top: Math.max(Math.min(top, bottom - height - 8), view.top + 8),
+    left: Math.max(Math.min(line.left, view.left + view.width - width - 8), view.left + 8),
+  };
+}
+
 export function EmbedOfferBar({ editor, offer, onClose }: { editor: Editor; offer: EmbedOffer; onClose: () => void }) {
+  /** Null until its size is known, and while its line is out of view: there, but hidden. */
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const acceptRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     /** Follows its line; gone once the line changes or the person writes somewhere else. */
     const follow = () => {
-      if (editor.isDestroyed) return;
+      if (editor.isDestroyed || !barRef.current) return;
       const found = offeredParagraph(editor.state.doc, offer.blockId);
       const { from } = editor.state.selection;
       if (!found || from < found.pos || from > found.pos + found.node.nodeSize) {
@@ -108,10 +126,17 @@ export function EmbedOfferBar({ editor, offer, onClose }: { editor: Editor; offe
       }
       const dom = editor.view.nodeDOM(found.pos);
       if (!(dom instanceof HTMLElement)) return;
-      const box = dom.getBoundingClientRect();
-      setPlace({ top: box.bottom + 4, left: Math.max(Math.min(box.left, window.innerWidth - 190), 8) });
+      setPlace(placeAtLine(dom.getBoundingClientRect(), barRef.current!.offsetWidth, barRef.current!.offsetHeight));
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      // From the text, Tab goes to the button wherever the line is, before the text or a table takes the key.
+      const plainTab = event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+      if (plainTab && acceptRef.current && getComputedStyle(acceptRef.current).visibility === 'visible' && !editor.isDestroyed && editor.view.dom.contains(event.target as Node)) {
+        event.preventDefault();
+        event.stopPropagation();
+        acceptRef.current.focus();
+        return;
+      }
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
@@ -122,19 +147,22 @@ export function EmbedOfferBar({ editor, offer, onClose }: { editor: Editor; offe
     editor.on('transaction', follow);
     window.addEventListener('scroll', follow, true);
     window.addEventListener('resize', follow);
+    window.visualViewport?.addEventListener('resize', follow);
+    window.visualViewport?.addEventListener('scroll', follow);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       editor.off('transaction', follow);
       window.removeEventListener('scroll', follow, true);
       window.removeEventListener('resize', follow);
+      window.visualViewport?.removeEventListener('resize', follow);
+      window.visualViewport?.removeEventListener('scroll', follow);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [editor, offer, onClose]);
-  if (!place) return null;
   return (
-    <div role="group" aria-label="Pasted address" style={place} className="deft-menu-surface fixed z-30 flex items-center gap-0.5 p-1 print:hidden">
+    <div ref={barRef} role="group" aria-label="Pasted address" style={place ?? { top: 0, left: 0, visibility: 'hidden' }} className="deft-menu-surface fixed z-30 flex items-center gap-0.5 p-1 print:hidden">
       <span role="status" className="sr-only">This address can be shown as an embed. Press Tab to reach the button.</span>
-      <button type="button" className="deft-btn deft-btn-sm deft-btn-ghost" onMouseDown={(event) => event.preventDefault()}
+      <button ref={acceptRef} type="button" className="deft-btn deft-btn-sm deft-btn-ghost" onMouseDown={(event) => event.preventDefault()}
         onClick={() => { acceptEmbedOffer(editor, offer); onClose(); }}>Show as embed</button>
       <button type="button" aria-label="Keep the link" title="Keep the link" className="deft-icon-button" onMouseDown={(event) => event.preventDefault()}
         onClick={() => { onClose(); editor.commands.focus(); }}>

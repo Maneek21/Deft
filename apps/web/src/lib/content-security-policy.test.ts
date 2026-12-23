@@ -6,21 +6,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EMBED_FRAME_ORIGINS } from '@deft/doc-schema/embeds';
+import { pageHeaders } from '../ui-tests/page-headers';
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** Builds the page policy exactly as Next would, in a fresh process with the given public URLs. */
-function pagePolicy(env: Record<string, string>): string {
-  const script = `import(${JSON.stringify(pathToFileURL(join(webRoot, 'next.config.ts')).href)})
-    .then(async (m) => { const config = m.default.default ?? m.default; const rows = await config.headers();
-      const row = rows.find((r) => r.source === '/(.*)');
-      process.stdout.write(row.headers.find((h) => h.key === 'Content-Security-Policy').value); })`;
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-    cwd: webRoot, env: { ...process.env, ...env }, encoding: 'utf8',
-  });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout;
-}
+const pagePolicy = (env: Record<string, string>): string => pageHeaders(env)['Content-Security-Policy']!;
 
 const connectSrc = (policy: string) => policy.split('; ').find((part) => part.startsWith('connect-src '));
 
