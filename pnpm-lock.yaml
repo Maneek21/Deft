@@ -82,7 +82,7 @@ importers:
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       '@hono/node-server':
         specifier: ^2.0.12
-        version: 2.1.7(hono@4.13.18)
+        version: 2.1.7(hono@4.13.26)
       '@tiptap/y-tiptap':
         specifier: 3.3.1
         version: 3.3.1(patch_hash=0f02b215acb220b5a1dbd6e7cf9a43ef54e3993fc958b5dae31a62ac41ecc687)(prosemirror-model@1.25.12)(prosemirror-state@1.4.4)(prosemirror-view@1.42.8)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
@@ -115,10 +115,10 @@ importers:
         version: 0.8.3
       hono:
         specifier: ^4.13.16
-        version: 4.13.18
+        version: 4.13.26
       hono-rate-limiter:
         specifier: ^0.5.4
-        version: 0.5.4(hono@4.13.18)
+        version: 0.5.4(hono@4.13.26)
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3
@@ -2893,8 +2893,8 @@ packages:
       unstorage:
         optional: true
 
-  hono@4.13.18:
-    resolution: {integrity: sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hookified@1.15.1:
@@ -4660,9 +4660,9 @@ snapshots:
     transitivePeerDependencies:
       - srvx
 
-  '@hono/node-server@2.1.7(hono@4.13.18)':
+  '@hono/node-server@2.1.7(hono@4.13.26)':
     dependencies:
-      hono: 4.13.18
+      hono: 4.13.26
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -6566,11 +6566,11 @@ snapshots:
 
   highlight.js@11.11.1: {}
 
-  hono-rate-limiter@0.5.4(hono@4.13.18):
+  hono-rate-limiter@0.5.4(hono@4.13.26):
     dependencies:
-      hono: 4.13.18
+      hono: 4.13.26
 
-  hono@4.13.18: {}
+  hono@4.13.26: {}
 
   hookified@1.15.1: {}
 
