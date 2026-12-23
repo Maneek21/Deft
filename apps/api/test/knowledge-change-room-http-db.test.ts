@@ -130,6 +130,8 @@ after(async () => {
   await rooms?.close();
   if (fx) {
     await fx.client.query('DELETE FROM wiki_citations WHERE org_id = $1', [fx.orgId]);
+    await fx.client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [fx.orgId]);
+    await fx.client.query('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [fx.orgId]);
     await fx.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [fx.orgId]);
     await fx.client.query('DELETE FROM messages WHERE org_id = $1', [fx.orgId]);
     await fx.client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[dm, dm2]]);

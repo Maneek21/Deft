@@ -421,7 +421,7 @@ export const REFERENCES_CHANGED_EVENT = 'native-mention:changed';
  * itself, by the rule the list has. Best effort: a list that hears nothing is right again on its next read.
  */
 async function tellReferencesChanged(orgId: string, source: NativeMentionSource, before: StoredMentionRef[], after: StoredMentionRef[], changed: boolean) {
-  const keysOf = (refs: StoredMentionRef[]) => new Set(refs.filter(ref => ref.resource_type !== 'person').map(nativeMentionKey));
+  const keysOf = (refs: StoredMentionRef[]) => new Set(refs.filter(ref => ref.resource_type !== 'person').map(ref => `${ref.resource_type}:${ref.resource_id}`));
   const [had, has] = [keysOf(before), keysOf(after)];
   const keys = [...new Set([...had, ...has])].filter(key => changed || had.has(key) !== has.has(key));
   if (keys.length === 0) return;
