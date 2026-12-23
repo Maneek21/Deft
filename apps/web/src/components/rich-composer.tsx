@@ -94,6 +94,7 @@ import type { MentionReachContext } from '@/lib/mention-reach';
 import { MentionReachNotes, useMentionReach } from './mention-reach-notes';
 import { MobileActionSheet } from './mobile-action-sheet';
 import { AppDialog, useOverlayDismiss } from './overlay-primitives';
+import type { QuotedMessage } from '@/lib/message-presentation';
 
 type TaskResult = {
   id: string;
@@ -106,9 +107,13 @@ type TaskResult = {
 
 type PendingFile = { id: string; url: string; name: string; type: string; size: number };
 
+/** What goes with a message beside its text, as it stood when Send was pressed: ids of files and documents, and the quote. */
+export type GoesWith = { files: string[]; documents: string[]; quote: QuotedMessage | null };
+
 type Props = {
   placeholder: string;
-  onSend: (html: string, text: string) => Promise<void>;
+  /** Sends only what `goesWith` names, however much is attached or quoted by then. */
+  onSend: (html: string, text: string, goesWith: GoesWith) => Promise<void>;
   onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
   pendingFiles: PendingFile[];
   onRemovePendingFile: (id: string) => void;
@@ -116,7 +121,9 @@ type Props = {
   /** "Attach document" in the + menu (F13): opens the chat's document picker. */
   onAttachDocument?: () => void;
   /** Documents waiting to be posted: like pending files, they let a message send without text. */
-  pendingDocumentCount?: number;
+  pendingDocuments?: ReadonlyArray<{ id: string }>;
+  /** The quote shown above the box. */
+  quote?: QuotedMessage | null;
   onPaste: (e: React.ClipboardEvent) => void;
   uploading: boolean;
   uploadProgress: number;
@@ -147,7 +154,11 @@ type Outgoing = {
   isoTime?: string;
   /** People tagged in it who won't be told: their note comes back with the text. */
   untold: string[];
+  goesWith: GoesWith;
 };
+
+const NOTHING: GoesWith = { files: [], documents: [], quote: null };
+const NO_DOCUMENTS: ReadonlyArray<{ id: string }> = [];
 
 /** "/command args…" or a bare "/mute" that this box runs instead of posting it. */
 function commandIn(text: string, only?: readonly string[]): { name: string; args: string } | null {
@@ -178,7 +189,8 @@ export function RichComposer({
   onRemovePendingFile,
   onFileSelect,
   onAttachDocument,
-  pendingDocumentCount = 0,
+  pendingDocuments = NO_DOCUMENTS,
+  quote = null,
   onPaste,
   uploading,
   uploadProgress,
@@ -204,7 +216,7 @@ export function RichComposer({
   const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // One message is on its way at a time; those sent meanwhile wait here, in order. `current` is cleared
-  // only once the answer is on the page, so that the next one doesn't take the files of the last.
+  // only once the answer is on the page: until then its files are still shown, and are not the next one's.
   const outboxRef = useRef<{ current: Outgoing | null; answered: boolean; waiting: Outgoing[] }>({ current: null, answered: false, waiting: [] });
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
@@ -503,13 +515,13 @@ export function RichComposer({
     for (const id of messages.flatMap((m) => m.untold)) personTaggedRef.current(id);
   }, [editor, keepUnsent]);
 
-  // Read when a message leaves, so that one that waited goes with the files and the room of that moment.
+  // Read when a message leaves, so that one that waited goes to the room as it is then, without a file removed meanwhile.
   const deliver = async (message: Outgoing) => {
     if (message.isoTime) return onScheduleSend?.(message.isoTime, message.html, message.text);
     const command = onSlashCommand && commandIn(message.text, slashCommandsOnly);
-    return command ? onSlashCommand(command.name, command.args) : onSend(message.html, message.text);
+    return command ? onSlashCommand(command.name, command.args) : onSend(message.html, message.text, message.goesWith);
   };
-  const attached = pendingFiles.length + pendingDocumentCount;
+  const attached = pendingFiles.length + pendingDocuments.length;
   const latestRef = useRef({ deliver, attached, disabled, onSlashCommand });
   latestRef.current = { deliver, attached, disabled, onSlashCommand };
 
@@ -535,8 +547,9 @@ export function RichComposer({
       return;
     }
     if (failure !== null) {
-      // Those that waited come back too: they were written to follow this one.
+      // Those that waited come back too: they were written to follow this one. What went with them is free again.
       putBack([message, ...outbox.waiting.splice(0)]);
+      message.goesWith = NOTHING;
       setSendError(failure);
     } else if (message.isoTime) {
       setCustomScheduleTime('');
@@ -600,11 +613,22 @@ export function RichComposer({
     });
   }, [draftKey, editor, keepUnsent]);
 
+  /** What is attached and quoted now and belongs to no message sent before: those are shown until they have gone. */
+  const goesWithNext = (): GoesWith => {
+    const { current, waiting } = outboxRef.current;
+    const before = [...(current ? [current] : []), ...waiting].map((message) => message.goesWith);
+    const taken = new Set(before.flatMap((one) => [...one.files, ...one.documents]));
+    const free = (items: ReadonlyArray<{ id: string }>) => items.map((item) => item.id).filter((id) => !taken.has(id));
+    return { files: free(pendingFiles), documents: free(pendingDocuments), quote: before.some((one) => one.quote === quote) ? null : quote };
+  };
+
   const takeMessage = (isoTime?: string): Outgoing => {
     const html = editor!.getHTML();
     const text = editor!.getText();
     const untold = mentionReachState.notes.map((note) => note.id);
-    return { key: draftKeyRef.current, html, text, isoTime, untold, doc: takeText(editor!) };
+    // A command carries none of it, and a scheduled message leaves at once with the files: both leave the rest where it is.
+    const goesWith = isoTime || (onSlashCommand && commandIn(text, slashCommandsOnly)) ? NOTHING : goesWithNext();
+    return { key: draftKeyRef.current, html, text, isoTime, untold, goesWith, doc: takeText(editor!) };
   };
 
   const handleSend = () => {
@@ -619,7 +643,7 @@ export function RichComposer({
 
   const handleScheduleSend = (isoTime: string) => {
     if (!editor || !onScheduleSend || outboxRef.current.current || disabled) return;
-    if (pendingDocumentCount > 0) {
+    if (pendingDocuments.length > 0) {
       setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
       return;
     }
@@ -695,7 +719,7 @@ export function RichComposer({
   if (linkDialogOpen) linkReturnRef.current = editor.view.dom;
 
   const hasText = editor.getText().trim().length > 0;
-  const hasContent = hasText || pendingFiles.length > 0 || pendingDocumentCount > 0;
+  const hasContent = hasText || attached > 0;
   // Files alone go once: they may be those of the message on its way.
   const canSend = !disabled && (sending ? hasText : hasContent);
   const runSheetAction = (action: () => void | Promise<void>) => {
@@ -1267,9 +1291,9 @@ export function RichComposer({
           <div className="flex shrink-0 items-center gap-1.5">
             {onScheduleSend && (hasContent || scheduleOpen) && (
               <div className="relative hidden md:block">
-                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocumentCount > 0}
+                <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocuments.length > 0}
                   aria-expanded={scheduleOpen} className="deft-icon-button"
-                  title={pendingDocumentCount > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
+                  title={pendingDocuments.length > 0 ? SCHEDULE_WITH_DOCUMENTS : 'Schedule send'}>
                   <Clock size={16} strokeWidth={1.7} />
                 </button>
                 {scheduleOpen && schedulePos && createPortal(

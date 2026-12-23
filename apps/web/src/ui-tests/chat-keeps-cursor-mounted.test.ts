@@ -50,9 +50,10 @@ async function open(t: any) {
     window.__deftApiOverride = (method, bare) => {
       if (method === 'POST' && /^\\/api\\/messages\\/space-[ab]$/.test(bare)) {
         const body = window.__deftLastPost;
-        window.posts.push({ room: bare.split('/')[3], parent: body.parent_id, text: body.content.replace(/<[^>]*>/g, '') });
+        window.posts.push({ room: bare.split('/')[3], parent: body.parent_id, text: body.content.replace(/<[^>]*>/g, ''), files: body.file_ids });
         return new Promise((resolve) => window.answers.push((problem) => resolve(problem || { status: 201, body: { ...root, id: 'sent-' + window.posts.length, content: body.content, user_id: 'u-priya' } })));
       }
+      if (bare === '/api/upload') { const id = 'file-' + (window.uploads = (window.uploads || 0) + 1); return { body: { id, url: '/' + id, name: id + '.pdf', type: 'application/pdf', size: 10 } }; }
       if (bare === '/api/messages/space-a') return { body: { messages: [root] } };
       if (bare === '/api/messages/space-b') return { body: { messages: [] } };
       if (bare === '/api/messages/root-1/thread') return { body: { parent: root, replies: [] } };
@@ -107,6 +108,56 @@ for (const where of ['chat', 'thread'] as const) {
       .map((text) => ['space-a', where === 'thread' ? 'root-1' : undefined, text]));
     assert.equal(new URL(page.url()).pathname, '/chat');
     assert.equal(await input.evaluate((el: Element) => el === document.activeElement), true);
+  });
+}
+
+for (const where of ['chat', 'thread'] as const) {
+  test(`${where}: a file or a quote added after Send stays above the box for the next message`, async (t) => {
+    const { page, box, posts, posted, answer } = await open(t);
+    const input = where === 'chat' ? box(/^Message #general/) : box(/^Reply/);
+    await box(/^Message #general/).waitFor();
+    if (where === 'thread') await page.getByRole('button', { name: /1 thread reply/ }).click();
+    await input.waitFor();
+    const attach = async (id: string) => {
+      await page.locator('input[type=file]').nth(where === 'chat' ? 0 : -1).setInputFiles({ name: 'plan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('plan') });
+      await page.getByText(`${id}.pdf`).waitFor();
+    };
+    const send = async (words: string) => { await input.click(); await page.keyboard.type(words); await page.keyboard.press('Enter'); };
+    const quote = async () => {
+      await page.getByText('Launch is Friday').first().hover();
+      await page.getByRole('button', { name: 'More message actions' }).first().click();
+      await page.getByRole('menuitem', { name: 'Quote' }).click();
+      await page.getByRole('button', { name: 'Remove quote' }).waitFor();
+    };
+    await send('one');
+    await posted(1);
+    await send('two');
+    await attach('file-1');
+    if (where === 'chat') await quote();
+    await answer();
+    await posted(2);
+    await answer();
+    assert.equal(await page.getByText('file-1.pdf').count(), 1, 'still there for the next one');
+    await send('three');
+    await posted(3);
+    if (where === 'chat') {
+      // Sent with a quote that is then taken away while it waits, before another one is chosen.
+      await answer();
+      await send('four');
+      await posted(4);
+      await quote();
+      await send('five');
+      await page.getByRole('button', { name: 'Remove quote' }).click();
+      await quote();
+      await answer();
+      await posted(5);
+      await answer();
+      assert.equal(await page.getByRole('button', { name: 'Remove quote' }).count(), 1);
+    }
+    const quoted = where === 'chat' ? 'Person 00Launch is Friday' : '';
+    assert.deepEqual((await posts()).map((post: any) => [post.text, post.files]), [
+      ['one', []], ['two', []], [`${quoted}three`, ['file-1']], ...(where === 'chat' ? [['four', []], ['five', []]] : []),
+    ]);
   });
 }
 

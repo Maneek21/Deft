@@ -46,19 +46,23 @@ async function answer(entry) {
 }
 function Room({ room }) {
   const [files, setFiles] = useState([]);
+  const [quote, setQuote] = useState(null);
   const [off, setOff] = useState(false);
+  window.quote = (content) => flushSync(() => setQuote(content && { userName: 'Person', content }));
+  window.remove = (id) => flushSync(() => setFiles((all) => all.filter((file) => file.id !== id)));
   window.attach = (id) => flushSync(() => setFiles((all) => [...all, { id, name: id + '.pdf', url: '/' + id, type: 'application/pdf', size: 10 }]));
   window.turnOff = (value) => flushSync(() => setOff(value));
-  const deliver = async (text, extra) => {
-    const ids = files.map((file) => file.id);
-    await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...extra });
+  const deliver = async (text, goesWith, extra) => {
+    const ids = files.map((file) => file.id).filter((id) => !goesWith || goesWith.files.includes(id));
+    await answer({ room, text: text.trim(), ...(ids.length ? { files: ids } : {}), ...(goesWith?.quote ? { quote: goesWith.quote.content } : {}), ...extra });
+    setQuote((shown) => (shown === goesWith?.quote ? null : shown));
     setFiles((all) => all.filter((file) => !ids.includes(file.id)));
   };
   return <RichComposer draftKey={chatDraftKey(who, room.split('/')[0], room.split('/')[1])} placeholder={'Message ' + room} spaceId="a" disabled={off}
-    onSend={(html, text) => { window.htmls.push(html); return deliver(text); }} onScheduleSend={(at, html, text) => deliver(text, { scheduled: true })}
+    onSend={(html, text, goesWith) => { window.htmls.push(html); return deliver(text, goesWith); }} onScheduleSend={(at, html, text) => deliver(text, null, { scheduled: true })}
     onSlashCommand={async (name, args) => { await answer({ room, command: name, args }); }}
     onEditLastMessage={() => window.commands.push('edit last')}
-    pendingFiles={files} onRemovePendingFile={() => {}} onFileSelect={() => {}} onPaste={() => {}} uploading={false} uploadProgress={0} />;
+    pendingFiles={files} quote={quote} onRemovePendingFile={() => {}} onFileSelect={() => {}} onPaste={() => {}} uploading={false} uploadProgress={0} />;
 }
 function Page() {
   const [room, setRoom] = useState('a');
@@ -276,6 +280,95 @@ test('a file goes with the message it was sent with, and not with the one that w
   await b.page.keyboard.press('Enter');
   await b.settle();
   assert.equal((await b.w('calls')).length, 3);
+});
+
+test('what is attached or quoted after Send is for the next message, not for one that waits', async (t) => {
+  const b = await open(t);
+  const run = (name: string, value: unknown) => b.page.evaluate(([key, given]: any) => (window as any)[key](given), [name, value]);
+  const send = async (words: string) => { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); };
+  await b.set({ hold: true });
+  await b.box.click();
+  await send('one');
+  await send('two');
+  await run('attach', 'late');
+  await run('quote', 'late words');
+  await b.settle();
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', text: 'two' }]);
+  await send('three');
+  await b.calls(3);
+  await b.settle();
+  assert.deepEqual((await b.w('sent'))[2], { room: 'a', text: 'three', files: ['late'], quote: 'late words' });
+
+  // Each waiting message has its own, however much is shown by the time it leaves; a file removed meanwhile stays out.
+  await b.set({ sent: [], calls: [] });
+  await run('attach', 'plan');
+  await send('one');
+  await run('attach', 'photo');
+  await run('attach', 'wrong');
+  await run('quote', 'first words');
+  await send('two');
+  await run('attach', 'notes');
+  await run('quote', 'other words');
+  await run('remove', 'wrong');
+  await send('three');
+  await send('four');
+  for (const count of [2, 3, 4]) { await b.settle(); await b.calls(count); }
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [
+    { room: 'a', text: 'one', files: ['plan'] },
+    { room: 'a', text: 'two', files: ['photo'], quote: 'first words' },
+    { room: 'a', text: 'three', files: ['notes'], quote: 'other words' },
+    { room: 'a', text: 'four' },
+  ]);
+});
+
+test('a refusal brings back what went with every message, each once, and it goes with the text when sent again', async (t) => {
+  const b = await open(t);
+  const attach = (id: string) => b.page.evaluate((name: string) => (window as any).attach(name), id);
+  await b.set({ hold: true });
+  await attach('plan');
+  await b.write('one');
+  await b.page.keyboard.press('Enter');
+  await attach('photo');
+  await b.page.evaluate(() => (window as any).quote('first words'));
+  await b.page.keyboard.type('two');
+  await b.page.keyboard.press('Enter');
+  await b.settle('No access');
+  assert.equal(await b.text(), 'one|two');
+  await b.page.keyboard.press('Enter');
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one\n\ntwo', files: ['plan', 'photo'], quote: 'first words' }]);
+});
+
+test('a command that waits leaves the attached file and the quote to the message after it', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  await b.write('one');
+  await b.page.keyboard.press('Enter');
+  await b.page.evaluate(() => { (window as any).attach('plan'); (window as any).quote('first words'); });
+  for (const words of ['/remind 5m tea', 'two']) { await b.page.keyboard.type(words); await b.page.keyboard.press('Enter'); }
+  for (const count of [2, 3]) { await b.settle(); await b.calls(count); }
+  await b.settle();
+  assert.deepEqual((await b.w('sent')).slice(1), [{ room: 'a', command: 'remind', args: '5m tea' }, { room: 'a', text: 'two', files: ['plan'], quote: 'first words' }]);
+});
+
+test('a waiting message goes with its own quote also after the room was left', async (t) => {
+  const b = await open(t);
+  await b.set({ hold: true });
+  await b.write('one');
+  await b.page.keyboard.press('Enter');
+  await b.page.evaluate(() => (window as any).quote('first words'));
+  await b.page.keyboard.type('two');
+  await b.page.keyboard.press('Enter');
+  await b.page.evaluate(() => (window as any).quote('other words'));
+  await b.show('b');
+  await b.settle();
+  await b.calls(2);
+  await b.settle();
+  assert.deepEqual(await b.w('sent'), [{ room: 'a', text: 'one' }, { room: 'a', text: 'two', quote: 'first words' }]);
 });
 
 test('switching the room while messages are on their way: both arrive in their room, and no text shows in the other', async (t) => {
