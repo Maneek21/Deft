@@ -190,6 +190,15 @@ test('first-workspace signup: setup token in hosted mode, one workspace under co
     assert.equal(await humanCount(), 1);
   });
 
+  await t.test('a new workspace takes the time zone the sign-up sends, and UTC when it sends none that can be used', async () => {
+    for (const [timezone, expected] of [['Asia/Kolkata', 'Asia/Kolkata'], [undefined, 'UTC'], ['Mars/Olympus', 'UTC'], ['+05:30', 'UTC'], [7, 'UTC']] as const) {
+      await freshInstall({});
+      const res = await signup(person({ timezone }));
+      assert.equal(res.status, 201, res.text);
+      assert.deepEqual((await admin.query(`SELECT timezone FROM "${schema}".orgs`)).rows, [{ timezone: expected }]);
+    }
+  });
+
   // 170: a new account starts on "match my device", so only people who were here before are asked about dark.
   await t.test('a new account starts on match my device', async () => {
     await freshInstall({});

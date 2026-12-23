@@ -360,6 +360,7 @@ export const uploadLimiter = withAuditBypass(rateLimiter({
 
 export function registerUploadLimits(app: Hono) {
   app.use('/api/upload/*', uploadLimiter);
+  app.use('/api/workspace/logo', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
   app.use('/api/documents/import', uploadLimiter);
   app.use('/api/documents/:id/export', uploadLimiter);
   // Hono's wildcard also matches the bare upload path. A second mount charges it twice.

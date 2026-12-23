@@ -15,6 +15,7 @@ import { isProtectedMembership, linkMakerStillCounts } from '../lib/membership-g
 import { canSignIn } from '../lib/account-sign-in.js';
 import { sendInstallPing } from '../lib/telemetry/install-ping.js';
 import { startNewAccountLook } from '../lib/user-appearance.js';
+import { workspaceLogoResponse } from '../lib/workspace-identity.js';
 
 export const inviteRoutes = new Hono();
 
@@ -58,18 +59,35 @@ inviteRoutes.post('/preview', async (c) => {
 // redacts this path.
 inviteRoutes.get('/preview/:token', async (c) => previewInvite(c, c.req.param('token')));
 
-async function previewInvite(c: Context, token: string) {
+// POST /api/invites/logo — the logo of the workspace an open invitation is
+// for, token in the body as for the preview. The invitation is the only thing
+// that names a workspace here, so nobody can ask for another one's.
+inviteRoutes.post('/logo', async (c) => {
+  const parsed = previewSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const found = await readInvite(parsed.data.token);
+  if ('failure' in found) return c.json(found.failure, 400);
+  const response = found.accepted ? null : await workspaceLogoResponse(found.payload.org_id);
+  return response ?? c.json({ error: 'Logo not found', code: 'NOT_FOUND' }, 404);
+});
+
+const INVITE_FAILURES = {
+  expired: { error: 'expired', code: 'INVITE_EXPIRED' },
+  invalid: { error: 'invalid', code: 'INVITE_INVALID' },
+} as const;
+
+/** The invitation a link carries, with the account it is for, or why it cannot be shown. */
+async function readInvite(token: string) {
   let payload: InvitePayload;
   try {
     payload = verifyInviteToken(token);
   } catch (err) {
-    const isExpired = err instanceof Error && err.name === 'TokenExpiredError';
-    return c.json({ error: isExpired ? 'expired' : 'invalid', code: isExpired ? 'INVITE_EXPIRED' : 'INVITE_INVALID' }, 400);
+    return { failure: INVITE_FAILURES[err instanceof Error && err.name === 'TokenExpiredError' ? 'expired' : 'invalid'] };
   }
 
-  if (payload.purpose !== 'invite-accept') {
-    return c.json({ error: 'invalid', code: 'INVITE_INVALID' }, 400);
-  }
+  if (payload.purpose !== 'invite-accept') return { failure: INVITE_FAILURES.invalid };
 
   const [invite] = await db
     .select({
@@ -81,12 +99,8 @@ async function previewInvite(c: Context, token: string) {
     .where(and(eq(invites.token, token), eq(invites.org_id, payload.org_id)))
     .limit(1);
 
-  if (!invite) {
-    return c.json({ error: 'invalid', code: 'INVITE_INVALID' }, 400);
-  }
-  if (invite.expires_at && invite.expires_at < new Date()) {
-    return c.json({ error: 'expired', code: 'INVITE_EXPIRED' }, 400);
-  }
+  if (!invite) return { failure: INVITE_FAILURES.invalid };
+  if (invite.expires_at && invite.expires_at < new Date()) return { failure: INVITE_FAILURES.expired };
 
   const [user] = await db
     .select({ id: users.id, email: users.email, name: users.name, password_hash: users.password_hash, kind: users.kind })
@@ -95,12 +109,18 @@ async function previewInvite(c: Context, token: string) {
     .limit(1);
 
   // An agent or system account is never invited: the answer a link that is no good gets.
-  if (!user || !canSignIn(user.kind)) {
-    return c.json({ error: 'invalid', code: 'INVITE_INVALID' }, 400);
-  }
+  if (!user || !canSignIn(user.kind)) return { failure: INVITE_FAILURES.invalid };
+
+  return { payload, invite, accepted: Boolean(invite.accepted_at ?? user.password_hash) };
+}
+
+async function previewInvite(c: Context, token: string) {
+  const found = await readInvite(token);
+  if ('failure' in found) return c.json(found.failure, 400);
+  const { payload, invite, accepted } = found;
 
   const [org] = await db
-    .select({ name: orgs.name, slug: orgs.slug })
+    .select({ name: orgs.name, slug: orgs.slug, logo_url: orgs.logo_url })
     .from(orgs)
     .where(eq(orgs.id, payload.org_id))
     .limit(1);
@@ -114,10 +134,12 @@ async function previewInvite(c: Context, token: string) {
   return c.json({
     org_name: org?.name ?? 'this workspace',
     org_slug: org?.slug ?? '',
+    // Read with POST /logo while the invitation is open.
+    has_logo: !accepted && Boolean(org?.logo_url),
     inviter_name: inviter?.name ?? 'an admin',
     email: payload.email,
     role: payload.role,
-    already_accepted: Boolean(invite.accepted_at ?? user.password_hash),
+    already_accepted: accepted,
     expires_at: invite.expires_at?.toISOString() ?? (payload.exp ? new Date(payload.exp * 1000).toISOString() : null),
   });
 }

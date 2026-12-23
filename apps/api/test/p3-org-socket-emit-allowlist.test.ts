@@ -21,6 +21,8 @@ const REVIEWED_ORG_EMITS: Readonly<Record<string, ReadonlySet<string>>> = {
     // O-N3: ids only (`huddle_id`, `space_id`)
     'huddle:ended',
   ]),
+  // The workspace's own name and logo address, which GET /api/auth/me gives every person in it, guests included
+  'lib/workspace-identity.ts': new Set(['workspace:updated']),
   // O-N3: ids only (`id`)
   'routes/spaces.ts': new Set(['space:created', 'space:deleted']),
 };
