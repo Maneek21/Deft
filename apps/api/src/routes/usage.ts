@@ -14,8 +14,9 @@ usageRoutes.get('/', async (c) => {
     if (role !== 'owner' && role !== 'admin') {
       return c.json({ error: 'Only workspace owners and admins can see this page.', code: 'FORBIDDEN' }, 403);
     }
-    const [agents, resetsAt, defty] = await Promise.all([workspaceAgentUsage(user.org_id, role), nextDailyReset(), deftyUsage(user.org_id)]);
-    return c.json({ agents, resets_at: resetsAt, defty });
+    // Each of the two asks one query at a time.
+    const [agents, defty] = await Promise.all([workspaceAgentUsage(user.org_id, role), deftyUsage(user.org_id)]);
+    return c.json({ agents, resets_at: nextDailyReset(), defty });
   } catch {
     console.error('[usage] reading the usage failed');
     return c.json({ error: 'Failed to read the usage', code: 'INTERNAL_ERROR' }, 500);

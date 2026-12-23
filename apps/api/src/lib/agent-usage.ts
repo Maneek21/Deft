@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, ne, sql, type SQL } from 'drizzle-orm';
 import { agentEmployees, orgMembers, users } from '@deft/db/schema';
-import { currentDailyUsage, nextDailyResetIso } from './agent-daily-limit.js';
+import { currentDailyUsage } from './agent-daily-limit.js';
 import { managementFor, ownerOnlyAgentUsers } from './agent-management.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { db } from './db.js';
@@ -21,8 +21,8 @@ type AgentCounts = { last_7_days: ActionCounts; last_30_days: ActionCounts; last
 const NONE: ActionCounts = { actions: 0, waited: 0, refused: 0, failed: 0 };
 const NO_ACTIONS: AgentCounts = { last_7_days: NONE, last_30_days: NONE, last_action_at: null };
 
-/** ISO text in UTC of a `timestamptz` value. */
-const isoUtc = (value: SQL) => sql<string | null>`to_char(${value} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
+/** ISO text in UTC of a time that Postgres' own now() wrote: it is in the session's zone, as in every comparison with now(). */
+const isoUtc = (value: SQL) => sql<string | null>`to_char((${value})::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
 /** The stored role of an active person, or null: also for an agent, which has a membership too. */
 export async function personRole(orgId: string, userId: string): Promise<string | null> {
@@ -46,15 +46,14 @@ export async function agentActionCounts(orgId: string, employeeId?: string): Pro
     ${employeeId === undefined ? sql`` : sql`AND agent_employee_id = ${employeeId}`}`;
   const recent = sql`created_at >= now() - interval '7 days'`;
   type Done = { id: string; recent: boolean; waited: boolean; refused: boolean; n: number; last: string };
-  const [done, failed] = await Promise.all([
-    db.execute<Done>(sql`
-      SELECT agent_employee_id AS id, ${recent} AS recent, approval_status <> 'approved' OR approved_by_user_id IS NOT NULL AS waited,
-        approval_status = 'rejected' AS refused, count(*)::int AS n, ${isoUtc(sql`max(created_at)::timestamptz`)} AS last
-      FROM agent_actions WHERE ${lately} GROUP BY 1, 2, 3, 4`),
-    db.execute<{ id: string; recent: boolean; n: number }>(sql`
-      SELECT agent_employee_id AS id, ${recent} AS recent, count(*)::int AS n
-      FROM agent_actions WHERE ${lately} AND approval_status = 'approved' AND error IS NOT NULL GROUP BY 1, 2`),
-  ]);
+  // One after the other: the server has few connections (lib/app-database-pool-budget.ts).
+  const done = await db.execute<Done>(sql`
+    SELECT agent_employee_id AS id, ${recent} AS recent, approval_status <> 'approved' OR approved_by_user_id IS NOT NULL AS waited,
+      approval_status = 'rejected' AS refused, count(*)::int AS n, ${isoUtc(sql`max(created_at)`)} AS last
+    FROM agent_actions WHERE ${lately} GROUP BY 1, 2, 3, 4`);
+  const failed = await db.execute<{ id: string; recent: boolean; n: number }>(sql`
+    SELECT agent_employee_id AS id, ${recent} AS recent, count(*)::int AS n
+    FROM agent_actions WHERE ${lately} AND approval_status = 'approved' AND error IS NOT NULL GROUP BY 1, 2`);
   const counts = new Map<string, AgentCounts>();
   const add = (row: { id: string; recent: boolean; n: number }, fields: Array<keyof ActionCounts>) => {
     const agent = counts.get(row.id) ?? { last_7_days: { ...NONE }, last_30_days: { ...NONE }, last_action_at: null };
@@ -89,43 +88,45 @@ export type AgentUsage = {
 };
 
 async function readAgents(orgId: string, employeeId?: string) {
-  const [agents, counts] = await Promise.all([
-    db.select({
-      id: agentEmployees.id, name: agentEmployees.name, avatar_url: agentEmployees.avatar_url, user_id: agentEmployees.user_id,
-      active: agentEmployees.is_active, stopped: agentEmployees.unhealthy, personal: personalAgentRowSql,
-      used: currentDailyUsage.daily_action_count, limit: agentEmployees.max_daily_actions,
-      // Written by the app in UTC.
-      worked_at: isoUtc(sql`greatest(${agentEmployees.last_mcp_call_at}, ${agentEmployees.last_work_outcome_at}) AT TIME ZONE 'UTC'`),
-      seen_at: isoUtc(sql`(SELECT max(seen.last_seen_at) FROM agent_channel_connections seen
-        WHERE seen.org_id = ${orgId} AND seen.agent_employee_id = ${sql.raw('agent_employees.id')}) AT TIME ZONE 'UTC'`),
-    }).from(agentEmployees).where(and(
-      eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
-      employeeId === undefined ? undefined : eq(agentEmployees.id, employeeId),
-    )).orderBy(asc(sql`lower(${agentEmployees.name})`), asc(agentEmployees.id)),
-    agentActionCounts(orgId, employeeId),
-  ]);
-  return agents.map(({ user_id, active, stopped, used, limit, worked_at, seen_at, ...agent }) => {
+  const agents = await db.select({
+    id: agentEmployees.id, name: agentEmployees.name, avatar_url: agentEmployees.avatar_url, user_id: agentEmployees.user_id,
+    active: agentEmployees.is_active, stopped: agentEmployees.unhealthy, personal: personalAgentRowSql,
+    used: currentDailyUsage.daily_action_count, limit: agentEmployees.max_daily_actions,
+    called_at: isoUtc(sql`${agentEmployees.last_mcp_call_at}`),
+    // A tool call writes this one together with last_mcp_call_at. Later than that, the channel wrote it: from the app, in UTC.
+    worked_at: isoUtc(sql`CASE WHEN ${agentEmployees.last_mcp_call_at} IS NULL OR ${agentEmployees.last_work_outcome_at} > ${agentEmployees.last_mcp_call_at}
+      THEN ${agentEmployees.last_work_outcome_at} AT TIME ZONE 'UTC' END`),
+    seen_at: isoUtc(sql`SELECT max(seen.last_seen_at) FROM agent_channel_connections seen
+      WHERE seen.org_id = ${orgId} AND seen.agent_employee_id = ${sql.raw('agent_employees.id')}`),
+  }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_deleted, false), ne(agentEmployees.runtime_kind, DEFTY_SYSTEM_RUNTIME_KIND),
+    employeeId === undefined ? undefined : eq(agentEmployees.id, employeeId),
+  )).orderBy(asc(sql`lower(${agentEmployees.name})`), asc(agentEmployees.id));
+  const counts = await agentActionCounts(orgId, employeeId);
+  return agents.map(({ user_id, active, stopped, used, limit, called_at, worked_at, seen_at, ...agent }) => {
     const { last_action_at, ...periods } = counts.get(agent.id) ?? NO_ACTIONS;
     const usage: AgentUsage = {
       ...agent, ...periods, state: stopped ? 'stopped' : active ? null : 'paused', today: { actions: used, limit }, owner_only: false,
-      last_active_at: [last_action_at, worked_at].filter((at) => at !== null).sort().at(-1) ?? null,
+      last_active_at: [last_action_at, called_at, worked_at].filter((at) => at !== null).sort().at(-1) ?? null,
     };
     return { usage, userId: user_id, seenAt: seen_at };
   });
 }
 
 /**
- * Every agent of the workspace, for an owner or admin. Of a member's own
- * Claude or Codex they get what the list of agents shows them (today's count
- * and when it was last seen). An agent that is or was an owner or admin shows
- * its numbers to the workspace owner only, as on its own page.
+ * Every agent of the workspace, for an owner or admin. An agent that is or was
+ * an owner or admin shows its numbers to the workspace owner only, as on its
+ * own page. Of a member's own Claude or Codex they get what the list of agents
+ * shows them (today's count and when it was last seen).
  */
 export async function workspaceAgentUsage(orgId: string, role: string): Promise<AgentUsage[]> {
-  const [agents, ownerOnly] = await Promise.all([readAgents(orgId), ownerOnlyAgentUsers(orgId)]);
+  const agents = await readAgents(orgId);
+  const ownerOnly = await ownerOnlyAgentUsers(orgId);
   return agents.map(({ usage, userId, seenAt }) => {
-    if (usage.personal) return { ...usage, last_7_days: null, last_30_days: null, last_active_at: seenAt };
-    if (managementFor(role, ownerOnly.has(userId)).can_manage) return usage;
-    return { ...usage, today: null, last_7_days: null, last_30_days: null, last_active_at: null, owner_only: true };
+    if (!managementFor(role, ownerOnly.has(userId)).can_manage) {
+      return { ...usage, today: null, last_7_days: null, last_30_days: null, last_active_at: null, owner_only: true };
+    }
+    return usage.personal ? { ...usage, last_7_days: null, last_30_days: null, last_active_at: seenAt } : usage;
   });
 }
 
@@ -135,9 +136,8 @@ export async function oneAgentUsage(orgId: string, employeeId: string): Promise<
 }
 
 /** When today's counts start again: midnight UTC. */
-export async function nextDailyReset(): Promise<string> {
-  const { rows } = await db.execute<{ at: string }>(sql`SELECT ${nextDailyResetIso} AS at`);
-  return rows[0]!.at;
+export function nextDailyReset(now = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
 }
 
 export type DeftyTokens = { answers: number; tokens_in: number; tokens_out: number };

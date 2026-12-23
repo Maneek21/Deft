@@ -266,29 +266,85 @@ test('a member’s own agent gives its numbers to that member only', options, as
   }
 });
 
+test('the numbers of an agent for the workspace owner only are not for the admin or member who made it', options, async () => {
+  const id = randomUUID();
+  const agentUser = await agent(id, fx.orgId, { name: 'Kept', created_by: fx.people.admin });
+  const page = (path: string) => `/api/agent-employees/${id}/${path}`;
+  try {
+    await q(`UPDATE org_members SET role = 'admin' WHERE user_id = $1`, [agentUser]);
+    // An admin who made it, and a member who made it while an admin.
+    await q(`UPDATE org_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [fx.orgId, fx.people.member2]);
+    await q(`UPDATE org_members SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [fx.orgId, fx.people.member2]);
+    for (const maker of ['admin', 'member2']) {
+      await q('UPDATE agent_employees SET created_by = $2 WHERE id = $1', [id, users[maker]]);
+      for (const path of ['usage', 'heartbeats']) {
+        const refused = await get(maker, page(path));
+        assert.deepEqual([refused.status, refused.body.code], [403, 'FORBIDDEN'], `${maker}: ${path}`);
+        assert.equal((await get('owner', page(path))).status, 200, path);
+      }
+    }
+    const hidden = { today: null, last_7_days: null, last_30_days: null, last_active_at: null, owner_only: true };
+    for (const mark of ['{}', '{"personal_agent":"claude"}']) {
+      await q('UPDATE agent_employees SET heartbeat_overrides = $2, created_by = $3 WHERE id = $1', [id, mark, fx.people.member2]);
+      const listed = (await agentsOf('admin')).get(id)!;
+      assert.deepEqual(Object.fromEntries(Object.keys(hidden).map((key) => [key, listed[key]])), hidden, mark);
+      assert.equal((await agentsOf('owner')).get(id)!.today.limit > 0, true, mark);
+      assert.equal((await get('member2', page('usage'))).status, 403, mark);
+    }
+  } finally {
+    await q('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [id]);
+  }
+});
+
+test('reading the usage uses at most two connections at a time', options, async () => {
+  const { ordinaryPoolUsage } = await import('../src/lib/db.js');
+  const proto = pg.Client.prototype as any;
+  const original = proto.query;
+  let most = 0, queries = 0;
+  proto.query = function (this: unknown, ...args: any[]) {
+    if (this !== fx.client) {
+      const { total, idle, waiting } = ordinaryPoolUsage();
+      queries += 1;
+      most = Math.max(most, total - idle + waiting);
+    }
+    return original.apply(this, args);
+  };
+  try {
+    for (const [who, path] of [['owner', '/api/usage'], ['member2', `/api/agent-employees/${handed}/usage`]] as const) {
+      [most, queries] = [0, 0];
+      assert.equal((await get(who, path)).status, 200);
+      assert.ok(queries > 3, `${path}: ${queries} queries seen`);
+      assert.ok(most <= 2, `${path}: ${most} at a time`);
+    }
+  } finally { proto.query = original; }
+});
+
 // With few rows any index will do. Without the others only an index whose
 // conditions match the query can be used, and that is what this checks.
-test('the counts can be read from the two usage indexes', options, async () => {
+test('the counts and Defty’s answers can be read from the usage indexes', options, async () => {
   const seen: Array<{ text: string; values: unknown[] }> = [];
   const proto = pg.Client.prototype as any;
   const original = proto.query;
   proto.query = function (this: unknown, config: any, ...rest: any[]) {
     const text = typeof config === 'string' ? config : config?.text;
-    if (this !== fx.client && /FROM agent_actions/.test(text ?? '')) seen.push({ text, values: config.values ?? rest[0] ?? [] });
+    if (this !== fx.client && /FROM (agent_actions|messages)/.test(text ?? '')) seen.push({ text, values: config.values ?? rest[0] ?? [] });
     return original.call(this, config, ...rest);
   };
   try { await get('owner'); } finally { proto.query = original; }
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 3);
   for (const { text, values } of seen) {
-    const index = /error IS NOT NULL/.test(text) ? 'agent_action_failed_usage_idx' : 'agent_action_usage_idx';
+    const [table, index] = /FROM messages/.test(text) ? ['messages', 'message_agent_reply_usage_idx']
+      : ['agent_actions', /error IS NOT NULL/.test(text) ? 'agent_action_failed_usage_idx' : 'agent_action_usage_idx'];
     await q('BEGIN');
     try {
       await q('SET LOCAL enable_seqscan = off');
       const { rows } = await q(`SELECT i.indexrelid::regclass::text AS name FROM pg_index i LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid
-        WHERE i.indrelid = 'agent_actions'::regclass AND c.oid IS NULL AND i.indexrelid::regclass::text <> $1`, [index]);
+        WHERE i.indrelid = $2::regclass AND c.oid IS NULL AND i.indexrelid::regclass::text <> $1`, [index, table]);
       for (const { name } of rows) await q(`DROP INDEX ${name}`);
       const plan = JSON.stringify((await q(`EXPLAIN (FORMAT JSON) ${text}`, values)).rows);
-      assert.deepEqual([...plan.matchAll(/"Index Name":"(\w+)"/g)].map((match) => match[1]), [index]);
+      const used = [...plan.matchAll(/"Index Name":"(\w+)"/g)].map((match) => match[1]).filter((name) => !name!.startsWith('users_'));
+      assert.deepEqual(used, [index]);
+      assert.match(plan, /"Index Cond":"[^"]*created_at >= /, index);
     } finally { await q('ROLLBACK'); }
   }
 });
