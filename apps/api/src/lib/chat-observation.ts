@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { jobQueue, messageObservations } from '@deft/db/schema';
 import { db } from './db.js';
 import { MESSAGE_NOTICES } from './message-notice.js';
@@ -95,6 +95,30 @@ export async function enqueueChatObservation(params: {
   });
 }
 
+/** Messages `m` that should have an observation and have none. */
+function unobservedMessagesSql(): SQL {
+  return sql`FROM messages m
+    LEFT JOIN message_observations mo
+      ON mo.message_id = m.id
+     AND mo.observation_version = ${CHAT_OBSERVATION_VERSION}
+    WHERE m.is_deleted = false
+      AND mo.id IS NULL
+      -- A notice (lib/message-notice.ts) is never observed, so the backfill
+      -- doesn't catch it up either (CONN-A final review M1).
+      AND (m.metadata->>'notice' IS NULL
+        OR m.metadata->>'notice' NOT IN (${sql.join(MESSAGE_NOTICES.map((notice) => sql`${notice}`), sql`, `)}))
+      -- A post from an incoming channel webhook is outside content: it is
+      -- never classified, so the catch-up never queues it (167 HOOKS H1).
+      AND jsonb_typeof(m.metadata -> 'channel_hook') IS DISTINCT FROM 'object'`;
+}
+
+/** Workspaces with a message enqueueMissingChatObservations would queue, in one read. */
+export async function orgsMissingChatObservations(limit: number): Promise<string[]> {
+  const result = await db.execute<{ org_id: string }>(sql`
+    SELECT DISTINCT m.org_id ${unobservedMessagesSql()} LIMIT ${limit}`);
+  return result.rows.map((row) => row.org_id);
+}
+
 export async function enqueueMissingChatObservations(params: {
   orgId: string;
   limit?: number;
@@ -107,20 +131,8 @@ export async function enqueueMissingChatObservations(params: {
     user_id: string;
   }>`
     SELECT m.id, m.org_id, m.space_id, m.user_id
-    FROM messages m
-    LEFT JOIN message_observations mo
-      ON mo.message_id = m.id
-     AND mo.observation_version = ${CHAT_OBSERVATION_VERSION}
-    WHERE m.org_id = ${params.orgId}
-      AND m.is_deleted = false
-      AND mo.id IS NULL
-      -- A notice (lib/message-notice.ts) is never observed, so the backfill
-      -- doesn't catch it up either (CONN-A final review M1).
-      AND (m.metadata->>'notice' IS NULL
-        OR m.metadata->>'notice' NOT IN (${sql.join(MESSAGE_NOTICES.map((notice) => sql`${notice}`), sql`, `)}))
-      -- A post from an incoming channel webhook is outside content: it is
-      -- never classified, so the catch-up never queues it (167 HOOKS H1).
-      AND jsonb_typeof(m.metadata -> 'channel_hook') IS DISTINCT FROM 'object'
+    ${unobservedMessagesSql()}
+      AND m.org_id = ${params.orgId}
     ORDER BY m.created_at ASC
     LIMIT ${limit}
   `);

@@ -77,6 +77,7 @@ import {
   executeClaimedApproval,
   finalizeApprovalOutcome,
   recoverInterruptedApproval,
+  approvalSweepDueSql,
   recoverInterruptedApprovals,
   tryWithApprovalLease,
   type ApprovalFinaliserHooks,
@@ -1653,6 +1654,11 @@ export function recoverInterruptedApprovalsNow() {
     onResolverRecovered: publishSettledApprovalResolution,
     resumeResolverModuleAction: resumeApprovedModuleActionForMaintenance,
   });
+}
+
+/** Whether that pass has any approval to look at. */
+export function interruptedApprovalsDueSql() {
+  return approvalSweepDueSql({ isResolverAction: isApprovalResolverAction, resolverActionNames: APPROVAL_RESOLVER_ACTION_NAMES });
 }
 
 async function loadOrgAction(actionId: string, orgId: string) {

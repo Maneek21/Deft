@@ -1,7 +1,7 @@
 // Durable PostgreSQL job queue. Delivery is at-least-once: handlers that
 // perform side effects must be idempotent, because a worker can lose its lease
 // after the side effect commits but before it settles the queue row.
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
 import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
@@ -308,6 +308,38 @@ export async function dequeueJob(
   };
 }
 
+/**
+ * Which of these queues have a due job, in one read: the worker's fallback
+ * poll, which then claims only from those (queue-wake.ts QueueFallbackLook).
+ * Due is exactly what the claim in dequeueJob calls due. A queue with nothing
+ * due reports its next moment here, as its empty claim would.
+ */
+export async function queuesWithDueJobs(queueNames: readonly QueueName[]): Promise<QueueName[]> {
+  if (queueNames.length === 0) return [];
+  const sentAt = performance.now();
+  const result = await db.execute(sql`
+    SELECT asked.queue,
+      EXISTS (SELECT 1 FROM job_queue
+        WHERE status = 'pending' AND queue = asked.queue AND run_at <= now()) AS due,
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS db_now_ms,
+      ceil(extract(epoch FROM LEAST(
+        (SELECT min(run_at)::timestamptz FROM job_queue
+          WHERE status = 'pending' AND queue = asked.queue AND run_at > now()),
+        (SELECT min(lock_expires_at)::timestamptz FROM job_queue
+          WHERE status = 'running' AND queue = asked.queue AND lock_expires_at > now()),
+        now() + interval '10 seconds'
+      )) * 1000)::bigint AS next_ms
+    FROM (VALUES ${sql.join(queueNames.map((name) => sql`(${name}::text)`), sql`, `)}) AS asked(queue)
+  `);
+  const receivedAt = performance.now();
+  const due: QueueName[] = [];
+  for (const row of resultRows(result)) {
+    if (row.due === true) due.push(row.queue as QueueName);
+    else reportQueueNext(String(row.queue), Number(row.next_ms), Number(row.db_now_ms), { sentAt, receivedAt });
+  }
+  return due;
+}
+
 /** Extend a live lease. An expired lease cannot be resurrected by its old owner. */
 export async function renewJobLease(
   jobId: string,
@@ -506,6 +538,11 @@ export async function ensureCronJob(
   `);
 }
 
+/** A running job whose worker no longer holds it: what cleanupStaleJobs recovers. */
+export function staleJobSql(): SQL {
+  return sql`status = 'running' AND (lock_expires_at IS NULL OR lock_expires_at <= now())`;
+}
+
 /** Recover only jobs whose ownership lease has expired (or legacy rows lacked one). */
 export async function cleanupStaleJobs(): Promise<number> {
   // A recovered retry wakes the worker at its run time (queue-wake-sql.ts).
@@ -526,8 +563,7 @@ export async function cleanupStaleJobs(): Promise<number> {
         locked_by = NULL,
         lock_token = NULL,
         lock_expires_at = NULL
-    WHERE status = 'running'
-      AND (lock_expires_at IS NULL OR lock_expires_at <= now())
+    WHERE ${staleJobSql()}
     RETURNING name, data, status, error, queue, run_at
     )
     SELECT recovered.name, recovered.data, recovered.status, recovered.error,
