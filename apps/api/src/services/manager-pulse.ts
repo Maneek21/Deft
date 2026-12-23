@@ -3,19 +3,17 @@ import { db } from '../lib/db.js';
 import { llm } from '../lib/llm.js';
 import { getOrgAIConfig } from '../lib/org-ai-config.js';
 import {
-  orgMembers,
-  users,
   tasks,
   messages,
   agentNudges,
   managerSettings,
   teamHealthSnapshots,
 } from '@deft/db/schema';
-import { eq, and, asc, gte, sql, ne, count as drizzleCount } from 'drizzle-orm';
-import { visibleTaskSql } from '../lib/task-visibility.js';
+import { eq, and, gte, sql } from 'drizzle-orm';
+import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
-import { calendarDayInZone, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { DEFTY_EMAIL } from '../lib/defty-identity.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
+import { teamPeople, workloadByPerson } from '../lib/team-workload.js';
 
 type HealthStatus = 'green' | 'yellow' | 'red';
 
@@ -58,28 +56,9 @@ export async function generateManagerPulse(
 
   const overloadThreshold = settings?.overload_threshold ?? 6;
 
-  // Get all org members except the manager
-  const members = await db
-    .select({
-      userId: orgMembers.user_id,
-      name: users.name,
-      role: orgMembers.role,
-    })
-    .from(orgMembers)
-    .innerJoin(users, eq(orgMembers.user_id, users.id))
-    .where(
-      and(
-        eq(orgMembers.org_id, orgId),
-        eq(orgMembers.is_active, true),
-        ne(orgMembers.user_id, managerId),
-        ne(users.kind, 'agent'),
-        eq(users.is_agent, false),
-        ne(users.email, DEFTY_EMAIL),
-      ),
-    )
-    // A fixed order, or the cards, actions, wins and model prompt can change
-    // order between two runs over the same data. The id separates equal names.
-    .orderBy(asc(users.name), asc(orgMembers.user_id));
+  // Everyone but the manager, in a fixed order, or the cards, actions, wins and
+  // model prompt can change order between two runs over the same data.
+  const members = await teamPeople(orgId, managerId);
 
   const now = new Date();
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -89,43 +68,19 @@ export async function generateManagerPulse(
   // for them (lib/task-dates.ts).
   const today = calendarDayInZone(await resolveViewerTimezone({ userId: managerId, orgId }), 0, now);
 
+  // Only tasks the manager may see (lib/task-visibility.ts), each for everyone it is assigned to.
+  const workload = await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId)], days: { today, week_end: today } });
+
   const healthCards: HealthCard[] = [];
   const actionItems: ActionItem[] = [];
   const wins: string[] = [];
 
   for (const member of members) {
-    // 1. Active tasks count — only "in flight" work (excludes backlog, done, cancelled)
-    const [activeTaskRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.org_id, orgId),
-          eq(tasks.assignee_id, member.userId),
-          // The pulse is the manager's: only tasks they may see (lib/task-visibility.ts).
-          visibleTaskSql(managerId),
-          eq(tasks.is_deleted, false),
-          sql`${tasks.status} IN ('todo', 'in_progress', 'in_review')`,
-        ),
-      );
-    const activeTasks = Number(activeTaskRow?.count ?? 0);
+    // 1. Active tasks: in flight, so not the backlog.
+    const activeTasks = workload.get(member.userId)?.active ?? 0;
 
-    // 2. Overdue tasks count
-    const [overdueRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.org_id, orgId),
-          eq(tasks.assignee_id, member.userId),
-          // The pulse is the manager's: only tasks they may see (lib/task-visibility.ts).
-          visibleTaskSql(managerId),
-          eq(tasks.is_deleted, false),
-          sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-          overdueSql(today),
-        ),
-      );
-    const overdueTasks = Number(overdueRow?.count ?? 0);
+    // 2. Overdue tasks
+    const overdueTasks = workload.get(member.userId)?.overdue ?? 0;
 
     // 3. Messages sent yesterday, in spaces the manager can read: a private
     // room, DM or group DM they are not in counts for nothing.

@@ -14,6 +14,7 @@ import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
+import { teamCard } from '../lib/team-workload.js';
 
 export const managerRoutes = new Hono();
 
@@ -340,5 +341,19 @@ managerRoutes.get('/team-health', async (c) => {
   } catch (err) {
     console.error('Failed to get team health:');
     return c.json({ error: 'Failed to get team health', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/manager/team-workload — each person's active, overdue and due-this-week tasks, as they are now
+managerRoutes.get('/team-workload', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Only owners and admins can see the team’s tasks', code: 'FORBIDDEN' }, 403);
+    }
+    return c.json(await teamCard(user.org_id, user.id));
+  } catch (err) {
+    console.error('Failed to get team workload:');
+    return c.json({ error: 'Failed to get team workload', code: 'INTERNAL_ERROR' }, 500);
   }
 });

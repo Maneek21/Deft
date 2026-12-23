@@ -20,13 +20,14 @@ import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibl
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
-import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
+import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
+import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
@@ -339,12 +340,16 @@ async function dispatchMentionNotifications(params: {
 // apps/api/src/lib/task-dependency.ts (shared with the agent add_dependency
 // tool). Imported at top of file.
 
-// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts)
+// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts), or with
+// ?person= the tasks of someone on the Team card that this owner or admin may see (lib/team-workload.ts)
 taskRoutes.get('/my', async (c) => {
   try {
     const user = c.get('user');
     const query = parseTaskListQuery(c.req.query());
     if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
+    const person = c.req.query('person');
+    const refusal = person === undefined ? null : await personListRefusal(user, person);
+    if (refusal) return c.json(refusal.body, refusal.status);
 
     const result = await db.select({
       id: tasks.id,
@@ -374,12 +379,10 @@ taskRoutes.get('/my', async (c) => {
       .where(
         and(
           // Primary assignee or co-assignee, in a live project.
-          assignedToUserSql(user.id),
-          liveProjectSql(),
-          eq(tasks.is_deleted, false),
-          eq(tasks.is_template, false),
-          eq(tasks.org_id, user.org_id),
-          isNull(tasks.parent_task_id),
+          assignedToUserSql(person ?? user.id),
+          listedTaskSql(user.org_id),
+          // A person sees all of their own tasks; of another's, those they may see.
+          person === undefined ? undefined : visibleTaskCondition(user.id),
           taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
@@ -628,6 +631,8 @@ taskRoutes.get('/table', async (c) => {
       return c.json({ error: 'Invalid table query', code: 'VALIDATION_ERROR' }, 400);
     }
     const query = parsed.data;
+    const refusal = query.personId === null ? null : await personListRefusal(user, query.personId);
+    if (refusal) return c.json(refusal.body, refusal.status);
     const decodedCursor = decodeTaskTableCursor(query.cursor);
     if (query.cursor && !decodedCursor) {
       return c.json({ error: 'Invalid cursor', code: 'INVALID_CURSOR' }, 400);
@@ -651,6 +656,7 @@ taskRoutes.get('/table', async (c) => {
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
+      personId: query.personId,
       assigneeIds: query.assigneeIds,
       priorities: query.priorities,
       statuses: query.statuses,
@@ -757,6 +763,8 @@ taskRoutes.get('/table/export', async (c) => {
     const user = c.get('user');
     const parsed = parseTaskTableQuery(c.req.query());
     if (!parsed.success) return c.json({ error: 'Invalid table query', code: 'VALIDATION_ERROR' }, 400);
+    const refusal = parsed.data.personId === null ? null : await personListRefusal(user, parsed.data.personId);
+    if (refusal) return c.json(refusal.body, refusal.status);
     const file = await exportTasksCsv(parsed.data, user, c.req.query('tz'), c.req.raw.signal);
     return new Response(file.body, {
       headers: {
