@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { EMBED_FRAME_ORIGINS } from '@deft/doc-schema/embeds';
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -39,6 +40,13 @@ test('page may connect only to itself and the configured API and live-connection
   assert.match(policy, /frame-ancestors 'none'/);
   assert.match(policy, /form-action 'self'/);
   assert.match(policy, /base-uri 'self'/);
+});
+
+test('page may frame only itself and the three players a document can show', () => {
+  const policy = pagePolicy({ NEXT_PUBLIC_API_URL: 'https://api.acme.deft.example', NEXT_PUBLIC_WS_URL: 'https://api.acme.deft.example' });
+  assert.deepEqual(policy.split('; ').filter((part) => /^(frame|child)-src /.test(part)), [`frame-src 'self' ${EMBED_FRAME_ORIGINS.join(' ')}`]);
+  // The other sites get nothing else: no script, connection, style or media from them.
+  for (const origin of EMBED_FRAME_ORIGINS) assert.equal(policy.split(origin).length, 2);
 });
 
 test('a ws or wss live-connection address is accepted and both forms are listed', () => {

@@ -38,6 +38,8 @@ import { fillReadOnlyLater } from '@/lib/document-read-only-fill';
 import type { BlockAuthor } from '@/lib/document-authorship';
 import { AuthorshipHover, CommentButton } from './document-editor-overlays';
 import { InlineLinkPopover, readLinkPopoverState, type InlineLinkState } from './inline-link-popover';
+import { EmbedForm, EmbedOfferBar } from './embed-overlays';
+import type { EmbedOffer } from '@/lib/editor/document-embeds';
 
 registerBuiltInCommands();
 
@@ -174,6 +176,11 @@ export function DocumentEditor({
   const subpageCreatedRef = useRef(onSubpageCreated);
   const editorRef = useRef<Editor | null>(null);
   const [linkPopover, setLinkPopover] = useState<InlineLinkState | null>(null);
+  const [embedForm, setEmbedForm] = useState(false);
+  const [embedOffer, setEmbedOffer] = useState<EmbedOffer | null>(null);
+  const openEmbedForm = useCallback(() => setEmbedForm(true), []);
+  const closeEmbedForm = useCallback(() => setEmbedForm(false), []);
+  const closeEmbedOffer = useCallback(() => setEmbedOffer(null), []);
   useEffect(() => {
     namesRef.current = names;
     noticeRef.current = onNotice;
@@ -226,8 +233,10 @@ export function DocumentEditor({
       onNavigateDocument: navigateDocument,
       onAgentEdit: agentEdited,
       onPersonTagged: personTagged,
+      onOpenEmbedForm: openEmbedForm,
+      onEmbedOffer: setEmbedOffer,
     }),
-    [ydoc, provider, user, nameFor, upload, documentId, reportNotice, subpageCreated, openLinkEditor, navigateDocument, agentEdited, personTagged],
+    [ydoc, provider, user, nameFor, upload, documentId, reportNotice, subpageCreated, openLinkEditor, navigateDocument, agentEdited, personTagged, openEmbedForm],
   );
   const editor = useEditor({
     immediatelyRender: false,
@@ -242,7 +251,11 @@ export function DocumentEditor({
   personTaggedRef.current = mentionReachState.tagged;
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
-    if (!editable) setLinkPopover(null);
+    if (!editable) {
+      setLinkPopover(null);
+      setEmbedForm(false);
+      setEmbedOffer(null);
+    }
   }, [editor, editable]);
   // Carets and agent-edit highlight labels (M9) drawn before the names arrived (or after they
   // changed) are drawn again, and once more just after mounting, when the Yjs binding has rendered
@@ -281,6 +294,8 @@ export function DocumentEditor({
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
       <EditorContent editor={editor} />
+      {editor && editable && embedOffer && <EmbedOfferBar editor={editor} offer={embedOffer} onClose={closeEmbedOffer} />}
+      {editor && editable && embedForm && <EmbedForm editor={editor} onClose={closeEmbedForm} onNotice={reportNotice} />}
       {editable && (
         <MentionReachNotes notes={mentionReachState.notes} className="sticky bottom-2 z-10 mt-2 w-fit max-w-full rounded-md border border-[var(--ghost-border)] bg-[var(--surface-container)] px-3 py-1.5 shadow-[var(--shadow-pop)]" />
       )}
@@ -300,14 +315,16 @@ export function DocumentEditor({
 }
 
 /** The document as stored (content_json), read-only, with no toolbar. */
-export function DocumentReadOnly({ content, onNavigateDocument }: {
+export function DocumentReadOnly({ content, onNavigateDocument, embedsAsLinks = false }: {
   content: JSONContent | null | undefined;
   onNavigateDocument?: (href: string) => void;
+  /** An earlier version: a Figma, YouTube or Loom block is a plain link. */
+  embedsAsLinks?: boolean;
 }) {
   const navigateRef = useRef(onNavigateDocument);
   useEffect(() => { navigateRef.current = onNavigateDocument; });
   const navigateDocument = useCallback((href: string) => navigateRef.current?.(href), []);
-  const extensions = useMemo(() => createDocumentReadOnlyExtensions({ onNavigateDocument: navigateDocument }), [navigateDocument]);
+  const extensions = useMemo(() => createDocumentReadOnlyExtensions({ onNavigateDocument: navigateDocument, embedsAsLinks }), [navigateDocument, embedsAsLinks]);
   const editor = useEditor({
     immediatelyRender: false,
     editable: false,
