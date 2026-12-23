@@ -8,7 +8,8 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
-import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { createTaskListChanges, withChangedTasks } from '@/lib/task-list-changes';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
@@ -126,6 +127,12 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
   };
 }
 
+/** The order each list comes in from the server. */
+const byPlace = (a: Task, b: Task) => a.sort_order - b.sort_order;
+const byLastChange = (a: Task, b: Task) => Date.parse(b.updated_at) - Date.parse(a.updated_at);
+/** What the page holds when it is My Tasks; a project's list goes by its id. */
+const MY_TASKS = 'my';
+
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
 const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
@@ -157,6 +164,8 @@ export default function TasksPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
+  /** Whose whole list `tasks` is: a project's, or My Tasks. Null for a page of the table, and for none. */
+  const shownListRef = useRef<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
@@ -331,6 +340,7 @@ export default function TasksPage() {
     // An unresolved/unavailable task or explicit project must never select an
     // unrelated first project. UUID task links resolve through their own read.
     if (!urlProject) {
+      shownListRef.current = null;
       setSelectedProject(null); setTasks([]);
       // The task this address names may have opened while the projects were read.
       setSelectedTask((open) => (open && taskParam && (taskParam === `${open.project_prefix}-${open.number}` || taskParam.endsWith(open.id)) ? open : null));
@@ -351,6 +361,7 @@ export default function TasksPage() {
       // A task that was opened from another project's task stays open.
       setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
       setTasks([]);
+      shownListRef.current = null;
       setTaskLoad('loading');
     }
     // The initial default project only names itself in the address. A
@@ -372,6 +383,8 @@ export default function TasksPage() {
   // page the user navigated to, not the one shown before it.
   const requestedTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
   const shownTablePageRef = useRef<TablePageAt>(FIRST_TABLE_PAGE);
+  /** The last whole read, ended or not. */
+  const listReadRef = useRef<Promise<unknown>>(Promise.resolve());
   /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
   const readTasks = useCallback(async (at: TablePageAt, move: boolean): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
@@ -415,6 +428,7 @@ export default function TasksPage() {
       if (tableResponse.ok) {
         const page = await tableResponse.json();
         if (!current()) return null;
+        shownListRef.current = null;
         setTasks(page.data);
         setTablePage((current) => ({
           ...current,
@@ -442,6 +456,7 @@ export default function TasksPage() {
       if (!res.ok) return false;
       const data = await res.json();
       if (!current()) return null;
+      shownListRef.current = MY_TASKS;
       setTasks(data);
       return true;
     }
@@ -451,12 +466,14 @@ export default function TasksPage() {
     if (!res.ok) return false;
     const data = await res.json();
     if (!current()) return null;
+    shownListRef.current = selectedProject.id;
     setTasks(data);
     return true;
-  }, [selectedProject, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile]);
+  }, [selectedProject?.id, currentProjectId, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
+    listReadRef.current = reading.catch(() => null);
     const request = taskLoadSeqRef.current;
     const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
     if (applied === null) return;
@@ -471,9 +488,40 @@ export default function TasksPage() {
     loadTasks();
   }, [loadTasks]);
 
+  /**
+   * Reads only these tasks of the list again (lib/task-list-changes.ts). A task that is not answered is not in the list
+   * any more, or not for this viewer. False when they could not be read.
+   */
+  const readChangedTasks = useCallback(async (ids: string[], gone?: ReadonlySet<string>): Promise<boolean> => {
+    // A whole read under way may be older than these changes: they come after it.
+    await listReadRef.current;
+    const list = isMyTasksView ? MY_TASKS : selectedProject?.id;
+    if (view === 'table' || !list || shownListRef.current !== list) return false;
+    const whole = taskLoadSeqRef.current;
+    const session = api.getAccessToken();
+    // A whole read that began meanwhile has the changes too.
+    const current = () => whole === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
+    const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${list}/tasks`;
+    try {
+      const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}`);
+      if (!current()) return true;
+      if (!res.ok) return false;
+      const rows = (await res.json() as Task[]).filter((row) => !gone?.has(row.id));
+      if (current()) setTasks((shown) => withChangedTasks(shown, ids, rows, isMyTasksView ? byLastChange : byPlace));
+      return true;
+    } catch {
+      return !current();
+    }
+  }, [isMyTasksView, selectedProject?.id, view]);
+  /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
+  const loadTask = async (id: unknown) => {
+    if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
+  };
+
   // Socket: live updates for the task list. Task events carry ids only; the
-  // list reloads through the audience-checked list endpoint, coalesced so a
-  // burst of events (bulk edits, agent writes) causes a single request.
+  // changed rows are read through the audience-checked list endpoint, those of
+  // one second together. The table reads its page again: its order, filters and
+  // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
@@ -484,10 +532,13 @@ export default function TasksPage() {
     if (!token) return;
     const socket = getSocket(token);
 
-    const refetch = createCoalescedRefetch(() => {
-      if (view !== 'table') return void loadTasks();
-      const asked = requestedTablePageRef.current;
-      void loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
+    const changes = createTaskListChanges({
+      readChanged: readChangedTasks,
+      readAll: () => {
+        if (view !== 'table') return loadTasks();
+        const asked = requestedTablePageRef.current;
+        return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
+      },
     });
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -495,29 +546,50 @@ export default function TasksPage() {
       shownIds: shownTaskIdsRef.current,
     });
     const onTaskEvent = (payload: TaskEventPayload) => {
-      if (taskEventConcernsList(payload, scope())) refetch.schedule();
+      if (!taskEventConcernsList(payload, scope())) return;
+      const ids = taskEventIds(payload);
+      const fields = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
+      // The table does not show the place on the board.
+      if (view === 'table' && fields.length > 0 && fields.every((field) => field === 'sort_order')) return;
+      // Another parent changes the rows of both parents, and the event names neither.
+      if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')) changes.everything();
+      else changes.changed(ids);
     };
     const onDeleted = (payload: TaskEventPayload) => {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
+      changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
-      if (view === 'table') refetch.schedule();
+      if (view === 'table') changes.everything();
+    };
+    // What changed while the connection was lost was told to nobody here. The server says `presence:init` once this
+    // connection hears the workspace again.
+    let lost = false;
+    const onLost = () => { lost = true; };
+    const onBack = () => {
+      if (!lost) return;
+      lost = false;
+      changes.everything();
     };
 
     socket.on('task:created', onTaskEvent);
     socket.on('task:updated', onTaskEvent);
     socket.on('task:bulk_updated', onTaskEvent);
     socket.on('task:deleted', onDeleted);
+    socket.on('disconnect', onLost);
+    socket.on('presence:init', onBack);
 
     return () => {
-      refetch.cancel();
+      changes.cancel();
+      socket.off('disconnect', onLost);
+      socket.off('presence:init', onBack);
       socket.off('task:created', onTaskEvent);
       socket.off('task:updated', onTaskEvent);
       socket.off('task:bulk_updated', onTaskEvent);
       socket.off('task:deleted', onDeleted);
     };
-  }, [selectedProject, isMyTasksView, loadTasks, view]);
+  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view]);
 
   // Load org members for assignee dropdown in bulk actions
   useEffect(() => {
@@ -912,7 +984,7 @@ export default function TasksPage() {
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
-    if (code === 'TASK_STALE') await loadTasks();
+    if (code === 'TASK_STALE') await loadTask(taskId);
     return false;
   };
 
@@ -1009,7 +1081,7 @@ export default function TasksPage() {
   };
 
   const handleTaskCreated = (result?: TaskQuickCreateResult) => {
-    loadTasks();
+    void loadTask(result?.task?.id);
     setQuickCreateOpen(false);
     showAgentDispatchNotice(result?.task, result?.agentDispatchNotice ?? null);
   };
@@ -1035,7 +1107,7 @@ export default function TasksPage() {
     const res = await api.post(`/api/tasks/${taskId}/duplicate`);
     if (res.ok) {
       const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
-      await loadTasks(); // refresh
+      await loadTask(copy?.id);
       showAgentDispatchNotice(copy);
       return;
     }

@@ -1,6 +1,6 @@
 /**
- * The task lists a page reads: GET /api/projects/:id/tasks, /api/tasks/my and /api/tasks/table, with and
- * without the descriptions (`?without=description`).
+ * The task lists a page reads: GET /api/projects/:id/tasks, /api/tasks/my and /api/tasks/table, without the
+ * descriptions (`?without=description`) and only for changed tasks (`?ids=`).
  *
  * Run: DEFT_TEST_DATABASE_URL=postgres://…/deft_test npx tsx --test test/task-list-fields-db.test.ts
  */
@@ -53,6 +53,7 @@ const read = async (user: string, path: string) => {
   const body = await res.json() as Row[] | { data: Row[] };
   return Array.isArray(body) ? body : body.data;
 };
+const ids = (rows: Row[]) => rows.map((row) => row.id).sort();
 const LISTS = [`/api/projects/${project}/tasks`, '/api/tasks/my', `/api/tasks/table?project_id=${project}`];
 const ask = (path: string, query: string) => `${path}${path.includes('?') ? '&' : '?'}${query}`;
 
@@ -68,5 +69,35 @@ test('a list asked without descriptions is the same list without them, and does 
     assert.deepEqual(short, full.map(({ description: _description, ...row }) => row), path);
     assert.doesNotMatch(said, /"tasks"\."description"/, path);
     assert.deepEqual(await read(member, ask(path, 'without=something')), full, `${path}: an unknown value changes nothing`);
+  }
+});
+
+test('only the rows of the tasks asked for, and a parent for its subtask', { skip }, async () => {
+  const { member, member2, guest } = fx.people;
+  const path = LISTS[0]!;
+  const whole = new Map((await read(member2, path)).map((row) => [row.id, row]));
+  assert.deepEqual(await read(member2, ask(path, `ids=${T.open}`)), [whole.get(T.open)], 'the row is the one the whole list has');
+  assert.deepEqual(ids(await read(member2, ask(path, `ids=${T.open},${T.secret},${T.open}`))), [T.open, T.secret].sort());
+  for (const user of [member, member2, guest]) assert.deepEqual(ids(await read(user, ask(path, `ids=${T.child}`))), [T.open]);
+  assert.deepEqual(await read(member2, ask(path, `ids=${T.away},${randomUUID()}`)), [], 'not of this project');
+  assert.deepEqual(ids(await read(member, ask('/api/tasks/my', `ids=${T.away},${T.child},${T.secret}`))), [T.away, T.open].sort());
+});
+
+test('a task hidden from the reader is not answered, nor the parent of a hidden subtask', { skip }, async () => {
+  const { member, member2, guest, outsider } = fx.people;
+  const path = LISTS[0]!;
+  for (const user of [member, guest]) {
+    assert.deepEqual(await read(user, ask(path, `ids=${T.secret}`)), []);
+    assert.deepEqual(await read(user, ask(path, `ids=${T.secretChild}`)), []);
+  }
+  assert.deepEqual(ids(await read(member2, ask(path, `ids=${T.secretChild}`))), [T.other]);
+  assert.equal((await fx.request(outsider, 'GET', ask(path, `ids=${T.open}`))).status, 404);
+  assert.equal((await fx.request(guest, 'GET', `/api/projects/${elsewhere}/tasks?ids=${T.away}`)).status, 404);
+});
+
+test('ids that name no task, or more than 50, are refused', { skip }, async () => {
+  for (const path of LISTS.slice(0, 2)) for (const value of ['', ',', Array.from({ length: 51 }, randomUUID).join(',')]) {
+    const res = await fx.request(fx.people.member, 'GET', ask(path, `ids=${value}`));
+    assert.deepEqual([res.status, (await res.json() as Row).code], [400, 'VALIDATION_ERROR']);
   }
 });

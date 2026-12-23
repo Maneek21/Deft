@@ -27,7 +27,7 @@ import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
-import { withDescriptions } from '../lib/task-list-query.js';
+import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
@@ -329,16 +329,18 @@ async function dispatchMentionNotifications(params: {
 // apps/api/src/lib/task-dependency.ts (shared with the agent add_dependency
 // tool). Imported at top of file.
 
-// GET /api/tasks/my — my tasks across all projects (?without=description: lib/task-list-query.ts)
+// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts)
 taskRoutes.get('/my', async (c) => {
   try {
     const user = c.get('user');
+    const query = parseTaskListQuery(c.req.query());
+    if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
 
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      ...(withDescriptions(c.req.query('without')) ? { description: tasks.description } : {}),
+      ...(query.descriptions ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -368,6 +370,7 @@ taskRoutes.get('/my', async (c) => {
           eq(tasks.is_template, false),
           eq(tasks.org_id, user.org_id),
           isNull(tasks.parent_task_id),
+          taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
       .orderBy(desc(tasks.updated_at));
@@ -661,7 +664,7 @@ function tableCursorCondition(keys: TableOrderKey[], values: Array<string | numb
   return or(...branches)!;
 }
 
-// GET /api/tasks/table — the server-backed query used only by Table view (?without=description).
+// GET /api/tasks/table — the server-backed query used only by Table view (?without=description leaves that out).
 taskRoutes.get('/table', async (c) => {
   try {
     const user = c.get('user');
@@ -755,7 +758,7 @@ taskRoutes.get('/table', async (c) => {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      ...(withDescriptions(c.req.query('without')) ? { description: tasks.description } : {}),
+      ...(c.req.query('without') === 'description' ? {} : { description: tasks.description }),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -2701,10 +2704,15 @@ taskRoutes.patch('/:id', async (c) => {
       emitOrgTaskEvent(user.org_id, 'task:description_changed', { id: taskId, project_id: existingTask.project_id });
     }
 
-    // If status changed: broadcast and post system message in linked spaces
-    if (committedNextStatus) {
-      emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });
+    // Lists show every other field: one event for the whole change.
+    const listFields = Object.keys(updateData).filter((field) => field !== 'description' && field !== 'updated_at');
+    if (labelsChanged) listFields.push('labels');
+    if (listFields.length > 0) {
+      emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: listFields });
+    }
 
+    // If status changed: post system message in linked spaces
+    if (committedNextStatus) {
       // Task 5.7 — enqueue workflow-execute for rules matching this
       // status change (trigger_type='task.status_changed' +
       // trigger_config.to_status === new status).

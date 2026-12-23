@@ -1,9 +1,10 @@
 /**
  * Task events from the org room carry identifiers only (task id, project id,
  * names of changed fields). Lists never apply them as task data: they decide
- * whether the event can concern the current list and, if so, reload it
- * through the audience-checked list endpoint. Reloads are coalesced so a bulk
- * change or a burst of agent writes causes one request, not one per task.
+ * whether the event can concern the current list and, if so, read the changed
+ * tasks (lib/task-list-changes.ts) or the whole list through the
+ * audience-checked list endpoint. Reloads are coalesced so a bulk change or a
+ * burst of agent writes causes one request, not one per task.
  */
 
 export type TaskEventPayload = {
@@ -11,6 +12,7 @@ export type TaskEventPayload = {
   task_id?: unknown;
   task_ids?: unknown;
   project_id?: unknown;
+  changed_fields?: unknown;
 };
 
 export type TaskListScope = {

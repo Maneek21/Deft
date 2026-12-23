@@ -202,6 +202,33 @@ test('W2-a5a-1: task:updated reaches the org room with identifiers and changed f
   }
 });
 
+test('a change of any other field a list shows reaches the org room once, with the field names and no values', async () => {
+  const taskId = await createRestrictedTask();
+  const harness = await socketHarness({ other: principal(OTHER, `w2a5a-fields-${stamp}`) });
+  try {
+    const other = await harness.open('other');
+    const told = () => other.events.filter((e) => e.event === 'task:updated' && e.data?.id === taskId);
+    const changes: Array<[Record<string, unknown>, string[]]> = [
+      [{ title: SECRET_COMMENT }, ['title']],
+      [{ priority: 'p0', due_date: '2026-12-31' }, ['due_date', 'priority']],
+      [{ sort_order: 1500 }, ['sort_order']],
+      [{ status: 'in_progress', title: 'Both' }, ['status', 'title']],
+    ];
+    for (const [index, [change, fields]] of changes.entries()) {
+      const patched = await callTasks(OWNER, 'PATCH', `/api/tasks/${taskId}`, change);
+      assert.equal(patched.status, 200, patched.text);
+      await waitFor(() => told().length === index + 1, `${Object.keys(change).join(', ')} delivered`);
+      const { data } = told()[index]!;
+      assertIdentifierOnly('task:updated', data);
+      assert.deepEqual([...data.changed_fields].sort(), fields);
+    }
+    assert.equal((await callTasks(OWNER, 'PATCH', `/api/tasks/${taskId}`, { title: 'Both' })).status, 400);
+    assert.equal(told().length, changes.length, 'the same title again is no change');
+  } finally {
+    await harness.close();
+  }
+});
+
 test('a changed description is told to whoever has the task open, with identifiers only and no list event', async () => {
   const taskId = await createRestrictedTask();
   const harness = await socketHarness({ other: principal(OTHER, `w2a5a-description-${stamp}`) });

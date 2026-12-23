@@ -61,7 +61,12 @@ const TASKS = [task(4, 'Saddle stitch and trim', 'todo'), task(3, 'Print run on 
 // __deftHold waits for its promise. With `keeps` the server keeps what a change sends, and refuses one that names an older
 // version of the task, as the real one does.
 const SERVER = `(() => { const data = window.__deftTestData; const all = [...data.tasks, ...data.unlisted]; let projectReads = 0;
-  const asked = (rows, full) => (new URLSearchParams(full.split('?')[1]).get('without') === 'description' ? rows.map(({ description, ...row }) => row) : [...rows]);
+  const asked = (rows, full) => {
+    const query = new URLSearchParams(full.split('?')[1]);
+    const ids = query.get('ids')?.split(',');
+    const some = ids ? rows.filter((row) => ids.includes(row.id) || data.unlisted.some((child) => child.parent_task_id === row.id && ids.includes(child.id))) : rows;
+    return query.get('without') === 'description' ? some.map(({ description, ...row }) => row) : [...some];
+  };
   const answer = (method, bare, full) => {
   if (data.failing.includes(method + ' ' + bare)) return { status: 500, body: { error: 'Unavailable' } };
   if (method + ' ' + bare in data.refused) return data.refused[method + ' ' + bare];
@@ -772,6 +777,94 @@ test('no list reads the descriptions, and an open task shows its own', async (t)
     for (const path of lists) assert.equal(new URLSearchParams(path.split('?')[1]).get('without'), 'description', path);
     assert.deepEqual(errors, []);
   }
+});
+
+/** Every read of the board since `from`: 'all', or the tasks it asked for. */
+const boardReads = (page: any, from = 0): Promise<string[]> => page.evaluate((start: number) => (window as any).__deftApiCalls
+  .filter((c: any) => c.method === 'GET' && /^\/api\/(projects\/p1\/tasks|tasks\/my)\?/.test(c.path)).slice(start)
+  .map((c: any) => new URLSearchParams(c.path.split('?')[1]).get('ids') ?? 'all'), from);
+/** Changes what the server has, then says so as it does: the change and the event in one step. */
+const changed = (page: any, id: string, change: Record<string, unknown> | null, event = 'task:updated', more: Record<string, unknown> = {}) => page.evaluate(([taskId, fields, name, extra]: any[]) => {
+  const data = (window as any).__deftTestData;
+  if (!fields) data.tasks = data.tasks.filter((row: any) => row.id !== taskId);
+  else if (data.tasks.some((row: any) => row.id === taskId)) data.tasks = data.tasks.map((row: any) => (row.id === taskId ? { ...row, ...fields, updated_at: new Date(Date.parse(row.updated_at) + 1000).toISOString() } : row));
+  else data.tasks = [...data.tasks, { ...data.tasks[0], id: taskId, ...fields }];
+  (window as any).__deftDeliver(name, { id: taskId, project_id: 'p1', ...extra });
+}, [id, change, event, more]);
+
+test('a changed task is read alone, those of one second together, on the board and in My Tasks', async (t) => {
+  for (const at of ['/tasks?project=p1&view=board', '/tasks?view=my']) {
+    const { page, errors } = await open(t, { at, tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+    const card = (id: string) => page.locator(`[data-task-card="${id}"]`).first();
+    await card('t3').waitFor();
+    await page.waitForTimeout(300);
+    const before = (await boardReads(page)).length;
+    await changed(page, 't4', { title: 'Trim, then stitch', status: 'done' });
+    await changed(page, 't50', { title: 'Pack the boxes', number: 50, sort_order: 50 }, 'task:created');
+    await column(page, 'done').getByText('Trim, then stitch').waitFor();
+    await card('t50').getByText('Pack the boxes').waitFor();
+    // One that this person may not see any more is not answered.
+    await changed(page, 't3', null);
+    await card('t3').waitFor({ state: 'detached' });
+    // A deleted one is named by its event: nothing to read.
+    await changed(page, 't50', null, 'task:deleted');
+    await card('t50').waitFor({ state: 'detached' });
+    await page.waitForTimeout(1200);
+    assert.deepEqual(await boardReads(page, before), ['t4,t50', 't3'], at);
+    assert.equal(await card('t7').count(), 1);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('the whole board is read again after a lost connection, a new parent and a change of more than 50 tasks', async (t) => {
+  const { page } = await open(t);
+  await page.locator('[data-task-card="t3"]').first().waitFor();
+  await page.waitForTimeout(300);
+  const before = (await boardReads(page)).length;
+  const steps: Array<() => Promise<unknown>> = [
+    () => page.evaluate(() => { const say = (window as any).__deftDeliver; say('disconnect'); say('connect'); say('presence:init', []); }),
+    () => changed(page, 't4', {}, 'task:updated', { changed_fields: ['parent_task_id'] }),
+    () => page.evaluate(() => (window as any).__deftDeliver('task:bulk_updated', { project_id: 'p1', task_ids: Array.from({ length: 51 }, (_, n) => `t${n + 100}`) })),
+  ];
+  for (const [index, step] of steps.entries()) {
+    await step();
+    await page.waitForFunction(([start]: number[]) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.startsWith('/api/projects/p1/tasks?')).length > start, [before + index]);
+  }
+  await page.evaluate(() => (window as any).__deftDeliver('presence:init', []));
+  await page.waitForTimeout(1300);
+  assert.deepEqual(await boardReads(page, before), ['all', 'all', 'all'], 'and not when no connection was lost');
+});
+
+test('a read that began before a task was deleted does not bring it back, and one that fails is followed by the whole board', async (t) => {
+  const { page } = await open(t);
+  const card = page.locator('[data-task-card="t4"]').first();
+  await card.waitFor();
+  await page.waitForTimeout(300);
+  const before = (await boardReads(page)).length;
+  // The answer is made before the deletion and arrives after it.
+  await page.evaluate(() => {
+    const w = window as any;
+    const server = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      const answer = server(method, bare, full);
+      return full.includes('ids=t4') ? new Promise((resolve) => { w.__late = () => { w.__deftApiOverride = server; resolve(answer); }; }) : answer;
+    };
+  });
+  await changed(page, 't4', { title: 'Too late' });
+  await page.waitForFunction(() => (window as any).__late);
+  await changed(page, 't4', null, 'task:deleted');
+  await card.waitFor({ state: 'detached' });
+  await page.evaluate(() => (window as any).__late());
+  await page.waitForTimeout(200);
+  assert.equal(await card.count(), 0);
+  await page.evaluate(() => {
+    const w = window as any;
+    const server = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => (full.includes('ids=') ? { status: 500, body: {} } : server(method, bare, full));
+  });
+  await changed(page, 't3', { title: 'Read with the rest' });
+  await page.getByText('Read with the rest').first().waitFor();
+  assert.deepEqual(await boardReads(page, before), ['t4', 't3', 'all']);
 });
 
 test('an open task that the person may no longer see closes and says so; a half-written comment is kept', async (t) => {
