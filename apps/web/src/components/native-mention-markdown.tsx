@@ -96,7 +96,7 @@ function typedEmptyLines() {
     tree.children = kept;
   };
 }
-type HtmlNode = { type: string; tagName?: string; value?: string; children?: HtmlNode[] };
+export type HtmlNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HtmlNode[] };
 /** The formatter writes a line break after every `<br>`. A chat message keeps line breaks, so that drew a second one. */
 function oneLinePerBreak() {
   return (tree: HtmlNode) => {
@@ -141,4 +141,14 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
     rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+}
+/** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */
+export function chatMarkdownTree(content: string): HtmlNode {
+  let read: HtmlNode = { type: 'root', children: [{ type: 'text', value: content }] };
+  // A plain function without hooks: the tree is taken after the sanitizer, and what it draws is not used.
+  try {
+    ReactMarkdown({ children: content, remarkPlugins: [remarkGfm, nativeReferences, [messageFormatting, { chat: true, linkifyTasks: true, broadcasts: false }]],
+      rehypePlugins: [[rehypeSanitize, defaultSchema], () => (tree: HtmlNode) => { read = tree; }] });
+  } catch { /* As in chat: shown as written. */ }
+  return read;
 }
