@@ -3,6 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import {
   cellKey,
   columnIndexToLetter,
+  neutralizeCsvCell,
   parseIsoDateToSerial,
   MIN_EXCEL_SERIAL,
   type ColumnMeta,
@@ -122,7 +123,8 @@ export function sheetToXlsx(title: string, snapshot: SheetSnapshotV1, computed: 
     const longest = value.split('\n').reduce((most, line) => Math.max(most, line.length), 0);
     widths[col] = Math.max(widths[col]!, longest + (bold ? 1 : 0));
     // Excel would read text like =A1 as a formula once someone edits the cell; the prefix keeps it text.
-    const style = styles.get(format, { bold, quoted: /^[=+\-@]/.test(value), wrap: value.includes('\n') });
+    // Which text needs it is the rule of the CSV export.
+    const style = styles.get(format, { bold, quoted: neutralizeCsvCell(value) !== value, wrap: value.includes('\n') });
     return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${cellText(value)}</t></is></c>`;
   };
   const cell = (ref: string, col: number, value: ComputedCellValue, meta: ColumnMeta | undefined, format: string): string => {
@@ -131,6 +133,8 @@ export function sheetToXlsx(title: string, snapshot: SheetSnapshotV1, computed: 
     if (value.t === 'error' && EXCEL_ERRORS.has(value.e)) return `<c r="${ref}" t="e"><v>${value.e}</v></c>`;
     // A checkbox column shows "yes" and 1 as checked, so they are written as the yes/no they stand for.
     if (meta?.type === 'checkbox' && (value.d === 'TRUE' || value.d === 'FALSE')) return `<c r="${ref}" t="b"><v>${value.d === 'TRUE' ? 1 : 0}</v></c>`;
+    // A column of choices shows its labels, also for a choice stored as a number.
+    if (meta?.type === 'select') return text(ref, col, value.d, '');
     const number = value.t === 'number' ? value.v : value.t === 'string' && meta?.type === 'date' ? parseIsoDateToSerial(value.v) : null;
     // Excel counts the days before March 1900 differently, so those dates are written as text.
     if (number !== null && Number.isFinite(number) && (meta?.type !== 'date' || number >= MIN_EXCEL_SERIAL)) {

@@ -57,6 +57,24 @@ test('text that starts with = + - @ stays text, and markup or control characters
   assert.match(cellXml(bytes, 'A7'), /_x005F_x0041_/);
 });
 
+test('text that starts with white space and then = + - @ is marked as text, as in the CSV export', () => {
+  const texts = [' =1+1', '\n+1', '\u00a0-2', '\t@SUM(A1)', 'a =1', '1-2'];
+  const bytes = write(sheet([{ type: 'text', name: ' =B1' }], texts.map((t) => [t])));
+  const marked = (ref: string) => {
+    const xfs = [.../<cellXfs[^>]*>(.*?)<\/cellXfs>/.exec(partOf(bytes, 'xl/styles.xml'))![1]!.matchAll(/<xf [^>]*>/g)];
+    return xfs[Number(/ s="(\d+)"/.exec(cellXml(bytes, ref))![1])]![0].includes('quotePrefix="1"');
+  };
+  assert.deepEqual(['A1', ...texts.map((_, n) => `A${n + 2}`)].map(marked), [true, true, true, true, true, false, false]);
+});
+
+test('a column of choices is written with the labels it shows', () => {
+  const options = [{ id: '1', label: 'High', color: 'red' }, { id: '2', label: 'Low', color: 'gray' }] as unknown as ColumnMeta['options'];
+  const bytes = write(sheet([{ name: 'Priority', type: 'select', options }], [[1], ['2'], [7]]));
+  assert.match(cellXml(bytes, 'A2'), /inlineStr.*>High</);
+  assert.match(cellXml(bytes, 'A3'), /inlineStr.*>Low</);
+  assert.match(cellXml(bytes, 'A4'), /inlineStr.*>7</);
+});
+
 test('columns are as wide as their text, within bounds, and unused ones are left out', () => {
   const xml = partOf(write(sheet([{}, { name: 'Note' }, {}], [['x', 'n'.repeat(300), null], [null, null, null]])), 'xl/worksheets/sheet1.xml');
   assert.deepEqual([...xml.matchAll(/<col [^>]*width="([\d.]+)"/g)].map((m) => Number(m[1])), [10, 60]);
