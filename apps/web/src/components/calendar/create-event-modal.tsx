@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useId } from 'react';
+import { useState, useContext, useEffect, useRef, useCallback, useId } from 'react';
 import { api } from '@/lib/api';
+import { AuthContext } from '@/lib/auth-context';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { calendarMemberDisplayName, calendarMemberMatches } from '@/lib/calendar-members';
 import type { CalEvent } from '@/lib/calendar';
@@ -42,6 +43,8 @@ export function CreateEventModal({
   const [location, setLocation] = useState(initial?.location ?? '');
   const [attendees, setAttendees] = useState<OrgMember[]>(initial?.attendees ?? []);
   const [allMembers, setAllMembers] = useState<OrgMember[]>([]);
+  const [membersRead, setMembersRead] = useState(false);
+  const viewerRole = useContext(AuthContext)?.user?.role;
   const [attendeeSearch, setAttendeeSearch] = useState('');
   const [showAttendeeDropdown, setShowAttendeeDropdown] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -55,7 +58,9 @@ export function CreateEventModal({
 
   useEffect(() => {
     api.get('/api/members').then(async res => {
-      if (res.ok) setAllMembers(await res.json());
+      if (!res.ok) return;
+      setAllMembers(await res.json());
+      setMembersRead(true);
     }).catch(() => {});
   }, []);
 
@@ -66,6 +71,10 @@ export function CreateEventModal({
     !attendees.some(a => a.id === m.id) &&
     calendarMemberMatches(m, attendeeSearch)
   );
+
+  // Known only once the members are read, and not to a guest, who receives no one's email.
+  const outside = !membersRead || viewerRole === 'guest' ? [] : attendees.filter((a) =>
+    !allMembers.some((m) => m.email && a.email && m.email.trim().toLowerCase() === a.email.trim().toLowerCase()));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,6 +238,12 @@ export function CreateEventModal({
                 );
               })}
             </div>
+          )}
+          {outside.length > 0 && (
+            <p role="note" className="mb-2 text-[12px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+              <span className="font-semibold">{outside.map(calendarMemberDisplayName).join(', ')}</span>
+              {' '}Not in this workspace: they won&apos;t be told.
+            </p>
           )}
           <div className="relative">
             <input

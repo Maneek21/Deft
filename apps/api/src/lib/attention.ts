@@ -794,7 +794,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
 }
 
 /** Emit only to an owner who may still open the item; never with action params. */
-async function emitAttention(event: 'attention:new' | 'attention:updated', item: typeof attentionItems.$inferSelect) {
+export async function emitAttention(event: 'attention:new' | 'attention:updated', item: typeof attentionItems.$inferSelect) {
   try {
     const current = await loadVisibleAttentionSnapshot(item);
     if (!current) return;

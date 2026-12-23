@@ -7,6 +7,7 @@ import { AlertTriangle, Bell, CheckCircle2, History } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { AccessRequestActions, ClosedAccessRequest, accessRequestIdOf, useClosedAccessRequests } from '@/components/access-request-actions';
 import { AttentionRow, RowActionHelp, RowActionHelpButton, rowActionsOf } from '@/components/attention-row';
+import { eventRowParts } from '@/components/calendar/event-reply';
 import { Callout } from '@/components/controls/callout';
 import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
 import { EmptyState } from '@/components/empty-state';
@@ -262,7 +263,7 @@ export default function InboxPage() {
             onDone={() => { closedRequests.dismiss(accessRequestIdOf(item)); void refresh(); }} />,
         } : item.kind === 'document_shared' ? {
           display: sharedWithYouRow(item, names, chats) ?? undefined,
-        } : {})}
+        } : eventRowParts(item, () => { void refresh(); }))}
         onSeen={() => markSeen(item.id)}
         onAcknowledge={() => acknowledge(item.id)}
         onResolve={() => resolve(item.id)}

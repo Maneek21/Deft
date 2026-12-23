@@ -16,6 +16,8 @@ export type CalEvent = {
   documents?: Array<{ id: string; title: string }>;
   /** False when the viewer is an attendee of someone else's event: read-only. */
   viewer_is_owner?: boolean;
+  /** True when the viewer is on someone else's event and can say yes, maybe or no. */
+  viewer_can_reply?: boolean;
 };
 
 /** `legacy`: the id is an old note id (from the API's `notes` key), not a document id. */

@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+// The event window, an inbox row and the event form, mounted in Chromium: a
+// person on an event answers in both places and can change it; its organizer
+// sees the answers and no buttons; the form says who won't be told.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} });',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
+};
+let browser: any;
+let script = '';
+const at = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
+
+before(async () => {
+  const from = (file: string) => JSON.stringify(path.join(web, 'src', file));
+  const bundle = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthContext } from ${from('lib/auth-context.tsx')};
+import { EventDetailModal } from ${from('components/calendar/event-detail-modal.tsx')};
+import { CreateEventModal } from ${from('components/calendar/create-event-modal.tsx')};
+import { AttentionRow } from ${from('components/attention-row.tsx')};
+import { eventRowParts } from ${from('components/calendar/event-reply.tsx')};
+window.show = (what, value, role = 'member') => {
+  const noop = () => {};
+  const child = what === 'event' ? createElement(EventDetailModal, { event: value, onClose: noop, onAnswered: () => { window.told = (window.told ?? 0) + 1; } })
+    : what === 'form' ? createElement(CreateEventModal, { onClose: noop, onCreated: () => { window.saved = true; }, editEvent: value })
+    : createElement(AttentionRow, { item: value, ...eventRowParts(value, () => { window.done = true; }), onSeen: noop, onAcknowledge: noop, onResolve: noop, onSnooze: noop });
+  createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider,
+    { value: { user: { id: 'u-mia', email: 'Mia@Example.test', role }, org: { id: 'o' }, sessionCacheScope: 's' } }, child));
+};`,
+      resolveDir: web, loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', banner: { js: 'var process = { env: {} };' }, jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') }, loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"' },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  script = bundle.outputFiles[0].text;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+const MEMBERS = [{ id: 'u-mia', name: 'Mia', email: 'mia@example.test' }, { id: 'u-noah', name: 'Noah', email: 'noah@example.test' }];
+type Sent = { method: string; path: string; body: any };
+
+async function open(what: 'event' | 'form' | 'row', value: unknown, options: { role?: string; reply?: { status: number; code: string }; spaces?: unknown[] } = {}) {
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(6000);
+  const sent: Sent[] = [];
+  const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === '/calendar') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (request.method() === 'POST' || request.method() === 'PATCH') {
+      sent.push({ method: request.method(), path: url.pathname, body: request.postDataJSON() });
+      return route.fulfill({ status: options.reply?.status ?? 200, headers, json: options.reply ? { error: 'x', code: options.reply.code } : {} });
+    }
+    if (url.pathname === '/api/members') return route.fulfill({ headers, json: options.role === 'guest' ? MEMBERS.map((m) => ({ ...m, email: null })) : MEMBERS });
+    if (url.pathname === '/api/spaces') return route.fulfill({ headers, json: options.spaces ?? [] });
+    return route.abort();
+  });
+  await tab.goto('http://127.0.0.1/calendar');
+  await tab.addScriptTag({ content: script });
+  await tab.evaluate(([w, v, r]: any) => (window as any).show(w, v, r), [what, value, options.role]);
+  return { tab, sent };
+}
+
+const EVENT = {
+  id: 'event-1', title: 'Planning', body: null, event_type: 'calendar_event', url: null, timestamp: at(24), source: 'native',
+  viewer_is_owner: false, viewer_can_reply: true,
+  metadata: { start: at(24), end: at(25), status: 'confirmed', attendees: [{ email: 'mia@example.test', displayName: 'Mia' }, { email: 'noah@example.test', displayName: 'Noah', responseStatus: 'declined' }] },
+};
+const pressed = (tab: any) => tab.locator('[role=group] button[aria-pressed=true]').allInnerTexts();
+
+test('event window: a person on the event answers, and changes the answer', async () => {
+  const { tab, sent } = await open('event', EVENT);
+  const group = tab.getByRole('group', { name: 'Your answer to Planning' });
+  await group.waitFor();
+  assert.deepEqual(await pressed(tab), []);
+  await group.getByRole('button', { name: 'Yes', exact: true }).click();
+  await tab.getByTestId('event-attendee').filter({ hasText: 'Mia' }).getByText('Going').waitFor();
+  assert.deepEqual(await pressed(tab), ['Yes']);
+  await group.getByRole('button', { name: 'Maybe' }).focus();
+  await tab.keyboard.press('Enter');
+  await tab.getByTestId('event-attendee').filter({ hasText: 'Mia' }).getByText('Maybe').waitFor();
+  assert.deepEqual(sent, [
+    { method: 'POST', path: '/api/events/event-1/reply', body: { response: 'accepted' } },
+    { method: 'POST', path: '/api/events/event-1/reply', body: { response: 'tentative' } },
+  ]);
+  assert.equal(await tab.evaluate(() => (window as any).told), 2);
+  await tab.close();
+});
+
+test('event window: the organizer, and anybody who can\'t answer, gets no buttons', async () => {
+  for (const change of [{ viewer_is_owner: true, viewer_can_reply: false }, { viewer_can_reply: false }, { viewer_can_reply: undefined }]) {
+    const { tab } = await open('event', { ...EVENT, ...change });
+    await tab.getByTestId('event-attendee').filter({ hasText: 'Noah' }).getByText('Declined').waitFor();
+    assert.equal(await tab.getByRole('group', { name: /Your answer/ }).count(), 0);
+    await tab.close();
+  }
+});
+
+test('event window: an answer that was refused is said, and the old one stays', async () => {
+  const { tab } = await open('event', EVENT, { reply: { status: 409, code: 'EVENT_PAST' } });
+  await tab.getByRole('button', { name: 'No', exact: true }).click();
+  await tab.getByRole('alert').getByText('This event is over.').waitFor();
+  assert.deepEqual(await pressed(tab), []);
+  await tab.close();
+});
+
+const ROW = {
+  id: 'i1', kind: 'event_invite', lane: 'needs_you', priority: 'normal', state: 'open_seen', source_type: 'calendar', source_id: 'event-1',
+  title: 'Invitation: Planning', body: 'stored', link: null, last_event_at: at(0), event_count: 1, snoozed_until: null, created_at: at(0), approval: null,
+  metadata: { notice: 'invite', event_title: 'Planning', start: at(24), end: at(25) },
+};
+
+test('inbox row: the three answers, with no page to open for a guest', async () => {
+  const { tab, sent } = await open('row', ROW, { role: 'guest' });
+  await tab.getByRole('group', { name: 'Your answer to Planning' }).getByRole('button', { name: 'No', exact: true }).click();
+  await tab.waitForFunction(() => (window as any).done === true);
+  assert.deepEqual(sent.map((one) => one.body), [{ response: 'declined' }]);
+  assert.equal(await tab.getByRole('link').count(), 0);
+  await tab.close();
+});
+
+test('inbox row: a given answer is shown, and a past or cancelled event asks nothing', async () => {
+  const given = await open('row', { ...ROW, state: 'resolved', metadata: { ...ROW.metadata, reply: 'accepted' } });
+  await given.tab.getByRole('group').waitFor();
+  assert.deepEqual(await pressed(given.tab), ['Yes']);
+  await given.tab.close();
+  for (const metadata of [{ notice: 'cancelled' }, { start: at(-3), end: at(-2) }]) {
+    const { tab } = await open('row', { ...ROW, metadata: { ...ROW.metadata, ...metadata } });
+    await tab.getByText('Invitation: Planning').waitFor();
+    assert.equal(await tab.getByRole('group').count(), 0);
+    await tab.close();
+  }
+});
+
+test('event form: it says who is not in the workspace, except to a guest, who can\'t know', async () => {
+  const event = { ...EVENT, viewer_is_owner: true, metadata: { ...EVENT.metadata, attendees: [{ email: 'MIA@example.test', displayName: 'Mia' }, { email: 'zoe@outside.test', displayName: 'Zoe' }] } };
+  const { tab } = await open('form', event);
+  const note = tab.getByRole('note');
+  await note.waitFor();
+  assert.equal(await note.innerText(), "Zoe Not in this workspace: they won't be told.");
+  await tab.close();
+  const guest = await open('form', event, { role: 'guest' });
+  await guest.tab.getByTestId('attendee-chip').first().waitFor();
+  await guest.tab.waitForTimeout(300);
+  assert.equal(await guest.tab.getByRole('note').count(), 0);
+  await guest.tab.close();
+});

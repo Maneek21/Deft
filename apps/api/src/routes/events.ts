@@ -1,12 +1,12 @@
 import { Hono } from 'hono';
 import { eq, and } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { events } from '@deft/db/schema';
 import { createNativeCalendarEventInTransaction } from '../lib/native-calendar.js';
 import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
 import { deleteOwnNativeEvent } from '../lib/native-event-delete.js';
+import { changeOwnNativeEvent, EVENT_ANSWERS, keepAnswers, replyToEvent, tellNewEvent, type AfterCommit } from '../lib/event-replies.js';
 
 export const eventRoutes = new Hono();
 
@@ -45,13 +45,18 @@ eventRoutes.post('/', async (c) => {
   const range = validateCalendarEventRange(start, end);
   if (!range.ok) return c.json({ error: range.error, code: range.code }, 400);
 
+  const afterCommit: AfterCommit = [];
   const { value: created } = await nativeCreate({
     orgId: user.org_id, userId: user.id, operation: 'event',
     key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
     replay: async (tx, id) => (await tx.select().from(events).where(and(eq(events.id, id), eq(events.org_id, user.org_id), eq(events.user_id, user.id), eq(events.source, 'native'))).limit(1))[0],
-    create: tx => createNativeCalendarEventInTransaction(tx, { orgId: user.org_id, userId: user.id, email: user.email,
-      input: { title, start, end, description, location, attendees: metadata?.attendees } }),
+    create: async (tx) => {
+      const event = await createNativeCalendarEventInTransaction(tx, { orgId: user.org_id, userId: user.id, email: user.email,
+        input: { title, start, end, description, location, attendees: metadata?.attendees } });
+      return tellNewEvent(tx, event, afterCommit);
+    },
   });
+  for (const effect of afterCommit) await effect();
   return c.json(created, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
@@ -69,50 +74,41 @@ eventRoutes.patch('/:id', async (c) => {
   }
   const body = parsed.data;
 
-  const [existing] = await db.select().from(events)
-    .where(and(eq(events.id, id), eq(events.org_id,user.org_id), eq(events.user_id, user.id), eq(events.source, 'native')))
-    .limit(1);
+  // Read and written under one lock, so that an answer given meanwhile stays (lib/event-replies.ts).
+  const changed = await changeOwnNativeEvent<{ error: string; code: string }>({ orgId: user.org_id, userId: user.id }, id, (existing) => {
+    const updates: Partial<typeof events.$inferInsert> = {};
+    const metaUpdates = { ...(existing.metadata as any) };
 
-  if (!existing) {
+    if (body.start !== undefined || body.end !== undefined) {
+      const range = validateCalendarEventRange(
+        body.start ?? metaUpdates.start ?? existing.timestamp.toISOString(),
+        body.end ?? metaUpdates.end,
+      );
+      if (!range.ok) return { refused: { error: range.error, code: range.code } };
+      updates.timestamp = range.start;
+      metaUpdates.start = range.start.toISOString();
+      metaUpdates.end = range.end.toISOString();
+    }
+
+    if (body.title) updates.title = body.title;
+    if (body.description !== undefined) updates.body = body.description;
+    if (body.location !== undefined) {
+      metaUpdates.location = body.location || null;
+    }
+    if (body.metadata?.attendees !== undefined) {
+      metaUpdates.attendees = keepAnswers(existing, body.metadata.attendees.map((attendee) => ({
+        email: attendee.email,
+        displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0]!,
+      })), user.email);
+    }
+    return { updates: { ...updates, metadata: metaUpdates } };
+  });
+
+  if (!changed) {
     return c.json({ error: 'Event not found or not editable', code: 'NOT_FOUND' }, 404);
   }
-
-  const updates: Record<string, any> = {};
-  const metaUpdates = { ...(existing.metadata as any) };
-
-  if (body.start !== undefined || body.end !== undefined) {
-    const range = validateCalendarEventRange(
-      body.start ?? metaUpdates.start ?? existing.timestamp.toISOString(),
-      body.end ?? metaUpdates.end,
-    );
-    if (!range.ok) return c.json({ error: range.error, code: range.code }, 400);
-    updates.timestamp = range.start;
-    metaUpdates.start = range.start.toISOString();
-    metaUpdates.end = range.end.toISOString();
-  }
-
-  if (body.title) updates.title = body.title;
-  if (body.description !== undefined) updates.body = body.description;
-  if (body.location !== undefined) {
-    metaUpdates.location = body.location || null;
-  }
-  if (body.metadata?.attendees !== undefined) {
-    const parsedAttendees = z.array(attendeeSchema).max(100).safeParse(body.metadata.attendees);
-    if (!parsedAttendees.success) {
-      return c.json({ error: 'Invalid attendees', code: 'VALIDATION_ERROR' }, 400);
-    }
-    metaUpdates.attendees = parsedAttendees.data.map((attendee) => ({
-      email: attendee.email,
-      displayName: attendee.displayName ?? attendee.name ?? attendee.email.split('@')[0],
-    }));
-  }
-
-  updates.metadata = metaUpdates;
-
-  const [updated] = await db.update(events).set(updates)
-    .where(and(eq(events.id,id),eq(events.org_id,user.org_id),eq(events.user_id,user.id),eq(events.source,'native'))).returning();
-
-  return c.json(updated);
+  if ('refused' in changed) return c.json(changed.refused, 400);
+  return c.json(changed.event);
 });
 
 // DELETE /:id — delete a native event
@@ -127,4 +123,16 @@ eventRoutes.delete('/:id', async (c) => {
   }
 
   return c.json({ deleted: true });
+});
+
+const replySchema = z.object({ response: z.enum(EVENT_ANSWERS) }).strict();
+
+// POST /:id/reply { response } — a person on the event says yes, maybe or no, for themselves
+eventRoutes.post('/:id/reply', async (c) => {
+  const user = c.get('user');
+  const parsed = replySchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Answer with accepted, tentative or declined', code: 'VALIDATION_ERROR' }, 400);
+  const outcome = await replyToEvent({ orgId: user.org_id, userId: user.id }, c.req.param('id'), parsed.data.response);
+  if (!outcome.ok) return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+  return c.json({ response: outcome.response });
 });

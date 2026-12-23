@@ -286,6 +286,17 @@ export default function CalendarPage() {
     setSelectedEvent(event);
   }, []);
 
+  // ?event=<id> (a notice, an assistant's link) opens that event once its day is read.
+  const linkedEvent = searchParams.get('event');
+  const [openedLink, setOpenedLink] = useState<string | null>(null);
+  useEffect(() => {
+    if (!linkedEvent || openedLink === linkedEvent || !calData) return;
+    const event = calData.events.find((one) => one.id === linkedEvent);
+    if (!event) return;
+    setOpenedLink(linkedEvent);
+    setSelectedEvent(event);
+  }, [calData, linkedEvent, openedLink]);
+
   const handleEventDeleted = useCallback(async () => {
     setSelectedEvent(null);
     setToast('Event deleted');
@@ -406,6 +417,7 @@ export default function CalendarPage() {
           onClose={() => setSelectedEvent(null)}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}
+          onAnswered={() => { void refetchCalData(); }}
         />
       )}
 
