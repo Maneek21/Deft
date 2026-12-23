@@ -222,6 +222,7 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
           huddle_id: roomId,
           user_id: targetUserId,
           participants: huddle.getParticipantList(roomId),
+          screen_sharer: huddle.getScreenSharer(roomId),
         });
       }
 
@@ -856,12 +857,12 @@ export function getUserStatus(orgId: string, userId: string): 'online' | 'idle' 
 
 /**
  * Requests that must be handled in the order a page sent them: the joins and
- * leaves of one room, and starting, joining and leaving calls. Everything
- * else, call signalling included, waits only for its own access check.
+ * leaves of one room, starting, joining and leaving calls, and sharing a
+ * screen in one. Everything else, call signalling included, waits only for its own access check.
  */
 function orderedRequests(event: unknown[]): string | null {
   const [name, target] = event;
-  if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave') return 'huddle';
+  if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave' || name === 'huddle:screen') return 'huddle';
   if ((name === 'space:join' || name === 'space:leave') && validRoomId(target)) return `space:${target}`;
   return null;
 }
@@ -1323,7 +1324,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         created_by: user.id,
         participants: huddle.getParticipantList(id),
       });
-      socket.emit('huddle:joined', { huddle_id: id, participants: huddle.getParticipantList(id) });
+      socket.emit('huddle:joined', { huddle_id: id, participants: huddle.getParticipantList(id), screen_sharer: null });
 
       // Propagate room state to every authorized member. Notification policy
       // controls attention/ring delivery, not discovery of the live room.
@@ -1464,6 +1465,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         socket.emit('huddle:joined', {
           huddle_id: data.huddle_id,
           participants: huddle.getParticipantList(data.huddle_id),
+          screen_sharer: huddle.getScreenSharer(data.huddle_id),
         });
         return;
       }
@@ -1485,13 +1487,14 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         huddle_id: data.huddle_id,
         user_id: user.id,
         participants,
+        screen_sharer: huddle.getScreenSharer(data.huddle_id),
       });
       io!.to(`space:${room.space_id}`).emit('huddle:updated', {
         huddle_id: data.huddle_id,
         space_id: room.space_id,
         participants,
       });
-      socket.emit('huddle:joined', { huddle_id: data.huddle_id, participants });
+      socket.emit('huddle:joined', { huddle_id: data.huddle_id, participants, screen_sharer: huddle.getScreenSharer(data.huddle_id) });
     });
 
     socket.on('huddle:leave', (rawData: unknown) => {
@@ -1529,6 +1532,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         huddle_id: data.huddle_id,
         user_id: user.id,
         participants: huddle.getParticipantList(data.huddle_id),
+        screen_sharer: huddle.getScreenSharer(data.huddle_id),
       });
       if (room) {
         io!.to(`space:${room.space_id}`).emit('huddle:updated', {
@@ -1590,6 +1594,37 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       });
     });
 
+    // One person's screen in place of their camera. The answer says whether this page may send it; everyone in the
+    // call hears who shares, so no page has to guess what a picture is. Nobody outside the call is told.
+    socket.on('huddle:screen', (rawData: unknown, answer?: unknown) => {
+      const respond = (result: { ok: true } | { error: string; code: string }) => {
+        if (typeof answer === 'function') answer(result);
+      };
+      const parsed = huddle.parseScreenPayload(rawData);
+      if (!parsed.success) {
+        respond({ error: 'Invalid screen sharing request', code: 'INVALID_PAYLOAD' });
+        return;
+      }
+      const data = parsed.data;
+      const room = huddle.getRoom(data.huddle_id);
+      if (!room || room.org_id !== user.org_id) {
+        respond({ error: 'Huddle not found', code: 'ROOM_NOT_FOUND' });
+        return;
+      }
+      const result = huddle.setScreenSharing(data.huddle_id, user.id, socket.id, data.sharing);
+      if (!result.ok) {
+        respond({ error: result.message, code: result.code });
+        return;
+      }
+      if (result.changed) {
+        io!.to(`huddle:${data.huddle_id}`).emit('huddle:screen_changed', {
+          huddle_id: data.huddle_id,
+          user_id: huddle.getScreenSharer(data.huddle_id),
+        });
+      }
+      respond({ ok: true });
+    });
+
     // Disconnect
     socket.on('disconnect', () => {
       // Auto-leave any huddle the user was in
@@ -1598,6 +1633,7 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
         if (removed && room) {
           socket.to(`huddle:${roomId}`).emit('huddle:user_left', {
             huddle_id: roomId, user_id: user.id, participants: huddle.getParticipantList(roomId),
+            screen_sharer: huddle.getScreenSharer(roomId),
           });
           io!.to(`space:${room.space_id}`).emit('huddle:updated', {
             huddle_id: roomId,
