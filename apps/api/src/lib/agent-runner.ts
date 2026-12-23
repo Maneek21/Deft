@@ -46,7 +46,7 @@ import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
 import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
-import { READS_AFTER_WEB_SEARCH, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
+import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
   attachUntrustedContextToCurrentUserMessage,
@@ -554,8 +554,9 @@ export async function runAgentQuery(params: {
   const webSearch = params.webSearch && mode === 'chat_mention' && !agentEmployeeId && !noTools && !params.followed && !systemPromptOverride
     && params.conversationId ? params.webSearch : null;
   if (webSearch) tools.push(WEB_SEARCH_TOOL);
-  /** Once this answer searched the web, only lookups and proposals may run. */
-  const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name || allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
+  /** Once this answer searched the web, only lookups and proposals may run; once a lookup ran after a result, no further search. */
+  let readSinceWebResult = false;
+  const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name ? !readSinceWebResult : allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
     || installedSchemas.some((tool) => tool.name === name && !installedWrites.has(name));
 
   /** The instructions name a tool only when it is offered. */
@@ -862,7 +863,8 @@ export async function runAgentQuery(params: {
       stableSystem: stableSystemPrompt,
       messages: apiMessages,
       tools: requestedSourceGrounding
-        ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name))
+        ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name)
+          && (!webSearch?.asked || mayRunAfterWebSearch(tool.name)))
         : webSearch?.asked ? tools.filter((tool) => mayRunAfterWebSearch(tool.name)) : tools,
       maxTokens: 4096,
       abortSignal: params.abortSignal,
@@ -991,6 +993,10 @@ export async function runAgentQuery(params: {
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
     for (const tool of toolUseBlocks) {
       if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
+        if (readSinceWebResult) {
+          toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(SEARCH_AFTER_READING_REFUSAL) });
+          continue;
+        }
         const { result, failed } = await webSearch.search(tool.input, params.abortSignal);
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), ...(failed ? { is_error: true } : {}) });
         continue;
@@ -999,6 +1005,8 @@ export async function runAgentQuery(params: {
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(WRITE_AFTER_WEB_SEARCH_REFUSAL) });
         continue;
       }
+      // A proposal reads nothing for the model; an edit is answered with what the document holds.
+      if (webSearch?.answered && (!allActionTools.has(tool.name) || tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION)) readSinceWebResult = true;
       // C04: MCP classification was taken at turn start. Re-resolve the live
       // policy (including parameter-dependent destructive modes) BEFORE the
       // read-only / source-grounding vetoes, so a tool re-tiered to a

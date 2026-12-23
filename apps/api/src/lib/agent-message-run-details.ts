@@ -123,7 +123,10 @@ function withoutRunDetails(metadata: Record<string, any>): Record<string, any> {
   }
   if (Object.hasOwn(metadata, 'pending_actions')) out.pending_actions = pendingActionMarkers(metadata.pending_actions);
   // Everyone learns that the answer used the web; the words searched for are the asker's.
-  if (isRecord(metadata.web_search)) out.web_search = metadata.web_search.failed === true ? { failed: true } : {};
+  if (isRecord(metadata.web_search)) {
+    const { failed, some_failed: someFailed } = metadata.web_search;
+    out.web_search = failed === true ? { failed: true } : someFailed === true ? { some_failed: true } : {};
+  }
   return out;
 }
 

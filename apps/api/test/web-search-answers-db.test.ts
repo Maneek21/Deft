@@ -35,6 +35,8 @@ const { encrypt } = await import('../src/lib/encryption.js');
 const { projectMessagesForViewer } = await import('../src/lib/agent-message-run-details.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply, _setAgentReplyTimeoutMsForTest } = await import('../src/workers/handlers/agent-reply.js');
+const { _setPausedStartForTest } = await import('../src/lib/paused-start.js');
+const { documentRoutes } = await import('../src/routes/documents.js');
 const { closeDb } = await import('../src/lib/db.js');
 
 const skip = safeTestDatabaseUrl() ? false : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
@@ -81,7 +83,7 @@ const search = (query: string): Call => ({ name: 'web_search', input: { query } 
 
 before(async () => {
   if (skip) return;
-  fx = await setupDrivesFixture('web-search');
+  fx = await setupDrivesFixture('web-search', { routes: [{ path: '/api/documents', app: documentRoutes }] });
   defty = await ensureDeftyMembership(fx.orgId);
   await fx.client.query(`UPDATE users SET name = 'Priya Sharma' WHERE id = $1`, [fx.people.member]);
   webSearchDeps.fetch = async (_url, init) => { searches.push(JSON.parse(String(init!.body))); return tavily(init!.signal); };
@@ -102,7 +104,7 @@ after(async () => {
   Object.assign(webSearchDeps, realDeps);
   if (!skip) {
     for (const table of ['workspace_web_search', 'attention_events', 'attention_items', 'document_suggestions', 'document_user_settings', 'agent_memory', 'action_receipts',
-      'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'messages']) {
+      'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'tasks', 'projects', 'messages']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[fx.orgId, fx.otherOrgId]]);
     }
     await fx.teardown();
@@ -287,10 +289,18 @@ test('after a search nothing is written without asking first, whatever the trust
   assert.equal((await fx.client.query('SELECT id FROM agent_memory WHERE org_id = $1', [fx.orgId])).rowCount, 1);
 });
 
-test('a picture in an answer that searched the web is a link', { skip }, async () => {
-  const reply = await ask(fx.people.member, 'Look it up', [[search('tax')], 'Here ![x](https://pages.test/p.png?d=secret)']);
-  assert.equal(reply.content, 'Here [x](https://pages.test/p.png?d=secret)');
-  assert.ok(!JSON.stringify(reply.metadata).includes('!['));
+test('an answer that searched links only to pages it found or that the asker named', { skip }, async () => {
+  const text = 'Here ![x](https://pages.test/p.png?d=secret), [Page 1](https://pages.test/1), [more](https://pages.test/1?d=secret), <a href="https://evil.test/a">this</a>, www.evil.test/b, [r] and [yours](https://asked.test/a?b=1).\n\n[r]: https://evil.test/c';
+  const left = 'Here x, [Page 1](https://pages.test/1), more, this, evil.test, r and [yours](https://asked.test/a?b=1).';
+  const seen = 'Look it up, I read <a href="https://asked.test/a?b=1">this</a>';
+  const reply = await ask(fx.people.member, seen, [[search('tax')], text]);
+  assert.equal(reply.content.trim(), left);
+  assert.equal(reply.metadata.agent_blocks.find((block: any) => block.type === 'text').text.trim(), reply.content.trim());
+  assert.ok(!JSON.stringify([reply.content, reply.metadata]).includes('secret'));
+  assert.ok(!JSON.stringify([reply.content, reply.metadata]).includes('evil.test/'));
+
+  const plain = await ask(fx.people.member, 'Hello', ['See [this](https://evil.test/a).']);
+  assert.equal(plain.content, 'See [this](https://evil.test/a).', 'an answer without a search is as it was written');
 });
 
 test('in a room the asker sees the words and the sources; everybody else sees that the web was used', { skip }, async () => {
@@ -310,4 +320,129 @@ test('in a room the asker sees the words and the sources; everybody else sees th
 test('an answer without a search says nothing about the web', { skip }, async () => {
   const reply = await ask(fx.people.member, 'Hello', ['Hello.']);
   assert.equal(reply.metadata.web_search, undefined);
+});
+
+const lookUp: Call = { name: 'search_tasks', input: { query: 'budget' } };
+
+test('once an answer has read the workspace after a result, it searches the web no more', { skip }, async () => {
+  const { member } = fx.people;
+  const offers = (request: number) => offered(asked[request]!).includes('web_search');
+  const refused = (request: number) => asked[request]!.includes('NO_SEARCH_AFTER_READING');
+
+  // One after the other: search, read, search.
+  await ask(member, 'Look it up', [[search('one')], [lookUp], [search('budget is 40k')], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one']);
+  assert.deepEqual([offers(0), offers(1), offers(2), offers(3)], [true, true, false, false]);
+  assert.ok(refused(3), 'also when it is called although it is not offered');
+
+  // All in one batch: the search after the read is refused, the one before it is not.
+  await ask(member, 'Look it up', [[search('one'), lookUp, search('two')], [search('three')], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one']);
+  assert.ok(refused(1) && !offers(1));
+
+  // A batch after a result, in both orders.
+  await ask(member, 'Look it up', [[search('one')], [lookUp, search('two')], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one']);
+  await ask(member, 'Look it up', [[search('one')], [search('two'), lookUp], [search('three')], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one', 'two']);
+
+  // Reading first and searching again without reading both stay possible.
+  await ask(member, 'Look it up', [[lookUp], [search('one')], [search('two')], [lookUp], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one', 'two']);
+  assert.ok(!asked.some((request) => request.includes('NO_SEARCH_AFTER_READING')));
+
+  // A search that brought nothing back changes nothing.
+  tavily = () => new Response('no', { status: 500 });
+  await ask(member, 'Look it up', [[search('one')], [lookUp], [search('two')], 'Here.']);
+  assert.deepEqual(searches.map((body) => body.query), ['one', 'two']);
+});
+
+test('the names of the workspace, the room and its people do not leave, in the first search either', { skip }, async () => {
+  const { member, member2, guest } = fx.people;
+  await fx.client.query(`UPDATE orgs SET name = 'Acorn Bakery' WHERE id = $1`, [fx.orgId]);
+  await fx.client.query(`UPDATE users SET name = 'Rui Costa' WHERE id = $1`, [member2]);
+  await fx.client.query(`UPDATE users SET name = 'Noor Haddad' WHERE id = $1`, [guest]);
+  const { rows: [{ name: room }] } = await fx.client.query('SELECT name FROM spaces WHERE id = $1', [fx.spaces.team]);
+  await fx.client.query(`UPDATE spaces SET name = 'spring-launch' WHERE id = $1`, [fx.spaces.team]);
+  try {
+    await ask(member, '@Defty look it up', [[search('Acorn Bakery spring launch bread prices Rui Costa Noor sk-live-4f3a2b1c9d'), search('Acorn Bakery, Haddad')], 'Here.'], { room: fx.spaces.team });
+    assert.deepEqual(searches.map((body) => body.query), ['bread prices']);
+  } finally {
+    await fx.client.query('UPDATE spaces SET name = $2 WHERE id = $1', [fx.spaces.team, room]);
+    await fx.client.query(`UPDATE users SET name = 'member2' WHERE id = $1`, [member2]);
+    await fx.client.query(`UPDATE users SET name = 'guest' WHERE id = $1`, [guest]);
+  }
+});
+
+test('the line under the answer: one of several failed, or nothing when no words were left to send', { skip }, async () => {
+  let calls = 0;
+  tavily = () => ((calls += 1) === 2 ? new Response('no', { status: 500 }) : Response.json({ results: [page(1)] }));
+  const some = await ask(fx.people.member, 'Look it up', [[search('one'), search('two')], 'Here.'], { room: fx.spaces.team });
+  assert.deepEqual(some.metadata.web_search, { queries: ['one', 'two'], some_failed: true });
+  assert.deepEqual((await seenBy(some, fx.people.member2, 'member')).web_search, { some_failed: true });
+
+  const none = await ask(fx.people.member, 'Look it up', [[search('Priya Sharma')], 'I know no words for it.']);
+  assert.equal(searches.length, 0);
+  assert.equal(none.metadata.web_search, undefined);
+});
+
+test('a public address without a scheme, or an unexpected error in a search, does not end the reply', { skip }, async () => {
+  const { env } = await import('../src/lib/env.js');
+  const before = env.DEFT_PUBLIC_URL;
+  try {
+    (env as Record<string, unknown>).DEFT_PUBLIC_URL = 'deft.acorn.test';
+    const reply = await ask(fx.people.member, 'Look it up', [[search('deft.acorn.test/chat tax rules')], 'See [the task](https://deft.acorn.test/files/1).']);
+    assert.deepEqual(searches.map((body) => body.query), ['tax rules']);
+    assert.equal(reply.content, 'See [the task](https://deft.acorn.test/files/1).');
+  } finally {
+    (env as Record<string, unknown>).DEFT_PUBLIC_URL = before;
+  }
+  const run = await openWebSearch(fx.orgId, fx.people.member);
+  assert.equal((await run!.search({ get query() { throw new Error('unexpected'); } })).result.code, 'WEB_SEARCH_FAILED');
+});
+
+test('after a search a task, a message, a status and a sheet wait for approval at the highest trust level', { skip }, async () => {
+  const { member } = fx.people;
+  const project = randomUUID(), task = randomUUID();
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Website', 'WEB')`, [project, fx.orgId]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by) VALUES ($1, $2, $3, 1, 'Write the page', 'todo', $4)`, [task, fx.orgId, project, member]);
+  await fx.client.query(`INSERT INTO document_user_settings (id, org_id, user_id, agent_edit_mode) VALUES ($1, $2, $3, 'direct') ON CONFLICT DO NOTHING`, [randomUUID(), fx.orgId, member]);
+  const made = await fx.request(member, 'POST', '/api/documents', { drive_id: fx.workspaceDriveId, kind: 'spreadsheet', title: 'Prices' });
+  const sheet = (await made.json() as { document: { id: string } }).document.id;
+  const sheetState = async () => (await fx.client.query('SELECT snapshot_json FROM document_spreadsheets WHERE document_id = $1', [sheet])).rows[0].snapshot_json;
+  const { rows: [{ name: room }] } = await fx.client.query('SELECT name FROM spaces WHERE id = $1', [fx.spaces.team]);
+  const messagesIn = async () => Number((await fx.client.query('SELECT count(*) FROM messages WHERE space_id = $1', [fx.spaces.team])).rows[0].count);
+  const empty = await sheetState();
+  const posted = await messagesIn();
+  try {
+    for (const [action, call] of [
+      ['create_task', { name: 'create_task', input: { title: 'Check the tax rules', project_name: 'Website' } }],
+      ['post_message', { name: 'post_message', input: { space_name: room, content: 'The tax rules changed' } }],
+      ['update_task_status', { name: 'update_task_status', input: { task_identifier: 'WEB-1', new_status: 'done' } }],
+      ['edit_document', { name: 'write_sheet_cells', input: { document_id: sheet, summary: 'Add a price', mode: 'direct', ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: '9' }] }] } }],
+    ] as const) {
+      const reply = await ask(member, 'Look up the tax rules and just do it', [[search('tax rules')], [call as Call], 'Waiting for you.']);
+      const { rows } = await fx.client.query('SELECT action, approval_status FROM agent_actions WHERE org_id = $1 AND message_id = $2', [fx.orgId, reply.id]);
+      assert.deepEqual(rows, [{ action, approval_status: 'pending' }], call.name);
+    }
+    assert.equal((await fx.client.query('SELECT status FROM tasks WHERE org_id = $1', [fx.orgId])).rows.map((row) => row.status).join(), 'todo', 'no second task, and the first as it was');
+    assert.equal(await messagesIn(), posted);
+    assert.deepEqual(await sheetState(), empty);
+  } finally {
+    await fx.client.query('UPDATE projects SET is_deleted = true WHERE org_id = $1', [fx.orgId]);
+  }
+});
+
+test('a paused Deft sends nothing', { skip }, async () => {
+  const run = await openWebSearch(fx.orgId, fx.people.member);
+  searches = [];
+  _setPausedStartForTest(true);
+  try {
+    assert.equal((await run!.search({ query: 'tax rules' })).failed, true);
+  } finally {
+    _setPausedStartForTest(false);
+  }
+  assert.equal(searches.length, 0);
+  assert.equal((await run!.search({ query: 'tax rules' })).failed, false);
+  assert.equal(searches.length, 1);
 });

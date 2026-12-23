@@ -66,7 +66,7 @@ import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-a
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
-import { openWebSearch, picturesAsLinks, webSearchForStorage } from '../../lib/web-search.js';
+import { openWebSearch, webSearchForStorage } from '../../lib/web-search.js';
 
 export async function withAgentWorkingSignal<T>(input: {
   spaceId: string; threadId: string | null; agentUserId: string;
@@ -2057,7 +2057,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     let result: Awaited<ReturnType<typeof runAgentQuery>>;
     // Only for a person who asked Defty here, by mention or direct message. Not
     // for a thread it follows or for turning a discussion into tasks.
-    const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId).catch(() => null);
+    const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId, { spaceId, message: content }).catch(() => null);
     try {
       if (compiledActionDraft && (compiledActionDraft.actions.length > 0 || compiledActionDraft.clarification)) {
         result = {
@@ -2187,8 +2187,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // reply; a cancelled delivery must publish nothing instead.
     throwIfDeliveryLost(delivery);
     if (webSearch?.asked) {
-      result = { ...result, text: picturesAsLinks(result.text),
-        assistantBlocks: result.assistantBlocks?.map((block) => (block.type === 'text' ? { ...block, text: picturesAsLinks(block.text) } : block)) ?? null };
+      // The finished text, so an address that came in pieces is read whole.
+      result = { ...result, text: webSearch.knownAddressesOnly(result.text),
+        assistantBlocks: result.assistantBlocks?.map((block) => (block.type === 'text' ? { ...block, text: webSearch.knownAddressesOnly(block.text) } : block)) ?? null };
     }
 
     // A followed message was not explicitly addressed to Defty. Honor the
@@ -2490,7 +2491,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const agentReplyContent = withLeftOutLine(webSearch?.asked ? picturesAsLinks(replyWithEdits) : replyWithEdits,
+    const agentReplyContent = withLeftOutLine(webSearch?.asked ? webSearch.knownAddressesOnly(replyWithEdits) : replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
 
