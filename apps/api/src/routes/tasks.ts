@@ -67,6 +67,7 @@ import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../l
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
+import { releaseTaskRules, startTaskRules } from '../lib/task-rules.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -2372,6 +2373,7 @@ taskRoutes.patch('/:id', async (c) => {
     const statusActivityId = crypto.randomUUID();
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
+    let heldRuleJobIds: string[] = [];
     const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
       if (activityEntries.length === 0) return;
       await executor.insert(taskActivity).values(
@@ -2483,8 +2485,14 @@ taskRoutes.patch('/:id', async (c) => {
             activity_id: statusActivityId,
             notice_id: statusNoticeId,
             handed_over: assigneeActuallyChanged,
+            rules_started: true,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
+          const ruleJobIds = await startTaskRules(tx, {
+            orgId: user.org_id, actorUserId: user.id, hold,
+            changes: [{ taskId, start: 'task.status_changed', status: updateData.status }],
+          });
+          if (hold) heldRuleJobIds = ruleJobIds;
         }
         return updated;
       });
@@ -2630,6 +2638,8 @@ taskRoutes.patch('/:id', async (c) => {
       await releaseTaskStatusEffects(heldEffectsJobId)
         .catch(() => console.warn('[tasks] status effects not released early'));
     }
+    await releaseTaskRules(user.org_id, heldRuleJobIds)
+      .catch(() => console.warn('[tasks] task rules not released early'));
 
     // Whoever has the task open sees the new text.
     if (updateData.description !== undefined) {

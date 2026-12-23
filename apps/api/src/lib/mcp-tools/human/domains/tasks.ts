@@ -13,6 +13,7 @@ import { projectAliasColumns, visibleProjectSql } from '../../../project-visibil
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
+import { startTaskRules } from '../../../task-rules.js';
 import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
 import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
@@ -545,6 +546,12 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
+        if (statusChanged && committedNextStatus) {
+          await startTaskRules(tx, {
+            orgId: ctx.org_id, actorUserId: ctx.user_id,
+            changes: [{ taskId, start: 'task.status_changed', status: committedNextStatus }],
+          });
+        }
         return { task: updated, wrote: true };
       });
       task = txResult.task;
@@ -694,6 +701,9 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) return { kind: 'not_found' };
+      await startTaskRules(tx, {
+        orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
+      });
       return { kind: 'updated', task: updated, previousStatus: locked.status };
     });
     if (txOutcome.kind === 'not_found') return errorResult('task_transition: task not found');

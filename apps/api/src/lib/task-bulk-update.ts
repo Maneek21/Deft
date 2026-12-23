@@ -10,6 +10,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
+import { startTaskRules } from './task-rules.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
@@ -403,6 +404,12 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
     }
     if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
+    // The live rows decided what really changed.
+    await startTaskRules(tx, {
+      orgId: actor.orgId, actorUserId: actor.userId,
+      changes: finalActivityRows.filter((row) => row.action === 'status_changed')
+        .map((row) => ({ taskId: row.task_id, start: 'task.status_changed', status: updates.status })),
+    });
   });
 
   if (!finalUpdatedIds.length) {

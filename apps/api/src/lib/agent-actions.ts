@@ -45,6 +45,7 @@ import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
 import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
+import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -2287,6 +2288,9 @@ export async function executeAction(
           }
           statusChanged = true;
           updatedTaskRow = updated;
+          await startTaskRules(tx, {
+            orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
+          });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };

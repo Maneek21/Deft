@@ -39,7 +39,6 @@ import {
   spaces,
   spaceMembers,
   taskActivity,
-  workflowRules,
   users,
   orgMembers,
 } from '@deft/db/schema';
@@ -66,6 +65,7 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
@@ -939,6 +939,12 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        if (statusActuallyChanged && committedNextStatus) {
+          await startTaskRules(tx, {
+            orgId: ctx.org_id, actorUserId: shadowUserId,
+            changes: [{ taskId: saved[0].id, start: 'task.status_changed', status: committedNextStatus }],
+          });
+        }
         if (typeof update.description === 'string') {
           notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
             kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
@@ -1009,31 +1015,6 @@ export async function executeTaskUpdate(
         actorUserId: shadowUserId,
         finishedBy: giver,
       });
-
-      try {
-        const matchingRules = await db
-          .select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
-          .from(workflowRules)
-          .where(and(
-            eq(workflowRules.org_id, ctx.org_id),
-            eq(workflowRules.trigger_type, 'task.status_changed'),
-            eq(workflowRules.is_active, true),
-          ));
-
-        for (const rule of matchingRules) {
-          const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
-          const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== committedNextStatus) continue;
-          await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
-            workflow_id: rule.id,
-            task_id: args.task_id,
-            actor_user_id: shadowUserId,
-            org_id: ctx.org_id,
-          });
-        }
-      } catch (err) {
-        console.error('[mcp task_update] Failed to enqueue workflow-execute:');
-      }
 
       try {
         const { emitOrgTaskEvent } = await import('../../socket.js');
