@@ -14,11 +14,11 @@ export const FILE_LINK_DAY_OPTIONS = FILE_LINK_DAYS.map((days) => ({ value: Stri
 
 export const fileLinksKey = (fileId: string) => `${driveFileKey(fileId)}/links`;
 export const WORKSPACE_FILE_LINKS_PATH = '/api/file-links';
-/** useSWRInfinite's keys for Settings → Links outside: newest first, each page after the last one's `next`. */
+/** useSWRInfinite's keys for Settings → Links outside: newest first, each page after the last one's `next`. The page shows links to docs too, and asks for them. */
 export function workspaceFileLinkPages(scope: string | null) {
   return (index: number, previous: WorkspaceFileLinks | null) => {
     if (index > 0 && !previous?.next) return null;
-    return sessionSWRKey(scope, index === 0 ? WORKSPACE_FILE_LINKS_PATH : `${WORKSPACE_FILE_LINKS_PATH}?after=${encodeURIComponent(previous!.next!)}`);
+    return sessionSWRKey(scope, `${WORKSPACE_FILE_LINKS_PATH}?documents=1${index === 0 ? '' : `&after=${encodeURIComponent(previous!.next!)}`}`);
   };
 }
 

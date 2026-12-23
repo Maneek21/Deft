@@ -25,6 +25,7 @@ import { LINK_REFUSAL_MS, MAX_LIVE_FILE_LINKS, sweepEndedFileLinks } from '../sr
 import { localFileStore } from '../src/lib/file-store.js';
 import { _resetStorageSumsForTest, storageSums } from '../src/lib/storage-use.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
+import { _setVolumeStatsForTest, _setWorkspaceLimitsForTest, DEFAULT_WORKSPACE_LIMITS } from '../src/lib/workspace-limits.js';
 import { authMiddleware, authenticateWebRequest, releaseWebRequest } from '../src/middleware/auth.js';
 import { createFileLinkRateLimits } from '../src/middleware/rate-limit.js';
 import { installRequestGate, isPublicApiRequest } from '../src/middleware/request-gate.js';
@@ -248,6 +249,34 @@ test('images: the copy’s own, by number, as pictures; anything else is left ou
   assert.equal((await image(token, 0)).status, 404, 'other bytes than the copy’s');
 });
 
+test('a picture that Update the copy replaced while it was being opened is not sent', opts, async (t) => {
+  for (const [what, bytes, sent] of [['another picture', png(9, 9), 404], ['the same picture', png(2, 2), 200]] as const) {
+    const { base, documentId } = await driveWithDocument();
+    const first = await addFile(documentId, 'a.png', png(2, 2));
+    const second = await addFile(documentId, 'b.png', bytes);
+    await setContent(documentId, [para('One'), { type: 'image', attrs: { fileId: first } }]);
+    const { id, token } = await makeLink(fx.people.member, base);
+    // The other text makes it another copy; for the same picture, the file stays too.
+    await setContent(documentId, [para('Two'), { type: 'image', attrs: { fileId: sent === 200 ? first : second } }]);
+    const { fingerprint } = await preview(fx.people.member, base);
+    const openVerified = localFileStore.openVerified.bind(localFileStore);
+    let updated = false;
+    const opening = t.mock.method(localFileStore, 'openVerified', async (...args: Parameters<typeof openVerified>) => {
+      const stream = await openVerified(...args);
+      if (!updated) { updated = true; assert.equal((await call(fx.people.member, 'PUT', `${base}/${id}/copy`, { fingerprint })).status, 200); }
+      return stream;
+    });
+    try {
+      const got = await image(token, 0);
+      assert.equal(updated, true);
+      assert.equal(got.status, sent, what);
+      if (sent === 404) assert.deepEqual(await got.json(), GONE); else await got.arrayBuffer();
+    } finally { opening.mock.restore(); }
+    // Asked again, it is the new copy's own.
+    assert.deepEqual(Buffer.from(await (await image(token, 0)).arrayBuffer()), bytes);
+  }
+});
+
 test('no more images than a copy holds', opts, async () => {
   const { base, documentId } = await driveWithDocument();
   const ids = [await addFile(documentId, 'a.png', png(2, 2)), await addFile(documentId, 'b.png', png(3, 3)), await addFile(documentId, 'c.png', png(40, 40))];
@@ -301,6 +330,60 @@ test('Update the copy puts the previewed copy in place; the address and the end 
   assert.equal((await call(fx.people.member, 'PUT', `${base}/${randomUUID()}/copy`, { fingerprint })).status, 404);
   const { links } = (await call(fx.people.member, 'GET', base)).body;
   assert.ok(Date.parse(links[0].copied_at) > Date.parse(links[0].created_at));
+});
+
+test('a link that doesn’t work now can’t be updated', opts, async () => {
+  const { base, driveId, documentId } = await driveWithDocument();
+  const { id, token } = await makeLink(fx.people.member2, base);
+  await fx.client.query(`UPDATE drive_members SET role = 'comment' WHERE drive_id = $1 AND principal_id = $2`, [driveId, fx.people.member2]);
+  await setContent(documentId, [para('Written since')]);
+  const { fingerprint } = await preview(fx.people.member, base);
+  const refused = await call(fx.people.member, 'PUT', `${base}/${id}/copy`, { fingerprint });
+  assert.deepEqual([refused.status, refused.body.code], [409, 'LINK_NOT_WORKING']);
+  await fx.client.query(`UPDATE drive_members SET role = 'edit' WHERE drive_id = $1 AND principal_id = $2`, [driveId, fx.people.member2]);
+  assert.match(JSON.stringify((await open(token)).body), /Hello outside/, 'its copy is the one it had');
+});
+
+test('full storage: links that are off say so and nobody is told of storage; a copy no larger than the one it replaces fits', opts, async (t) => {
+  const { base, documentId } = await driveWithDocument();
+  const fileId = await addFile(documentId, 'a.png', png());
+  await setContent(documentId, [para('y'.repeat(9000)), { type: 'image', attrs: { fileId } }]);
+  const { id, token } = await makeLink(fx.people.member, base);
+  const notices: string[] = [];
+  // Blocks of 1 kB. `room` is what is left under the limit.
+  let room = 0;
+  _setWorkspaceLimitsForTest({ ...DEFAULT_WORKSPACE_LIMITS, storageFreeMb: 1 }, (kind) => notices.push(kind));
+  _setVolumeStatsForTest(async () => ({ bsize: 1024, blocks: 100_000, bfree: 10_000 + room, bavail: 10_000 + room }));
+  t.after(() => { _setWorkspaceLimitsForTest(undefined); _setVolumeStatsForTest(null); });
+  const put = async () => {
+    const { fingerprint } = await preview(fx.people.member, base);
+    return call(fx.people.member, 'PUT', `${base}/${id}/copy`, { fingerprint });
+  };
+
+  // Links off: no picture is read and no storage asked for.
+  const { fingerprint } = await preview(fx.people.member, base);
+  const reads = t.mock.method(localFileStore, 'get');
+  await call(fx.people.admin, 'PATCH', '/api/file-links', { enabled: false });
+  for (const [method, path, body] of [['POST', base, { days: 7, fingerprint }], ['PUT', `${base}/${id}/copy`, { fingerprint }]] as const) {
+    const res = await call(fx.people.member, method, path, body);
+    assert.deepEqual([res.status, res.body.code], [403, 'LINKS_OFF'], method);
+  }
+  await call(fx.people.admin, 'PATCH', '/api/file-links', { enabled: true });
+  assert.deepEqual([notices, reads.mock.callCount()], [[], 0]);
+  reads.mock.restore();
+
+  await setContent(documentId, [para('y'.repeat(4000))]);
+  assert.equal((await put()).status, 200, 'smaller');
+  assert.deepEqual(notices, []);
+  // Larger again, by 5 kB: refused with no room, and only those 5 kB need to fit.
+  await setContent(documentId, [para('y'.repeat(9000))]);
+  const full = await put();
+  assert.deepEqual([full.status, full.body.code], [413, 'WORKSPACE_STORAGE_FULL']);
+  assert.deepEqual(notices, ['storage']);
+  assert.equal((await open(token)).body.content.content[0].content[0].text.length, 4000);
+  room = 6;
+  assert.equal((await put()).status, 200);
+  assert.equal((await call(fx.people.member, 'POST', base, { days: 7, fingerprint: (await preview(fx.people.member, base)).fingerprint })).status, 413, 'a new link needs room for all of it');
 });
 
 test('who may preview, make, see, update, copy and turn off a document’s links', opts, async () => {
@@ -446,6 +529,27 @@ test('it stops at once, always with the answer a wrong token gets', opts, async 
     await call(fx.people.member, 'DELETE', `/api/documents/${x.documentId}`);
     assert.equal((await call(fx.people.member, 'POST', `/api/documents/${x.documentId}/restore`)).body.links_work_again, false);
   });
+  await t.test('the document in a drive its maker can’t edit; moved back, who moved it is told it works again', async () => {
+    const x = await fresh();
+    const elsewhere = await fx.insertDrive({ kind: 'private', name: 'Elsewhere' });
+    await fx.addDriveMember(elsewhere, { user: fx.people.member }, 'full');
+    const move = async (drive_id: string) => {
+      const res = await call(fx.people.member, 'POST', `/api/documents/${x.documentId}/move`, { drive_id });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      return res.body;
+    };
+    assert.deepEqual(await move(elsewhere), { moved_ids: [x.documentId], links_work_again: false });
+    await assertGone(x.token, 'moved');
+    assert.equal((await move(x.driveId)).links_work_again, true);
+    assert.equal((await open(x.token)).status, 200);
+    assert.equal((await move(x.driveId)).links_work_again, false, 'it worked all along');
+    // A page under it moves with it.
+    const parent = await fx.insertDocument({ driveId: x.driveId, title: 'Parent', json: { type: 'doc', content: [para('p')] } as never });
+    await q('UPDATE documents SET parent_document_id = $2 WHERE id = $1', [x.documentId, parent]);
+    for (const [drive_id, again] of [[elsewhere, false], [x.driveId, true]] as const) {
+      assert.equal((await call(fx.people.member, 'POST', `/api/documents/${parent}/move`, { drive_id })).body.links_work_again, again);
+    }
+  });
   await t.test('the document deleted for good', async () => {
     const x = await fresh();
     await q('DELETE FROM document_attachments WHERE document_id = $1', [x.documentId]);
@@ -518,19 +622,24 @@ test('Links outside lists files and documents together, a page at a time; a titl
     made.unshift((await call(fx.people.member, 'POST', base, { days: 7, fingerprint })).body.link.id);
     made.unshift((await call(fx.people.member, 'POST', `/api/drive-files/${file.id}/links`, { days: 7, version: 1 })).body.link.id);
   }
-  const hidden = await call(fx.people.owner, 'GET', '/api/file-links');
+  const hidden = await call(fx.people.owner, 'GET', '/api/file-links?documents=1');
   assert.deepEqual(hidden.body.links.map((l: any) => l.id), made);
   assert.deepEqual(hidden.body.links.map((l: any) => l.kind), ['file', 'document', 'file', 'document', 'file', 'document']);
   assert.deepEqual([hidden.body.links[1].document_title, hidden.body.links[1].document_id, hidden.body.links[1].works], [null, null, true]);
   assert.ok(!/Merger|micros|token|"content"/.test(JSON.stringify(hidden.body)));
   await fx.addDriveMember(driveId, { user: fx.people.admin }, 'view');
-  const shown = (await call(fx.people.admin, 'GET', '/api/file-links')).body.links[1];
+  const shown = (await call(fx.people.admin, 'GET', '/api/file-links?documents=1')).body.links[1];
   assert.deepEqual([shown.document_title, shown.document_id], ['Merger notes', documentId]);
+  // A page from before links to documents asks without the parameter, and gets the links it can show.
+  const older = (await call(fx.people.admin, 'GET', '/api/file-links')).body;
+  assert.deepEqual(older.links.map((l: any) => [l.id, l.kind]), made.filter((_, i) => i % 2 === 0).map((id) => [id, 'file']));
+  assert.equal(older.next, null);
+  assert.equal((await call(fx.people.admin, 'GET', '/api/file-links?documents=yes')).status, 400);
   // Pages over both kinds: nothing twice, nothing missed.
   await fx.client.query(`INSERT INTO document_outside_links (id, org_id, document_id, token_hash, token_encrypted, title, content, copy_bytes, created_by, created_at, expires_at)
     SELECT gen_random_uuid(), $1, $2, md5(n::text) || md5('b' || n), 'x', 't', '{}', 2, $3, now() - n * interval '1 minute', now() + interval '1 day' FROM generate_series(1, 60) n`, [fx.orgId, documentId, fx.people.member]);
-  const first = (await call(fx.people.owner, 'GET', '/api/file-links')).body;
-  const second = (await call(fx.people.owner, 'GET', `/api/file-links?after=${first.next}`)).body;
+  const first = (await call(fx.people.owner, 'GET', '/api/file-links?documents=1')).body;
+  const second = (await call(fx.people.owner, 'GET', `/api/file-links?documents=1&after=${first.next}`)).body;
   assert.equal(first.links.length, 50);
   assert.equal(new Set([...first.links, ...second.links].map((l: any) => l.id)).size, 66);
   assert.equal(second.next, null);
@@ -540,7 +649,7 @@ test('Links outside lists files and documents together, a page at a time; a titl
   }
   await fx.client.query('UPDATE org_members SET role = $2 WHERE user_id = $1', [fx.people.outsider, 'owner']);
   assert.equal((await call(fx.people.outsider, 'DELETE', `/api/file-links/${made[1]}`)).status, 404, 'another workspace');
-  assert.deepEqual((await call(fx.people.outsider, 'GET', '/api/file-links')).body.links, []);
+  assert.deepEqual((await call(fx.people.outsider, 'GET', '/api/file-links?documents=1')).body.links, []);
   await fx.client.query('UPDATE org_members SET role = $2 WHERE user_id = $1', [fx.people.outsider, 'member']);
   for (const id of made.slice(0, 2)) assert.equal((await call(fx.people.owner, 'DELETE', `/api/file-links/${id}`)).status, 200);
   assert.equal((await call(fx.people.owner, 'DELETE', `/api/file-links/${randomUUID()}`)).status, 404);

@@ -61,6 +61,7 @@ const pathOf = (token: string) => `/d-shared#${token}`;
 const notFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
 const linkNotFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Link not found');
 const linksOff = () => new DocumentRefusal(403, 'LINKS_OFF', 'Links outside are turned off for this workspace');
+const linkNotWorking = () => new DocumentRefusal(409, 'LINK_NOT_WORKING', 'This link doesn’t work right now');
 const changed = () => new DocumentRefusal(409, 'COPY_CHANGED', 'The document changed. Look at the preview again.');
 
 // ---------------------------------------------------------------------------
@@ -165,13 +166,19 @@ export async function previewDocumentCopy(actor: DriveActor, documentId: string,
   };
 }
 
-/** The copy the caller agreed to: made again, and refused when it is not the one they saw. */
-async function agreedCopy(actor: DriveActor, documentId: string, fingerprint: string, webOrigin: string | undefined): Promise<MadeCopy> {
+/**
+ * The copy the caller agreed to: made again, and refused when it is not the
+ * one they saw. With `linkId`, it is to take the place of that link's copy.
+ * What refuses the request without looking at the document is asked first.
+ */
+async function agreedCopy(actor: DriveActor, documentId: string, fingerprint: string, webOrigin: string | undefined, linkId?: string): Promise<MadeCopy> {
   const { title } = await requireSharer(db, actor, documentId);
+  if (!(await fileLinksEnabled(db, actor.org_id))) throw linksOff();
+  const replaced = linkId === undefined ? 0 : (await requireWorkingLink(db, actor, documentId, linkId)).bytes;
   const copy = await makeCopy(actor, documentId, title, webOrigin);
   if (copy.fingerprint !== fingerprint) throw changed();
-  // It counts in the workspace's storage: refused when that is full, as a file is.
-  (await reserveStorage(localFileStore.rootDir, copy.bytes))();
+  // It counts in the workspace's storage: refused when that is full, as a file is. One no larger than the copy it replaces always fits.
+  if (copy.bytes > replaced) (await reserveStorage(localFileStore.rootDir, copy.bytes - replaced))();
   return copy;
 }
 
@@ -195,6 +202,15 @@ const withIsoDates = <T extends LinkRow>(row: T) => ({
 });
 const linkOf = (actor: DriveActor, documentId: string, linkId: string) => and(
   eq(documentOutsideLinks.org_id, actor.org_id), eq(documentOutsideLinks.document_id, documentId), eq(documentOutsideLinks.id, linkId));
+
+/** A link of the document that works; 404 when it has no such link, 409 when it doesn't work now. */
+async function requireWorkingLink(reader: Reader, actor: DriveActor, documentId: string, linkId: string): Promise<{ token: string; bytes: number }> {
+  const [link] = await reader.select({ token: documentOutsideLinks.token_encrypted, bytes: documentOutsideLinks.copy_bytes, works: sql<boolean>`${documentLinkWorksSql()}` })
+    .from(documentOutsideLinks).where(and(linkOf(actor, documentId, linkId), liveDocumentLinkSql())).limit(1);
+  if (!link) throw linkNotFound();
+  if (!link.works) throw linkNotWorking();
+  return link;
+}
 
 /** A document's live links, newest first; `works` is false while the maker can't share it. */
 export async function listDocumentLinks(actor: DriveActor, documentId: string) {
@@ -234,16 +250,17 @@ export async function createDocumentLink(actor: DriveActor, documentId: string, 
   });
 }
 
-/** Puts the copy the caller saw in place of the link's own. The address and the end stay. */
+/** Puts the copy the caller saw in place of the link's own, while the link works. The address and the end stay. */
 export async function updateDocumentLinkCopy(actor: DriveActor, documentId: string, linkId: string, fingerprint: string, webOrigin?: string): Promise<void> {
-  const copy = await agreedCopy(actor, documentId, fingerprint, webOrigin);
+  const copy = await agreedCopy(actor, documentId, fingerprint, webOrigin, linkId);
   await db.transaction(async (tx) => {
     await lockSharedDocumentInTx(tx, actor, documentId);
     if (!(await fileLinksEnabled(tx, actor.org_id))) throw linksOff();
+    await requireWorkingLink(tx, actor, documentId, linkId);
     const [updated] = await tx.update(documentOutsideLinks)
       .set({ title: copy.title, content: copy.content, copy_bytes: copy.bytes, copied_at: sql`now()`, updated_at: sql`now()` })
-      .where(and(linkOf(actor, documentId, linkId), liveDocumentLinkSql())).returning({ id: documentOutsideLinks.id });
-    if (!updated) throw linkNotFound();
+      .where(and(linkOf(actor, documentId, linkId), documentLinkWorksSql())).returning({ id: documentOutsideLinks.id });
+    if (!updated) throw linkNotWorking();
     await tx.delete(documentOutsideLinkImages).where(and(eq(documentOutsideLinkImages.org_id, actor.org_id), eq(documentOutsideLinkImages.link_id, linkId)));
     await putImagesInTx(tx, actor.org_id, linkId, copy.images);
     await logAuditEvent({
@@ -257,10 +274,7 @@ export async function updateDocumentLinkCopy(actor: DriveActor, documentId: stri
 export async function copyDocumentLink(actor: DriveActor, documentId: string, linkId: string): Promise<{ path: string }> {
   return db.transaction(async (tx) => {
     await lockSharedDocumentInTx(tx, actor, documentId);
-    const [link] = await tx.select({ token: documentOutsideLinks.token_encrypted, works: sql<boolean>`${documentLinkWorksSql()}` }).from(documentOutsideLinks)
-      .where(and(linkOf(actor, documentId, linkId), liveDocumentLinkSql())).limit(1);
-    if (!link) throw linkNotFound();
-    if (!link.works) throw new DocumentRefusal(409, 'LINK_NOT_WORKING', 'This link doesn’t work right now');
+    const link = await requireWorkingLink(tx, actor, documentId, linkId);
     let token: string;
     try {
       token = decrypt(link.token);
@@ -326,11 +340,12 @@ export function workspaceDocumentLinksQuery(actor: DriveActor, after: FileLinkCu
 /**
  * The workspace's live links to files and to documents, newest first, a page
  * at a time. A document the viewer can't open has neither its title nor its
- * id, as a file.
+ * id, as a file. Those to documents only `withDocuments`: a page that was open
+ * since before there were any does not ask for them, and can't show them.
  */
-export async function listWorkspaceLinks(actor: DriveActor, after: FileLinkCursor | null) {
+export async function listWorkspaceLinks(actor: DriveActor, after: FileLinkCursor | null, withDocuments: boolean) {
   const { enabled, links: fileLinks } = await listWorkspaceFileLinks(actor, after);
-  const documentLinks = (await workspaceDocumentLinksQuery(actor, after)).map(({ can_open, document_id, document_title, ...row }) => ({
+  const documentLinks = (withDocuments ? await workspaceDocumentLinksQuery(actor, after) : []).map(({ can_open, document_id, document_title, ...row }) => ({
     ...withIsoDates(row), kind: 'document' as const, document_id: can_open ? document_id : null, document_title: can_open ? document_title.trim() || 'Untitled' : null,
   }));
   const all = [...fileLinks.map((link) => ({ ...link, kind: 'file' as const })), ...documentLinks]

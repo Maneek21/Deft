@@ -715,7 +715,7 @@ Owners and admins see the storage limit in **Settings → Storage** and get one 
 | `DEFT_WORKER_FALLBACK_POLL_MS` | `10000` | Sets the interval between fallback polls while connected, capped at 12000 ms. Without the listener the default is 1000 ms. |
 | `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
 | `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
-| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
+| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports, and previews and copies of docs for people outside. Each Drive upload counts once. |
 | `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file, or openings of one link to a copy of a doc. |
 | `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files and to copies of docs. The images of copies are counted apart, with ten times this allowance. |
 

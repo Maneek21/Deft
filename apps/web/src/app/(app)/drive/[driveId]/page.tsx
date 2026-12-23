@@ -482,7 +482,7 @@ export default function DriveDetailPage() {
           documentId={moving}
           scope={sessionCacheScope}
           currentDriveId={driveId}
-          onMoved={() => { void refreshDrive(); }}
+          onMoved={(linksWorkAgain) => { setNotice(linksWorkAgain ? LINKS_WORK_AGAIN : null); void refreshDrive(); }}
           onClose={() => setMoving(null)}
         />
       )}

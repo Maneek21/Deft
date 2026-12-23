@@ -9,7 +9,7 @@
  *   DELETE /:id/links/:linkId       turn it off
  *
  * fileLinkAdminRoutes, at /api/file-links behind the session (owners and admins):
- *   GET    /            every live link of the workspace, to files and to copies of documents [?after=…]
+ *   GET    /            every live link of the workspace, to files and, with ?documents=1, to copies of documents [&after=…]
  *   PATCH  /            { enabled }
  *   DELETE /:linkId     turn one off
  *
@@ -109,7 +109,9 @@ fileLinkAdminRoutes.get('/', async (c) => {
     if (refused) return refused;
     const after = cursor.optional().safeParse(c.req.query('after'));
     if (!after.success) return invalid(c, 'The page is not valid');
-    return c.json(await listWorkspaceLinks(c.get('user'), after.data ?? null));
+    const documents = z.literal('1').optional().safeParse(c.req.query('documents'));
+    if (!documents.success) return invalid(c, 'Send documents as 1, or leave it out');
+    return c.json(await listWorkspaceLinks(c.get('user'), after.data ?? null, documents.data === '1'));
   } catch (error) {
     return failed(c, error, 'list the links');
   }
@@ -255,10 +257,11 @@ export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFi
       }
       const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]);
       const stream = await openVerifiedDriveFile(image.storage_key, image.size_bytes, image.content_sha256, signal);
-      // Asked again after the bytes were checked: a link that stopped meanwhile gives nothing.
+      // Asked again after the bytes were checked: a link that stopped meanwhile gives nothing, nor does one whose copy now has another picture there.
       let works = false;
       try {
-        works = !signal.aborted && await documentLinkImage(body.data.token, body.data.image) !== null;
+        const now = signal.aborted ? null : await documentLinkImage(body.data.token, body.data.image);
+        works = now !== null && now.file_id === image.file_id && now.content_sha256 === image.content_sha256;
       } finally {
         if (!works) await stream.cancel().catch(() => undefined);
       }

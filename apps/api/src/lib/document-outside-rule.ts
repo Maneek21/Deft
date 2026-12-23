@@ -33,12 +33,12 @@ export function documentLinkWorksSql(): SQL {
     AND ${visibleDocumentIdSql(sql`${documentOutsideLinks.created_by}`, sql`${documentOutsideLinks.org_id}`, sql`${documentOutsideLinks.document_id}`, 'edit')})`;
 }
 
-/** Whether one of these documents has a link that works: for telling the person who restored them. */
-export async function documentsHaveWorkingLink(orgId: string, documentIds: readonly string[]): Promise<boolean> {
-  if (documentIds.length === 0) return false;
-  const rows = await db.select({ id: documentOutsideLinks.id }).from(documentOutsideLinks)
-    .where(and(eq(documentOutsideLinks.org_id, orgId), inArray(documentOutsideLinks.document_id, [...documentIds]), documentLinkWorksSql())).limit(1);
-  return rows.length > 0;
+/** The links of these documents that work: for telling the person who restored or moved them that some work again. */
+export async function workingDocumentLinkIds(reader: Pick<typeof db, 'select'>, orgId: string, documentIds: readonly string[]): Promise<string[]> {
+  if (documentIds.length === 0) return [];
+  const rows = await reader.select({ id: documentOutsideLinks.id }).from(documentOutsideLinks)
+    .where(and(eq(documentOutsideLinks.org_id, orgId), inArray(documentOutsideLinks.document_id, [...documentIds]), documentLinkWorksSql()));
+  return rows.map((row) => row.id);
 }
 
 /**
