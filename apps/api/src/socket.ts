@@ -857,22 +857,28 @@ export function getUserStatus(orgId: string, userId: string): 'online' | 'idle' 
 
 /**
  * Requests that must be handled in the order a page sent them: the joins and
- * leaves of one room, starting, joining and leaving calls, and sharing a
- * screen in one. Everything else, call signalling included, waits only for its
+ * leaves of one room, starting, joining and leaving calls, sharing a screen in
+ * one, and the call signals to one person. Everything else waits only for its
  * own access check.
  */
 function orderedRequests(event: unknown[]): string | null {
   const [name, target] = event;
   if (name === 'huddle:create' || name === 'huddle:join' || name === 'huddle:leave' || name === 'huddle:screen') return 'huddle';
+  if (name === 'huddle:signal') {
+    const to = (target as { target_user_id?: unknown } | null | undefined)?.target_user_id;
+    return validRoomId(to) ? `${SIGNAL_ORDER}${to}` : null;
+  }
   if ((name === 'space:join' || name === 'space:leave') && validRoomId(target)) return `space:${target}`;
   return null;
 }
+
+const SIGNAL_ORDER = 'signal:';
 
 function validRoomId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 128;
 }
 
-/** More ordered requests than this waiting on one connection is not a page at work. */
+/** More ordered requests than this waiting on one connection is not a page at work. Signals don't count: a call sends many at once. */
 const MAX_WAITING_ORDERED_REQUESTS = 200;
 
 /** Lookups of one space join while access keeps changing, before the page is asked to send it again. */
@@ -959,18 +965,19 @@ export function setupSocket(server: HTTPServer, dependencies: SocketSetupDepende
       const packetGeneration = captureRealtimeAccessGeneration();
       const order = orderedRequests(event);
       const earlier = order ? lastOrdered.get(order) : undefined;
+      const counted = order !== null && !order.startsWith(SIGNAL_ORDER);
       let done = () => {};
       if (order) {
-        if (waitingOrdered + joining.size >= MAX_WAITING_ORDERED_REQUESTS) {
+        if (counted && waitingOrdered + joining.size >= MAX_WAITING_ORDERED_REQUESTS) {
           socket.disconnect(true);
           next(new Error('Too many requests; reconnect'));
           return;
         }
-        waitingOrdered += 1;
+        if (counted) waitingOrdered += 1;
         const handled = new Promise<void>((resolve) => { done = resolve; });
         lastOrdered.set(order, handled);
         void handled.then(() => {
-          waitingOrdered -= 1;
+          if (counted) waitingOrdered -= 1;
           if (lastOrdered.get(order) === handled) lastOrdered.delete(order);
         });
       }
