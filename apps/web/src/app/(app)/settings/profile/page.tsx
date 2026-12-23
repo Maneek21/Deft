@@ -12,6 +12,7 @@ import { BrowserNotificationSettings } from '@/components/browser-notification-s
 import { EmailAddressField } from '@/components/confirm-email';
 import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { TwoStepSettings } from '@/components/two-step-settings';
+import { SignIns } from '@/components/sign-ins';
 
 const COMMON_TIMEZONES = [
   'UTC',
@@ -488,6 +489,7 @@ export default function ProfileSettingsPage() {
               </div>
             </div>
             {section === 'security' && <TwoStepSettings />}
+            {section === 'security' && <SignIns onOpenNotifications={() => setSection('preferences')} />}
         </section>
       </div>
     </div>
