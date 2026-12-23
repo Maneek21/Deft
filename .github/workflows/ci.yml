@@ -1224,8 +1224,8 @@ jobs:
                   JOIN pg_class c ON c.oid = i.indexrelid
                   JOIN pg_namespace n ON n.oid = c.relnamespace
                   WHERE n.nspname = 'public' AND i.indisvalid AND i.indisready
-                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
-                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
+                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'native_create_request_app_event_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
+                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX native_create_request_app_event_idx ON public.native_create_requests USING btree (org_id, resource_id) WHERE (operation = ''app-native:calendar.events.create.v1''::text) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
               THEN
                 RAISE EXCEPTION 'read indexes missing or different after upgrade';
               END IF;
