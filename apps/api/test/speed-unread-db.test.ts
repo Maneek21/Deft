@@ -25,12 +25,14 @@ let client: pg.Client;
 const seen: Array<{ text: string; values: unknown[] }> = [];
 let recording = false;
 const realQuery = pg.Client.prototype.query as (...args: any[]) => any;
+// The app's own statements only: not this test's connection, nor the setting a new connection of the pool is given.
 pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
-  if (recording) seen.push({ text: args[0]?.text ?? args[0], values: args[0]?.values ?? (Array.isArray(args[1]) ? args[1] : []) });
+  const text: string = args[0]?.text ?? args[0];
+  if (recording && this !== client && !text.startsWith('SET jit')) seen.push({ text, values: args[0]?.values ?? (Array.isArray(args[1]) ? args[1] : []) });
   return realQuery.apply(this, args);
 } as typeof pg.Client.prototype.query;
 
-const { closeDb } = await import('../src/lib/db.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
 const { spaceRoutes } = await import('../src/routes/spaces.js');
 
@@ -169,7 +171,29 @@ test('the badges are the same as before', { skip }, async () => {
   assert.ok(rooms > ROOMS, `${rooms} badges compared`);
 });
 
+test('a new connection of the pool and this test\'s own statements are not counted', { skip }, async () => {
+  // Every connection the pool has is in use, so the read below opens one.
+  const pool = db.$client;
+  const idle = await Promise.all(Array.from({ length: pool.idleCount }, () => pool.connect()));
+  try {
+    const open = pool.totalCount;
+    const reading = get(people[0]!, '/api/spaces/unread');
+    await client.query('SELECT 1');
+    await reading;
+    assert.equal(pool.totalCount, open + 1);
+    assert.equal(seen.length, 1, seen.map(({ text }) => text).join('\n'));
+    assert.match(seen[0]!.text, /inner join lateral/);
+  } finally {
+    for (const connection of idle) connection.release();
+  }
+});
+
 test('both reads enter the index at the read marker', { skip }, async () => {
+  // Rooms with a history: in rooms of a few messages, reading all of them costs the planner no more.
+  await client.query(`INSERT INTO messages(id,org_id,space_id,user_id,content,created_at)
+    SELECT gen_random_uuid()::text, s.org_id, s.id, $1, 'earlier', timestamp '2026-01-01' + n * interval '1 minute'
+    FROM spaces s CROSS JOIN generate_series(1,1500) n WHERE s.org_id = $2`, [people[3], org]);
+  await client.query('ANALYZE messages');
   await get(people[0]!, '/api/dashboard?tz=UTC');
   const home = await indexConditions(seen.find(({ text }) => /inner join lateral/.test(text))!);
   assert.equal(home.length, 2, 'the count and the last message');
