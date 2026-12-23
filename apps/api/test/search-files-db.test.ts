@@ -138,6 +138,17 @@ test('the trash is never searched; a renamed file is found by its present name o
   assert.deepEqual(await found(member, 'settled'), [id]);
 });
 
+test('a file with a second version is listed once, as its newest version', { skip }, async () => {
+  const { member } = fx.people;
+  const id = await insertFile({ driveId: fx.workspaceDriveId, name: 'Platypus poster' });
+  const stored = randomUUID();
+  await fx.client.query(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, detected_mime_type, attachment_kind, processing_status)
+    VALUES ($1, $2, $3, 'Platypus poster', 'image/png', 20, $1, 'image/png', 'image', 'ready')`, [stored, fx.orgId, member]);
+  await fx.client.query('INSERT INTO drive_file_versions (id, org_id, drive_file_id, file_id, version_number) VALUES ($1, $2, $3, $4, 2)', [randomUUID(), fx.orgId, id, stored]);
+  await fx.client.query('UPDATE drive_files SET current_file_id = $2, version_count = 2 WHERE id = $1', [id, stored]);
+  assert.deepEqual((await searchAs(member, 'platypus')).files.map((f) => [f.id, f.mime_type]), [[id, 'image/png']]);
+});
+
 test('private and personal drives: only the people the drive names', { skip }, async () => {
   const { owner, admin, member, member2, guest, agentUser, outsider } = fx.people;
   const drive = await fx.insertDrive({ kind: 'private', name: 'Board vault' });
