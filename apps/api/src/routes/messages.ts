@@ -4,7 +4,7 @@ import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
-import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
+import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace, privateDeftySpaceSql } from '../lib/app-private-defty-message-guard.js';
 import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
@@ -493,12 +493,18 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
-    // An archived space is read-only, as for Defty and MCP posts.
-    const [targetSpace] = await db.select({ is_archived: spaces.is_archived }).from(spaces)
+    // An archived space is read-only, as for Defty and MCP posts. A room sealed
+    // for private context takes no ordinary message; asked before the insert
+    // only: the database seals no room that holds a message, and refuses an
+    // ordinary message in a sealed one (app_private_defty_seal_guard).
+    const [targetSpace] = await db.select({
+      is_archived: spaces.is_archived,
+      // Names its columns itself: a select's columns are written without their table.
+      is_private_defty: privateDeftySpaceSql(sql.raw('spaces.org_id'), sql.raw('spaces.id')),
+    }).from(spaces)
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id))).limit(1);
     if (!targetSpace || targetSpace.is_archived) return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
-
-    if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
+    if (targetSpace.is_private_defty) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
     let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
@@ -727,9 +733,6 @@ messageRoutes.post('/:spaceId', async (c) => {
       }
     }
     await emitVisibleNotifications(mentionNotifications).catch(error => console.error('Failed to deliver mention notifications:'));
-
-    // If it's a thread reply, notify the parent message author and broadcast thread:updated
-    if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
     // A top-level @all / @here from a full member reaches its people as a mention
     // (the room notice below). A keyword watcher it matches gets the keyword
