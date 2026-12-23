@@ -4,7 +4,7 @@
 //   pnpm --filter @deft/api exec tsx --test --test-force-exit test/picture-preview-slots-db.test.ts
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import test, { after } from 'node:test';
+import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
 import { closeDb, db } from '../src/lib/db.js';
 import { dequeueJob, enqueue, QUEUE_NAMES } from '../src/lib/queues.js';
@@ -17,7 +17,14 @@ const skip = !safe && 'DEFT_TEST_DATABASE_URL must be the disposable DATABASE_UR
 const org = `pps-${randomUUID()}`;
 const QUEUE = QUEUE_NAMES.AGENT_JOBS;
 
+// Agent jobs that other test files left waiting stand aside, so the slots here are for these jobs alone.
+const ASIDE = `aside:${org}`;
+before(async () => {
+  if (safe) await db.execute(sql`UPDATE job_queue SET queue = ${ASIDE} WHERE queue = ${QUEUE} AND status = 'pending'`);
+});
+
 after(async () => {
+  if (safe) await db.execute(sql`UPDATE job_queue SET queue = ${QUEUE} WHERE queue = ${ASIDE}`);
   if (safe) await db.execute(sql`DELETE FROM job_queue WHERE org_id = ${org}`);
   await closeDb();
 });
