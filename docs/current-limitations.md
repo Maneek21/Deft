@@ -115,5 +115,6 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.
 - Some lower-frequency settings and administrative flows have less dogfood depth than chat, tasks, knowledge, MCP, and agent workflows.
+- A Figma, YouTube or Loom block opens the whole file or video: a link to one Figma frame opens the file at its start, and a Figma branch stays a link. The frame sends no referrer. If a site's player refuses that, as YouTube's can, use **Open in YouTube** on the block.
 
 These limitations should shrink over time. Track direction in [ROADMAP.md](../ROADMAP.md) and release-specific changes in [CHANGELOG.md](../CHANGELOG.md).
