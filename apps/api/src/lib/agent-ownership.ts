@@ -17,6 +17,7 @@ import {
 import { docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { folderIdLinkVisibleSql, highestRoleSql, roleAtLeast, visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql, type DocRole } from './document-access.js';
 import { endDriveAccessOnDepartureInTx } from './drives.js';
+import { stopSchedulesInTx } from './agent-schedules.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
@@ -88,6 +89,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
+  await stopSchedulesInTx(tx, orgId, 'owner_left', { employeeIds: pausedEmployeeIds, ownerId: memberId });
   await rememberDepartedOwnerInTx(tx, orgId, memberId);
   if (accounts.length === 0) return { pausedAccounts: [], pausedEmployeeIds };
   // A shared account follows the employee it points at. Keep a surviving
@@ -380,6 +382,7 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
+    await stopSchedulesInTx(tx, actor.orgId, 'agent_owner', { employeeIds: [employeeId] });
     const stopped = await closeStoppedAgentWorkInTx(tx, {
       orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId, approvalResolver,
     });

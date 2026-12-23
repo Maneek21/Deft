@@ -14,7 +14,8 @@
     "./seat-statements": "./src/seat-statement-schema.ts",
     "./two-step": "./src/two-step-schema.ts",
     "./note-files": "./src/note-file-schema.ts",
-    "./user-appearance": "./src/user-appearance-schema.ts"
+    "./user-appearance": "./src/user-appearance-schema.ts",
+    "./agent-schedules": "./src/agent-schedule-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

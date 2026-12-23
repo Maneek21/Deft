@@ -92,6 +92,7 @@ const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(up
   'app-integration-knowledge-repair': {
     cronKey: SCAN_CRON_KEYS.appKnowledge, everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
   },
+  'agent-schedule-scan': { cronKey: SCAN_CRON_KEYS.agentSchedules, everyMs: 10_000, due: (upkeep) => upkeep?.agentSchedules ?? true },
   // Off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
   [GITHUB_SYNC_SCAN_JOB]: {
     cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
@@ -453,6 +454,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'scheduled-message-send': {
       const mod = await import('./handlers/scheduled-message-send.js');
       return mod.handleScheduledMessageSend;
+    }
+    case 'agent-schedule-scan': {
+      const mod = await import('./handlers/agent-schedule-scan.js');
+      return mod.handleAgentScheduleScan;
     }
     case 'agent-heartbeat':
     case 'heartbeat-native': {

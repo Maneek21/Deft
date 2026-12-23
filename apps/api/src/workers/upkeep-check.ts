@@ -24,6 +24,7 @@ export type UpkeepDue = {
   calendarFeeds: boolean;
   githubConnections: boolean;
   appKnowledge: boolean;
+  agentSchedules: boolean;
   /** The same for the App automation scan, and also when one was lost with its worker. */
   automations: boolean;
 };
@@ -34,6 +35,7 @@ export const SCAN_CRON_KEYS = {
   calendarFeeds: 'cron:ics-sync',
   githubConnections: 'cron:github-sync-scan',
   appKnowledge: 'cron:app-integration-knowledge-repair',
+  agentSchedules: 'cron:agent-schedule-scan',
 } as const;
 
 export type RecurringKeys = {
@@ -83,12 +85,13 @@ const UPKEEP_CHECK_STATEMENT_MS = 1_500;
  * round trip, one implicit transaction, over (also when it fails) once this settles.
  */
 export async function checkUpkeep(recurring: RecurringKeys): Promise<UpkeepDue> {
-  const [privateState, appRuns, approvals, calendar, github] = await Promise.all([
+  const [privateState, appRuns, approvals, calendar, github, schedules] = await Promise.all([
     import('../lib/app-private-state-retention.js'),
     import('../lib/app-run-maintenance.js'),
     import('../routes/agent.js'),
     import('./handlers/ics-sync.js'),
     import('./handlers/github-sync-schedule.js'),
+    import('../lib/agent-schedules.js'),
   ]);
   const githubIntervalMs = github.githubSyncIntervalMs();
   const look = sql`SELECT
@@ -105,6 +108,7 @@ export async function checkUpkeep(recurring: RecurringKeys): Promise<UpkeepDue> 
       AND EXISTS (${github.dueGitHubConnectionsSql(githubIntervalMs)}))` : sql`false`} AS "githubConnections",
     (${noScanActive(SCAN_CRON_KEYS.appKnowledge)}
       AND EXISTS (SELECT 1 FROM app_integration_capture_policies WHERE enabled)) AS "appKnowledge",
+    (${noScanActive(SCAN_CRON_KEYS.agentSchedules)} AND ${schedules.schedulesDueSql()}) AS "agentSchedules",
     ${APP_AUTOMATIONS_ENABLED ? sql`(EXISTS (SELECT 1 FROM job_queue WHERE cron_key = ${APP_AUTOMATION_SCAN_CRON} AND ${staleJobSql()})
       OR (${noScanActive(APP_AUTOMATION_SCAN_CRON)} AND ${appAutomationsToScanSql()}))` : sql`false`} AS "automations"`;
   const text = new PgDialect().sqlToQuery(sql`SET TRANSACTION READ ONLY;

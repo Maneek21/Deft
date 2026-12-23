@@ -2330,9 +2330,9 @@ const patchSchema = z.object({
    * `agent_employees.heartbeat_interval_min` so the existing SQL due-filter
    * picks it up, AND mirrored into `heartbeat_overrides.cadence_minutes`
    * so the prompt + scheduler read the same source of truth.
-   * Range: 5min .. 360min. Admin-only.
+   * Range: 5min .. 1440min. Admin-only.
    */
-  heartbeat_cadence_minutes: z.number().int().min(5).max(360).optional(),
+  heartbeat_cadence_minutes: z.number().int().min(5).max(1440).optional(),
   /**
    * Task 8.5 — "mark healthy" action. When true, clears the `unhealthy`
    * flag + `unhealthy_reason`. Owner/admin only. Exposed on the same
