@@ -1,8 +1,8 @@
 'use client';
 
-// Settings → Links outside, owners and admins only: every live download link
-// of the workspace, a switch for all of them, and Turn off for each. A file
-// the viewer can't open has no name here (the API leaves it out). As in
+// Settings → Links outside, owners and admins only: every live link of the
+// workspace, to files and to copies of docs, a switch for all of them, and Turn off for each. A file
+// or doc the viewer can't open has no name here (the API leaves it out). As in
 // Settings → Drives, nothing is asked for until the viewer is known to be an
 // owner or admin, and the key is scoped to their session.
 
@@ -15,6 +15,7 @@ import { useAuth } from '@/lib/auth-context';
 import { driveWrite } from '@/lib/drive-actions';
 import { downloadsLabel, makerCannotShare, WORKSPACE_FILE_LINKS_PATH, workspaceFileLinkPages, type WorkspaceFileLinks } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
+import { opensLabel } from '@/lib/document-outside-links';
 import { DRIVE_FILES_CAPABILITIES_KEY } from '@/lib/drive-files';
 import { fetchScopedJson } from '@/components/documents/document-keys';
 import { Callout } from '@/components/controls/callout';
@@ -55,7 +56,7 @@ export default function SettingsLinksPage() {
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
           <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">Links outside</h1>
           <p className="mt-2 max-w-2xl text-[14px] leading-6" style={{ color: 'var(--foreground-secondary)' }}>
-            Links that let people without an account download a file.
+            Links that let people without an account download a file or read a copy of a doc.
           </p>
         </div>
         {!user ? (
@@ -93,21 +94,25 @@ export default function SettingsLinksPage() {
             <section aria-labelledby="links-list" className="deft-soft-card p-5">
               <h2 id="links-list" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Links now</h2>
               {links.length === 0 ? (
-                <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No links. People with edit access make them on a file’s page.</p>
+                <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>No links. People with edit access make them on a file’s page or in a doc’s Share window.</p>
               ) : (
                 <ul className="flex flex-col">
                   {links.map((link) => {
-                    const name = link.file_name ?? (link.in_trash ? 'A file in the trash' : 'A file you can’t open');
+                    const isDoc = link.kind === 'document';
+                    const title = isDoc ? link.document_title : link.file_name;
+                    const href = isDoc ? link.document_id && `/d/${encodeURIComponent(link.document_id)}` : link.file_id && `/f/${encodeURIComponent(link.file_id)}`;
+                    const what = isDoc ? 'doc' : 'file';
+                    const name = title ?? (link.in_trash ? `A ${what} in the trash` : `A ${what} you can’t open`);
                     return (
                       <li key={link.id} data-workspace-link="" className="flex min-w-0 items-center gap-3 border-b py-3 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--ghost-border)' }}>
                         <div className="min-w-0 flex-1">
-                          <p className="text-[14px] [overflow-wrap:anywhere]" style={{ color: link.file_name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>
-                            {link.file_id ? <Link href={`/f/${encodeURIComponent(link.file_id)}`} className="font-medium hover:underline">{name}</Link> : name}
+                          <p className="text-[14px] [overflow-wrap:anywhere]" style={{ color: title ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>
+                            {href ? <Link href={href} className="font-medium hover:underline">{name}</Link> : name}
                           </p>
                           <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(link.expires_at)}>
-                            {`Made by ${link.created_by_name ?? 'someone'}, ${formatRelative(link.created_at)} · Ends ${formatFullDate(link.expires_at)} · ${downloadsLabel(link, formatRelative)}`}
+                            {`Made by ${link.created_by_name ?? 'someone'}, ${formatRelative(link.created_at)} · Ends ${formatFullDate(link.expires_at)} · ${link.kind === 'document' ? `Copy of a doc · ${opensLabel(link, formatRelative)}` : downloadsLabel(link, formatRelative)}`}
                           </p>
-                          {enabled && !link.works && <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{link.file_id ? makerCannotShare(link) : 'Doesn’t work now'}</p>}
+                          {enabled && !link.works && <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{href ? makerCannotShare(link, what) : 'Doesn’t work now'}</p>}
                         </div>
                         <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0" aria-label={`Turn off the link to ${name}, made by ${link.created_by_name ?? 'someone'}`}
                           onClick={() => setTurningOff(link.id)}>Turn off</button>

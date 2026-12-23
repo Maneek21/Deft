@@ -73,6 +73,7 @@ const inventory: Record<string, Read[]> = {
   'routes/task-template-library.ts': [['eq(taskTemplates.created_by, editor.id)', 'Counts the task templates of one author.']],
   'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
   'lib/drive-file-links.ts': [['link.created_by', 'File link maker.']],
+  'lib/document-outside-links.ts': [['image.created_by', 'Maker of the link the image belongs to.']],
   'lib/drives-move/placement.ts': [['created_by = ${authorId}', 'Folder creator.'], ['d.createdBy', 'Document author.'], ['v.createdBy', 'Version author.']],
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],
   'lib/app-private-defty-service.ts': [['s.created_by', 'Conversation creator.']],
@@ -95,7 +96,7 @@ function unlisted(source: string, allowed: Read[]) {
   const aliases = new Set([...text.matchAll(/\b(?:from|join)\s+agent_employees\s+(?:as\s+)?(\w+)/gi)].map(m => m[1]));
   text = text.replace(/\b(\w+)\??\.(created_by|createdBy)\b/g, (read, name) => {
     if (aliases.has(name)) return read;
-    return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|taskImports?|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|driveFileLinks|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
+    return /^(apiKeys|mcpTokens|agentChannelTokens|agentWebhooks|keyRecord|channelHooks|spaces?|chat|room|placeable_chat|teams?|tasks?|newTask|taskImports?|crossReferences|userGroups|rule|clips?|documents?|documentVersions|version|driveFiles|driveFileVersions|driveFileLinks|documentOutsideLinks|ask_creator|export_(version|space|task|document|file|drive|folder))$/.test(name)
       || /^(params|input|i)\.createdBy$/.test(read) ? ' ' : read;
   });
   return text.match(/\b\w+\??\.\s*(?:created_by|createdBy|creator)\b|[[(]\s*['"]created_by['"]\s*[\])]|\b(?:created_by|createdBy)\s*(?:[!=<>]=?|is distinct from)|(?:[!=<>]=?=?)\s*(?:created_by|createdBy)\b/gi) ?? [];

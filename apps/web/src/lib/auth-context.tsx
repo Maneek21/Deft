@@ -263,7 +263,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/email-off' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link';
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/email-off' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link' || pathname === '/d-shared';
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);

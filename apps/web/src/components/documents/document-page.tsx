@@ -1012,7 +1012,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
       {review && phone && <div data-print-hide="" className="print:hidden"><SuggestionReviewBar key={review.suggestionId} {...review} /></div>}
       {dialog === 'share' && canEdit && (
         <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
-          scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
+          scope={scope} selfId={user?.id ?? null} canShareOutside={Boolean(user) && user?.role !== 'guest' && document.kind !== 'spreadsheet'} onClose={() => setDialog(null)} />
       )}
       {dialog === 'move' && canEdit && (
         <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}
