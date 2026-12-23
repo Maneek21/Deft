@@ -8,8 +8,10 @@ import { parseExportFilename, saveBlob } from '@/lib/document-export';
 
 const FAILED = 'The export did not finish. Try again.';
 
-/** Downloads every task that matches `params` (lib/task-table-query.ts) as a CSV file. */
-export function TaskExportButton({ params }: { params: () => URLSearchParams }) {
+/** Downloads every task that matches `params` (lib/task-table-query.ts) as a CSV file, or what else `path` answers with. */
+export function TaskExportButton({ params, path = '/api/tasks/table/export', label = 'Export CSV', what = 'Tasks' }: {
+  params: () => URLSearchParams; path?: string; label?: string; what?: string;
+}) {
   const toast = useToast();
   const running = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -21,7 +23,7 @@ export function TaskExportButton({ params }: { params: () => URLSearchParams }) 
     const session = api.getAccessToken();
     const say = (message: string, tone?: 'error') => toast({ message, tone, once: 'task-export' });
     try {
-      const res = await api.fetch(`/api/tasks/table/export?${params()}`, { once: true });
+      const res = await api.fetch(`${path}?${params()}`, { once: true });
       if (!res.ok) {
         const refusal = await res.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
         const explained = (res.status < 500 || refusal?.code === 'EXPORT_BUSY') && typeof refusal?.error === 'string' ? refusal.error : FAILED;
@@ -31,9 +33,9 @@ export function TaskExportButton({ params }: { params: () => URLSearchParams }) 
       const file = await res.blob();
       // Not for the next person who signs in here.
       if (!isSameWebSession(session, api.getAccessToken())) return;
-      const name = parseExportFilename(res.headers.get('Content-Disposition'), 'tasks', 'csv');
+      const name = parseExportFilename(res.headers.get('Content-Disposition'), what.toLowerCase(), 'csv');
       saveBlob(file, name);
-      say(`Tasks exported to ${name}`);
+      say(`${what} exported to ${name}`);
     } catch {
       say(FAILED, 'error');
     } finally {
@@ -47,7 +49,7 @@ export function TaskExportButton({ params }: { params: () => URLSearchParams }) 
     <button type="button" onClick={() => void run()} aria-disabled={busy || undefined} aria-busy={busy || undefined} className="deft-pill flex-shrink-0">
       {/* While busy, the shared button style draws the spinner. */}
       {!busy && <Download size={13} aria-hidden="true" />}
-      {busy ? 'Exporting...' : 'Export CSV'}
+      {busy ? 'Exporting...' : label}
     </button>
   );
 }
