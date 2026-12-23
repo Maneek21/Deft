@@ -130,3 +130,30 @@ test('room: a tool that was not offered is still refused when the model calls it
     assert.equal(result.text, SHARED_CONVERSATION_REFUSAL);
   }
 });
+
+const { APP_TOOL_NAMES } = await import('../src/lib/agent-tools.js');
+const offeredAppTools = () => offered().filter((name) => APP_TOOL_NAMES.has(name));
+
+test('App tools are offered only once the workspace has an App', async () => {
+  for (const place of ['room', 'dm'] as const) {
+    await ask('Hello there', [{ text: 'Hello.' }], place);
+    assert.deepEqual(offeredAppTools(), [], place);
+  }
+  assert.match(JSON.stringify(sent[0]!.messages), /\\"modules\\":\[\]/, 'the model is still told that no App is installed');
+
+  await c.query(`INSERT INTO module_installations(id,org_id,module_id,slug,source,installed_by_actor_type,installed_by_actor_id,updated_by_actor_type,updated_by_actor_id)
+    VALUES($1,$2,'test.app','test-app','sideloaded','user',$3,'user',$3)`, [randomUUID(), org, asker]);
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm');
+  assert.deepEqual(new Set(offeredAppTools()), APP_TOOL_NAMES, 'on the next request, all of them');
+  await ask('Hello there', [{ text: 'Hello.' }], 'room');
+  assert.ok(offeredAppTools().includes('module_record_create'), 'a room offers the App changes that can be proposed there');
+
+  await c.query(`UPDATE module_installations SET is_deleted=true, deleted_at=now(), deleted_by_actor_type='user', deleted_by_actor_id=$2 WHERE org_id=$1`, [org, asker]);
+  await ask('Hello there', [{ text: 'Hello.' }], 'dm');
+  assert.deepEqual(offeredAppTools(), [], 'gone again once the App is removed');
+});
+
+test('direct message without an App: a question about App actions can still be checked', async () => {
+  await ask('Which App actions can you run?', [{ tools: ['app_runtime_action_list'] }, { text: 'There are no App actions here.' }], 'dm');
+  assert.ok(offered().includes('app_runtime_action_list'));
+});

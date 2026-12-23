@@ -58,6 +58,11 @@ export const APP_ACTION_AGENT_TOOLS: Anthropic.Tool[] = APP_ACTION_OPERATION_NAM
   }),
 );
 
+/** The tools that only work on installed Apps and their records. */
+export const APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...RUNTIME_WORKFLOW_TOOL_SCHEMAS, ...MODULE_AGENT_TOOLS, ...APP_ACTION_AGENT_TOOLS,
+].map((tool) => tool.name));
+
 export const AGENT_TOOLS: Anthropic.Tool[] = [
   ...RUNTIME_WORKFLOW_TOOL_SCHEMAS.map(tool => ({ name: tool.name, description: tool.description,
     input_schema: tool.inputSchema as Anthropic.Tool['input_schema'] })),

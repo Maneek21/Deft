@@ -19,7 +19,7 @@ import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
-import { AGENT_TOOLS, ACTION_TOOLS, CALENDAR_READ_TOOLS } from './agent-tools.js';
+import { AGENT_TOOLS, ACTION_TOOLS, APP_TOOL_NAMES, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
 import {
@@ -228,12 +228,14 @@ export async function prepareAgentCurrentTurnMessages(params: {
   agentEmployeeId?: string;
   untrustedContextSections: string[];
   prefetchModuleDiscovery?: boolean;
+  /** Whether module_list may run for this turn, when that differs from what `tools` offers. */
+  hasModuleDiscovery?: boolean;
   executeTool?: AgentToolExecutor;
   audience?: DeftyAudience | null;
 }): Promise<Anthropic.MessageParam[]> {
   const sections = [...params.untrustedContextSections];
   const moduleListAllowed = params.prefetchModuleDiscovery !== false
-    && params.tools.some((tool) => tool.name === 'module_list');
+    && (params.hasModuleDiscovery ?? params.tools.some((tool) => tool.name === 'module_list'));
   if (moduleListAllowed) {
     let catalog: ReturnType<typeof compactModuleDiscovery>;
     try {
@@ -324,6 +326,18 @@ export function toolLoopContinuation(
     { role: 'assistant', content: assistantContent },
     { role: 'user', content: toolResults },
   ];
+}
+
+/** Asked on every run, so a new App's tools are there at once. If it can't be told, the tools stay. */
+async function workspaceHasApps(orgId: string): Promise<boolean> {
+  try {
+    const [row] = (await db.execute(sql`SELECT
+      EXISTS (SELECT 1 FROM module_installations WHERE org_id = ${orgId} AND is_deleted = false)
+      OR EXISTS (SELECT 1 FROM app_installations WHERE org_id = ${orgId} AND state IN ('active', 'disabled')) AS installed`)).rows as Array<{ installed: boolean }>;
+    return row?.installed !== false;
+  } catch {
+    return true;
+  }
 }
 
 export async function runAgentQuery(params: {
@@ -511,6 +525,12 @@ export async function runAgentQuery(params: {
   const notOfferedHere = new Set(heldAudience
     ? tools.map((tool) => tool.name).filter((name) => !allActionTools.has(name) && !SHARED_CONVERSATION_TOOLS.has(name)) : []);
   tools = tools.filter((tool) => !notOfferedHere.has(tool.name));
+  // Without an App, its tools have nothing to work on. A question about App
+  // actions keeps them: its answer has to come from the App action list.
+  const hasModuleDiscovery = tools.some((tool) => tool.name === 'module_list');
+  if (!noTools && !requiresRuntimeActionEvidence(content) && !await workspaceHasApps(orgId)) {
+    tools = tools.filter((tool) => !APP_TOOL_NAMES.has(tool.name));
+  }
   if (readOnlyRequest) {
     tools = tools.filter((tool) => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name));
   }
@@ -703,6 +723,8 @@ export async function runAgentQuery(params: {
     untrustedContextSections,
     // Module discovery is not offered in a shared conversation (defty-audience.ts).
     prefetchModuleDiscovery: !systemPromptOverride && !noTools && !heldAudience,
+    // An empty catalog tells the model that no App is installed.
+    hasModuleDiscovery,
     audience,
   });
 
