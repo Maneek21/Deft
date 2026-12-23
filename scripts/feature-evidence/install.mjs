@@ -25,9 +25,15 @@ async function admin(app, ...statements) {
 /** The empty database every story starts from a copy of. */
 export async function prepareDatabase(app) {
   await admin(app, `DROP DATABASE IF EXISTS ${TEMPLATE} WITH (FORCE)`, `CREATE DATABASE ${TEMPLATE}`);
-  const env = { ...clean(), DATABASE_URL: `${SERVER}/${TEMPLATE}`, JWT_SECRET: secret(), JWT_REFRESH_SECRET: secret() };
+  // build.sh has just installed the packages. pnpm checks that before it runs a script, and with the few variables passed
+  // on here it can take the install for an outdated one and start another, which fails without a terminal.
+  const env = { ...clean(), pnpm_config_verify_deps_before_run: 'false', DATABASE_URL: `${SERVER}/${TEMPLATE}`, JWT_SECRET: secret(), JWT_REFRESH_SECRET: secret() };
   for (const task of ['db:push-full', 'db:seed']) {
-    try { execFileSync('pnpm', [task], { cwd: app, env, stdio: 'pipe' }); } catch (error) { throw new Error(plain(`${task} failed: ${String(error.stdout).slice(-1500)}${String(error.stderr).slice(-1500)}`)); }
+    try { execFileSync('pnpm', [task], { cwd: app, env, stdio: 'pipe' }); } catch (error) {
+      // Without the lines of a stack trace, so that the message itself is not cut off.
+      const said = [error.stdout, error.stderr].map((text) => String(text).split('\n').filter((line) => !/^\s+at /.test(line)).join('\n').slice(-2500));
+      throw new Error(plain(`${task} failed: ${said.join('\n')}`));
+    }
   }
 }
 
