@@ -206,6 +206,20 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tasks:folded-columns')!)), [], 'the choice is remembered');
 });
 
+test('Import CSV is in a project, on My Tasks and where there is no project yet, and not in a project that takes no tasks from this person', async (t) => {
+  const { page } = await open(t);
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  assert.equal(await page.getByLabel('Add the tasks to').inputValue(), 'p1');
+  const { page: mine } = await open(t, { at: '/tasks?view=my' });
+  await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
+  const { page: none } = await open(t, { at: '/tasks', projects: [], tasks: [] });
+  await none.getByRole('button', { name: 'Import tasks from CSV' }).waitFor();
+  const { page: seen } = await open(t, { projects: [{ ...PROJECT, can_add_tasks: false }] });
+  await seen.locator('[data-task-card="t4"]').first().waitFor();
+  assert.equal(await seen.getByRole('button', { name: 'Import CSV' }).count(), 0);
+});
+
 test('projects that cannot load say so with a Retry, and never offer a first project', async (t) => {
   const { page } = await open(t, { failing: ['GET /api/projects'] });
   await page.getByText('Projects could not load').waitFor();
