@@ -794,7 +794,7 @@ function xlsxUpload(c: Context) {
   const length = Number(c.req.header('content-length') ?? Number.NaN);
   return {
     orgId: user.org_id, userId: user.id, documentId: c.req.param('id')!,
-    body: c.req.raw.body, contentLength: Number.isFinite(length) ? length : null,
+    body: c.req.raw.body, contentLength: Number.isFinite(length) ? length : null, signal: c.req.raw.signal,
   };
 }
 

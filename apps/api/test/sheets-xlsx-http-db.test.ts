@@ -44,10 +44,10 @@ const file = xlsxFile({ tabs: [
 ] });
 
 /** Sends a file as the request's body, as the web app does. */
-async function send(userId: string, path: string, body: Uint8Array | ReadableStream = file, headers: Record<string, string> = {}): Promise<Response> {
+async function send(userId: string, path: string, body: Uint8Array | ReadableStream = file, headers: Record<string, string> = {}, signal?: AbortSignal): Promise<Response> {
   const { rows: [m] } = await fx.client.query('SELECT org_id, role FROM org_members WHERE user_id = $1', [userId]);
   return app.request(path, {
-    method: 'POST', body: body as BodyInit, duplex: 'half',
+    method: 'POST', body: body as BodyInit, duplex: 'half', signal,
     headers: { 'content-type': 'application/octet-stream', 'x-drives-test-user': JSON.stringify({ id: userId, org_id: m.org_id, role: m.role, email: 'x@example.test', name: 'x' }), ...headers },
   } as RequestInit);
 }
@@ -191,8 +191,29 @@ test('a file that is too large, not Excel, empty or sent twice at once is refuse
   const work = acquireImpexProcessingSlot(2);
   assert.equal((await send(fx.people.member, path)).status, 503);
   work();
+  const light = acquireImpexProcessingSlot(1);
+  for (const other of [path, `${path}/preview`]) assert.equal((await send(fx.people.member, other)).status, 503, 'an import needs the whole budget, like a Word file');
+  const busyExport = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet/export.xlsx`);
+  light();
+  assert.equal(busyExport.status, 503);
+  assert.ok(busyExport.headers.get('retry-after'));
+  assert.equal((await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet/export.xlsx`)).status, 200);
   assert.deepEqual(_getImpexAdmissionStatsForTest(), { activeProcessingWeight: 0, activeUploads: 0, activeUploadUsers: 0 });
   assert.deepEqual(await versionNames(id), []);
+});
+
+test('a preview that was cancelled stops and gives its slot back', options, async () => {
+  const id = await make();
+  const stop = new AbortController();
+  // Long to read: many empty rows.
+  const rows = Array.from({ length: 400_000 }, (_, n) => `<row r="${n + 2}"><c r="A${n + 2}" s="0"/></row>`).join('');
+  const long = xlsxFile({ tabs: [{ name: 'Budget', data: xlsxRow(1, inline('A1', 'x')) + rows }] });
+  const running = send(fx.people.member, `/api/documents/${id}/sheet/import-xlsx/preview`, long, {}, stop.signal);
+  while (_getImpexAdmissionStatsForTest().activeProcessingWeight === 0) await new Promise((resolve) => setImmediate(resolve));
+  stop.abort();
+  assert.notEqual((await running).status, 200);
+  assert.equal(_getImpexAdmissionStatsForTest().activeProcessingWeight, 0);
+  assert.equal((await send(fx.people.member, `/api/documents/${id}/sheet/import-xlsx/preview`)).status, 200);
 });
 
 test('with spreadsheets off every Excel route answers not found', options, async () => {

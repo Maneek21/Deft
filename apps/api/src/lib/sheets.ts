@@ -324,8 +324,10 @@ export async function exportSheetAsCsv(i: {
 
 /** Exports a spreadsheet's current values as an Excel file: results, never formulas. */
 export async function exportSheetAsXlsx(i: { orgId: string; userId: string; documentId: string }): Promise<{ bytes: Uint8Array; title: string }> {
-  const { title, sheet } = await readSheetForExport(i, 'Excel');
-  return { bytes: sheetToXlsx(title, sheet.snapshot, sheet.computed), title };
+  return withImpexProcessingSlot(2, async () => {
+    const { title, sheet } = await readSheetForExport(i, 'Excel');
+    return { bytes: sheetToXlsx(title, sheet.snapshot, sheet.computed), title };
+  });
 }
 
 function mapCsvErrorToRefusal(error: unknown): never {
@@ -553,14 +555,17 @@ type XlsxUpload = {
   documentId: string;
   body: ReadableStream<Uint8Array> | null;
   contentLength: number | null;
+  /** The caller went away: reading the file stops. */
+  signal?: AbortSignal;
 };
 
 async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array) => Promise<T>): Promise<T> {
   await requireSheetImportAccess(i, 'Excel');
   try {
     const bytes = await readXlsxUpload(i.userId, i.body, i.contentLength);
-    return await withImpexProcessingSlot(1, () => use(bytes));
+    return await withImpexProcessingSlot(2, () => use(bytes));
   } catch (error) {
+    if (i.signal?.aborted) throw new DocumentRefusal(400, 'CANCELLED', 'This request was cancelled.');
     if (error instanceof XlsxError) throw new DocumentRefusal(error.status, error.code, error.message);
     throw error;
   }
@@ -568,7 +573,7 @@ async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array) => Prom
 
 /** What importing this Excel file would give. Writes nothing. */
 export async function previewXlsxImport(i: XlsxUpload): Promise<XlsxPreview> {
-  return withXlsxUpload(i, previewXlsx);
+  return withXlsxUpload(i, (bytes) => previewXlsx(bytes, i.signal));
 }
 
 /** Imports the first visible tab of an Excel file into an existing spreadsheet (replace or append), as the CSV import does. */
@@ -578,7 +583,7 @@ export async function importXlsxIntoSheet(i: XlsxUpload & {
   expectedRevision?: number;
 }): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
   return withXlsxUpload(i, async (bytes) => {
-    const imported = tabToSnapshot(await readXlsxTab(bytes), i.hasHeader ?? true);
+    const imported = tabToSnapshot(await readXlsxTab(bytes, i.signal), i.hasHeader ?? true);
     // The upload and the reading take time: access lost meanwhile refuses the import.
     await requireSheetImportAccess(i, 'Excel');
     return writeImportedSheet({ ...i, format: 'Excel', imported });
