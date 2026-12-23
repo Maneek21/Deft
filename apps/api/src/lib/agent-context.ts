@@ -90,6 +90,7 @@ import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { finishedDaysAsked, workloadByPerson, workloadDays } from './team-workload.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -1050,11 +1051,7 @@ async function executeToolCallFor(
     }
 
     case 'get_team_workload': {
-      const conditions: any[] = [
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        ...(await taskReadConditions()),
-      ];
+      const conditions: any[] = await taskReadConditions();
 
       const scopedProjectIds = Array.isArray(params.project_ids)
         ? [...new Set(params.project_ids.filter((value): value is string => typeof value === 'string' && value.length > 0))]
@@ -1074,50 +1071,15 @@ async function executeToolCallFor(
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
       }
 
-      // Only include tasks that have an assignee
-      conditions.push(sql`${tasks.assignee_id} IS NOT NULL`);
-
-      const rows = await db
-        .select({
-          assignee_id: tasks.assignee_id,
-          user_name: users.name,
-          status: tasks.status,
-          count: sql<number>`count(*)`,
-        })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .innerJoin(users, eq(tasks.assignee_id, users.id))
-        .where(and(...conditions))
-        .groupBy(tasks.assignee_id, users.name, tasks.status);
-
-      // Aggregate by user into flat { user_name, todo, in_progress, in_review, done, total }
-      const workloadMap = new Map<
-        string,
-        { user_name: string; todo: number; in_progress: number; in_review: number; done: number; total: number }
-      >();
-
-      for (const row of rows) {
-        const key = row.assignee_id!;
-        if (!workloadMap.has(key)) {
-          workloadMap.set(key, {
-            user_name: row.user_name,
-            todo: 0,
-            in_progress: 0,
-            in_review: 0,
-            done: 0,
-            total: 0,
-          });
-        }
-        const entry = workloadMap.get(key)!;
-        const cnt = Number(row.count);
-        entry.total += cnt;
-        if (row.status === 'todo' || row.status === 'backlog') entry.todo += cnt;
-        else if (row.status === 'in_progress') entry.in_progress += cnt;
-        else if (row.status === 'in_review') entry.in_review += cnt;
-        else if (row.status === 'done') entry.done += cnt;
-      }
-
-      const result = [...workloadMap.values()].sort((a, b) => b.total - a.total);
+      const workload = await workloadByPerson(orgId, {
+        readable: conditions, days: await workloadDays(orgId), finishedDays: finishedDaysAsked(params.days),
+      });
+      const names = workload.size === 0 ? [] : await db.select({ id: users.id, name: users.name })
+        .from(users).where(inArray(users.id, [...workload.keys()]));
+      const result = names.map(({ id, name }) => {
+        const { todo, in_progress, in_review, open, overdue, due_this_week, done } = workload.get(id)!;
+        return { user_name: name, todo, in_progress, in_review, overdue, due_this_week, done, total: open + done };
+      }).sort((a, b) => b.total - a.total || a.user_name.localeCompare(b.user_name));
       return { result, citations };
     }
 
