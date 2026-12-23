@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { pinnedMessages, messages, users } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
@@ -91,7 +92,7 @@ pinRoutes.get('/:spaceId/pins', async (c) => {
     user_id: messages.user_id,
     created_at: messages.created_at,
     author_name: users.name,
-    author_avatar: users.avatar_url,
+    author_avatar: avatarColumn(c),
   })
     .from(pinnedMessages)
     // A pinned message that was later deleted is left out: its text must not be returned.

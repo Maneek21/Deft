@@ -6,6 +6,7 @@ import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { orgMembers, projects, tasks, taskLabels, labels, users, taskActivity } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -631,7 +632,7 @@ async function listProjectTasks(c: any) {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
+      assignee_avatar: avatarColumn(c),
       assignee_kind: users.kind,
       creator_name: creator.name,
     })

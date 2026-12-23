@@ -6,6 +6,7 @@ import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import {
   users,
@@ -922,7 +923,7 @@ memberRoutes.get('/', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       status_emoji: users.status_emoji,
       status_text: users.status_text,
       status_expires_at: users.status_expires_at,
@@ -1047,7 +1048,7 @@ memberRoutes.get('/directory', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,
@@ -1247,7 +1248,7 @@ memberRoutes.get('/:id/detail', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,
@@ -1494,7 +1495,7 @@ memberRoutes.get('/:id', async (c) => {
       name: users.name,
       email: users.email,
       kind: users.kind,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       title: users.title,
       profile_summary: users.profile_summary,
       expertise_tags: users.expertise_tags,

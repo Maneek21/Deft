@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { accessHints, agentAccessLine, agentAccessNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
@@ -770,7 +771,7 @@ taskRoutes.get('/table', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
+      assignee_avatar: avatarColumn(c),
       assignee_kind: users.kind,
       project_name: projects.name,
       project_prefix: projects.prefix,
@@ -1472,7 +1473,7 @@ taskRoutes.get('/:id/comments', async (c) => {
       created_at: taskComments.created_at,
       updated_at: taskComments.updated_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       user_kind: users.kind,
     })
       .from(taskComments)
@@ -1852,7 +1853,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
+      assignee_avatar: avatarColumn(c),
       assignee_kind: users.kind,
     })
       .from(tasks)

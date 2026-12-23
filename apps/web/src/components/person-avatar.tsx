@@ -1,7 +1,8 @@
 'use client';
 
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Plug } from 'lucide-react';
+import { useAvatarPhoto } from '@/lib/avatar-photos';
 import { BrandSlash } from './brand/brand-slash';
 
 type PersonAvatarProps = {
@@ -79,10 +80,15 @@ export function PersonAvatar({
   // As drawn: 14px beside the slash in a 32px square, 12px in a 32px circle.
   const letterSize = Math.max(MIN_LETTER_PX, isAgent ? Math.round(size * 0.44) : fontSize ?? Math.round(size * 0.38));
 
-  if (avatarUrl) {
+  const photo = useAvatarPhoto(avatarUrl);
+  // A picture that cannot be shown leaves the initials; another picture is tried afresh.
+  const [broken, setBroken] = useState<string | null>(null);
+
+  if (photo && photo !== broken) {
     return (
       <img
-        src={avatarUrl}
+        src={photo}
+        onError={() => setBroken(photo)}
         alt={spoken ?? ''}
         title={title}
         aria-hidden={spoken ? undefined : true}

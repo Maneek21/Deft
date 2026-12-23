@@ -10,6 +10,7 @@ import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardE
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
@@ -330,7 +331,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarColumn(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -340,7 +341,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarColumn(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -404,7 +405,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -663,7 +664,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
     const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
     const answer = {
-      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+      ...messageWithUser, user_avatar: avatarFor(c, user.id, userData?.avatar_url), ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
     };
 
     if (replayed) return c.json(answer, 201);
@@ -1120,7 +1121,7 @@ messageRoutes.get('/:id/thread', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -1146,6 +1147,7 @@ messageRoutes.get('/:id/thread', async (c) => {
     const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(user, [parentMsg, ...replies]);
     const parentWithReactions = {
       ...projectedParent!,
+      user_avatar: avatarFor(c, parentMsg.user_id, parentMsg.user_avatar),
       reactions: reactionsMap.get(parentMsg.id) ?? [],
       file_ids: (attachmentsMap.get(parentMsg.id) ?? []).map((file) => file.id),
       files: attachmentsMap.get(parentMsg.id) ?? [],
@@ -1262,7 +1264,7 @@ messageRoutes.get('/:spaceId/read-receipts', async (c) => {
     const receipts = await db.select({
       user_id: spaceMembers.user_id,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       last_read_at: spaceMembers.last_read_at,
       last_read_message_id: spaceMembers.last_read_message_id,
       show_read_receipts: users.show_read_receipts,

@@ -21,6 +21,7 @@ import {
   wikiPages,
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
@@ -769,7 +770,7 @@ teamRoutes.get('/:id', async (c) => {
   const viewer = await peopleViewer(user.org_id, user.id);
   const visiblePeople = await visiblePersonIds(viewer);
   const [leadRow] = visible.team.lead_user_id && canSeePerson(visiblePeople, visible.team.lead_user_id)
-    ? await db.select({ id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url }).from(users).where(eq(users.id, visible.team.lead_user_id)).limit(1)
+    ? await db.select({ id: users.id, name: users.name, email: users.email, avatar_url: avatarColumn(c) }).from(users).where(eq(users.id, visible.team.lead_user_id)).limit(1)
     : [null];
   const lead = leadRow ? { ...leadRow, email: emailFor(viewer, leadRow.id, leadRow.email) } : null;
 
@@ -781,7 +782,7 @@ teamRoutes.get('/:id', async (c) => {
       joined_at: teamMembers.joined_at,
       name: users.name,
       email: users.email,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       kind: users.kind,
       agent_employee_id: agentEmployees.id,
       title: users.title,

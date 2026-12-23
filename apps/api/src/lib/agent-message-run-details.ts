@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentActions, messages, orgMembers, users } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { db } from './db.js';
+import { avatarAddress, AVATAR_ADDRESS_SOCKETS, AVATAR_STORED_SOCKETS } from './avatar-address.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { projectPendingDeftyMetadataForOutbound } from './defty-pending-action.js';
 import { actionContentVisibleSql, canonicalDeftyActionSql, visibleModuleActionSql } from './module-action-visibility.js';
@@ -334,10 +335,31 @@ function socketUser(rooms: Set<string>, orgId: string): string | undefined {
 }
 
 type ListedSocket = { rooms: Set<string>; emit(event: string, payload: unknown): unknown };
+type RoomEmitter = { emit(event: string, payload: unknown): unknown; except?(room: string): { emit(event: string, payload: unknown): unknown } };
 type SpaceEmitter = {
-  to(room: string): { emit(event: string, payload: unknown): unknown };
+  to(room: string): RoomEmitter;
   in?(room: string): { fetchSockets(): Promise<ListedSocket[]> };
 };
+
+/** The same message with the sender's photo as its short address; null when it has no uploaded photo. */
+function withAvatarAddress<T extends DetailMessage & Record<string, unknown>>(message: T): T | null {
+  const stored = message.user_avatar;
+  if (typeof stored !== 'string') return null;
+  const address = avatarAddress(message.user_id, stored);
+  return address === stored ? null : { ...message, user_avatar: address };
+}
+
+/** One room broadcast: the short photo address to the sockets that asked for it, the stored photo to the others. */
+function emitToRoom(io: SpaceEmitter, room: string, event: string, message: DetailMessage & Record<string, unknown>): void {
+  const short = withAvatarAddress(message);
+  const stored = io.to(room);
+  if (!short || !stored.except) {
+    stored.emit(event, message);
+    return;
+  }
+  stored.except(AVATAR_ADDRESS_SOCKETS).emit(event, message);
+  io.to(room).except!(AVATAR_STORED_SOCKETS).emit(event, short);
+}
 
 /** All message broadcasts reload the live row rather than replaying a retained body. */
 export async function emitCurrentMessageToSpaceViewers(
@@ -376,12 +398,12 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   const room = `space:${input.spaceId}`;
   const full = { ...input.message, metadata: projectAgentMessageMetadata(input.message.metadata, true) };
   if (!hasAgentRunDetails(full.metadata)) {
-    io.to(room).emit(input.event, full);
+    emitToRoom(io, room, input.event, full);
     return;
   }
   const redacted = { ...input.message, metadata: projectAgentMessageMetadata(input.message.metadata, false) };
   if (!io.in) {
-    io.to(room).emit(input.event, redacted);
+    emitToRoom(io, room, input.event, redacted);
     return;
   }
   // Access changes (space removal, org removal, role change) bump the realtime
@@ -414,17 +436,18 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
     // Resolution failed before any socket was sent to: the space still gets
     // the message, without details, and the caller's later emits still run.
     console.warn('[agent-message-run-details] per-viewer delivery unavailable; sending without details');
-    if (await unchanged()) io.to(room).emit(input.event, redacted);
+    if (await unchanged()) emitToRoom(io, room, input.event, redacted);
     return;
   }
   const { allowed, current } = resolved;
   if (!(await unchanged())) return;
   if (!isRealtimeAccessGenerationCurrent(generation)) {
-    io.to(room).emit(input.event, redacted);
+    emitToRoom(io, room, input.event, redacted);
     return;
   }
   for (const socket of current) {
     const userId = socketUser(socket.rooms, input.orgId);
-    socket.emit(input.event, (userId && allowed.get(userId)) || redacted);
+    const message = (userId && allowed.get(userId)) || redacted;
+    socket.emit(input.event, (socket.rooms.has(AVATAR_ADDRESS_SOCKETS) && withAvatarAddress(message)) || message);
   }
 }

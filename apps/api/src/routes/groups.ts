@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { eq, and, count, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { orgMembers, userGroups, userGroupMembers, users } from '@deft/db/schema';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
@@ -114,7 +115,7 @@ groupRoutes.get('/:id', async (c) => {
       user_id: userGroupMembers.user_id,
       name: users.name,
       email: users.email,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
     })
     .from(userGroupMembers)
     .innerJoin(users, eq(users.id, userGroupMembers.user_id))
