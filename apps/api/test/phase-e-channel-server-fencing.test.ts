@@ -298,6 +298,7 @@ mock.module('../src/lib/agent-channel.js', {
         token_id: 'tok-live-1',
       };
     },
+    findIdlePoll: async () => undefined,
     resolveAgentChannelBearer: async (rawBearer: string | undefined) => {
       const normalized = rawBearer?.startsWith('Bearer ') ? rawBearer.slice(7).trim() : rawBearer?.trim();
       if (!normalized || normalized !== CHANNEL_TOKEN || tokenRevoked) {

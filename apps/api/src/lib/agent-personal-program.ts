@@ -196,7 +196,9 @@ export async function takeOverFromEarlierProgram(
   return earlier?.running ? { worker_id: earlier.worker_id, since: earlier.since } : null;
 }
 
-function earlierClaim(agent: AgentKey, workerId: string) {
+type AgentColumns = { org_id: string | SQLWrapper; employee_id: string | SQLWrapper };
+
+function earlierClaim(agent: AgentColumns, workerId: string | SQLWrapper) {
   return sql`
     SELECT 1 FROM agent_channel_events
     WHERE org_id = ${agent.org_id}
@@ -226,18 +228,13 @@ export function activeChannelKey(agent: AgentChannelPrincipal) {
   );
 }
 
-/**
- * Read-only hint. A question arriving just afterwards waits for the next
- * poll. Only the locked claim below the route's fast path may hand it out.
- */
-export async function checkProgramQueue(
-  agent: AgentChannelPrincipal, workerId: string, personal: boolean, mode: AgentChannelAdapterMode = 'supervised_runtime',
-) {
+/** What an idle round needs to know, for one agent or for the agent of each row read. */
+function queueColumns(agent: AgentColumns, workerId: string | SQLWrapper, personal: boolean, mode: AgentChannelAdapterMode) {
   // Accepted autonomous deliveries have no claim token, but cannot be polled again.
   const statuses = mode === 'autonomous_platform'
     ? sql`('pending', 'delivered')`
     : sql`('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
-  const [row] = await db.select({
+  return {
     metadata: agentChannelConnections.metadata,
     status: agentChannelConnections.status,
     recent: sql<boolean>`${agentChannelConnections.last_seen_at} > clock_timestamp() - interval '1 second'`,
@@ -252,19 +249,102 @@ export async function checkProgramQueue(
         AND status IN ${statuses}
         AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())
     ) ${personal ? sql`AND NOT EXISTS (${earlierClaim(agent, workerId)})` : sql``}`,
-  }).from(agentChannelTokens)
-    .leftJoin(agentChannelConnections, and(
-      eq(agentChannelConnections.org_id, agentChannelTokens.org_id),
-      eq(agentChannelConnections.agent_employee_id, agentChannelTokens.agent_employee_id),
-    ))
+  };
+}
+
+const connectionOfKey = and(
+  eq(agentChannelConnections.org_id, agentChannelTokens.org_id),
+  eq(agentChannelConnections.agent_employee_id, agentChannelTokens.agent_employee_id),
+);
+const employeeOfKey = and(
+  eq(agentEmployees.org_id, agentChannelTokens.org_id),
+  eq(agentEmployees.id, agentChannelTokens.agent_employee_id),
+);
+/** Whether to record that a key is in use, at most every 15 seconds. */
+export const channelKeyUseDueSql = sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`;
+const keyColumns = { org_id: agentChannelTokens.org_id, employee_id: agentChannelTokens.agent_employee_id };
+const mayPoll = and(eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false), eq(agentEmployees.unhealthy, false));
+
+/**
+ * Read-only hint. A question arriving just afterwards waits for the next
+ * poll. Only the locked claim below the route's fast path may hand it out.
+ */
+export async function checkProgramQueue(
+  agent: AgentChannelPrincipal, workerId: string, personal: boolean, mode: AgentChannelAdapterMode = 'supervised_runtime',
+) {
+  const [row] = await db.select(queueColumns(agent, workerId, personal, mode)).from(agentChannelTokens)
+    .leftJoin(agentChannelConnections, connectionOfKey)
     .where(activeChannelKey(agent));
   return row;
 }
 
-// No connection is held between checks. Notifications prompt an extra look
+/**
+ * The key, its agent and the queue in one read. The caller still compares the
+ * whole key. It can only show that there is nothing to do: everything else,
+ * refusals included, goes through the separate checks and the locked claim.
+ */
+export async function readIdlePolls(keyPrefix: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode) {
+  return db.select({
+    ...queueColumns(keyColumns, workerId, personal, mode),
+    token_id: agentChannelTokens.id,
+    token_hash: agentChannelTokens.token_hash,
+    record_use: channelKeyUseDueSql,
+    org_id: agentEmployees.org_id,
+    employee_id: agentEmployees.id,
+    employee_user_id: agentEmployees.user_id,
+    employee_slug: agentEmployees.slug,
+    trust_level: agentEmployees.trust_level,
+    runtime_kind: agentEmployees.runtime_kind,
+  }).from(agentChannelTokens)
+    .innerJoin(agentEmployees, employeeOfKey)
+    .leftJoin(agentChannelConnections, connectionOfKey)
+    .where(and(
+      eq(agentChannelTokens.token_prefix, keyPrefix), eq(agentChannelTokens.is_active, true),
+      isNull(agentChannelTokens.revoked_at), mayPoll,
+    ));
+}
+
+/** The same hint for every key at once. A key or an agent that may no longer poll has no row. */
+async function readHeldQueues(tokenIds: string[]) {
+  // A row for another window ends that wait, so the connection's own window is the one to ask about.
+  const rows = await db.select({
+    ...queueColumns(keyColumns, sql`${agentChannelConnections.metadata}->>'worker_id'`, true, 'supervised_runtime'),
+    token_id: agentChannelTokens.id,
+  }).from(agentChannelTokens)
+    .innerJoin(agentEmployees, employeeOfKey)
+    .leftJoin(agentChannelConnections, connectionOfKey)
+    .where(and(
+      inArray(agentChannelTokens.id, tokenIds), eq(agentChannelTokens.is_active, true),
+      isNull(agentChannelTokens.revoked_at), mayPoll,
+    ));
+  return new Map(rows.map(row => [row.token_id, row]));
+}
+
+let nextRead: { tokenIds: Set<string>; rows: ReturnType<typeof readHeldQueues> } | null = null;
+
+/** Checks that start together share one read. A later check never gets an earlier answer. */
+export async function checkHeldQueue(tokenId: string) {
+  if (!nextRead) {
+    const tokenIds = new Set<string>();
+    nextRead = { tokenIds, rows: Promise.resolve().then(() => {
+      nextRead = null;
+      return readHeldQueues([...tokenIds]);
+    }).catch((error: unknown) => {
+      // Said once here, not once for every program that waits on it.
+      console.error('[agent-channel] shared queue check failed');
+      throw error;
+    }) };
+  }
+  nextRead.tokenIds.add(tokenId);
+  return (await nextRead.rows).get(tokenId);
+}
+
+// No connection is held between checks. All held polls look on the same beat,
+// so one read a second serves them all. Notifications prompt an extra look
 // without moving the regular checks for missed commits and expired leases.
-const held = new Set<{ agent: AgentKey; wake: () => void; check: () => void }>();
+const held = new Set<{ agent: AgentKey; end: () => void; notice: () => void; check: () => void }>();
 let stopping = false;
+let beat: ReturnType<typeof setInterval> | undefined;
 
 export const programPolls = {
   limit: 128,
@@ -272,45 +352,82 @@ export const programPolls = {
   get stopping() { return stopping; },
   stop() {
     stopping = true;
-    for (const poll of held) poll.wake();
+    for (const poll of held) poll.end();
   },
   notify(orgId: string, employeeId: string) {
-    for (const { agent, check } of held) {
-      if (agent.org_id === orgId && agent.employee_id === employeeId) check();
+    for (const { agent, notice } of held) {
+      if (agent.org_id === orgId && agent.employee_id === employeeId) notice();
     }
   },
+  /**
+   * True when `changed` found something. After five seconds the program asks
+   * again: a longer hold would leave a dead connection more time to take work.
+   * One failed look is tried again at the next beat; a second in a row ends the wait.
+   */
   async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
     if (stopping || signal.aborted || held.size >= this.limit) return false;
-    let wake!: () => void;
-    let check!: () => void;
-    const ready = new Promise<void>((resolve, reject) => {
-      wake = resolve;
-      let checking = false;
-      check = async () => {
-        if (checking) return;
-        checking = true;
-        try {
-          if (await changed()) resolve();
-        } catch (error) {
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const ready = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    let found = false;
+    let checking = false;
+    let noticed = false;
+    let failed = false;
+    // Once set, no new look starts.
+    let ending = false;
+    // The caller is gone or the server stops: whatever a look finds now is for the next poll.
+    let cancelled = false;
+    const end = () => {
+      cancelled = true;
+      ending = true;
+      resolve();
+    };
+    const check = async () => {
+      if (checking || ending) return;
+      checking = true;
+      noticed = false;
+      try {
+        found = await changed();
+        failed = false;
+        if (found) ending = true;
+      } catch (error) {
+        if (failed) {
+          ending = true;
           reject(error);
-        } finally {
-          checking = false;
         }
-      };
-    });
-    const poll = { agent, wake, check };
-    const ticks = [1000, 2000, 3000, 4000].map(ms => setTimeout(check, ms));
-    const deadline = setTimeout(wake, 5000);
-    held.add(poll);
-    signal.addEventListener('abort', wake, { once: true });
+        failed = true;
+      } finally {
+        checking = false;
+        if (ending) resolve();
+      }
+      // After a failure the next beat looks for the notice too.
+      if (noticed && !failed) void check();
+    };
+    const notice = () => {
+      noticed = true;
+      if (!failed) void check();
+    };
+    const poll = { agent, end, notice, check };
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
+      held.add(poll);
+      beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
+      deadline = setTimeout(() => {
+        ending = true;
+        // A look that has already started may have seen a question.
+        if (!checking) resolve();
+      }, 5000);
+      signal.addEventListener('abort', end, { once: true });
       await ready;
-      return true;
+      return found && !cancelled;
     } finally {
       held.delete(poll);
-      for (const tick of ticks) clearTimeout(tick);
+      if (!held.size) {
+        clearInterval(beat);
+        beat = undefined;
+      }
       clearTimeout(deadline);
-      signal.removeEventListener('abort', wake);
+      signal.removeEventListener('abort', end);
     }
   },
 };
