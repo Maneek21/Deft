@@ -104,6 +104,8 @@ export function SheetGrid({
   onExportCsv,
   onImportCsvFile,
   csvBusy,
+  onExportExcel,
+  onImportExcelFile,
 }: {
   model: SheetModel;
   canEdit: boolean;
@@ -116,6 +118,8 @@ export function SheetGrid({
   onExportCsv?: () => void;
   onImportCsvFile?: (file: File) => void;
   csvBusy?: boolean;
+  onExportExcel?: () => void;
+  onImportExcelFile?: (file: File) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -1187,6 +1191,8 @@ export function SheetGrid({
         onExportCsv={onExportCsv}
         onImportCsvFile={onImportCsvFile}
         csvBusy={csvBusy}
+        onExportExcel={onExportExcel}
+        onImportExcelFile={onImportExcelFile}
       />
 
       <SheetFormulaBar

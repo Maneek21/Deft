@@ -377,6 +377,9 @@ export function registerUploadLimits(app: Hono) {
   app.use('/api/workspace/logo', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
   app.use('/api/documents/import', uploadLimiter);
   app.use('/api/documents/:id/export', uploadLimiter);
+  app.use('/api/documents/:id/sheet/import-xlsx', uploadLimiter);
+  app.use('/api/documents/:id/sheet/import-xlsx/preview', uploadLimiter);
+  app.use('/api/documents/:id/sheet/export.xlsx', uploadLimiter);
   // Hono's wildcard also matches the bare upload path. A second mount charges it twice.
   app.use('/api/drive-files/*', (c, next) => c.req.method === 'POST' ? uploadLimiter(c, next) : next());
   // Not the list of imports, nor an undo: neither sends a file.

@@ -148,7 +148,8 @@ import {
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
-import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
+import { contentDispositionAttachment } from '../lib/impex-image.js';
+import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
 import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 
@@ -260,6 +261,12 @@ const importIntoSheetCsvSchema = z.object({
   has_header: z.boolean().optional(),
   import_formulas: z.boolean().optional(),
   expected_revision: z.number().int().min(0).optional(),
+}).strict();
+
+const importXlsxQuerySchema = z.object({
+  mode: z.enum(['replace', 'append']).optional(),
+  has_header: z.enum(['0', '1']).optional(),
+  expected_revision: z.string().regex(/^\d{1,15}$/).transform(Number).optional(),
 }).strict();
 
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
@@ -759,6 +766,68 @@ documentRoutes.post('/:id/sheet/import-csv', async (c) => {
     });
   } catch (error) {
     return failed(c, error, 'import CSV into the spreadsheet');
+  }
+});
+
+// GET /api/documents/:id/sheet/export.xlsx (needs view; the current results as an Excel file, formulas left out).
+documentRoutes.get('/:id/sheet/export.xlsx', async (c) => {
+  try {
+    const user = c.get('user');
+    const { bytes, title } = await exportSheetAsXlsx({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': contentDispositionAttachment(title, '.xlsx'),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the spreadsheet');
+  }
+});
+
+/** The uploaded file of an Excel import: the request's body, as it is. */
+function xlsxUpload(c: Context) {
+  const user = c.get('user');
+  const length = Number(c.req.header('content-length') ?? Number.NaN);
+  return {
+    orgId: user.org_id, userId: user.id, documentId: c.req.param('id')!,
+    body: c.req.raw.body, contentLength: Number.isFinite(length) ? length : null, signal: c.req.raw.signal,
+  };
+}
+
+// POST /api/documents/:id/sheet/import-xlsx/preview, the file as the body (needs edit): the first rows and
+// what is left out. Writes nothing.
+documentRoutes.post('/:id/sheet/import-xlsx/preview', async (c) => {
+  try {
+    return c.json({ preview: await previewXlsxImport(xlsxUpload(c)) });
+  } catch (error) {
+    return failed(c, error, 'read the Excel file');
+  }
+});
+
+// POST /api/documents/:id/sheet/import-xlsx?mode=&has_header=&expected_revision=, the file as the body
+// (needs edit; replace or append its first visible tab, values only).
+documentRoutes.post('/:id/sheet/import-xlsx', async (c) => {
+  try {
+    const parsed = importXlsxQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) return invalid(c);
+    const imported = await importXlsxIntoSheet({
+      ...xlsxUpload(c),
+      mode: parsed.data.mode,
+      hasHeader: parsed.data.has_header !== '0',
+      expectedRevision: parsed.data.expected_revision,
+    });
+    return c.json({
+      revision: imported.revision,
+      row_count: imported.rowCount,
+      col_count: imported.colCount,
+      populated_cell_count: imported.populatedCellCount,
+    });
+  } catch (error) {
+    return failed(c, error, 'import the Excel file into the spreadsheet');
   }
 });
 
