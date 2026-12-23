@@ -116,7 +116,7 @@ test('a damaged emailed link is passed on as it stands, for the server to refuse
 });
 
 test('only the pages an email links to know the emailed form, and a copied link beside it wins', () => {
-  for (const page of ['/reset-password', '/confirm-email', '/email-off']) {
+  for (const page of ['/reset-password', '/confirm-email', '/stop-emails']) {
     const mailed = fakeBrowser(`${page}#mail=${MAILED_LINK}`);
     assert.equal(captureLinkToken({ current: undefined }, mailed.location, mailed.history, page), MAILED_TOKEN);
     assert.equal(mailed.address(), page);
@@ -162,7 +162,7 @@ test('invite and reset pages send no Referer', async () => {
     }
     return policy;
   };
-  for (const source of ['/invite', '/invite/:path*', '/reset-password', '/confirm-email', '/email-off']) {
+  for (const source of ['/invite', '/invite/:path*', '/reset-password', '/confirm-email', '/stop-emails']) {
     assert.equal(policyFor(source), 'no-referrer', source);
   }
   assert.equal(policyFor('/login'), 'strict-origin-when-cross-origin');

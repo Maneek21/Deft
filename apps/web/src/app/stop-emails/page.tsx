@@ -2,7 +2,7 @@
 
 import { MailLinkAction } from '@/components/mail-link-action';
 
-export default function EmailOffPage() {
+export default function StopEmailsPage() {
   return (
     <MailLinkAction
       endpoint="/api/auth/email/missed-off"

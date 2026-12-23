@@ -34,7 +34,7 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider, useAuth } from ${src('lib/auth-context.tsx')};
 import { LinkTokenBoundary } from ${src('lib/use-link-token.tsx')};
 import ConfirmPage from ${src('app/confirm-email/page.tsx')};
-import OffPage from ${src('app/email-off/page.tsx')};
+import OffPage from ${src('app/stop-emails/page.tsx')};
 import { MissedMailSetting } from ${src('components/missed-mail-setting.tsx')};
 import { useMailPresence } from ${src('hooks/use-mail-presence.ts')};
 import ForgotPage from ${src('app/forgot-password/page.tsx')};
@@ -43,7 +43,7 @@ import { EmailAddressField, ConfirmEmailLine } from ${src('components/confirm-em
 const MailState = () => h('output', { 'data-testid': 'mail-state', hidden: true }, JSON.stringify(useAuth().mail));
 const PAGES = {
   '/confirm-email': ConfirmPage,
-  '/email-off': OffPage,
+  '/stop-emails': OffPage,
   '/switch': MissedMailSetting,
   '/app': () => { useMailPresence(true); return h('p', null, 'at work'); },
   '/forgot-password': ForgotPage,
@@ -104,7 +104,7 @@ async function open(t: any, address: string, options: { mail?: () => unknown; an
 
 const LINK_PAGES = [
   { path: '/confirm-email', endpoint: '/api/auth/email/confirm', button: 'Confirm my email', done: 'Email confirmed' },
-  { path: '/email-off', endpoint: '/api/auth/email/missed-off', button: 'Stop these emails', done: 'These emails are off' },
+  { path: '/stop-emails', endpoint: '/api/auth/email/missed-off', button: 'Stop these emails', done: 'These emails are off' },
 ];
 
 for (const page of LINK_PAGES) {

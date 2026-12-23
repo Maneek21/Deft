@@ -15,7 +15,7 @@ export function readLinkToken(hash: string, search = ''): string | null {
 }
 
 /** The pages an email links to (apps/api/src/lib/hosted-mail.ts). */
-export const MAILED_LINK_PAGES: ReadonlySet<string> = new Set(['/invite', '/confirm-email', '/reset-password', '/email-off']);
+export const MAILED_LINK_PAGES: ReadonlySet<string> = new Set(['/invite', '/confirm-email', '/reset-password', '/stop-emails']);
 
 export type LinkTokenBox = { current: string | null | undefined };
 type LinkLocation = { hash: string; search: string; pathname: string };

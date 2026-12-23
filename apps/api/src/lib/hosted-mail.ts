@@ -31,7 +31,7 @@
  *
  *   confirm         <workspace>/confirm-email#mail=<hex>
  *   password_reset  <workspace>/reset-password#mail=<hex>
- *   unread          <workspace>/email-off#mail=<hex>, to switch these emails
+ *   unread          <workspace>/stop-emails#mail=<hex>, to switch these emails
  *                   off (the way back to the messages is <workspace>/inbox)
  *
  * `<hex>` is the form an invitation's link has: the token's three parts, each

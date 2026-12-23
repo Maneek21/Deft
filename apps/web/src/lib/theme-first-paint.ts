@@ -31,7 +31,7 @@ export const DEVICE_DARK = '(prefers-color-scheme: dark)';
 
 /** Pages anyone can open: always the default highlight, also for a person who is signed in. */
 export const PUBLIC_PATHS = [
-  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/email-off', '/setup', '/setup-ai', '/two-step-setup',
+  '/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/stop-emails', '/setup', '/setup-ai', '/two-step-setup',
   '/welcome', '/license', '/oauth',
 ] as const;
 
