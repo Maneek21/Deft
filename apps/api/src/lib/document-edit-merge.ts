@@ -11,7 +11,7 @@
 // An agent reads and writes Markdown, which can't say everything a block
 // holds. So its change is measured from the block as Markdown gives it back
 // (`shown`), not from the stored one: what Markdown leaves out is not a change.
-import { blockHash, getDocumentSchema, jsonToMarkdown, markdownToJson } from '@deft/doc-schema';
+import { blockHash, embedPlainLink, getDocumentSchema, jsonToMarkdown, markdownToJson } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { blockMatches, checkedBlockDocument, EDIT_TOTAL_CELLS } from './document-edit-text.js';
 import { matchingRanges, type Match } from './document-sequence.js';
@@ -46,10 +46,52 @@ export function mergeAgentBlock(read: JSONContent, proposed: JSONContent, presen
   }
 }
 
+const linkKey = (text: string, href: unknown) => JSON.stringify([text, href]);
+
+/** The key of a paragraph that is one link and nothing else; null for any other node. */
+function linkParagraphKey(node: JSONContent): string | null {
+  if (node.type !== 'paragraph' || !node.content?.length) return null;
+  const hrefs = new Set(node.content.map((child) =>
+    (child.type === 'text' && child.marks?.length === 1 && child.marks[0]!.type === 'link' ? child.marks[0]!.attrs?.href : null)));
+  const [href] = hrefs;
+  return hrefs.size === 1 && href ? linkKey(node.content.map((child) => child.text ?? '').join(''), href) : null;
+}
+
+/**
+ * `proposed` with every embed the agent wrote back as the link it read, at
+ * any depth, as that embed again. `versions` are the block as the agent read
+ * it and as it is now; an embed comes back as often as one of them has it, so
+ * a link the agent adds stays a link.
+ */
+export function withEmbedsKept(proposed: JSONContent, versions: JSONContent[]): JSONContent {
+  const embeds = new Map<string, JSONContent[]>();
+  for (const version of versions) {
+    const found = new Map<string, JSONContent[]>();
+    const collect = (node: JSONContent) => {
+      const link = embedPlainLink(node);
+      if (link) {
+        const key = linkKey(link.text, link.href);
+        found.set(key, [...found.get(key) ?? [], node]);
+      }
+      node.content?.forEach(collect);
+    };
+    collect(version);
+    for (const [key, nodes] of found) if (nodes.length > (embeds.get(key)?.length ?? 0)) embeds.set(key, nodes);
+  }
+  if (!embeds.size) return proposed;
+  const restore = (node: JSONContent): JSONContent => {
+    const key = linkParagraphKey(node);
+    const embed = key === null ? undefined : embeds.get(key)?.shift();
+    if (embed) return embed;
+    return node.content ? { ...node, content: node.content.map(restore) } : node;
+  };
+  return restore(proposed);
+}
+
 /** The block as its Markdown reads back, or as it is when that isn't one block of the same type. */
 function shownToAgent(read: JSONContent, prepare: (node: JSONContent) => JSONContent): JSONContent {
   const blocks = markdownToJson(jsonToMarkdown({ type: 'doc', content: [read] })).content ?? [];
-  return blocks.length === 1 && blocks[0]!.type === read.type ? prepare(blocks[0]!) : read;
+  return blocks.length === 1 && blocks[0]!.type === read.type ? withEmbedsKept(prepare(blocks[0]!), [read]) : read;
 }
 
 function mergeNode(read: JSONContent, shown: JSONContent, mine: JSONContent, present: JSONContent, budget: Budget): JSONContent {

@@ -25,12 +25,18 @@
 // the last second before it or after it. Success and unmount clear it.
 //
 // An image from another site (`src`, https only) is drawn as is.
+//
+// An image whose `src` is a `deft-embed:` reference is a Figma, YouTube or
+// Loom block (components/documents/embed-block.tsx); with `embedsAsLinks`
+// (an earlier version in History) it is a plain link.
 
 import { useEffect, useState } from 'react';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import type { Transaction } from '@tiptap/pm/state';
 import { DocumentImage } from '@deft/doc-schema/nodes/document-image';
+import { embedNode, embedOfNode } from '@deft/doc-schema/embeds';
+import { EmbedBlock, EmbedLink } from '@/components/documents/embed-block';
 import { api } from '@/lib/api';
 import { protectedFilePath } from '@/lib/protected-file';
 import { DOCUMENT_UPDATED_EVENT } from '@/lib/document-events';
@@ -199,7 +205,31 @@ function FileImage({ fileId, name, editor }: { fileId: string; name: string; edi
   );
 }
 
-function DocumentImageView({ node, editor }: NodeViewProps) {
+function DocumentEmbedView({ node, editor, extension, selected, updateAttributes, found }: NodeViewProps & { found: NonNullable<ReturnType<typeof embedOfNode>> }) {
+  const [editable, setEditable] = useState(editor.isEditable);
+  useEffect(() => {
+    const update = () => setEditable(editor.isEditable);
+    editor.on('update', update);
+    editor.on('transaction', update);
+    return () => { editor.off('update', update); editor.off('transaction', update); };
+  }, [editor]);
+  const link = <EmbedLink embed={found.embed} name={found.name} />;
+  if ((extension.options as DocumentImageViewOptions).embedsAsLinks) return <NodeViewWrapper className="my-3.5" data-document-embed="">{link}</NodeViewWrapper>;
+  return (
+    <NodeViewWrapper className="my-3.5 min-w-0 max-w-full" data-document-embed="" contentEditable={false}>
+      <EmbedBlock key={String(node.attrs.src)} embed={found.embed} name={found.name} selected={selected && editable}
+        onRename={editable ? (name) => { if (editor.isEditable) updateAttributes({ alt: embedNode(found.embed, name).attrs.alt }); } : undefined} />
+      <span className="hidden print:block">{link}</span>
+    </NodeViewWrapper>
+  );
+}
+
+function DocumentImageView(props: NodeViewProps) {
+  const embed = embedOfNode({ type: props.node.type.name, attrs: props.node.attrs });
+  return embed ? <DocumentEmbedView {...props} found={embed} /> : <DocumentPictureView {...props} />;
+}
+
+function DocumentPictureView({ node, editor }: NodeViewProps) {
   const fileId = typeof node.attrs.fileId === 'string' ? node.attrs.fileId : '';
   const name = typeof node.attrs.alt === 'string' && node.attrs.alt ? node.attrs.alt : 'Image';
   const src = fileId ? null : outsideImageSrc(node.attrs.src);
@@ -217,8 +247,10 @@ function DocumentImageView({ node, editor }: NodeViewProps) {
   );
 }
 
+type DocumentImageViewOptions = { embedsAsLinks?: boolean };
+
 /** DocumentImage with the view above; same name (`image`), attributes and HTML. */
-export const DocumentImageWithView = DocumentImage.extend({
+export const DocumentImageWithView = DocumentImage.extend<DocumentImageViewOptions & typeof DocumentImage.options>({
   addNodeView() {
     return ReactNodeViewRenderer(DocumentImageView);
   },

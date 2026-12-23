@@ -126,6 +126,12 @@ const nextConfig: NextConfig = {
               "font-src 'self' data:",
               `connect-src ${connectSrc}`,
               "media-src 'self' blob:",
+              // This app's own frames, and the three players a document can
+              // show after a press on Load (@deft/doc-schema's
+              // EMBED_FRAME_ORIGINS). On every page, not only on documents:
+              // going to a document from another page inside the app keeps
+              // the policy of the page that was opened first.
+              "frame-src 'self' https://embed.figma.com https://www.youtube-nocookie.com https://www.loom.com",
               "frame-ancestors 'none'",
               "form-action 'self'",
               "base-uri 'self'",

@@ -6,7 +6,7 @@ import {
   type Element as HappyElement,
   type HTMLTemplateElement as HappyTemplateElement,
 } from 'happy-dom';
-import { plainJson } from './convert';
+import { embedsAsLinks, plainJson } from './convert';
 import { getDocumentSchema } from './extensions';
 
 /** Elements removed (with everything inside them) before HTML is read, and counted. */
@@ -117,6 +117,16 @@ function stripUnsafe(body: HappyElement, unsafeSelector = UNSAFE_ELEMENTS, strip
 }
 
 /**
+ * What the document schema makes of a page's body. The HTML a document's
+ * editor copies marks an embed; here, from anywhere, it is the plain link it
+ * holds: only a person in the editor makes an embed.
+ */
+function readBody(body: HappyElement): JSONContent {
+  for (const element of Array.from(body.querySelectorAll('[data-deft-embed]'))) element.removeAttribute('data-deft-embed');
+  return embedsAsLinks(plainJson(DOMParser.fromSchema(getDocumentSchema()).parse(body as unknown as globalThis.Node)));
+}
+
+/**
  * Reads untrusted HTML (a note, a paste, an import, an HTML block in
  * Markdown) into a document. The HTML is parsed once, in the locked-down
  * window above; scripts, styles, frames, embeds, forms and inline event
@@ -128,8 +138,7 @@ export function htmlToJson(html: string): { json: JSONContent; dropped: number }
   return withWindow(window => {
     const page = new window.DOMParser().parseFromString(`<!DOCTYPE html><html><body>${html}</body></html>`, 'text/html');
     const dropped = stripUnsafe(page.body);
-    const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
-    return { json: plainJson(doc), dropped };
+    return { json: readBody(page.body), dropped };
   });
 }
 
@@ -157,8 +166,7 @@ export function parseHtmlInWindowForImport(
     tpl.remove();
     dropped += 1;
   }
-  const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
-  return { json: plainJson(doc), dropped, title };
+  return { json: readBody(page.body), dropped, title };
 }
 
 export function htmlToJsonForImport(html: string): { json: JSONContent; dropped: number; title: string | null } {
@@ -170,10 +178,10 @@ export function withLockedHtmlWindow<T>(use: (window: Window) => T): T {
   return withWindow(use);
 }
 
-/** The HTML of a node: a whole node's outer HTML, or a `doc`'s content. Used for Markdown HTML blocks. */
+/** The HTML of a node: a whole node's outer HTML, or a `doc`'s content. Used for Markdown HTML blocks. An embed is its plain link. */
 export function jsonToHtml(json: JSONContent): string {
   const schema = getDocumentSchema();
-  const node = schema.nodeFromJSON(json);
+  const node = schema.nodeFromJSON(embedsAsLinks(json));
   return withWindow(window => {
     const document = window.document as unknown as Document;
     const serializer = DOMSerializer.fromSchema(schema);

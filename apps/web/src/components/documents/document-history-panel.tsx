@@ -145,7 +145,7 @@ function VersionPreview({ scope, documentId, versionId, names }: {
   }
   return (
     <div className="max-h-[40vh] overflow-y-auto rounded-lg px-3 py-2 text-[13px]" style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)' }}>
-      <LazyDocumentReadOnly content={data.version.content_json} />
+      <LazyDocumentReadOnly content={data.version.content_json} embedsAsLinks />
     </div>
   );
 }
