@@ -47,7 +47,7 @@ async function input<T extends z.ZodType>(c: Context, schema: T): Promise<z.infe
 
 function failed(c: Context, err: unknown, what: string) {
   if (err instanceof TaskTemplateError || err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
-  console.error(`Failed to ${what}.`);
+  console.error('[task-templates] a request failed');
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
 }
 
