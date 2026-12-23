@@ -531,7 +531,7 @@ test('claiming a task-effects job reads the queue by index behind 10,000 other w
   let claim: { text: string; values: unknown[] } | undefined;
   const query = pg.Client.prototype.query as (...args: any[]) => unknown;
   t.mock.method(pg.Client.prototype, 'query', function (this: unknown, ...args: any[]) {
-    if (/WITH claimed AS/.test(args[0]?.text ?? '')) claim = { text: args[0].text, values: args[1] ?? args[0].values };
+    if (/\bclaimed AS \(\s*UPDATE job_queue/.test(args[0]?.text ?? '')) claim = { text: args[0].text, values: args[1] ?? args[0].values };
     return query.apply(this, args);
   });
   assert.ok(await dequeueJob('task-effects'));
