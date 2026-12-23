@@ -3,7 +3,9 @@
  * what stays, what is left out and that nothing of the workspace is in it.
  */
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { getDocumentSchema } from '@deft/doc-schema';
 import { MAX_COPY_DEPTH, outsideCopy, personIdsIn, workspaceHosts, type OutsideCopyInput, type OutsideNode } from '../src/lib/document-outside-copy.js';
 import { ALL_NODES } from '../../../packages/doc-schema/test/fixtures.js';
@@ -59,6 +61,85 @@ test('a link into the workspace goes with its words, however it is written', () 
     assert.equal(words(made.content), 'a ▢ z', href);
     assert.deepEqual(made.leftOut, [{ kind, count: 1 }], href);
     assert.ok(!/Secret|title"|doc_1|example/.test(JSON.stringify(made.content)), href);
+  }
+});
+
+test('an address of the workspace carried by another address is found however it is encoded', () => {
+  const inside = 'https://work.example.com/d/doc_1';
+  const once = encodeURIComponent(inside);
+  const twice = encodeURIComponent(once);
+  const every = [...inside].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+  for (const carried of [once, twice, encodeURIComponent(encodeURIComponent(twice)), Array.from({ length: 9 }).reduce<string>((value) => encodeURIComponent(value), inside), once.toLowerCase(), every,
+    encodeURIComponent('HTTPS://Work.Example.COM/D/doc_1'), 'https%3a%2F%2fwork%2eexample%2Ecom%2Fd', inside]) {
+    for (const href of [
+      `https://other.example.net/go?note=100%&url=${carried}`, `https://other.example.net/go?url=${carried}&note=100%`, `https://other.example.net/go?note=%zz%E9%&url=${carried}`,
+      `https://other.example.net/go?note=%E9${carried}`, `https://other.example.net/go?note=100%#url=${carried}`, `https://other.example.net/100%/${carried}`,
+      `mailto:ana@example.net?subject=100%&body=${carried}`, `mailto:ana@example.net?body=50%25%20off%${carried}`,
+    ]) {
+      const made = copy([p(t('a '), t('Secret', link(href)), t(' z'))]);
+      assert.equal(words(made.content), 'a ▢ z', href);
+      assert.deepEqual(made.leftOut, [{ kind: 'link', count: 1 }], href);
+      assert.ok(!/work|doc_1/i.test(JSON.stringify(made.content)), href);
+    }
+  }
+  // A lone % does no harm of its own, and the address stays as it was written.
+  const kept = ['https://other.example.net/go?note=100%&url=https%3A%2F%2Felsewhere.example.org%2Fd', 'https://other.example.net/caf%C3%A9?q=%25', 'mailto:ana@example.net?subject=100%'];
+  assert.deepEqual(hrefs(copy([p(...kept.map((href) => t('x', link(href))))]).content), kept);
+});
+
+test('a very long encoded address is judged quickly', () => {
+  const started = performance.now();
+  const made = copy([p(t('Secret', link(`https://other.example.net/?x=${'%25'.repeat(200_000)}`)), t(' '), t(`,/d${',/tasks'.repeat(100_000)}`))]);
+  assert.equal(made.leftOut.length, 0);
+  assert.ok(performance.now() - started < 3000);
+});
+
+/** The paths of the web app's own pages (apps/web/src/app), with an id for each part that varies. */
+function appPages(id: string): Array<{ path: string; varies: boolean }> {
+  const root = fileURLToPath(new URL('../../web/src/app/', import.meta.url));
+  return readdirSync(root, { recursive: true, encoding: 'utf8' }).map((file) => file.replaceAll('\\', '/')).filter((file) => /(^|\/)page\.tsx$/.test(file)).map((file) => {
+    const parts = file.split('/').slice(0, -1).filter((part) => !/^\(.*\)$/.test(part));
+    return { path: `/${parts.map((part) => (part.startsWith('[') ? id : part)).join('/')}`, varies: parts.some((part) => part.startsWith('[')) };
+  });
+}
+
+test('every page of the app with something of the workspace in its address is left out, typed as words or linked', () => {
+  const id = '4b8c24e5-f25c-41a7-8e76-27ed5943dd7c';
+  const pages = appPages(id).filter((page) => page.path !== '/');
+  assert.ok(pages.length > 50 && pages.some((page) => page.path === `/d/${id}`) && pages.some((page) => page.path === '/d-shared'));
+  for (const { path, varies } of pages) {
+    for (const address of [...(varies ? [path] : []), `${path}?task=DEFT-7`, `${path}?x=1&id=${id}`, `${path}#token=abc`]) {
+      const typed = copy([p(t(`go ${address} now`))]);
+      assert.equal(words(typed.content), 'go ▢ now', address);
+      const linked = copy([p(t('go '), t('Secret', link(address)), t(' now'))]);
+      assert.equal(words(linked.content), 'go ▢ now', address);
+      assert.deepEqual(typed.leftOut, linked.leftOut, address);
+    }
+  }
+});
+
+test('app paths typed as words: what they lead to is named, and a link outside goes with its secret part', () => {
+  const id = '4b8c24e5-f25c-41a7-8e76-27ed5943dd7c';
+  const token = 'aB3_-'.repeat(8) + 'xyz';
+  const cases: Array<[string, string]> = [
+    [`/tasks/${id}`, 'task'], ['/tasks?task=DEFT-7', 'task'], [`/tasks?project=${id}&view=board`, 'task'], [`/projects/${id}`, 'link'], [`/api/tasks/${id}`, 'task'],
+    [`/api/drive-files/${id}/download`, 'file'], [`/api/files/${id}`, 'file'], [`/drive/${id}?folder=${id}`, 'file'], [`/f/link#${token}`, 'file'], [`/api/drives/${id}`, 'link'],
+    [`/dms/${id}`, 'message'], [`/chat?space=${id}&message=${id}`, 'message'], [`/api/spaces/${id}/messages`, 'link'],
+    [`/d-shared#${token}`, 'link'], [`/d/${id}?block=x`, 'document'], [`/api/documents/${id}`, 'document'], ['/knowledge?slug=salaries', 'knowledge'],
+    [`/settings/agent-employees/${id}`, 'link'], [`/api/members/${id}`, 'link'], ['/TASKS?task=DEFT-7', 'task'],
+  ];
+  for (const [path, kind] of cases) {
+    for (const [before, after] of [['go ', ' now'], ['see (', ') then'], ['', '']] as const) {
+      const made = copy([p(t(`${before}${path}${after}`))]);
+      assert.deepEqual(made.leftOut, [{ kind, count: 1 }], path);
+      assert.ok(!/4b8c24e5|DEFT-7|aB3|salaries/.test(JSON.stringify(made.content)), path);
+    }
+    assert.deepEqual(copy([p(t('x', link(path)))]).leftOut, [{ kind, count: 1 }], path);
+    assert.equal(copy([p(t('x'))], { title: `On ${path}` }).title, 'On Not part of this copy', path);
+  }
+  // Ordinary words with a slash, and paths that name nothing of the workspace.
+  for (const kept of ['and/or, 24/7, /tasks and /settings/members, km/h', 'POST /api/orders?status=open', 'src/tasks?x=1', '~/projects/website', 'https://elsewhere.example.net/tasks?task=1', '/d/x', '/tasks/today']) {
+    assert.equal(words(copy([p(t(kept))]).content), kept);
   }
 });
 

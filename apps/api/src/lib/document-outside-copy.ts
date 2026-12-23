@@ -74,46 +74,79 @@ export function personIdsIn(json: JSONContent): string[] {
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Matches the workspace's addresses and mention tokens written as words. */
-function workspaceWords(hosts: ReadonlySet<string>): RegExp {
-  // A mention token, or a path of the app with an id in it.
-  const token = String.raw`\[\[deft:[^\]\n]{0,300}\]\]|(?<![\w.\/-])\/(?:d|f|drive|chat|api\/files|api\/documents)\/[0-9a-f]{8}-[0-9a-f-]{27}[^\s<>"']*`;
-  if (hosts.size === 0) return new RegExp(token, 'gi');
-  const host = [...hosts].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  // Not part of a longer host name, nor what follows the @ of an email address.
-  return new RegExp(String.raw`${token}|(?:https?:\/\/(?:[^\s\/@]*@)?|(?<![\w.@-]))(?:${host})(?![\w-]|\.\w)(?::\d+)?(?:[\/?#][^\s<>"']*)?`, 'gi');
+/**
+ * Where the app's own addresses start, for words and for links, by what they
+ * lead to. The more exact ones are first. The test goes through the web app's
+ * pages, so a new page is added here.
+ */
+const APP_ADDRESSES: ReadonlyArray<[LeftOutKind, readonly string[]]> = [
+  ['document', ['d', 'api/documents']],
+  ['file', ['f', 'drive', 'api/files', 'api/drive-files']],
+  ['task', ['tasks', 'api/tasks']],
+  ['message', ['chat', 'dms']],
+  ['knowledge', ['knowledge']],
+  ['link', [
+    'd-shared', 'projects', 'app-attachments', 'app-resources', 'approvals', 'apps', 'calendar', 'confirm-email', 'dashboard', 'email', 'email-off', 'forgot-password', 'inbox',
+    'invite', 'library', 'license', 'login', 'modules', 'notes', 'oauth', 'private-app-resources', 'reminders', 'reset-password', 'settings', 'setup', 'setup-ai', 'signup',
+    'skills', 'two-step-setup', 'welcome', 'api',
+  ]],
+];
+const APP_KINDS = APP_ADDRESSES.map(([kind, starts]) => [kind, new RegExp(String.raw`^\/(?:${starts.join('|')})(?:\/|$)`, 'i')] as const);
+
+/** An id, or the secret part of a link outside. */
+const ID = String.raw`(?:[0-9a-f]{8}-[0-9a-f-]{27}|[\w-]{43})`;
+const WORD = String.raw`[^\s<>"']`;
+const NOT_IN_A_PATH = String.raw`(?<![\w.\/-])`;
+const starts = (which: (start: string) => boolean) => APP_ADDRESSES.flatMap(([, all]) => all).filter(which).join('|');
+/** A path of the app with an id in it. The start of a longer one is enough: no id comes so late. */
+const PATH_WITH_ID = String.raw`${NOT_IN_A_PATH}\/(?:${starts(() => true)})(?=[\/?#])${WORD}{0,300}?${ID}${WORD}*`;
+/** A page of the app with anything after ? or #, such as /tasks?task=ABC-1. Other sites' APIs are written that way too, so not those. */
+const PAGE_WITH_MORE = String.raw`${NOT_IN_A_PATH}\/(?:${starts((start) => !start.startsWith('api'))})(?:\/[^\s<>"'?#]{0,300})?[?#]${WORD}+`;
+
+/** Matches the workspace's addresses, mention tokens and paths of the app: `written` as words, or `carried` by an address outside, whose own paths can look like the app's. */
+function workspaceWords(hosts: ReadonlySet<string>): { written: RegExp; carried: RegExp } {
+  const carried = [String.raw`\[\[deft:[^\]\n]{0,300}\]\]`, PATH_WITH_ID];
+  if (hosts.size > 0) {
+    const host = [...hosts].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
+    // Not part of a longer host name, nor what follows the @ of an email address.
+    carried.push(String.raw`(?:https?:\/\/(?:[^\s\/@]*@)?|(?<![\w.@-]))(?:${host})(?![\w-]|\.\w)(?::\d+)?(?:[\/?#]${WORD}*)?`);
+  }
+  return { written: new RegExp([...carried, PAGE_WITH_MORE].join('|'), 'gi'), carried: new RegExp(carried.join('|'), 'gi') };
 }
 
 /** The base relative addresses are read against: what stays on it is in the workspace. */
 const INSIDE = 'https://workspace.invalid';
 
-/** `value` with percent-encoding taken off as often as it was put on (five times at most), in lower case. */
+const hexDigit = (byte: number | undefined): number => {
+  const digit = Number.parseInt(String.fromCharCode(byte ?? 0), 16);
+  return Number.isNaN(digit) ? -1 : digit;
+};
+
+/**
+ * `value` with percent-encoding taken off until none is left, however often it
+ * was put on. A % that encodes nothing stays and stops nothing. One pass: what
+ * a decoded byte completes is decoded at once.
+ */
 function decoded(value: string): string {
-  let text = value;
-  for (let i = 0; i < 5; i += 1) {
-    try {
-      const next = decodeURIComponent(text);
-      if (next === text) break;
-      text = next;
-    } catch { break; }
+  const out: number[] = [];
+  for (const byte of Buffer.from(value)) {
+    out.push(byte);
+    for (;;) {
+      if (out.at(-3) !== 0x25) break;
+      const [high, low] = [hexDigit(out.at(-2)), hexDigit(out.at(-1))];
+      if (high < 0 || low < 0) break;
+      out.splice(-3, 3, high * 16 + low);
+    }
   }
-  return text.toLowerCase();
+  return Buffer.from(out).toString();
 }
 
-function insideKind(url: URL): LeftOutKind {
-  const path = url.pathname;
-  if (/^\/d(\/|$)|^\/api\/documents\//.test(path)) return 'document';
-  if (/^\/(f|drive)(\/|$)|^\/api\/(drive-)?files\//.test(path)) return 'file';
-  if (/^\/tasks(\/|$)/.test(path)) return 'task';
-  if (/^\/chat(\/|$)/.test(path)) return 'message';
-  if (/^\/knowledge(\/|$)/.test(path)) return 'knowledge';
-  return 'link';
-}
+const insideKind = (url: URL): LeftOutKind => APP_KINDS.find(([, starts]) => starts.test(url.pathname))?.[0] ?? 'link';
 
 type Address = { to: 'inside'; kind: LeftOutKind } | { to: 'outside'; href: string } | { to: 'here' } | { to: 'nowhere' };
 
 /** Where a link goes: into the workspace, to an address outside, to a place in the document itself, or nowhere a browser should open. */
-function addressOf(href: unknown, hosts: ReadonlySet<string>, own: RegExp): Address {
+function addressOf(href: unknown, hosts: ReadonlySet<string>, own: { written: RegExp; carried: RegExp }): Address {
   if (typeof href !== 'string' || href.trim() === '') return { to: 'nowhere' };
   if (href.trim().startsWith('#')) return { to: 'here' };
   let url: URL;
@@ -124,7 +157,7 @@ function addressOf(href: unknown, hosts: ReadonlySet<string>, own: RegExp): Addr
   const host = url.host.replace(/\.(?=:|$)/, '');
   if (host !== '' && (host === new URL(INSIDE).host || hosts.has(host))) return { to: 'inside', kind: insideKind(url) };
   // An address outside that carries one of the workspace's own (a redirect, the text of an email).
-  if (decoded(url.href).search(own) >= 0) return { to: 'inside', kind: 'link' };
+  if (decoded(url.href).search(mail ? own.written : own.carried) >= 0) return { to: 'inside', kind: 'link' };
   if (mail) return { to: 'outside', href: url.href };
   // No name before the host: it makes one address look like another.
   url.username = '';
@@ -158,7 +191,7 @@ export function outsideCopy(input: OutsideCopyInput): OutsideCopy {
   /** Runs of text, with the workspace's addresses in them left out wherever marks begin and end. */
   const scrubbed = (run: OutsideNode[]): OutsideNode[] => {
     const text = run.map((piece) => piece.text ?? '').join('');
-    const ranges = [...text.matchAll(own)].map((match) => {
+    const ranges = [...text.matchAll(own.written)].map((match) => {
       const address = addressOf(/^\[\[/.test(match[0]) ? 'deft:' : /^(?:https?:|\/)/i.test(match[0]) ? match[0] : `https://${match[0]}`, hosts, own);
       return { from: match.index, to: match.index + match[0].length, kind: address.to === 'inside' ? address.kind : 'link' as const };
     });
@@ -236,7 +269,7 @@ export function outsideCopy(input: OutsideCopyInput): OutsideCopy {
     if (position < 0) position = imageFileIds.push(fileId) - 1;
     // An upload's description starts as its file name, which is not for outside.
     const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt.trim() : '';
-    const said = alt !== '' && alt !== file.filename && !FILE_NAME.test(alt) && alt.search(own) < 0;
+    const said = alt !== '' && alt !== file.filename && !FILE_NAME.test(alt) && alt.search(own.written) < 0;
     return withAttrs({ type: 'image' }, { image: position, width: file.width, height: file.height, alt: said ? alt : null });
   };
 
