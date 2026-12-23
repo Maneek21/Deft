@@ -205,8 +205,8 @@ test('a refusal is said, and what is there now is shown', async () => {
   server.can_ask = true;
   await button(tab, 'Sign off').click();
   await tab.getByRole('alert').getByText('This changed after you were asked.').waitFor();
-  assert.equal(await button(tab, 'Sign off').count(), 0);
   await button(tab, 'Ask again').waitFor();
+  assert.equal(await button(tab, 'Sign off').count(), 0);
 });
 
 test('changed since, a person who cannot open it, and everything that happened in order', async () => {
