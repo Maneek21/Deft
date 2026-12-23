@@ -1,9 +1,10 @@
 /**
  * Task events from the org room carry identifiers only (task id, project id,
  * names of changed fields). Lists never apply them as task data: they decide
- * whether the event can concern the current list and, if so, reload it
- * through the audience-checked list endpoint. Reloads are coalesced so a bulk
- * change or a burst of agent writes causes one request, not one per task.
+ * whether the event can concern the current list and, if so, read the changed
+ * tasks (lib/task-list-changes.ts) or the whole list through the
+ * audience-checked list endpoint. Reloads are coalesced so a bulk change or a
+ * burst of agent writes causes one request, not one per task.
  */
 
 export type TaskEventPayload = {
@@ -11,12 +12,13 @@ export type TaskEventPayload = {
   task_id?: unknown;
   task_ids?: unknown;
   project_id?: unknown;
+  changed_fields?: unknown;
 };
 
 export type TaskListScope = {
   /** Project the list shows, or null when the list is not a single project. */
   projectId: string | null;
-  /** True when membership in the list depends on fields the event does not carry (My Work, table filters). */
+  /** True when a task comes into the list by whose it is, whatever its project (My Tasks). */
   dependsOnTaskFields: boolean;
   /** Ids currently shown. */
   shownIds: ReadonlySet<string>;
@@ -33,11 +35,23 @@ export function taskEventIds(payload: TaskEventPayload | null | undefined): stri
   return ids;
 }
 
+/** Whether one of `fields` may have changed. An event that names no fields may have changed any. */
+export function taskEventTouches(payload: TaskEventPayload | null | undefined, fields: readonly string[]): boolean {
+  const changed = payload?.changed_fields;
+  return !Array.isArray(changed) || changed.length === 0 || changed.some((field) => fields.includes(field));
+}
+
+/** Only the place on the board changed, which no other screen shows. */
+export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boolean {
+  const changed = payload?.changed_fields;
+  return Array.isArray(changed) && changed.length > 0 && changed.every((field) => field === 'sort_order');
+}
+
 /** Whether a task event may change what the list shows. Unknown shapes answer true. */
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   const ids = taskEventIds(payload);
   if (ids.some((id) => scope.shownIds.has(id))) return true;
-  if (scope.dependsOnTaskFields) return true;
+  if (scope.dependsOnTaskFields) return taskEventTouches(payload, ['assignee_id', 'parent_task_id']);
   if (scope.projectId === null) return false;
   const projectId = payload && typeof payload.project_id === 'string' ? payload.project_id : null;
   return projectId === null || projectId === scope.projectId;

@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
-import { createCoalescedRefetch } from '@/lib/task-event-refetch';
+import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
@@ -23,6 +23,8 @@ import { Callout } from '@/components/controls/callout';
 import { segmentedTabId } from '@/components/segmented-tabs';
 
 const VALID_VIEWS: CalendarView[] = ['month', 'week', 'day'];
+/** What decides which tasks the calendar shows, and what it shows of them (GET /api/calendar). */
+const SHOWN_TASK_FIELDS = ['title', 'status', 'priority', 'due_date', 'assignee_id'];
 /** The element that holds the open view, for the view tabs. */
 const VIEW_PANEL = 'calendar-view';
 
@@ -145,7 +147,7 @@ export default function CalendarPage() {
     const socket = getSocket(token);
     // Task events carry ids only; reload once per burst of events.
     const refetch = createCoalescedRefetch(() => { refetchCalData(); });
-    const onTaskChange = () => refetch.schedule();
+    const onTaskChange = (payload: TaskEventPayload) => { if (taskEventTouches(payload, SHOWN_TASK_FIELDS)) refetch.schedule(); };
     socket.on('task:created', onTaskChange);
     socket.on('task:updated', onTaskChange);
     socket.on('task:deleted', onTaskChange);

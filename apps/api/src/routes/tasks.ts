@@ -27,6 +27,7 @@ import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
+import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
@@ -336,16 +337,18 @@ async function dispatchMentionNotifications(params: {
 // apps/api/src/lib/task-dependency.ts (shared with the agent add_dependency
 // tool). Imported at top of file.
 
-// GET /api/tasks/my — my tasks across all projects
+// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts)
 taskRoutes.get('/my', async (c) => {
   try {
     const user = c.get('user');
+    const query = parseTaskListQuery(c.req.query());
+    if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
 
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(query.descriptions ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -375,6 +378,7 @@ taskRoutes.get('/my', async (c) => {
           eq(tasks.is_template, false),
           eq(tasks.org_id, user.org_id),
           isNull(tasks.parent_task_id),
+          taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
       .orderBy(desc(tasks.updated_at));
@@ -668,7 +672,7 @@ function tableCursorCondition(keys: TableOrderKey[], values: Array<string | numb
   return or(...branches)!;
 }
 
-// GET /api/tasks/table — the server-backed query used only by Table view.
+// GET /api/tasks/table — the server-backed query used only by Table view (?without=description leaves that out).
 taskRoutes.get('/table', async (c) => {
   try {
     const user = c.get('user');
@@ -762,7 +766,7 @@ taskRoutes.get('/table', async (c) => {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(c.req.query('without') === 'description' ? {} : { description: tasks.description }),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -2413,7 +2417,6 @@ taskRoutes.patch('/:id', async (c) => {
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
-    let statusActuallyChanged = statusRequestedChange;
     let committedAssignmentRevisionId: string | null = null;
     // Telling others about the new status is a job written with the change. It
     // is held while the request still does what comes first: closing Inbox
@@ -2460,7 +2463,6 @@ taskRoutes.patch('/:id', async (c) => {
         if (statusRequestedChange) {
           if (updateData.status === lockedTask.status) {
             delete updateData.status;
-            statusActuallyChanged = false;
             const statusIdx = activityEntries.findIndex((entry) => entry.action === 'status_changed' && entry.field === 'status');
             if (statusIdx >= 0) activityEntries.splice(statusIdx, 1);
           } else if (resolvedStatusConfig && !isValidTransition(lockedTask.status, updateData.status, resolvedStatusConfig)) {
@@ -2686,8 +2688,13 @@ taskRoutes.patch('/:id', async (c) => {
       emitOrgTaskEvent(user.org_id, 'task:description_changed', { id: taskId, project_id: existingTask.project_id });
     }
 
-    if (statusActuallyChanged) {
-      emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: ['status'] });
+    // Lists show every other field, the status too: one event for the whole change.
+    // A new assignee also marks the metadata, which is no change of what was sent.
+    const listFields = Object.keys(updateData).filter((field) => field !== 'description' && field !== 'updated_at'
+      && (field !== 'metadata' || metadataPatch !== undefined));
+    if (labelsChanged) listFields.push('labels');
+    if (listFields.length > 0) {
+      emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: listFields });
     }
 
     const agentDispatchNoticeOnUpdate = await taskDispatchNotice(agentDispatchOnUpdate, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: updatedTask.assignee_id });

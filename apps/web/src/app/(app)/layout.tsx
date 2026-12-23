@@ -17,6 +17,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { forgetBoards } from '@/lib/task-board-memory';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
@@ -534,6 +535,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // was archived). Drop it from every list and cache at once; when it is open,
   // leave it with a plain notice instead of its old messages and composer.
   const userRole = (user as { role?: string } | null)?.role;
+  // Another role sees other tasks. The server cuts the connection when it changes one, before this page hears which.
+  const boardsRole = useRef(userRole);
+  useEffect(() => {
+    if (userRole && boardsRole.current && userRole !== boardsRole.current) forgetBoards();
+    boardsRole.current = userRole ?? boardsRole.current;
+  }, [userRole]);
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    const socket = getSocket(token);
+    const onCut = (why: unknown) => { if (why === 'io server disconnect') forgetBoards(); };
+    socket.on('disconnect', onCut);
+    return () => { socket.off('disconnect', onCut); };
+  }, [user?.id]);
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
@@ -544,6 +559,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
       forgetRoomHistory(spaceId);
+      // A guest sees a project through its space.
+      if (reason === 'removed') forgetBoards();
       if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
       // An archive is announced to the whole workspace; most people never had
       // the room, and the record above is all they need. An access-lost event

@@ -20,11 +20,13 @@ import { setActiveSessionCacheScope } from '@/lib/session-cache';
 import { useSetPageContext } from '@/components/app-header-context';
 import { visitRoomHistory } from '@/lib/room-history-cache';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import * as boards from '@/lib/task-board-memory';
 import AppLayout from ${JSON.stringify(path.join(web, 'src/app/(app)/layout.tsx'))};
 setActiveSessionCacheScope('mounted-session');
 // The rooms kept to be shown at once: what one holds, and keeping one.
 window.__deftKept = (id) => visitRoomHistory('mounted-session', id).kept.length;
 window.__deftKeep = (id) => visitRoomHistory('mounted-session', id).keep([{ id: 'm-' + id, space_id: id }]);
+window.__deftBoards = boards;
 localStorage.setItem('deft-access-token', 'mounted-test-token');
 function Page({ until }) {
   if (until) use(until);

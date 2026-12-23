@@ -28,7 +28,7 @@ type Task = {
   id: string;
   number: number;
   title: string;
-  description: string | null;
+  description?: string | null;
   // Resolved-config driven; wide string (e.g. 'lead' / 'qualified' for Sales).
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';

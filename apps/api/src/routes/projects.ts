@@ -21,6 +21,7 @@ import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/proje
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
@@ -585,10 +586,13 @@ async function validateAssignableAssigneeId(assigneeId: unknown, orgId: string, 
 }
 
 // GET /api/projects/:id/tasks — list all tasks for a project
+// (?without=description, ?ids=a,b: lib/task-list-query.ts)
 async function listProjectTasks(c: any) {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
+    const query = parseTaskListQuery(c.req.query());
+    if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
 
     // Verify project belongs to user's org
     const [project] = await db.select({
@@ -616,7 +620,7 @@ async function listProjectTasks(c: any) {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(query.descriptions ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -647,6 +651,7 @@ async function listProjectTasks(c: any) {
           eq(tasks.is_template, false),
           isNull(tasks.parent_task_id),
           visibleTaskCondition(user.id),
+          taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
       .orderBy(tasks.sort_order);
