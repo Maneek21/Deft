@@ -48,7 +48,7 @@ import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
-import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
+import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
 import { messageSearchMatch } from './message-search-match.js';
@@ -183,7 +183,10 @@ export async function executeToolCall(
   }
   // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
   const searchTime = new Date();
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
+  // Both reads search with the same query: its embedding is asked for once, by the first that needs it.
+  let embedding: ContextEmbedding | null = null;
+  const embeddingOnce: typeof startContextEmbedding = (search) => (embedding ??= startContextEmbedding(search));
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, embeddingOnce);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -195,7 +198,7 @@ export async function executeToolCall(
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime, embeddingOnce);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
@@ -228,6 +231,7 @@ async function executeToolCallFor(
    */
   documentAudience: DeftyAudience | null,
   searchTime = new Date(),
+  embeddingFor = startContextEmbedding,
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -627,6 +631,7 @@ async function executeToolCallFor(
             agent_employee_id: agentEmployeeId,
             types: ['tasks'],
             limit: 10,
+            embedding: embeddingFor({ query: params.query, org_id: orgId, types: ['tasks'] }),
           });
           for (const row of ctx) {
             if (row.source_type === 'task') semanticIds.push(row.source_id);
@@ -2376,7 +2381,7 @@ async function executeToolCallFor(
     case 'wiki_search': {
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
         agentEmployeeId, conversationId, audience });
-      const pages = reader ? await searchNativeWiki(reader, params) : [];
+      const pages = reader ? await searchNativeWiki(reader, params, undefined, embeddingFor) : [];
       const citations: Citation[] = pages.map((p) => ({
         type: 'wiki',
         id: p.id,

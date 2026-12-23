@@ -193,7 +193,10 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
   const configured = { ANTHROPIC_API_KEY: '', OPENAI_API_KEY: 'test', OPENROUTER_API_KEY: '', OLLAMA_URL: '' };
   Object.assign(env, configured); Object.assign(process.env, configured);
   const bodies: string[] = [];
+  /** Every text the embedding provider was asked for, in order. */
+  const embedded: string[] = [];
   const fetchMock = t.mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+    if (String(address).includes('/embeddings')) embedded.push(JSON.parse(String(init?.body)).input);
     if (String(address).includes('/embeddings')) return Response.json({ data: [{ embedding: Array(1536).fill(0) }] });
     const body = typeof init?.body === 'string' ? init.body : '';
     bodies.push(body);
@@ -228,7 +231,7 @@ async function deftyReply(t: any, input: { spaceId: string; content: string; too
   }
   const replies = (await q(`SELECT id, content, parent_id FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3
       AND created_at >= (SELECT created_at FROM messages WHERE id = $4) ORDER BY created_at`, [org, input.spaceId, deftyUser, triggerId])).rows;
-  return { triggerId, bodies, replies };
+  return { triggerId, bodies, replies, embedded };
 }
 
 /** The one tool a shared conversation offers in place of the lookups refused there. */
@@ -251,6 +254,24 @@ async function assertFixedRefusal(result: Awaited<ReturnType<typeof deftyReply>>
 
 const tool = (name: string, params: Record<string, unknown>, conversationId?: string) =>
   executeToolCall(name, params, org, owner, conversationId);
+
+/** Runs `work` with an embedding provider that answers with `vector`, or fails without one; returns every text it was asked for. */
+async function withEmbeddings<T>(t: any, vector: number[] | null, work: () => Promise<T>): Promise<{ value: T; embedded: string[] }> {
+  const savedKey = env.OPENAI_API_KEY;
+  const embedded: string[] = [];
+  Object.assign(env, { OPENAI_API_KEY: 'test' });
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (address: unknown, init?: RequestInit) => {
+    assert.ok(String(address).includes('/embeddings'));
+    embedded.push(JSON.parse(String(init?.body)).input);
+    return vector ? Response.json({ data: [{ embedding: vector }] }) : new Response('unavailable', { status: 503 });
+  });
+  try {
+    return { value: await work(), embedded };
+  } finally {
+    fetchMock.mock.restore();
+    Object.assign(env, { OPENAI_API_KEY: savedKey });
+  }
+}
 
 describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
   for (const [surface, spaceId, threaded] of [
@@ -695,6 +716,66 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     const { replies } = await deftyReply(t, { spaceId: publicRoom, content: `@Defty what is open in Launch pilot ${run}?`, toolName: 'search_tasks', toolInput: { project_name: `Launch pilot ${run}` } });
     assert.ok(replies[0].content.includes(openTitle), replies[0].content);
     assert.ok(!replies[0].content.includes("I can only use what everyone here can see."), replies[0].content);
+  });
+
+  test('one lookup in a shared conversation asks for its query embedding once', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const near = Array.from({ length: 1536 }, (_, index) => (index === 0 ? 1 : 0));
+    const far = Array.from({ length: 1536 }, (_, index) => (index === 1 ? 1 : 0));
+    const word = `zqembed${run}`;
+    // A guest reads the public room, so company pages are looked up in the private one.
+    // Two company pages with the same words: only the vector puts the second first.
+    const pages = [[`far-${run}`, far, 'org', null], [`near-${run}`, near, 'org', null], [`own-${run}`, near, 'user', owner]] as const;
+    for (const [slug, vector, scope, userId] of pages) {
+      await q(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content, embedding)
+        VALUES (gen_random_uuid()::text, $1, $2, $3, 'concept', 'Embedding page', $4, $5, $6::vector)`,
+      [org, scope, userId, slug, `${word} ${scope}scope`, JSON.stringify(vector)]);
+    }
+    const slugs = (response: { result: any }) => response.result.pages.map((page: any) => page.slug);
+    try {
+      const search = { query: `zq${run}` };
+      const tasks = await withEmbeddings(t, near, () => tool('search_tasks', search, publicRoom));
+      assert.deepEqual(tasks.embedded, [search.query], 'search_tasks asks once');
+      assert.deepEqual((tasks.value.result as any[]).map((row) => row.id), [openTask]);
+      assert.equal(tasks.value.withheld, true, 'the restricted task is still said to be left out');
+
+      const wiki = await withEmbeddings(t, near, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(wiki.embedded, [word], 'wiki_search asks once');
+      assert.deepEqual(slugs(wiki.value), [`near-${run}`, `far-${run}`], 'ranked by the vector, the own page held back');
+      assert.equal(wiki.value.withheld, true);
+
+      const failedTasks = await withEmbeddings(t, null, () => tool('search_tasks', search, publicRoom));
+      assert.deepEqual(failedTasks.embedded, [search.query], 'a failed request is not repeated for the comparison');
+      assert.deepEqual(failedTasks.value, tasks.value, 'both reads fall back to the word search');
+      const failedWiki = await withEmbeddings(t, null, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(failedWiki.embedded, [word]);
+      assert.deepEqual(slugs(failedWiki.value).sort(), [`far-${run}`, `near-${run}`]);
+      assert.equal(failedWiki.value.withheld, true);
+
+      await q('DELETE FROM wiki_pages WHERE org_id = $1 AND slug = $2', [org, `own-${run}`]);
+      const all = await withEmbeddings(t, near, () => tool('wiki_search', { query: word }, privateRoom));
+      assert.deepEqual(slugs(all.value), [`near-${run}`, `far-${run}`]);
+      assert.equal(all.value.withheld, undefined, 'both reads rank by the same vector: nothing looks left out');
+
+      const none = await withEmbeddings(t, near, async () => {
+        await tool('search_tasks', { status: 'todo' }, publicRoom);
+        await tool('wiki_search', { query: '!!' }, publicRoom);
+      });
+      assert.deepEqual(none.embedded, [], 'a lookup that needs no embedding asks for none');
+    } finally {
+      await q('DELETE FROM wiki_pages WHERE org_id = $1 AND slug = ANY($2::text[])', [org, pages.map(([slug]) => slug)]);
+    }
+  });
+
+  test('another query in the same turn, or the same one again, asks for its own embedding', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const first = { query: `zq${run}` }, second = { query: `roadmap zq${run}` };
+    const { embedded, replies } = await deftyReply(t, {
+      spaceId: publicRoom, content: '@Defty what is open?', toolName: 'search_tasks', toolInput: {}, maxIterations: 4,
+      toolCalls: [{ name: 'search_tasks', input: first }, { name: 'wiki_search', input: second }, { name: 'search_tasks', input: first }],
+    });
+    assert.deepEqual(embedded.filter((asked) => asked.includes(run)), [first.query, second.query, first.query], 'nothing is kept between lookups');
+    assert.ok(replies[0].content.includes(openTitle) && replies[0].content.includes(LEFT_OUT));
   });
 
   test('every other read tool is refused in a shared conversation with "ask me in a DM"', async (t) => {
