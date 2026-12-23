@@ -2,7 +2,7 @@ import { writableTaskCondition } from '../lib/deleted-project.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, inArray, ne, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
@@ -80,14 +80,24 @@ const offboardingPayloadSchema = z.object({
   personal_drive: z.enum(['hand_over', 'freeze']).optional(),
 });
 
-/** Puts a person in every default space of the workspace; returns the ones they were not in yet. */
-async function joinDefaultSpaces(executor: Pick<typeof db, 'select' | 'insert'>, orgId: string, userId: string): Promise<string[]> {
-  const defaultSpaces = await executor.select({ id: spaces.id })
+/**
+ * Puts a person in every default space of the workspace, unless they are a
+ * guest: a guest sees only the spaces someone adds them to. Returns the ones
+ * they were not in yet. Called once the role is committed, never while its
+ * transaction holds the person's row: posting a message locks the space first
+ * and the person second, and the two would deadlock.
+ */
+async function joinDefaultSpaces(orgId: string, userId: string): Promise<string[]> {
+  const defaultSpaces = await db.select({ id: spaces.id })
     .from(spaces)
+    .innerJoin(orgMembers, and(
+      eq(orgMembers.org_id, spaces.org_id), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), ne(orgMembers.role, 'guest'),
+    ))
     .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true)));
   if (defaultSpaces.length === 0) return [];
-  const joined = await executor.insert(spaceMembers)
-    .values(defaultSpaces.map((space) => ({ space_id: space.id, user_id: userId })))
+  // In id order: two joins wait for each other instead of deadlocking.
+  const joined = await db.insert(spaceMembers)
+    .values(defaultSpaces.map((space) => space.id).sort().map((spaceId) => ({ space_id: spaceId, user_id: userId })))
     .onConflictDoNothing()
     .returning({ spaceId: spaceMembers.space_id });
   return joined.map((row) => row.spaceId);
@@ -1516,7 +1526,11 @@ memberRoutes.post('/invite', async (c) => {
       // owner's; an admin may grant admin to someone never privileged), then
       // the writes, the record of the grant and the link, all under the same
       // locks. Membership row before the seat lock.
-      const byEmail = await findAccountByEmail(tx, email);
+      // One invite at a time for an address, whatever its letter case: the
+      // unique rule on email would let "Kofi@" and "kofi@" both be created.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`invite-email:${email.toLowerCase()}`}, 0))`);
+      const { account: byEmail, ambiguous } = await findAccountByEmail(tx, email);
+      if (ambiguous) return { ambiguousEmail: true as const };
       const locked = byEmail ? await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: byEmail.id }) : null;
       // An agent or system account is never invited: it never takes a password.
       if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
@@ -1568,14 +1582,16 @@ memberRoutes.post('/invite', async (c) => {
 
       // The invite link, made under the same locks: it carries the account's
       // generation, so any later role or active-state change makes it stale.
-      // The `member.joined` trigger fires on accept, not here.
+      // The `member.joined` trigger fires on accept, not here. It names the
+      // address the account has, which is how a removal finds and ends it.
+      const accountEmail = locked?.account?.email ?? email;
       const inviteToken = jwt.sign(
         {
           purpose: 'invite-accept',
           password_version: generation,
           user_id: userId,
           org_id: currentUser.org_id,
-          email,
+          email: accountEmail,
           inviter_id: currentUser.id,
           role,
           nonce: crypto.randomUUID(),
@@ -1587,7 +1603,7 @@ memberRoutes.post('/invite', async (c) => {
       const expiresAtDate = decoded?.exp ? new Date(decoded.exp * 1000) : null;
       await tx.insert(invites).values({
         org_id: currentUser.org_id,
-        email,
+        email: accountEmail,
         token: inviteToken,
         type: 'email',
         invited_by: currentUser.id,
@@ -1602,6 +1618,9 @@ memberRoutes.post('/invite', async (c) => {
     if ('alreadyMember' in added) {
       return c.json({ error: 'User is already a member', code: 'ALREADY_MEMBER' }, 409);
     }
+    if ('ambiguousEmail' in added) {
+      return c.json({ error: 'Two accounts have this email, with different capital letters. Type it exactly as one of them does.', code: 'EMAIL_AMBIGUOUS' }, 409);
+    }
     if ('guardRefusal' in added) {
       return c.json({ error: added.guardRefusal, code: 'FORBIDDEN' }, 403);
     }
@@ -1609,8 +1628,7 @@ memberRoutes.post('/invite', async (c) => {
       return seatRefused(c, added.seatRefusal, callerRole);
     }
     await finishMembershipNotice(added.notice);
-    // A guest sees only the spaces someone adds them to, so never the default ones.
-    if (role !== 'guest') await joinDefaultSpaces(db, currentUser.org_id, added.userId);
+    await joinDefaultSpaces(currentUser.org_id, added.userId);
 
     return c.json(
       {
@@ -1659,7 +1677,7 @@ memberRoutes.post('/invites/:id/reissue', async (c) => {
       let userId = claims?.user_id ?? null;
       const email = found.email ?? claims?.email;
       if (!userId && email) {
-        userId = (await findAccountByEmail(tx, email))?.id ?? null;
+        userId = (await findAccountByEmail(tx, email)).account?.id ?? null;
       }
       if (!userId || !email) return { failure: 'INVITE_INVALID' as const };
       const locked = await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: userId });
@@ -1726,7 +1744,7 @@ memberRoutes.delete('/invites/:id', async (c) => {
       let userId = claims?.user_id ?? null;
       const email = found.email ?? claims?.email;
       if (!userId && email) {
-        userId = (await findAccountByEmail(tx, email))?.id ?? null;
+        userId = (await findAccountByEmail(tx, email)).account?.id ?? null;
       }
       // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
       if (userId) await lockRoomAccessChange(tx, currentUser.org_id, userId);
@@ -1910,10 +1928,6 @@ memberRoutes.patch('/:id', async (c) => {
       await tx.update(orgMembers)
         .set({ role: parsed.data.role })
         .where(eq(orgMembers.id, targetMembership.id));
-      // Their invite left a guest out of the default spaces; a member belongs in them.
-      const joinedSpaceIds = targetMembership.role === 'guest' && parsed.data.role !== 'guest' && targetMembership.kind === 'human'
-        ? await joinDefaultSpaces(tx, currentUser.org_id, memberId)
-        : [];
       const becomingGuest = parsed.data.role === 'guest' && targetMembership.role !== 'guest';
       const { pausedAccounts, pausedEmployeeIds } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
@@ -1929,7 +1943,7 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, pausedEmployeeIds, joinedSpaceIds, notice };
+      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
@@ -1949,7 +1963,6 @@ memberRoutes.patch('/:id', async (c) => {
     }
     await finishMembershipNotice(changed.notice);
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
-    for (const spaceId of changed.joinedSpaceIds) emitSpaceMemberAdded(currentUser.org_id, memberId, spaceId);
     if (changed.role !== changed.previousRole) {
       await evictActiveHuddleParticipants({
         orgId: currentUser.org_id,
@@ -1968,6 +1981,10 @@ memberRoutes.patch('/:id', async (c) => {
     const loss = documentLoss as PendingAccessLoss | null;
     if (loss) await finishAccessLoss(loss.change, loss.result);
     else if (changed.role !== changed.previousRole) emitDocumentAccessChanged({ orgId: currentUser.org_id, userIds: [memberId] });
+    // Their invite left a guest out of the default spaces; a member belongs in them.
+    if (changed.previousRole === 'guest' && changed.role !== 'guest' && changed.kind === 'human') {
+      for (const spaceId of await joinDefaultSpaces(currentUser.org_id, memberId)) emitSpaceMemberAdded(currentUser.org_id, memberId, spaceId);
+    }
 
     return c.json({ success: true });
   } catch (err) {

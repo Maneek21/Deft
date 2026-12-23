@@ -2,9 +2,10 @@
  * A profile photo is saved as a data URL on the account and travels with every
  * member list, and the API refuses a profile request over 64 KB. So a photo
  * that is too large for that is cropped to a small square here, before saving.
+ * As a data URL 30 KB is 40,000 characters: the longest summary, tags and
+ * keywords a profile can hold, in any script, fit beside it.
  */
-const KEEP_AS_IS_BYTES = 32_000;
-const TARGET_BYTES = 40_000;
+const MAX_BYTES = 30_000;
 const MAX_FILE_BYTES = 20_000_000;
 const SIDE = 256;
 const KEEP_AS_IS_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -13,7 +14,7 @@ const KEEP_AS_IS_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 export async function avatarDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) throw new Error('Choose an image file for your avatar.');
   if (file.size > MAX_FILE_BYTES) throw new Error('Avatar image must be under 20MB.');
-  if (file.size <= KEEP_AS_IS_BYTES && KEEP_AS_IS_TYPES.includes(file.type)) return readDataUrl(file);
+  if (file.size <= MAX_BYTES && KEEP_AS_IS_TYPES.includes(file.type)) return readDataUrl(file);
 
   const url = URL.createObjectURL(file);
   try {
@@ -30,18 +31,19 @@ export async function avatarDataUrl(file: File): Promise<string> {
       (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side,
       0, 0, SIDE, SIDE,
     );
-    // A browser that cannot write WebP answers with a PNG; JPEG then, on white.
-    let type = 'image/webp';
-    for (const quality of [0.85, 0.7, 0.5, 0.3]) {
-      let blob = await encode(canvas, type, quality);
-      if (type === 'image/webp' && blob?.type !== type) {
-        type = 'image/jpeg';
+    // JPEG, on white, for a browser that cannot write WebP (it answers with a
+    // PNG) and for see-through detail, which WebP keeps whole at any quality.
+    for (const type of ['image/webp', 'image/jpeg']) {
+      if (type === 'image/jpeg') {
         context.globalCompositeOperation = 'destination-over';
         context.fillStyle = '#fff';
         context.fillRect(0, 0, SIDE, SIDE);
-        blob = await encode(canvas, type, quality);
       }
-      if (blob && blob.size <= TARGET_BYTES) return await readDataUrl(blob);
+      for (const quality of [0.85, 0.7, 0.5, 0.3]) {
+        const blob = await encode(canvas, type, quality);
+        if (blob?.type !== type) break;
+        if (blob.size <= MAX_BYTES) return await readDataUrl(blob);
+      }
     }
     throw unreadable();
   } finally {

@@ -51,8 +51,14 @@ test('a photo of any size comes out small enough to save', { timeout: 60_000 }, 
       window.refusal = (file) => AvatarImage.avatarDataUrl(file).then(() => 'accepted', (error) => error.message);
     `,
   });
-  // The request also carries a profile summary and lists, so stay well under 64 KB.
-  const fits = (length: number) => assert.ok(length < 56_000, `${length} characters`);
+  // The fullest profile the API takes, as the settings page sends it (keywords twice), in a script of three bytes a letter.
+  const long = (letters: number) => '語'.repeat(letters);
+  const keywords = Array.from({ length: 30 }, () => long(48));
+  const fullProfile = {
+    name: long(120), title: long(160), timezone: 'America/Argentina/ComodRivadavia', profile_summary: long(1200),
+    expertise_tags: Array.from({ length: 20 }, () => long(48)), notification_keywords: keywords, notification_preferences: { keywords },
+  };
+  const fits = (length: number) => assert.ok(Buffer.byteLength(JSON.stringify(fullProfile)) + length < 64 * 1024 - 1000, `${length} characters`);
 
   await t.test('a large wide photo becomes a 256 px square of its middle', async () => {
     const saved = await page.evaluate('photo(3000, 1000, "image/jpeg").then(save)');
@@ -74,7 +80,7 @@ test('a photo of any size comes out small enough to save', { timeout: 60_000 }, 
     const same = await page.evaluate(`(async () => {
       const file = await photo(90, 60, 'image/png', false);
       const kept = await (await fetch(await AvatarImage.avatarDataUrl(file))).arrayBuffer();
-      return [file.size < 32000, new Uint8Array(kept).join() === new Uint8Array(await file.arrayBuffer()).join()];
+      return [file.size < 30000, new Uint8Array(kept).join() === new Uint8Array(await file.arrayBuffer()).join()];
     })()`);
     assert.deepEqual(same, [true, true]);
   });
@@ -89,10 +95,23 @@ test('a photo of any size comes out small enough to save', { timeout: 60_000 }, 
       HTMLCanvasElement.prototype.toBlob = function (done, type, quality) { return real.call(this, done, type === 'image/webp' ? 'image/png' : type, quality); };
       try { return await save(file); } finally { HTMLCanvasElement.prototype.toBlob = real; }
     })()`);
-    assert.ok(saved.fileSize > 32_000);
+    assert.ok(saved.fileSize > 30_000);
     fits(saved.length);
     assert.equal(saved.type, 'image/jpeg');
     for (const corner of saved.corners) assert.deepEqual(corner, [255, 255, 255, 255]);
+  });
+
+  await t.test('a photo whose see-through part is too detailed for WebP becomes a JPEG', async () => {
+    const saved = await page.evaluate(`(async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
+      const context = canvas.getContext('2d');
+      const pixels = context.createImageData(256, 256);
+      for (let i = 0; i < pixels.data.length; i++) pixels.data[i] = Math.random() * 256;
+      context.putImageData(pixels, 0, 0);
+      return save(new File([await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))], 'smoke', { type: 'image/png' }));
+    })()`);
+    fits(saved.length);
+    assert.equal(saved.type, 'image/jpeg');
   });
 
   await t.test('a file that is not a picture is refused in words', async () => {

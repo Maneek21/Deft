@@ -91,6 +91,8 @@ export default function ProfileSettingsPage() {
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
+  // A chosen photo is still being made smaller: nothing to save or replace yet.
+  const [readingAvatar, setReadingAvatar] = useState(false);
   const [timezone, setTimezone] = useState('UTC');
   const [profileSummary, setProfileSummary] = useState('');
   const [expertiseTags, setExpertiseTags] = useState('');
@@ -211,11 +213,14 @@ export default function ProfileSettingsPage() {
 
   const handleAvatarUpload = async (file: File | null) => {
     if (!file) return;
+    setReadingAvatar(true);
     try {
       setAvatarUrl(await avatarDataUrl(file));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read that image.');
+    } finally {
+      setReadingAvatar(false);
     }
   };
 
@@ -287,6 +292,7 @@ export default function ProfileSettingsPage() {
                           key={avatar}
                           type="button"
                           onClick={() => setAvatarUrl(avatar)}
+                          disabled={readingAvatar}
                           aria-label={`Choose avatar option ${index + 1}`}
                           title={`Avatar option ${index + 1}`}
                           className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl p-2 transition hover:scale-[1.02]"
@@ -311,6 +317,7 @@ export default function ProfileSettingsPage() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
+                      disabled={readingAvatar}
                       className="deft-btn deft-btn-secondary"
                     >
                       Upload image
@@ -319,6 +326,7 @@ export default function ProfileSettingsPage() {
                       <button
                         type="button"
                         onClick={() => setAvatarUrl('')}
+                        disabled={readingAvatar}
                         className="deft-btn deft-btn-secondary"
                       >
                         Remove avatar
@@ -451,7 +459,7 @@ export default function ProfileSettingsPage() {
                 {saveMessage}
               </div>
             )}
-            <button type="submit" disabled={saving || !name.trim()} className="deft-btn deft-btn-primary">
+            <button type="submit" disabled={saving || readingAvatar || !name.trim()} className="deft-btn deft-btn-primary">
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
               Save profile & preferences
             </button>

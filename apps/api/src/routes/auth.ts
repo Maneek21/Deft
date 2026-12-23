@@ -276,7 +276,7 @@ authRoutes.post('/login', async (c) => {
     return c.json({ error: 'Too many login attempts for this account. Try again in a minute.', code: 'RATE_LIMITED' }, 429);
   }
 
-  const user = await findAccountByEmail(db, email);
+  const { account: user } = await findAccountByEmail(db, email);
   // An agent or system account never signs in: the answer an unknown account gets.
   if (!user || !user.password_hash || !canSignIn(user.kind)) {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);

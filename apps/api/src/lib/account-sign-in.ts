@@ -21,14 +21,16 @@ export function isReservedAccountEmail(email: string): boolean {
 /**
  * The account an email belongs to, whatever its letter case. The address as
  * typed wins. Otherwise it is the one account whose address differs only in
- * case; with two of those the answer is nobody, never a guess.
+ * case; with two of those the answer is nobody, never a guess, and `ambiguous`
+ * says so to a caller that would otherwise make an account.
  */
 export async function findAccountByEmail(executor: Pick<typeof db, 'select'>, email: string) {
   const [first, second] = await executor.select().from(users)
     .where(sql`lower(${users.email}) = lower(${email})`)
     .orderBy(sql`${users.email} = ${email} DESC`)
     .limit(2);
-  return first && (first.email === email || !second) ? first : null;
+  const account = first && (first.email === email || !second) ? first : null;
+  return { account, ambiguous: !!first && !account };
 }
 
 /**

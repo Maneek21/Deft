@@ -24,7 +24,7 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
   await ensureTwoStepTables(databaseUrl!);
 
   const { db, closeDb } = await import('../src/lib/db.js');
-  const { users, orgs, orgMembers, invites, spaces, spaceMembers } = await import('@deft/db/schema');
+  const { users, orgs, orgMembers, invites, messages, spaces, spaceMembers } = await import('@deft/db/schema');
   const { authRoutes } = await import('../src/routes/auth.js');
   const { inviteRoutes } = await import('../src/routes/invites.js');
   const { memberRoutes } = await import('../src/routes/members.js');
@@ -74,6 +74,7 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
   const roomsOf = async (userId: string) => (await db.select({ id: spaceMembers.space_id }).from(spaceMembers)
     .where(and(eq(spaceMembers.user_id, userId), inArray(spaceMembers.space_id, [general, news, chosen])))).map((row) => row.id).sort();
   const invite = (email: string, role: string) => request('POST', '/api/members/invite', { email, role }, owner);
+  const accountsWith = async (email: string) => (await db.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${email}`)).length;
 
   await t.test('a guest is invited into no space; a member into the default ones', async () => {
     const guest = await invite(`guest-${run}@test.local`, 'guest');
@@ -92,6 +93,22 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
     assert.deepEqual(await roomsOf(id), [general, news, chosen].sort());
   });
 
+  await t.test('a guest can be posting in a default space while they are made a member', async () => {
+    const id = (await invite(`posting-${run}@test.local`, 'guest')).json.user_id as string;
+    await db.insert(spaceMembers).values({ space_id: general, user_id: id });
+    const roleOf = async () => (await db.select({ role: orgMembers.role }).from(orgMembers).where(eq(orgMembers.user_id, id)))[0]!.role;
+    let change: ReturnType<typeof request> | undefined;
+    await db.transaction(async (tx) => {
+      // A message locks its space first and its author second.
+      await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, general)).for('update');
+      change = request('PATCH', `/api/members/${id}`, { role: 'member' }, owner);
+      for (let i = 0; i < 100 && await roleOf() === 'guest'; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      await tx.insert(messages).values({ org_id: orgId, space_id: general, user_id: id, content: 'hello' });
+    });
+    assert.equal((await change!).status, 200);
+    assert.deepEqual(await roomsOf(id), [general, news].sort());
+  });
+
   await t.test('sign-in ignores letter case in the email, in both directions', async () => {
     const lower = await person(`mei-${run}@test.local`);
     const mixed = await person(`Asha-${run}@Test.local`);
@@ -108,25 +125,40 @@ test('an invited person\'s first day', { skip: !databaseUrl && 'needs DEFT_TEST_
     const neither = await login(`TWIN-${run}@test.local`);
     const unknown = await login(`nobody-${run}@test.local`);
     assert.deepEqual([neither.status, neither.json], [unknown.status, unknown.json]);
+    // Nor does an invite in a third spelling make a third account.
+    const refused = await invite(`TWIN-${run}@test.local`, 'member');
+    assert.deepEqual([refused.status, refused.json.code], [409, 'EMAIL_AMBIGUOUS']);
+    assert.equal(await accountsWith(`twin-${run}@test.local`), 2);
+  });
+
+  await t.test('one new address invited twice at once, in two letter cases, is one account', async () => {
+    const both = await Promise.all([invite(`Nia-${run}@test.local`, 'member'), invite(`nia-${run}@test.local`, 'member')]);
+    assert.deepEqual(both.map((answer) => answer.status).sort(), [201, 409]);
+    assert.equal(await accountsWith(`nia-${run}@test.local`), 1);
   });
 
   await t.test('an invite in another letter case finds the same person, and its link can be renewed', async () => {
     const email = `kofi-${run}@test.local`;
-    const first = await invite(email, 'member');
+    const id = (await invite(email, 'member')).json.user_id as string;
     assert.equal((await invite(`Kofi-${run}@test.local`, 'member')).status, 409, 'already a member, not a second account');
-    assert.equal((await db.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${email}`)).length, 1);
+    assert.equal(await accountsWith(email), 1);
 
-    // Removed, then invited again as "Kofi@": the link is for the account they had.
-    await db.update(orgMembers).set({ is_active: false }).where(eq(orgMembers.user_id, first.json.user_id));
-    const again = await invite(`Kofi-${run}@test.local`, 'member');
-    assert.deepEqual([again.status, again.json.user_id], [201, first.json.user_id]);
-    const [row] = await db.select({ id: invites.id }).from(invites)
-      .where(and(eq(invites.org_id, orgId), eq(invites.email, `Kofi-${run}@test.local`)));
+    // Removed, then invited again as "Kofi@": the link is for the account they had, and removing them again ends it.
+    const remove = async () => assert.equal((await request('DELETE', `/api/members/${id}`, {}, owner)).status, 200);
+    const pending = () => db.select({ id: invites.id }).from(invites)
+      .where(and(eq(invites.org_id, orgId), sql`lower(${invites.email}) = ${email}`));
+    for (let i = 0; i < 2; i++) {
+      await remove();
+      assert.deepEqual(await pending(), []);
+      const again = await invite(`Kofi-${run}@test.local`, 'member');
+      assert.deepEqual([again.status, again.json.user_id], [201, id]);
+    }
+    const [row] = await pending();
     const renewed = await request('POST', `/api/members/invites/${row!.id}/reissue`, {}, owner);
     assert.equal(renewed.status, 200);
     const token = decodeURIComponent(new URL(renewed.json.invite_url).hash.replace('#token=', ''));
     const accepted = await request('POST', '/api/invites/accept', { token, password: PASSWORD });
     assert.equal(accepted.status, 200, JSON.stringify(accepted.json));
-    assert.equal((await login(`KOFI-${run}@test.local`)).json.user?.id, first.json.user_id);
+    assert.equal((await login(`KOFI-${run}@test.local`)).json.user?.id, id);
   });
 });
