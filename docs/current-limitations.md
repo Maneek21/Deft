@@ -70,6 +70,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
+- **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.

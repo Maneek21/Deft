@@ -11,9 +11,10 @@ configuration backups described in [self-hosting](self-hosting.md#backups).
 
 ## Running it
 
-Only the server operator can run an export; nobody inside the app can. There
-is no button or API route for it: the command needs direct access to the
-database and the uploads folder.
+Only the server operator can run this command: it needs direct access to the
+database and the uploads folder. A person can download what they themselves can
+see, without the files, in the app: see
+[Download your data](#download-your-data).
 
 The command needs a database connection, the uploads folder, the workspace
 (its id or slug), one scope, and where to write.
@@ -231,3 +232,35 @@ An attachment is left out, with its reason in `omissions.jsonl` and
 
 `--whole-workspace` includes everything regardless of who could see it. The
 manifest and README record which scope was used.
+
+## Download your data
+
+Owners, admins and members can download their own view of the workspace in
+**Settings → Download your data**. It is the archive described above with the
+`--member` scope, as a zip. An owner also gets only what they can see. Guests,
+agents and API keys cannot use it.
+
+- **Files are left out.** Attachments and files in drives are listed in
+  `files.jsonl` without their bytes. The text of private assistant
+  conversations is encrypted and is left out too.
+- **Making it.** Deft makes one file at a time for the whole server, in the
+  order people asked. The page shows whether it is waiting, being made, ready or
+  failed, and a notification says when it is ready. A person can ask once in 24
+  hours. After a failure they can try again, up to three times in 24 hours. If
+  the server restarts meanwhile, the download has failed and nothing is kept.
+- **Keeping it.** Only that person can download the file, for 48 hours. Deft
+  deletes it then, and at once when they delete it, leave the workspace or
+  become a guest, or when downloads are switched off. It holds what they could
+  see when it was made; a later change to their access does not change it.
+- **The switch.** Owners and admins can switch downloads off in
+  **Settings → Workspace**. They are on by default. Switching them off deletes
+  every file that was made.
+- **Records.** The audit log has an entry when a download is asked for, ready,
+  downloaded and deleted, and when the switch is changed.
+- **On the server.** The files are in `.member-exports` in the uploads folder,
+  outside what any address or search in Deft can reach. A copy of the uploads
+  folder includes the ones that exist at that moment. A separate process of low
+  priority makes each file. It used at most 235 MB of memory with 100,000
+  messages and 5,000 documents, and took 25 seconds. It needs 512 MB free on the
+  disk to start and always leaves 256 MB. It stops at 2 GB of content, 65,000
+  files or 30 minutes. For a larger workspace, use the command.
