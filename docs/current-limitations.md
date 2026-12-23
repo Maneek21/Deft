@@ -62,6 +62,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
 - Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- Guests see only the built-in task templates, not the workspace's own. A label a template needs that the workspace lacks is left out when a guest applies it. Descriptions in a template are plain text.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.

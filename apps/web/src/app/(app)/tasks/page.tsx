@@ -37,6 +37,7 @@ import {
   CalendarDays,
   FileText,
   FileUp,
+  FileStack,
 } from 'lucide-react';
 import { TaskBulkBar } from '@/components/task-bulk-bar';
 import { segmentedTabId } from '@/components/segmented-tabs';
@@ -49,6 +50,8 @@ import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
 import { TaskImportDialog } from '@/components/task-import-dialog';
 import ConfirmDialog from '@/components/confirm-dialog';
+import { OverflowMenu } from '@/components/overflow-menu';
+import { SaveTemplateDialog } from '@/components/save-template-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   normalizeTaskViewConfig,
@@ -293,6 +296,7 @@ export default function TasksPage() {
   const [pasteTaskText, setPasteTaskText] = useState('');
   const [pasteCreating, setPasteCreating] = useState(false);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -1350,7 +1354,9 @@ export default function TasksPage() {
     : taskLoad === 'loading' ? 'Loading tasks'
       : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
   const canAddTasks = canAddTo(selectedProject);
-  // On a phone the header has room for the icon alone.
+  const hasProjectMenu = Boolean(selectedProject) && user?.role !== 'guest';
+  // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
+  const importInMenu = isMobile && hasProjectMenu;
   const importButton = (
     <button type="button" onClick={() => setImportOpen(true)} aria-label="Import CSV" title="Import CSV" className="deft-btn deft-btn-secondary flex-shrink-0">
       <FileUp size={15} aria-hidden="true" className="md:hidden" />
@@ -1455,12 +1461,18 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              {canImport && canAddTasks && importButton}
+              {canImport && canAddTasks && !importInMenu && importButton}
               {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
               {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
                 New task
               </button>}
+              {hasProjectMenu && (
+                <OverflowMenu label="Project actions" items={[
+                  ...(importInMenu && canImport && canAddTasks ? [{ label: 'Import CSV', icon: <FileUp size={15} aria-hidden="true" />, onClick: () => setImportOpen(true) }] : []),
+                  { label: 'Save as template', icon: <FileStack size={15} aria-hidden="true" />, onClick: () => setSaveTemplateOpen(true) },
+                ]} />
+              )}
             </div>
           )}
         </header>
@@ -1746,6 +1758,8 @@ export default function TasksPage() {
           onCreated={handleTaskCreated}
         />
       )}
+
+      {saveTemplateOpen && selectedProject && <SaveTemplateDialog key={selectedProject.id} project={selectedProject} onClose={() => setSaveTemplateOpen(false)} />}
 
       {selectionMode && (
         <TaskBulkBar

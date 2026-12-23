@@ -81,7 +81,7 @@ test('a task priority in Teams takes the priority colours', () => {
 
 /** `wait`: the answer is held back until this is let go. */
 type Reply = { status?: number; body: unknown; wait?: Promise<unknown> };
-type Call = { method: string; path: string; body?: unknown };
+type Call = { method: string; path: string; body?: unknown; key?: string };
 
 const bundles = new Map<string, Promise<string>>();
 function bundle(page: string, named = 'default'): Promise<string> {
@@ -94,7 +94,7 @@ function bundle(page: string, named = 'default'): Promise<string> {
         import { ${named} as Page } from ${JSON.stringify(src(page))};
         import { Toasts } from ${JSON.stringify(src('components/toast.tsx'))};
         window.__root = createRoot(document.getElementById('root'));
-        window.__root.render(createElement('div', null, createElement(Page), createElement(Toasts)));`,
+        window.__root.render(createElement('div', null, createElement(Page, window.__props), createElement(Toasts)));`,
       resolveDir: web, loader: 'tsx',
     },
     bundle: true, write: false, outdir: 'out', platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic',
@@ -114,15 +114,15 @@ function bundle(page: string, named = 'default'): Promise<string> {
         b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({ path: 'api', namespace: 'api' }));
         b.onLoad({ filter: /.*/, namespace: 'api' }, () => ({ loader: 'js', resolveDir: web, contents: `
           export * from ${JSON.stringify(src('lib/api.ts'))};
-          const send = async (method, path, body) => {
-            const reply = window.__api(method, path, body);
+          const send = async (method, path, body, init) => {
+            const reply = window.__api(method, path, body, init?.headers?.['Idempotency-Key']);
             if (reply.wait) await reply.wait;
             if (reply.status === 0) throw new TypeError('Failed to fetch');
             const status = reply.status ?? 200;
             return { ok: status < 300, status, json: async () => reply.body, text: async () => JSON.stringify(reply.body) };
           };
           export const api = {
-            get: (path) => send('GET', path), post: (path, body) => send('POST', path, body),
+            get: (path) => send('GET', path), post: (path, body, init) => send('POST', path, body, init),
             patch: (path, body) => send('PATCH', path, body), put: (path, body) => send('PUT', path, body),
             delete: (path, body) => send('DELETE', path, body), fetch: (path, init) => send(init?.method ?? 'GET', path),
             getAccessToken: () => null,
@@ -138,7 +138,9 @@ after(async () => { for (const close of open) await close(); });
 
 async function show(page: string, options: {
   api: (method: string, path: string) => Reply | undefined;
-  role?: 'owner' | 'admin' | 'member';
+  role?: 'owner' | 'admin' | 'member' | 'guest';
+  /** For a part of a page rather than a page. */
+  props?: Record<string, unknown>;
   address?: string;
   params?: Record<string, string>;
   named?: string;
@@ -149,9 +151,10 @@ async function show(page: string, options: {
   const calls: Call[] = [];
   window.__user = { id: 'u-me', name: 'Ines Okafor', email: 'ines@example.test', role: options.role ?? 'owner', avatar_url: null, timezone: 'UTC' };
   window.__deftTestParams = options.params ?? {};
-  window.__api = (method: string, full: string, body?: unknown) => {
+  window.__props = options.props ?? {};
+  window.__api = (method: string, full: string, body?: unknown, key?: string) => {
     const bare = full.split('?')[0]!;
-    calls.push({ method, path: bare, body });
+    calls.push({ method, path: bare, body, ...(key ? { key } : {}) });
     return options.api(method, bare) ?? { body: [] };
   };
   const problems: string[] = [];
@@ -1047,4 +1050,322 @@ test('mention groups: “Add” waits with its picker, and a choice from an old 
   page.button('Add')!.click();
   await settle();
   assert.equal(posts, 0);
+});
+
+// ── Task templates ──────────────────────────────────────────────
+
+const LIBRARY = 'app/(app)/settings/library/page.tsx';
+const BUILT_IN = { id: 'b1', name: 'Campaign', source: 'bundled', org_id: null, description: null, updated_at: '2026-12-01T00:00:00.000Z', can_manage: false, tasks: [{ title: 'Brief', due_offset_days: 2 }] };
+const OWN = { id: 'm1', name: 'Onboarding', source: 'org', org_id: 'o1', description: 'First week', updated_at: '2026-12-01T00:00:00.000Z', can_manage: true, tasks: [{ title: 'Laptop', status: 'todo', estimation: '1h', labels: ['IT'], due_offset_days: 0, subtasks: [{ title: 'Order it' }] }, { title: 'Meet the team' }] };
+const THEIRS = { ...OWN, id: 't1', name: 'Closing the books', can_manage: false };
+const templates = (method: string, at: string): Reply | undefined => method === 'GET' && at === '/api/task-templates' ? { body: { templates: [OWN, THEIRS, BUILT_IN] } }
+  : at === '/api/projects' ? { body: [{ id: 'p1', name: 'Atlas', prefix: 'ATL' }, { id: 'p2', name: 'Read only', prefix: 'RO', can_add_tasks: false }] } : undefined;
+const dialogOf = (page: Awaited<ReturnType<typeof show>>, title: string) => page.until(`the box ${title}`, () => page.all('[role="dialog"]').find((box) => box.querySelector('h2')?.textContent === title));
+/** What was sent, as the server reads it. */
+const bodies = (page: Awaited<ReturnType<typeof show>>, method: string) => page.calls.filter((call) => call.method === method).map((call) => JSON.parse(JSON.stringify(call.body)));
+const press = (page: Awaited<ReturnType<typeof show>>, name: RegExp) => page.click(name);
+
+for (const [name, role, offered] of [
+  ['Onboarding', 'member', ['Edit', 'Duplicate', 'Delete', 'Apply to project']], ['Closing the books', 'member', ['Apply to project']],
+  ['Campaign', 'member', ['Duplicate', 'Apply to project']], ['Campaign', 'guest', ['Apply to project']],
+] as const) test(`task templates: “${name}” offers a ${role} ${offered.join(', ')}`, async () => {
+  const page = await show(LIBRARY, { role, api: templates });
+  await press(page, new RegExp(`^${name}`));
+  const box: any = await dialogOf(page, name);
+  assert.deepEqual([...box.querySelectorAll('button')].map(page.nameOf).filter((label: string) => label !== 'Close'), offered);
+  assert.equal(page.text().includes('Save as template'), role !== 'guest');
+});
+
+test('task templates: applying asks for a project and a start date, and pressing twice asks the server once', async () => {
+  let let_go!: (value: unknown) => void;
+  const wait = new Promise((resolve) => { let_go = resolve; });
+  const page = await show(LIBRARY, { role: 'member', api: (method, at) => at.endsWith('/apply-template') ? { status: 201, body: { count: 3, labels_not_added: [] }, wait } : templates(method, at) });
+  await press(page, /^Onboarding/);
+  await page.click('Apply to project');
+  const box: any = await dialogOf(page, 'Onboarding');
+  const project: any = await page.until('the projects', () => box.querySelector('select'));
+  assert.deepEqual([...project.options].map((option: any) => option.textContent), ['Choose a project', 'Atlas (ATL)']);
+  assert.equal(page.button('Apply template', box).disabled, true);
+  project.value = 'p1';
+  project.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+  fill(page, box.querySelector('input[type="date"]'), '2027-01-30');
+  await page.until('the summary', () => box.textContent.includes('3 tasks, due Jan 30, 2027'));
+  const apply = page.button('Apply template', box);
+  apply.click(); apply.click();
+  await settle();
+  let_go(null);
+  await page.until('the notice', () => page.text().includes('3 tasks created from “Onboarding” in Atlas.'));
+  assert.deepEqual(bodies(page, 'POST'), [{ template_id: 'm1', start_date: '2027-01-30' }]);
+});
+
+test('task templates: an edit sends the whole list, and someone else’s change is told, not overwritten', async () => {
+  let answers = 0;
+  const latest = { ...OWN, name: 'Onboarding, spring', updated_at: '2026-12-02T00:00:00.000Z' };
+  const page = await show(LIBRARY, { role: 'member', api: (method, at) => method === 'PATCH'
+    ? (answers++ ? { body: { template: latest } } : { status: 409, body: { error: 'Someone else changed this template while you were editing. Your changes are not saved.', code: 'CONFLICT' } })
+    : at === '/api/task-templates/m1' ? { body: { template: latest } } : templates(method, at) });
+  await press(page, /^Onboarding/);
+  await page.click('Edit');
+  const box: any = await dialogOf(page, 'Edit template');
+  await page.click('Move Laptop down', box);
+  fill(page, box.querySelector('[aria-label="Days from start for Meet the team"]'), 'soon');
+  await page.click('Save changes', box);
+  await page.until('the reason', () => box.textContent.includes('Days from start is a whole number'));
+  fill(page, box.querySelector('[aria-label="Days from start for Meet the team"]'), '5');
+  await page.click('Save changes', box);
+  await page.until('the conflict', () => box.textContent.includes('Someone else changed this template'));
+  const [sent] = bodies(page, 'PATCH');
+  assert.deepEqual(sent, {
+    expected_updated_at: OWN.updated_at, name: 'Onboarding', description: 'First week',
+    tasks: [
+      { title: 'Meet the team', description: null, priority: 'p2', labels: [], due_offset_days: 5, subtasks: [] },
+      { title: 'Laptop', description: null, priority: 'p2', labels: ['IT'], due_offset_days: 0, status: 'todo', estimation: '1h', subtasks: [{ title: 'Order it', description: null, priority: 'p2', labels: [], due_offset_days: null }] },
+    ],
+  });
+  assert.equal(page.button('Save changes', box).disabled, true, 'not until the latest is loaded');
+  await page.click('Load the latest', box);
+  await page.until('the latest', () => box.querySelector('input').value === 'Onboarding, spring');
+  await page.click('Remove Meet the team', box);
+  await page.click('Close', box);
+  await page.until('it asks before leaving', () => page.text().includes('Leave without saving?'));
+});
+
+test('save as template: open tasks are chosen, a task takes its subtasks along, and the preview says who will see it', async () => {
+  const tasks = [
+    { id: 'a', number: 1, title: 'Plan', status: 'todo', parent_task_id: null }, { id: 'b', number: 2, title: 'Held', status: 'done', parent_task_id: null },
+    { id: 'c', number: 3, title: 'Outline', status: 'todo', parent_task_id: 'a' },
+  ];
+  let closed = 0;
+  const page = await show('components/save-template-dialog.tsx', {
+    named: 'SaveTemplateDialog', role: 'member', props: { project: { id: 'p1', name: 'Atlas', prefix: 'ATL' }, onClose: () => { closed++; } },
+    api: (_method, at) => at.endsWith('/projects/p1/tasks') ? { body: { tasks } }
+      : at.endsWith('/preview') ? { body: { tasks: [{ title: 'Held', status: 'done' }], start_date: null, restricted_count: 1, fingerprint: 'f1' } }
+        : at === '/api/task-templates' ? { status: 201, body: { template: { ...OWN, name: 'Atlas' } } } : undefined,
+  });
+  const rows = await page.until('the tasks', () => { const found = page.all('input[type="checkbox"]'); return found.length === 3 && found; });
+  const ticked = () => page.all('input[type="checkbox"]').map((box) => box.checked);
+  assert.deepEqual(ticked(), [true, true, false], 'the subtask is under its task; the finished one is last and not chosen');
+  rows[0].click();
+  await page.until('both are off', () => page.text().includes('0 of 3 chosen'));
+  assert.equal(page.button('Preview').disabled, true);
+  rows[2].click();
+  await page.until('one is on', () => page.text().includes('1 of 3 chosen'));
+  await page.click('Preview');
+  await page.until('who sees it', () => page.text().includes('Everyone in the workspace except guests can see this template.'));
+  assert.match(page.text(), /1 of these tasks is only visible to some people now/);
+  await page.click('Save template');
+  await page.until('it closes', () => closed === 1);
+  assert.deepEqual(bodies(page, 'POST'), [
+    { project_id: 'p1', task_ids: ['b'] },
+    { name: 'Atlas', description: null, project_id: 'p1', task_ids: ['b'], fingerprint: 'f1' },
+  ]);
+});
+
+const PLAN = [{ id: 'a', number: 1, title: 'Plan', status: 'todo', parent_task_id: null }, { id: 'b', number: 2, title: 'Print', status: 'todo', parent_task_id: null }];
+const draftFrom = (start: string | null, fingerprint = 'f1') => ({ tasks: [{ title: 'Plan', status: 'todo', ...(start ? { due_offset_days: 2 } : {}) }, { title: 'Print', status: 'todo' }], start_date: start, restricted_count: 0, fingerprint });
+/** The save dialog at its preview, with the answers of `preview` and `save` in order; the last one stays. */
+async function atPreview(answers: { tasks?: Array<typeof PLAN>; preview: Reply[]; save?: Reply[] }) {
+  const next = <T,>(list: T[]): T => (list.length > 1 ? list.shift()! : list[0]!);
+  const state = { closed: 0 };
+  const lists = answers.tasks ?? [PLAN];
+  const page = await show('components/save-template-dialog.tsx', {
+    named: 'SaveTemplateDialog', role: 'member', props: { project: { id: 'p1', name: 'Atlas', prefix: 'ATL' }, onClose: () => { state.closed++; } },
+    api: (_method, at) => at.endsWith('/projects/p1/tasks') ? { body: { tasks: next(lists) } }
+      : at.endsWith('/preview') ? next(answers.preview) : at === '/api/task-templates' ? next(answers.save!) : undefined,
+  });
+  await page.until('the tasks', () => page.text().includes('2 of 2 chosen'));
+  await page.click('Preview');
+  await page.until('the preview', () => page.button('Save template'));
+  const sent = (at: string) => page.calls.filter((call) => call.method === 'POST' && call.path === at);
+  return { page, state, previews: () => sent('/api/task-templates/preview'), saves: () => sent('/api/task-templates') };
+}
+const CHANGED = { status: 409, body: { error: 'These tasks changed since the preview. Check the preview again.', code: 'TASKS_CHANGED' } };
+const GONE = { status: 409, body: { error: 'Some of these tasks are no longer there. Choose the tasks again.', code: 'TASKS_CHANGED' } };
+
+for (const [how, answer, says] of [
+  ['the answer is lost', { status: 0, body: null }, 'Check your connection and try again.'],
+  ['the server fails', { status: 500, body: { error: 'Failed to save the template', code: 'INTERNAL_ERROR' } }, 'Failed to save the template'],
+] as const) test(`save as template: when ${how}, trying again sends the same request with the same key`, async () => {
+  const { page, state, previews, saves } = await atPreview({ preview: [{ body: draftFrom('2027-01-04') }], save: [answer, { status: 201, body: { template: { ...OWN, name: 'Atlas' } } }] });
+  await page.click('Save template');
+  await page.until('the reason', () => page.text().includes(says));
+  await settle();
+  assert.equal(previews().length, 1, 'the preview is kept');
+  await page.click('Save template');
+  await page.until('it closes', () => state.closed === 1);
+  const [first, second] = saves();
+  assert.ok(first!.key);
+  assert.equal(second!.key, first!.key);
+  assert.deepEqual(second!.body, first!.body);
+});
+
+test('save as template: when the tasks changed, the new preview is shown and saved with a new key', async () => {
+  const { page, state, previews, saves } = await atPreview({ preview: [{ body: draftFrom('2027-01-04') }, { body: draftFrom('2027-01-04', 'f2') }], save: [CHANGED, { status: 201, body: { template: { ...OWN, name: 'Atlas' } } }] });
+  await page.click('Save template');
+  await page.until('the new preview', () => previews().length === 2 && page.button('Save template')?.disabled === false);
+  assert.match(page.text(), /These tasks changed since the preview/);
+  await page.click('Save template');
+  await page.until('it closes', () => state.closed === 1);
+  assert.deepEqual(saves().map((call) => (call.body as { fingerprint: string }).fingerprint), ['f1', 'f2']);
+  assert.notEqual(saves()[0]!.key, saves()[1]!.key);
+});
+
+test('save as template: when a chosen task is gone, the list comes back without it', async () => {
+  const { page, previews } = await atPreview({ tasks: [PLAN, [PLAN[1]!]], preview: [{ body: draftFrom('2027-01-04') }, GONE, { body: draftFrom(null) }], save: [CHANGED] });
+  await page.click('Save template');
+  await page.until('the list', () => page.text().includes('1 of 1 chosen'));
+  assert.match(page.text(), /Some of these tasks are no longer there/);
+  await page.click('Preview');
+  await page.until('the preview of what is left', () => previews().length === 3);
+  assert.deepEqual([...(previews()[2]!.body as { task_ids: string[] }).task_ids], ['b']);
+});
+
+test('save as template: a start date is asked about once its year is typed, and a half typed one is not saved', async () => {
+  const { page, previews } = await atPreview({ preview: [{ body: draftFrom('2027-01-04') }, { body: draftFrom('2028-01-04', 'f2') }] });
+  const field = page.all('input[type="date"]')[0];
+  for (const half of ['0002-01-04', '0020-01-04', '0202-01-04', '2201-01-01', '1899-12-31']) {
+    fill(page, field, half);
+    await settle();
+    assert.equal(field.value, half, 'what is typed stays');
+    assert.equal(page.button('Save template').disabled, true);
+  }
+  assert.equal(previews().length, 1);
+  assert.equal(page.all('[role="alert"]').length, 0);
+  fill(page, field, '2028-01-04');
+  await page.until('the new preview', () => previews().length === 2 && page.button('Save template')?.disabled === false);
+  assert.equal((previews()[1]!.body as { start_date: string }).start_date, '2028-01-04');
+});
+
+test('save as template: an answer that comes while the date is being typed does not change the field', async () => {
+  let let_go!: (value: unknown) => void;
+  const wait = new Promise((resolve) => { let_go = resolve; });
+  const { page } = await atPreview({ preview: [{ body: draftFrom('2027-01-04') }, { body: draftFrom('2028-01-04', 'f2'), wait }] });
+  const field = page.all('input[type="date"]')[0];
+  fill(page, field, '2028-01-04');
+  fill(page, field, '0002-01-04');
+  let_go(null);
+  await settle();
+  assert.equal(field.value, '0002-01-04');
+});
+
+test('save as template: without a due date there is no start day', async () => {
+  const { page } = await atPreview({ preview: [{ body: draftFrom(null) }] });
+  assert.equal(page.all('input[type="date"]').length, 0);
+  assert.match(page.text(), /None of these tasks has a due date/);
+});
+
+/** Opens the editor of the template `one` from the library. */
+async function editing(one: typeof OWN, api: (method: string, at: string) => Reply | undefined = () => undefined) {
+  const page = await show(LIBRARY, { role: 'member', api: (method, at) => api(method, at)
+    ?? (method === 'PATCH' ? { body: { template: one } } : at === '/api/task-templates' ? { body: { templates: [one] } } : at === '/api/tasks/labels' ? { body: [{ name: 'IT', color: '#0f766e' }, { name: 'Print', color: '#0f766e' }] } : undefined) });
+  await press(page, /^Onboarding/);
+  await page.click('Edit');
+  return { page, box: await dialogOf(page, 'Edit template') as any };
+}
+
+test('task templates: one in the old shape can be renamed; an unknown status is dropped and an unknown priority is P2', async () => {
+  const old = { ...OWN, tasks: [{ title: 'Laptop', status: 'open', priority: 'urgent', due_offset_days: 2, subtasks: [{ title: 'Order it', status: 'todo', priority: 'high' }] }, { title: 'Meet the team', status: 'done', priority: 'p0' }] };
+  const { page, box } = await editing(old as unknown as typeof OWN);
+  fill(page, box.querySelector('input'), 'Onboarding, spring');
+  await page.until('it can be saved', () => page.button('Save changes', box).disabled === false);
+  await page.click('Save changes', box);
+  await page.until('it is sent', () => bodies(page, 'PATCH').length === 1);
+  const [sent] = bodies(page, 'PATCH');
+  assert.equal(sent.name, 'Onboarding, spring');
+  assert.deepEqual(sent.tasks, [
+    { title: 'Laptop', description: null, priority: 'p2', labels: [], due_offset_days: 2, subtasks: [{ title: 'Order it', description: null, priority: 'p2', labels: [], due_offset_days: null, status: 'todo' }] },
+    { title: 'Meet the team', description: null, priority: 'p0', labels: [], due_offset_days: null, status: 'done', subtasks: [] },
+  ]);
+});
+
+test('task templates: a label that is only typed is a change, and is saved', async () => {
+  let answers = 0;
+  const { page, box } = await editing(OWN, (method) => method === 'PATCH' && !answers++ ? { status: 500, body: { error: 'Failed to save the template', code: 'INTERNAL_ERROR' } } : undefined);
+  assert.equal(page.button('Save changes', box).disabled, true);
+  const typed = box.querySelector('[aria-label="Add a label to Meet the team"]');
+  fill(page, typed, ' print ');
+  await page.until('it can be saved', () => page.button('Save changes', box).disabled === false);
+  await page.click('Save changes', box);
+  await page.until('the reason', () => box.textContent.includes('Failed to save the template'));
+  await page.click('Save changes', box);
+  await page.until('it is sent again', () => bodies(page, 'PATCH').length === 2);
+  for (const sent of bodies(page, 'PATCH')) assert.deepEqual(sent.tasks.map((task: any) => task.labels), [['IT'], ['Print']]);
+});
+
+test('task templates: Enter adds a typed label once, and an empty field is no change', async () => {
+  const { page, box } = await editing(OWN);
+  const typed = box.querySelector('[aria-label="Add a label to Laptop"]');
+  typed.focus(); typed.blur();
+  await settle();
+  assert.equal(page.button('Save changes', box).disabled, true);
+  for (const name of ['it', 'Print']) {
+    fill(page, typed, name);
+    await settle();
+    key(page, typed, 'Enter');
+    await page.until('the field is empty', () => typed.value === '');
+  }
+  await page.click('Save changes', box);
+  await page.until('it is sent', () => bodies(page, 'PATCH').length === 1);
+  assert.deepEqual(bodies(page, 'PATCH')[0].tasks[0].labels, ['IT', 'Print']);
+});
+
+const picker = async (api: (method: string, at: string) => Reply | undefined, role: 'member' | 'guest' = 'member') => {
+  const applied: number[] = [];
+  const page = await show('components/template-picker-modal.tsx', { named: 'TemplatePickerModal', role, api, props: { projectId: 'p1', onClose: () => {}, onApplied: (count: number) => { applied.push(count); } } });
+  return { page, applied };
+};
+
+test('template picker: templates are grouped, the chosen one shows its tasks and dates, and pressing twice applies once', async () => {
+  let let_go!: (value: unknown) => void;
+  const wait = new Promise((resolve) => { let_go = resolve; });
+  const { page, applied } = await picker((method, at) => at.endsWith('/apply-template') ? { status: 201, body: { count: 3, labels_not_added: ['IT'] }, wait } : templates(method, at));
+  await page.until('the templates', () => page.button(/^Onboarding/));
+  assert.deepEqual(page.all('[role="group"]').map((group) => [group.getAttribute('aria-label'), [...group.querySelectorAll('button')].map((button: any) => page.nameOf(button))]), [
+    ['Your workspace', ['Onboarding3 tasks', 'Closing the books3 tasks']], ['Built-in', ['Campaign1 task']],
+  ]);
+  assert.equal(page.button('Apply template').disabled, true, 'not before one is chosen');
+  await page.click(/^Onboarding/);
+  const field = await page.until('the start date', () => page.all('input[type="date"]')[0]);
+  fill(page, field, '');
+  await page.until('it asks for a date', () => page.text().includes('Choose a start date.'));
+  assert.equal(page.button('Apply template').disabled, true);
+  fill(page, field, '2027-01-30');
+  await page.until('the dates', () => page.text().includes('3 tasks, due Jan 30, 2027'));
+  assert.match(page.all('ol[aria-label="Tasks in this template"]')[0].textContent, /Laptop.*Due Jan 30, 2027.*IT.*Order it.*Meet the team/);
+  const apply = page.button('Apply template');
+  apply.click(); apply.click();
+  await settle();
+  let_go(null);
+  await page.until('it is applied', () => applied.length === 1);
+  assert.deepEqual(applied, [3]);
+  assert.match(page.text(), /3 tasks created from “Onboarding”\. Labels left out: IT\./);
+  assert.deepEqual(bodies(page, 'POST'), [{ template_id: 'm1', start_date: '2027-01-30' }]);
+});
+
+test('template picker: after a lost answer the same request is sent with the same key', async () => {
+  let answers = 0;
+  const { page, applied } = await picker((method, at) => at.endsWith('/apply-template') ? (answers++ ? { status: 201, body: { count: 1, labels_not_added: [] } } : { status: 0, body: null }) : templates(method, at));
+  await page.click(/^Campaign/);
+  await page.until('it can be applied', () => page.button('Apply template').disabled === false);
+  await page.click('Apply template');
+  await page.until('the reason', () => page.text().includes('Check your connection and try again.'));
+  assert.deepEqual(applied, []);
+  await page.click('Apply template');
+  await page.until('it is applied', () => applied.length === 1);
+  const posts = page.calls.filter((call) => call.method === 'POST');
+  assert.ok(posts[0]!.key);
+  assert.equal(posts[1]!.key, posts[0]!.key);
+});
+
+test('template picker: a list that does not load says so and can be tried again; an empty one tells a member, not a guest, how to make one', async () => {
+  let answers = 0;
+  const { page } = await picker((_method, at) => at === '/api/task-templates' ? (answers++ ? { body: { templates: [] } } : { status: 500, body: {} }) : undefined);
+  await page.until('the failure', () => page.text().includes('Templates could not be loaded.'));
+  assert.doesNotMatch(page.text(), /No templates available/);
+  await page.click('Retry');
+  await page.until('the empty list', () => page.text().includes('No templates available.'));
+  assert.match(page.text(), /choose Save as template/);
+  const guest = await picker((_method, at) => at === '/api/task-templates' ? { body: { templates: [] } } : undefined, 'guest');
+  await guest.page.until('the empty list', () => guest.page.text().includes('No templates available.'));
+  assert.doesNotMatch(guest.page.text(), /Save as template/);
 });

@@ -222,6 +222,18 @@ test('Import CSV is in a project, on My Tasks and where there is no project yet,
   assert.equal(await seen.getByRole('button', { name: 'Import CSV' }).count(), 0);
 });
 
+test('on a phone Import CSV is in the menu of a project beside Save as template, and a button on My Tasks', async (t) => {
+  const { page } = await open(t, { width: 390 });
+  await page.getByRole('button', { name: 'Project actions' }).click();
+  await page.getByRole('menuitem', { name: 'Save as template' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Import CSV' }).count(), 0);
+  await page.getByRole('menuitem', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  assert.equal(await page.getByLabel('Add the tasks to').inputValue(), 'p1');
+  const { page: mine } = await open(t, { at: '/tasks?view=my', width: 390 });
+  await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
+});
+
 test('Import CSV on an address that names no project is there only for someone it works for', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=gone' });
   await page.getByRole('button', { name: 'Import CSV' }).click();
