@@ -8,6 +8,8 @@ export type PinnedMessage = {
   id: string;
   message_id: string;
   content: string;
+  /** The message it replies to: a reply is read in its thread. */
+  parent_id?: string | null;
   author_name: string;
   created_at: string;
   pinned_at: string;

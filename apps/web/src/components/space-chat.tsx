@@ -70,7 +70,7 @@ import { SpaceMembersPanel } from './space-members-panel';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
-import { usePins } from '@/hooks/use-pins';
+import { usePins, type PinnedMessage } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
 import { MobileActionSheet } from './mobile-action-sheet';
@@ -528,6 +528,8 @@ function forgetIfRefused(spaceId: string, status: number) {
   if (historyRefused(status)) forgetRoomHistory(spaceId);
 }
 
+/** How many pages of earlier messages one press on a pinned message reads. */
+const PINNED_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
 
@@ -1159,6 +1161,44 @@ export function SpaceChat({
       }
     }
   }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
+
+  // A pinned message is often older than what is shown: earlier pages are read until it is there.
+  const goingToPin = useRef<string | null>(null);
+  const goToPinned = async (pin: PinnedMessage) => {
+    if (pin.parent_id) {
+      router.push(`/chat?${new URLSearchParams({ space: spaceId, message: pin.message_id, thread: pin.parent_id })}`);
+      return;
+    }
+    if (goingToPin.current === pin.message_id) return;
+    goingToPin.current = pin.message_id;
+    const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
+    const current = () => visit.isCurrent() && goingToPin.current === pin.message_id;
+    try {
+      for (let page = 0; ; page++) {
+        const row = document.querySelector(`[data-message-id="${CSS.escape(pin.message_id)}"]`);
+        if (row) {
+          listEnd.open(false);
+          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setHighlightedId(pin.message_id);
+          setTimeout(() => setHighlightedId((id) => (id === pin.message_id ? null : id)), 3000);
+          return;
+        }
+        const cursor = earlierCursorRef.current;
+        if (!cursor || page === PINNED_MAX_PAGES) {
+          sayFailed(cursor ? 'That message is further back. Select it again to keep looking.' : "Couldn't find that message. Try again.");
+          return;
+        }
+        await loadEarlierHistory();
+        // The page read is drawn before the message is looked for again.
+        await new Promise((drawn) => setTimeout(drawn, 50));
+        // Nothing was read: it failed, which has been said, or another read is on its way.
+        if (!current() || earlierCursorRef.current === cursor) return;
+      }
+    } finally {
+      visit.dispose();
+      if (goingToPin.current === pin.message_id) goingToPin.current = null;
+    }
+  };
 
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
@@ -1861,6 +1901,7 @@ export function SpaceChat({
               dropPin(messageId);
               setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, is_pinned: false } : m)));
             }}
+            onGoTo={(pin) => { void goToPinned(pin); }}
             expanded={pinsOpen}
             onExpandedChange={setPinsOpen}
             toggleRef={pinsButtonRef}
