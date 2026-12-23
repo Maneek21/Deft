@@ -4,13 +4,15 @@
  * A run posts the saved prompt in the chosen room as the schedule's owner,
  * mentioning the agent and marked `metadata.schedule`. From there it is an
  * ordinary question: delivery, access, the daily limit, approvals and the
- * answer's thread are those of any mention.
+ * answer's thread are those of any mention, for a person's own program as for
+ * an agent that polls.
  *
- * Who may have a schedule is decided by manageSchedules, on every change and
- * again on every run. An agent that answers only its owner has none. On a
- * shared agent each owner and admin of the workspace has their own, and may
- * pause or delete, but never edit or start, another's: that would put words in
- * that person's mouth.
+ * Whose schedules an agent has is decided by whoSchedules, and checked by
+ * manageSchedules on every change and again on every run. A member's own Claude
+ * or Codex (lib/personal-agents.ts) has none. Another agent that answers only
+ * its owner has schedules of that owner only. On a shared agent each owner and
+ * admin of the workspace has their own, and may pause or delete, but never edit
+ * or start, another's: that would put words in that person's mouth.
  *
  * A webhook of the agent that the same person made can start a schedule too. It
  * posts the same prompt. What the caller sent goes along as a file marked as
@@ -87,23 +89,38 @@ const mayManage = (person: Person): ManagementActor => ({ ...person, memberAcces
 
 const NOT_OFFERED = { status: 404, code: 'NOT_FOUND', error: 'This agent has no schedules.' } as const;
 
-/** Whether the agent answers only its owner: a member's own Claude or Codex, or any other agent that runs on one. */
-async function answersOnlyItsOwner(orgId: string, employeeId: string): Promise<boolean> {
-  const [agent] = await db.select({ personal: sql<boolean>`${personalEmployeeSql()} or ${personalAgentRowSql}` }).from(agentEmployees)
+/**
+ * Whose schedules an agent has: nobody's on a member's own Claude or Codex, which carries the server's mark; its current
+ * owner's on any other agent that answers only them; those of each owner and admin on a shared one.
+ */
+export function whoSchedules(agent: Pick<ManagedAgent, 'personal' | 'personalAgent'>): 'nobody' | 'its owner' | 'owners and admins' {
+  return agent.personalAgent ? 'nobody' : agent.personal ? 'its owner' : 'owners and admins';
+}
+/** What whoSchedules needs, on agent_employees. */
+const kindOfAgent = () => ({ personal: personalEmployeeSql(), personalAgent: personalAgentRowSql });
+
+async function hasNoSchedules(orgId: string, employeeId: string): Promise<boolean> {
+  const [agent] = await db.select(kindOfAgent()).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).limit(1);
-  return agent?.personal ?? false;
+  return agent !== undefined && whoSchedules(agent) === 'nobody';
 }
 
-/** manageAgent for a shared agent's schedules. The member who made the agent is refused: they are for owners and admins, as its other settings are. */
+/**
+ * manageAgent, which lets nobody but its owner through to an agent that answers only them. It also admits the member who
+ * made a shared agent, who is refused here: its schedules are for owners and admins, as its other settings are.
+ */
 async function manageSchedules<T>(actor: ManagementActor, employeeId: string, work: (tx: AgentManagementTx, agent: ManagedAgent) => Promise<T>): Promise<AgentManagementResult<T>> {
   // Asked first, so everybody gets this answer, and again under the agent's lock.
-  if (await answersOnlyItsOwner(actor.orgId, employeeId)) return { ok: false, ...NOT_OFFERED };
+  if (await hasNoSchedules(actor.orgId, employeeId)) return { ok: false, ...NOT_OFFERED };
   return manageAgent(actor, employeeId, async (tx, agent) => {
-    if (agent.personal || agent.personalAgent) return refuseAgentManagement(NOT_OFFERED);
-    // manageAgent holds this row.
-    const [admin] = await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
-      eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), inArray(orgMembers.role, ['owner', 'admin']))).limit(1);
-    if (!admin) return refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: 'Only owners and admins can schedule a shared agent.' });
+    const who = whoSchedules(agent);
+    if (who === 'nobody') return refuseAgentManagement(NOT_OFFERED);
+    if (who === 'owners and admins') {
+      // manageAgent holds this row.
+      const [admin] = await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, actor.orgId), eq(orgMembers.user_id, actor.userId), inArray(orgMembers.role, ['owner', 'admin']))).limit(1);
+      if (!admin) return refuseAgentManagement({ status: 403, code: 'FORBIDDEN', error: 'Only owners and admins can schedule a shared agent.' });
+    }
     return work(tx, agent);
   });
 }
@@ -119,6 +136,7 @@ async function loadAgent(tx: AgentManagementTx, orgId: string, employeeId: strin
     id: agentEmployees.id, name: agentEmployees.name, user_id: agentEmployees.user_id, created_by: agentEmployees.created_by,
     runtime_kind: agentEmployees.runtime_kind, heartbeat_overrides: agentEmployees.heartbeat_overrides, project_ids: agentEmployees.project_ids,
     disabled_tools: agentEmployees.disabled_tools, is_deleted: agentEmployees.is_deleted, owner: currentEmployeeOwnerSql(orgId),
+    own_program: personalEmployeeSql(),
   }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).limit(1);
   return agent && !agent.is_deleted && agent.runtime_kind !== DEFTY_SYSTEM_RUNTIME_KIND && !isPostMessagesOnly(agent.disabled_tools) ? agent : null;
 }
@@ -484,7 +502,7 @@ async function whyRefused(due: ScheduleKey): Promise<StopReason> {
     .from(agentEmployees).innerJoin(agentSchedules, and(eq(agentSchedules.id, due.id), eq(agentSchedules.org_id, due.org_id)))
     .where(and(eq(agentEmployees.org_id, due.org_id), eq(agentEmployees.id, due.agent_employee_id))).limit(1);
   if (!agent || agent.deleted) return 'agent_gone';
-  if (await answersOnlyItsOwner(due.org_id, due.agent_employee_id)) return 'personal';
+  if (await hasNoSchedules(due.org_id, due.agent_employee_id)) return 'personal';
   return agent.owner !== agent.saved ? 'agent_owner' : 'not_allowed';
 }
 
@@ -495,15 +513,17 @@ async function whyRefused(due: ScheduleKey): Promise<StopReason> {
  */
 async function tellOwner(schedule: ScheduleKey, about: 'stopped' | 'ending', reason?: StopReason) {
   const [seat] = await db.select({
-    agent: agentEmployees.name, role: orgMembers.role, ends_at: agentSchedules.ends_at,
+    agent: agentEmployees.name, ...kindOfAgent(), owner: currentEmployeeOwnerSql(schedule.org_id), role: orgMembers.role, ends_at: agentSchedules.ends_at,
   }).from(orgMembers)
     .innerJoin(agentEmployees, and(eq(agentEmployees.id, schedule.agent_employee_id), eq(agentEmployees.org_id, orgMembers.org_id)))
     .innerJoin(agentSchedules, and(eq(agentSchedules.id, schedule.id), eq(agentSchedules.org_id, orgMembers.org_id)))
     .where(and(eq(orgMembers.org_id, schedule.org_id), eq(orgMembers.user_id, schedule.owner_user_id), eq(orgMembers.is_active, true))).limit(1);
   if (!seat) return;
   const anchor = `#${schedulesSectionId(schedule.agent_employee_id)}`;
-  const link = reason !== 'agent_gone' && (seat.role === 'owner' || seat.role === 'admin') && !await answersOnlyItsOwner(schedule.org_id, schedule.agent_employee_id)
-    ? `/settings/agent-employees/${schedule.agent_employee_id}/developer${anchor}` : null;
+  const who = whoSchedules(seat);
+  const link = reason === 'agent_gone' || who === 'nobody' ? null
+    : who === 'its owner' ? (seat.owner === schedule.owner_user_id ? `/settings/mcp-access${anchor}` : null)
+      : seat.role === 'owner' || seat.role === 'admin' ? `/settings/agent-employees/${schedule.agent_employee_id}/developer${anchor}` : null;
   if (about === 'ending' && !link) return;
   const notice = await createNotificationIfAllowed({
     ...(about === 'ending' ? { id: `agent-schedule-ending:${schedule.id}:${seat.ends_at.getTime()}` } : {}),
@@ -608,6 +628,14 @@ export async function runDueSchedules(): Promise<void> {
 
 // ─── What a person sees ───────────────────────────────────────────────────
 
+/** The person's agents that answer only them and can have schedules, for Personal AI connections. */
+export async function ownScheduledAgents(person: Person) {
+  const agents = await db.select({ id: agentEmployees.id, name: agentEmployees.name, ...kindOfAgent() }).from(agentEmployees).where(and(
+    eq(agentEmployees.org_id, person.orgId), eq(agentEmployees.is_deleted, false), sql`${currentEmployeeOwnerSql(person.orgId)} = ${person.userId}`,
+  )).orderBy(agentEmployees.name, agentEmployees.id);
+  return agents.filter((agent) => whoSchedules(agent) === 'its owner').map(({ id, name }) => ({ id, name }));
+}
+
 const roomLabel = (room: { type: string; name: string | null }, agentName: string) =>
   room.type === 'dm' ? `Direct message with ${agentName}` : room.type === 'group_dm' ? room.name || 'Group message' : `#${room.name}`;
 
@@ -657,7 +685,7 @@ export async function listSchedules(person: Person, employeeId: string) {
     };
   });
   return {
-    agent: { id: agent.id, name: agent.name, can_add: canAdd },
+    agent: { id: agent.id, name: agent.name, own_program: agent.own_program, can_add: canAdd },
     rooms: rooms.map((room) => ({ id: room.id, name: roomLabel(room, agent.name) })), webhooks, schedules, timezone: me?.timezone ?? 'UTC',
   };
 }

@@ -145,6 +145,7 @@ import { documentKnowledgePages } from '../lib/document-knowledge.js';
 import {
   assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
+import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
@@ -218,6 +219,7 @@ const importQuerySchema = z.object({
   folder_id: idSchema.optional(),
   filename: z.string().trim().min(1).max(300),
   format: importFormatSchema.optional(),
+  again: z.literal('1').optional(),
 });
 const versionNameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 const versionPageSchema = z.object({
@@ -340,7 +342,8 @@ documentRoutes.get('/capabilities', (c) => c.json({
   import_export_enabled: docsImportExportEnabled(),
 }));
 
-// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...
+// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...&again=1
+// (again=1 imports a zip this person already imported into the drive, as a second copy; without it that is 409 ALREADY_IMPORTED.)
 // Streams raw file bytes to staging storage, parses in an isolated Worker, and
 // creates document(s) + initial 'import' versions + audit events.
 documentRoutes.post('/import', async (c) => {
@@ -353,6 +356,7 @@ documentRoutes.post('/import', async (c) => {
       folder_id: c.req.query('folder_id') || undefined,
       filename: c.req.query('filename') || '',
       format: c.req.query('format') || undefined,
+      again: c.req.query('again') || undefined,
     });
     if (!parsed.success) return invalid(c);
 
@@ -363,9 +367,9 @@ documentRoutes.post('/import', async (c) => {
     const authorization = c.req.header('authorization');
     const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
     const reverifySession = bearer && user.sid
-      ? async () => {
+      ? async (reader?: Pick<typeof db, 'select'>) => {
         try {
-          const current = await verifyWebAccess(bearer);
+          const current = await verifyWebAccess(bearer, reader);
           return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
         } catch {
           return false;
@@ -380,6 +384,7 @@ documentRoutes.post('/import', async (c) => {
       folderId: parsed.data.folder_id ?? null,
       filename: parsed.data.filename,
       formatHint: parsed.data.format ?? null,
+      importAgain: parsed.data.again === '1',
       contentLength,
       body: c.req.raw.body,
       signal: c.req.raw.signal,
@@ -878,11 +883,13 @@ documentRoutes.post('/:id/move', async (c) => {
     const user = c.get('user');
     const parsed = moveSchema.safeParse(await jsonBody(c));
     if (!parsed.success) return invalid(c);
-    const { movedIds } = await moveDocument({
+    const { movedIds, workingLinksBefore } = await moveDocument({
       orgId: user.org_id, userId: user.id, documentId: c.req.param('id'), driveId: parsed.data.drive_id,
       folderId: parsed.data.folder_id, parentDocumentId: parsed.data.parent_document_id, position: parsed.data.position,
     });
-    return c.json({ moved_ids: movedIds });
+    // A link outside that did not work before and does now, which the person who moved it is told.
+    const linksWorkAgain = await workingDocumentLinkIds(db, user.org_id, movedIds).then((ids) => ids.some((id) => !workingLinksBefore.includes(id)), () => false);
+    return c.json({ moved_ids: movedIds, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'move the document');
   }
@@ -907,7 +914,9 @@ documentRoutes.post('/:id/restore', async (c) => {
     const user = c.get('user');
     if (!(await noBodyOrJson(c))) return invalid(c);
     const { restoredIds } = await restoreDocument({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
-    return c.json({ restored_ids: restoredIds });
+    // Their links outside may work again (lib/document-outside-rule.ts), which the person who restored them is told.
+    const linksWorkAgain = await workingDocumentLinkIds(db, user.org_id, restoredIds).then((ids) => ids.length > 0, () => false);
+    return c.json({ restored_ids: restoredIds, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'restore the document');
   }

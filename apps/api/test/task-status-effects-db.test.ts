@@ -1,7 +1,7 @@
 /**
  * A task's status change answers first. The assignee's notice, the agent's
- * event, the workflow rules and the line in linked spaces follow from a job
- * written with the change.
+ * event and the line in linked spaces follow from a job written with the change.
+ * The task rules start with the change itself.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/task-status-effects-db.test.ts
@@ -20,7 +20,7 @@ import { cleanupStaleJobs, completeJob, dequeueJob, failJob } from '../src/lib/q
 import { QUEUE_WAKE_CHANNEL } from '../src/lib/queue-wake.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { getIO, setupSocket } from '../src/socket.js';
-import { _pollQueueBatchForTest } from '../src/workers/index.js';
+import { _pollQueueBatchForTest, _processDequeuedJobForTest } from '../src/workers/index.js';
 import { handleTaskStatusEffects } from '../src/workers/handlers/task-status-effects.js';
 import { drainTaskEffects } from './fixtures/drain-task-effects.js';
 
@@ -123,6 +123,20 @@ function afterNextCommit(t: TestContext, then: () => Promise<void>) {
   });
 }
 const ruleJobs = async (id: string) => (await c.query(`SELECT id FROM job_queue WHERE name='workflow-execute' AND data->>'task_id'=$1`, [id])).rows.length;
+/** Runs what the change started, as the worker does. */
+const runRules = async (id: string) => {
+  for (;;) {
+    const job = await dequeueJob('agent-jobs', { orgId: org, jobName: 'workflow-execute' });
+    if (!job) break;
+    await _processDequeuedJobForTest('agent-jobs', job);
+  }
+  assert.equal((await c.query(`SELECT 1 FROM job_queue WHERE name='workflow-execute' AND status='completed' AND data->>'task_id'=$1`, [id])).rowCount, 1);
+};
+/** What the rule did to the task: its comments and its runs. */
+const ruleSteps = async (id: string) => [
+  (await c.query('SELECT 1 FROM task_comments WHERE task_id=$1', [id])).rowCount,
+  (await c.query(`SELECT 1 FROM workflow_runs WHERE result->>'task_id'=$1`, [id])).rowCount,
+];
 const effectJobs = async (id: string) => (await c.query(
   `SELECT id, queue, status, attempts, run_at <= now() AS due, data FROM job_queue WHERE name='task-status-effects' AND data->>'task_id'=$1 ORDER BY created_at`, [id])).rows;
 
@@ -197,7 +211,8 @@ test('a worker that lost the job changes nothing', async () => {
   assert.ok(job);
   await c.query(`UPDATE job_queue SET lock_token='another' WHERE id=$1`, [job.id]);
   await assert.rejects(handleTaskStatusEffects({ ...job }), /lost its job lease/);
-  assert.deepEqual([await notices(id), await lines(id), await ruleJobs(id)], [[], [], 0]);
+  assert.deepEqual([await notices(id), await lines(id)], [[], []]);
+  assert.equal(await ruleJobs(id), 1, 'only what the change itself started');
 });
 
 test('two quick changes are told in their order, with their own statuses', async () => {
@@ -270,7 +285,9 @@ test('a task deleted in between tells nobody', async () => {
   await c.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [id]);
   await drain();
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await lines(id), await ruleJobs(id)], [[], [], 0]);
+  assert.deepEqual([await notices(id), await lines(id)], [[], []]);
+  await runRules(id);
+  assert.deepEqual(await ruleSteps(id), [0, 0], 'the rule finds no task');
 });
 
 test('an assignee who may no longer see the task is not told', async () => {
@@ -429,7 +446,7 @@ test('a failed release still answers with the saved change and sends task:update
   assert.equal((await notices(id)).length, 1);
 });
 
-test('the change, its activity and its job are one transaction, with no statement added', async (t) => {
+test('the change, its activity and its job are one transaction, with one statement for the task rules', async (t) => {
   const id = await task({ assignee: member });
   await patch(id, { status: 'in_review' });
   const sent = statements(t);
@@ -437,8 +454,8 @@ test('the change, its activity and its job are one transaction, with no statemen
   t.mock.restoreAll();
   const from = sent.findIndex((one) => /^begin/i.test(one.text));
   assert.deepEqual(sent.slice(from).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
-    ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"', 'commit']);
-  assert.equal(sent.length, 8);
+    ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"', 'WITH started AS', 'commit']);
+  assert.equal(sent.length, 9);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
 });
@@ -648,7 +665,8 @@ test('a job older than a day tells nobody', async (t) => {
   const warned = t.mock.method(console, 'warn', () => undefined);
   await drain();
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await events(id), await lines(id), await ruleJobs(id)], [[], [], [], 0]);
+  assert.deepEqual([await notices(id), await events(id), await lines(id)], [[], [], []]);
+  assert.equal(await ruleJobs(id), 1, 'the change had started its rule already');
   assert.deepEqual(warned.mock.calls.map((call) => call.arguments), [['[task-status-effects] skipped a change older than 24 hours']]);
 });
 
@@ -656,7 +674,20 @@ test('a change in a project deleted since tells nobody', async () => {
   const id = await task({ assignee: agent });
   await patch(id, { status: 'done' });
   await c.query('UPDATE projects SET is_deleted=true WHERE id=$1', [project]);
-  try { await drain(); } finally { await c.query('UPDATE projects SET is_deleted=false WHERE id=$1', [project]); }
+  try { await drain(); await runRules(id); } finally { await c.query('UPDATE projects SET is_deleted=false WHERE id=$1', [project]); }
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await events(id), await lines(id), await ruleJobs(id)], [[], [], [], 0]);
+  assert.deepEqual([await notices(id), await events(id), await lines(id)], [[], [], []]);
+  assert.deepEqual(await ruleSteps(id), [0, 0], 'the rule leaves a task of a deleted project alone');
+});
+
+test('a job from before changes started the rules themselves starts them once', async () => {
+  const id = await task({ assignee: member });
+  await patch(id, { status: 'done' });
+  await c.query(`DELETE FROM job_queue WHERE name='workflow-execute' AND org_id=$1`, [org]);
+  await c.query(`UPDATE job_queue SET data = data - 'rules_started' WHERE name='task-status-effects' AND org_id=$1`, [org]);
+  await drain();
+  assert.equal(await ruleJobs(id), 1);
+  await c.query(`UPDATE job_queue SET status='pending', run_at=now() WHERE name='task-status-effects' AND org_id=$1`, [org]);
+  await drain();
+  assert.equal(await ruleJobs(id), 1);
 });

@@ -52,6 +52,25 @@ Open a task and choose **Log time**. Type how long you worked as `1:30`, `1h 30m
 
 Hours move with a task to another project. A deleted task keeps its hours as **Deleted task**. If you may not open a task, its hours still count, but its name and other people's notes stay hidden.
 
+### Ask somebody to sign off
+
+Anyone who can open a task can choose **Ask for sign-off** on it. Pick one person who can open the task (guests too, never an agent), then either the title and description or one file attached to the task, and add a note if you like. One request can be open at a time, and whoever asked can take it back.
+
+The person you asked finds it in **Notifications** and on the task. Only they can answer: **Sign off**, or **Ask for changes** with a comment. You get the answer in **Notifications**. Both notices show only while their reader can open the task. The status of the task does not change.
+
+A sign-off counts for exactly what was asked about. When the title or description changes, when a file with the same name is added, or when the file is removed or can no longer be opened, the task says **Changed since** and offers **Ask again**. A file with another name counts as another file, and one that Deft refuses to open is no newer version. The question then leaves **Notifications** of the person you asked until you ask again, and an answer that arrives after such a change is refused. If the person can no longer open the task, it says so and you can ask somebody else.
+
+Cards on the board and rows in the table show a small mark: waiting, signed off, changes wanted or changed since. **Show history** on the task lists every request and answer with names and times. An agent that can read the task sees where the sign-off stands, but not the note or the comment, and it can neither ask nor answer.
+
+### See who has overdue tasks
+
+Owners and admins have a **Team** card on Home. It shows how many tasks each person has **Overdue**, due **This week** and **Active**, with the most overdue first. Choose a number to open the list of exactly those tasks.
+
+- It counts tasks you can see. A task with two people counts for both. Subtasks and tasks in archived projects are left out, as on **My Tasks**.
+- **Overdue** is before today, and **This week** is today and the next 7 days, both in the workspace's time zone. Done and cancelled tasks never count.
+- **Active** is To Do, In Progress and In Review. **Overdue** and **This week** also count the backlog.
+- You, agents and people who were removed are not on the card.
+
 ### Bring tasks from another tool
 
 Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.
@@ -63,6 +82,20 @@ Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks f
 Tasks get new numbers. Subtasks go one level deep. Missing labels are created. Each assignee gets one notification for the whole import, and no automation or agent starts because of it.
 
 For 24 hours, **Undo import** deletes the tasks again. The person who imported them, owners and admins can use it, also later from **Recent imports** in the same dialog. Tasks that somebody changed, commented on, watches or linked since are kept, and so are labels and a project that the import created.
+
+### Bring in your documents
+
+Open a drive you can edit and choose **Import**. It takes one Word (.docx), Markdown (.md) or HTML (.html) file, or a zip of them, up to 50 MB and 200 documents:
+
+- **Google Docs:** in Google Drive, choose the files or a folder, then **Download**. Google makes a zip of Word files.
+- **Confluence:** export the space as HTML. For one page, export to Word, then open the file in Word and save it as .docx.
+- **Notion:** export as Markdown & CSV, or as HTML.
+
+Each file becomes a document named after it, with its pictures. Pages exported from Notion and Confluence keep their own titles. Folders stay folders; a folder beside a document of the same name becomes its sub-pages.
+
+When the import is done, Deft lists every file it skipped and why: spreadsheets, presentations, PDFs, pictures no document uses, and files that are damaged, protected by a password or too big. It also lists what it left out of the documents it made, such as comments and drawings. **Copy list** copies both. Pictures linked from outside a Word file are never loaded.
+
+An import is saved whole or not at all: if it is interrupted, nothing is added and you can try again. If you import the same zip into the same drive again, Deft tells you first and makes a second copy only if you choose **Import a second copy**. A zip that you download anew counts as a new one.
 
 ## 4. Invite a teammate
 

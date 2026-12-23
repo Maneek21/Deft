@@ -23,6 +23,8 @@ import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
+import { SignOffMark } from '@/components/sign-off-mark';
+import type { SignOffMark as SignOffState } from '@/lib/task-sign-offs';
 import { PRIORITY_VISUALS, TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 
 type Task = {
@@ -54,6 +56,7 @@ type Task = {
   subtask_count: number;
   subtask_done_count: number;
   estimation?: string | null;
+  sign_off?: SignOffState | null;
   created_at: string;
   updated_at: string;
 };
@@ -598,7 +601,7 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       onDoubleClick={() => onTaskClick(task)}
                       title="Edit title; double-click for task details"
                     >
-                      <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span>{cellState(task.id, 'title')}</span>
+                      <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span><SignOffMark mark={task.sign_off} iconOnly />{cellState(task.id, 'title')}</span>
                     </button>
                   )}
                 </td>

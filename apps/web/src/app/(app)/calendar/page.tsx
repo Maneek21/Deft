@@ -8,7 +8,7 @@ import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from 
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
+  briefFor, bucketByDay, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -110,7 +110,7 @@ export default function CalendarPage() {
 
   useEffect(() => {
     if (!calData?.events.length) { setBriefs(new Map()); return; }
-    const eventIds = calData.events.map((e) => e.id).join(',');
+    const eventIds = [...new Set(calData.events.map((e) => e.id))].join(',');
     api.get(`/api/calendar/briefs?event_ids=${eventIds}`).then(async (res) => {
       if (res.ok) {
         const data = await res.json();
@@ -126,10 +126,11 @@ export default function CalendarPage() {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const handler = (data: { event_id: string; brief_text: string; generator?: CalBrief['generator'] }) => {
+    const handler = (data: { event_id: string; event_date?: string; brief_text: string; generator?: CalBrief['generator'] }) => {
       setBriefs((prev) => new Map(prev).set(data.event_id, {
         id: data.event_id,
         event_id: data.event_id,
+        event_date: data.event_date,
         brief_text: data.brief_text,
         created_at: new Date().toISOString(),
         generator: data.generator,
@@ -286,6 +287,48 @@ export default function CalendarPage() {
     setSelectedEvent(event);
   }, []);
 
+  // ?event=<id> (a notice, an assistant's link) opens that event, also when the calendar is open already. The day in
+  // the link is the one in the profile's time zone, and some links have none: an event that is not among the days
+  // that were read is read by its id, and the calendar goes to the day it is on here.
+  const linkedEvent = searchParams.get('event');
+  const linkedDate = searchParams.get('date');
+  const [openedLink, setOpenedLink] = useState<string | null>(null);
+  useEffect(() => {
+    const day = linkedEvent ? parseCalendarDateParam(linkedDate) : null;
+    if (!day) return;
+    setView('day');
+    setAnchor((prev) => (toDateKey(prev) === toDateKey(day) ? prev : day));
+  }, [linkedDate, linkedEvent]);
+  useEffect(() => {
+    // The address let go of it: the same notice opens it again.
+    if (!linkedEvent) { setOpenedLink(null); return; }
+    if (openedLink === linkedEvent || !calData) return;
+    if (loading) return;
+    // Of an event that repeats, the date the link names; else it is read by its id, which gives its next one.
+    const event = calData.events.find((one) => one.id === linkedEvent && (!one.event_date || eventDayKey(one) === linkedDate));
+    if (event) {
+      setOpenedLink(linkedEvent);
+      setSelectedEvent(event);
+      return;
+    }
+    let current = true;
+    api.get(`/api/calendar/events/${encodeURIComponent(linkedEvent)}`).then(async (res) => {
+      const found = res.ok ? (await res.json() as { event: CalEvent }).event : null;
+      if (!current) return;
+      setOpenedLink(linkedEvent);
+      const day = found && parseCalendarDateParam(eventDayKey(found));
+      if (!day) return;
+      setView('day');
+      setAnchor(day);
+      setSelectedEvent(found);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [calData, linkedDate, linkedEvent, loading, openedLink]);
+  const closeEvent = useCallback(() => {
+    setSelectedEvent(null);
+    if (linkedEvent) setQuery(view, anchor);
+  }, [anchor, linkedEvent, setQuery, view]);
+
   const handleEventDeleted = useCallback(async () => {
     setSelectedEvent(null);
     setToast('Event deleted');
@@ -400,12 +443,14 @@ export default function CalendarPage() {
       {/* Event detail modal */}
       {selectedEvent && (
         <EventDetailModal
+          key={selectedEvent.id}
           event={selectedEvent}
-          briefText={briefs.get(selectedEvent.id)?.brief_text}
-          briefGenerator={briefs.get(selectedEvent.id)?.generator}
-          onClose={() => setSelectedEvent(null)}
+          briefText={briefFor(briefs, selectedEvent)?.brief_text}
+          briefGenerator={briefFor(briefs, selectedEvent)?.generator}
+          onClose={closeEvent}
           onDeleted={handleEventDeleted}
           onUpdated={handleEventUpdated}
+          onAnswered={() => { void refetchCalData(); }}
         />
       )}
 

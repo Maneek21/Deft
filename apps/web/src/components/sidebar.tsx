@@ -70,7 +70,7 @@ import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
-import { ProjectHealthPill, useProjectHealth } from './project-updates';
+import { ProjectHealthPill, useProjectHealth } from './project-health';
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -505,7 +505,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     load();
   }, [user]);
 
-  const isMyTasksActive = currentView === 'my';
+  const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
 
   return (

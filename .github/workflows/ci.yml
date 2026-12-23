@@ -341,6 +341,7 @@ jobs:
           src/lib/welcome-first-message-mounted.test.ts
           src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
+          src/lib/event-reply-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
           src/lib/agent-owner-left-mounted.test.ts
@@ -474,6 +475,9 @@ jobs:
           src/lib/native-create-intent.test.ts
           src/lib/time.test.ts
           src/lib/calendar-event-form.test.ts
+          src/lib/event-reply.test.ts
+          src/lib/meeting-link.test.ts
+          src/lib/event-repeat.test.ts
           src/lib/app-connection-reconnect.test.ts
           src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
@@ -1072,9 +1076,16 @@ jobs:
       - name: Build App Kit
         run: pnpm --filter @deft/app-kit build
       - name: Build production Web
+        # With the addresses the production image is built with (Dockerfile).
+        env:
+          NEXT_PUBLIC_APP_URL: __DEFT_APP_URL__
+          NEXT_PUBLIC_API_URL: __DEFT_API_URL__
+          NEXT_PUBLIC_WS_URL: __DEFT_WS_URL__
         run: |
           pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
           pnpm --filter @deft/web exec next build --webpack
+      - name: Verify the policy of the page for people outside in the built Web
+        run: node --test scripts/outside-page-built.test.mjs
 
   versioned-upgrade:
     name: Versioned Upgrade
@@ -1222,8 +1233,8 @@ jobs:
                   JOIN pg_class c ON c.oid = i.indexrelid
                   JOIN pg_namespace n ON n.oid = c.relnamespace
                   WHERE n.nspname = 'public' AND i.indisvalid AND i.indisready
-                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
-                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
+                    AND c.relname IN ('agent_action_org_created_idx', 'message_top_level_org_space_created_idx', 'native_create_request_app_event_idx', 'notification_unread_org_user_created_idx', 'space_member_user_idx'))
+                IS DISTINCT FROM 'CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC) | CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL) | CREATE INDEX native_create_request_app_event_idx ON public.native_create_requests USING btree (org_id, resource_id) WHERE (operation = ''app-native:calendar.events.create.v1''::text) | CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false) | CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)'
               THEN
                 RAISE EXCEPTION 'read indexes missing or different after upgrade';
               END IF;
@@ -1416,7 +1427,7 @@ jobs:
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
         # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
         # project_drive_links, project_document_links, task_document_links, drive_file_favorites, channel_hooks,
-        # user_appearance, doc_folder_links, user_mail, user_mail_links, workspace_storage_warnings, agent_schedules, task_imports, drive_file_links, drive_file_link_settings, space_sections, space_section_channels, project_updates, task_time_entries, workspace_web_search), and the same enum labels, functions,
+        # user_appearance, doc_folder_links, user_mail, user_mail_links, workspace_storage_warnings, agent_schedules, task_imports, drive_file_links, drive_file_link_settings, space_sections, space_section_channels, task_sign_offs, project_updates, task_time_entries, document_outside_links, document_outside_link_images, event_reminders, member_exports, member_export_settings, workflow_rule_settings, workflow_web_sends, workspace_web_search), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -1427,7 +1438,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions project_drive_links project_document_links task_document_links drive_file_favorites channel_hooks user_appearance doc_folder_links user_mail user_mail_links workspace_storage_warnings agent_schedules task_imports drive_file_links drive_file_link_settings space_sections space_section_channels project_updates task_time_entries workspace_web_search deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions project_drive_links project_document_links task_document_links drive_file_favorites channel_hooks user_appearance doc_folder_links user_mail user_mail_links workspace_storage_warnings agent_schedules task_imports drive_file_links drive_file_link_settings space_sections space_section_channels task_sign_offs project_updates task_time_entries document_outside_links document_outside_link_images event_reminders member_exports member_export_settings workflow_rule_settings workflow_web_sends workspace_web_search deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

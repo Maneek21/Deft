@@ -7,8 +7,10 @@ export type TaskAttachment = {
   id: string; filename: string; mime_type: string; size_bytes: number; storage_key: string; created_at: string;
   /** Whether this person may remove it from the task, as the server says. */
   can_remove?: boolean;
+  /** The safety check refused it: nobody can open it. */
+  refused?: boolean;
 };
-export type UploadedFile = { id: string; name?: string; type?: string; size?: number; url?: string };
+export type UploadedFile = { id: string; name?: string; type?: string; size?: number; url?: string; created_at?: string; processing_status?: string };
 export type TaskUpload = { file: File; status: 'uploading' | 'error'; progress: number; error?: string };
 export type TaskUploadState = { upload: TaskUpload | null; largeFile: File | null };
 
@@ -57,8 +59,9 @@ export function createTaskUploads({ send, onUploaded, onFailed, largeFileBytes }
           mime_type: uploaded.type || file.type,
           size_bytes: uploaded.size || file.size,
           storage_key: uploaded.url || uploaded.id,
-          created_at: new Date().toISOString(),
+          created_at: uploaded.created_at || new Date().toISOString(),
           can_remove: true, // their own file
+          refused: uploaded.processing_status === 'blocked',
         });
       },
       failed: (reason) => {

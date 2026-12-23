@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { auditLog, orgMembers, orgs } from '@deft/db/schema';
 import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
+import { queueWorkspaceZone } from '../lib/event-reminders.js';
 import { activeOrgMembershipWhere, OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { workspaceLogoFiles } from '../lib/uploaded-media.js';
 import {
@@ -110,6 +111,7 @@ workspaceRoutes.patch('/', async (c) => {
     const zoneSaid = next.timezone !== before.timezone || (parsed.data.timezone !== undefined && !await timezoneChosen(tx, before));
     if (next.name === before.name && !zoneSaid) return before;
     await tx.update(orgs).set(parsed.data).where(eq(orgs.id, before.id));
+    if (next.timezone !== before.timezone) await queueWorkspaceZone(before.id, tx);
     const entry = { orgId: before.id, actorType: 'user', actorId: user.id, entityType: 'org', entityId: before.id } as const;
     if (next.name !== before.name) {
       await logAuditEvent({ ...entry, action: 'workspace.renamed', beforeState: { name: before.name }, afterState: { name: next.name } }, tx);

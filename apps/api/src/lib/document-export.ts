@@ -36,6 +36,7 @@ import {
   type TaskViewRow,
 } from '@deft/shared';
 import { liveHumanCalendarEventCondition } from './calendar-event-visibility.js';
+import { seriesDateOn } from './event-repeat.js';
 import { db } from './db.js';
 import { documentRoleFor } from './document-access.js';
 import { documentAttachmentReadableForPersonSql } from './document-attachment-access.js';
@@ -332,6 +333,7 @@ async function linkedMeetingSnapshotNodes(
     title: events.title,
     timestamp: events.timestamp,
     metadata: events.metadata,
+    event_date: documentEventLinks.event_date,
   })
     .from(documentEventLinks)
     .innerJoin(events, and(eq(events.id, documentEventLinks.event_id), eq(events.org_id, documentEventLinks.org_id)))
@@ -350,7 +352,11 @@ async function linkedMeetingSnapshotNodes(
   for (const ev of linked) {
     const meta = ev.metadata as Record<string, unknown> | null;
     const allDay = meta?.allDay === true || meta?.all_day === true;
-    const dateText = formatDatePart(ev.timestamp, timeZone, allDay);
+    // Notes of a repeating event are for one of its dates, also when that date was deleted since; when
+    // the event no longer has it at all, only its day is known.
+    const day = ev.event_date ? seriesDateOn(ev, ev.event_date, true) : null;
+    const dateText = !ev.event_date || day ? formatDatePart(day?.start ?? ev.timestamp, timeZone, allDay)
+      : formatDatePart(new Date(ev.event_date), 'UTC', true).replace(' (all day)', '');
     const evTitle = (ev.title ?? '').trim() || 'Meeting';
     const parts: JSONContent[] = [
       { type: 'text', marks: [{ type: 'bold' }], text: 'Meeting: ' },
@@ -376,7 +382,7 @@ type ReadableAttachmentRow = {
 };
 
 /** Single query for all ready attachments of `documentId` readable by `userId` (Opus B5). */
-async function loadReadableDocumentAttachments(
+export async function loadReadableDocumentAttachments(
   orgId: string,
   userId: string,
   documentId: string,

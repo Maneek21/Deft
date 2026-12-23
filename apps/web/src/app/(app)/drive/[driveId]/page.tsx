@@ -212,7 +212,8 @@ export default function DriveDetailPage() {
 
   // Restore and delete re-read the drive whatever the answer: access may have changed under us.
   const restore = (id: string) => run(async () => {
-    const outcome = await driveWrite(() => api.post(`/api/documents/${encodeURIComponent(id)}/restore`), 'Could not restore that document');
+    const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.post(`/api/documents/${encodeURIComponent(id)}/restore`), 'Could not restore that document');
+    if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
     await refreshDrive();
     return outcome;
   });
@@ -481,7 +482,7 @@ export default function DriveDetailPage() {
           documentId={moving}
           scope={sessionCacheScope}
           currentDriveId={driveId}
-          onMoved={() => { void refreshDrive(); }}
+          onMoved={(linksWorkAgain) => { setNotice(linksWorkAgain ? LINKS_WORK_AGAIN : null); void refreshDrive(); }}
           onClose={() => setMoving(null)}
         />
       )}

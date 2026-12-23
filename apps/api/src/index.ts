@@ -43,6 +43,8 @@ import { projectRoutes } from './routes/projects.js';
 import { taskRoutes } from './routes/tasks.js';
 import { taskImportRoutes } from './routes/task-imports.js';
 import { timeRoutes } from './routes/time.js';
+import { taskSignOffRoutes } from './routes/task-sign-offs.js';
+import { memberExportDownloadRoutes, memberExportRoutes } from './routes/member-exports.js';
 import { agentRoutes } from './routes/agent.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { searchRoutes } from './routes/search.js';
@@ -71,6 +73,7 @@ import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
 import { driveFileRoutes, mcpDriveUploadRoutes } from './routes/drive-files.js';
 import { createPublicFileLinkRoutes, driveFileLinkRoutes, fileLinkAdminRoutes } from './routes/drive-file-links.js';
+import { documentOutsideLinkRoutes } from './routes/document-outside-links.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { linkedDocumentRoutes } from './routes/linked-documents.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
@@ -317,10 +320,16 @@ app.route('/api/invites', inviteRoutes);
 
 // Download links for files in drives: whoever has the token opens the link and
 // downloads its file with no session. The token travels in the POST body, never
-// in a URL. Exactly these two POSTs are open (request-gate.ts), with their own
-// limits per client address and per link; the routes to manage links are
-// mounted after authMiddleware below.
+// in a URL. The same for links to a copy of a document. Exactly these four
+// POSTs are open (request-gate.ts), with their own limits per client address
+// and per link; the routes to manage links are mounted after authMiddleware
+// below.
 app.route('/api/file-links', createPublicFileLinkRoutes());
+
+// A person's download of their own data: the browser sends a form with a pass
+// that works once (routes/member-exports.ts). Exactly this POST is open.
+app.on('POST', '/api/member-exports/download', defaultLimiter);
+app.route('/api/member-exports', memberExportDownloadRoutes);
 
 // Browser errors, reported by the web app to its own cell, signed in or not.
 // Hosted cells scrub and forward them; every other install keeps nothing.
@@ -402,6 +411,7 @@ app.route('/api/projects', projectRoutes);
 app.route('/api/tasks', taskRoutes);
 app.route('/api/task-imports', taskImportRoutes);
 app.route('/api/time', timeRoutes);
+app.route('/api/tasks', taskSignOffRoutes);
 app.route('/api/agent', agentRoutes);
 app.route('/api/dashboard', dashboardRoutes);
 app.route('/api/search', searchRoutes);
@@ -444,6 +454,8 @@ app.route('/api', linkedDocumentRoutes);
 app.route('/api/documents/:id/comments', documentCommentRoutes);
 // B3: requests for access to a document, before the document routes too.
 app.route('/api/documents/:id/access-requests', documentAccessRequestRoutes);
+// Links to a copy of a document, before the document routes too.
+app.route('/api/documents/:id/outside-links', documentOutsideLinkRoutes);
 app.route('/api/documents', documentRoutes);
 // Drives S4: a document's live task view, its rows read for each viewer.
 app.route('/api/task-views', taskViewRoutes);
@@ -454,6 +466,7 @@ app.route('/api/calendar', calendarRoutes);
 app.route('/api/events', eventRoutes);
 app.route('/api/agent-employees', agentEmployeeRoutes);
 app.route('/api/personal-agents', personalAgentRoutes);
+app.route('/api/member-exports', memberExportRoutes);
 app.route('/api/mcp-connections', mcpConnectionRoutes);
 app.route('/api/mcp-access', mcpAccessRoutes);
 app.route('/api/oauth', oauthProtectedRoutes);

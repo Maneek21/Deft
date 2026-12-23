@@ -559,3 +559,57 @@ test('call signalling survives access changes elsewhere but stops on loss of the
     huddle.destroyRoom(room.id);
   }
 });
+
+for (const order of orders(3)) {
+  test(`call signals to one person arrive as they were sent when their checks end in the order ${order.map((at) => at + 1).join(', ')}`, async () => {
+    const packets = [held(), held(), held(), held()];
+    packets[0]!.pass();
+    const run = await page({ packets });
+    const room = await call(run);
+    try {
+      run.client.emit('huddle:join', { huddle_id: room.id });
+      await until('joined the call', room.inCall);
+      const received: number[] = [];
+      run.client.on('huddle:signal', ({ signal_data }: { signal_data: { step: number } }) => received.push(signal_data.step));
+      for (const step of [1, 2, 3]) run.client.emit('huddle:signal', { huddle_id: room.id, target_user_id: user.id, signal_data: { step } });
+      await until('the signals are being checked', () => run.packetChecks() === 4);
+      for (const at of order) {
+        packets[at + 1]!.pass();
+        await settle();
+      }
+      await until('all three arrive', () => received.length === 3);
+      assert.deepEqual(received, [1, 2, 3]);
+      assert.deepEqual(room.errors, []);
+    } finally {
+      await run.close();
+      huddle.destroyRoom(room.id);
+    }
+  });
+}
+
+test('call signals to one person do not wait for those to another, and many of them do not end the connection', async () => {
+  const packets = [held(), held()];
+  packets[0]!.pass();
+  const run = await page({ packets });
+  const room = await call(run);
+  try {
+    run.client.emit('huddle:join', { huddle_id: room.id });
+    await until('joined the call', room.inCall);
+    const signal = (target_user_id: string) => run.client.emit('huddle:signal', { huddle_id: room.id, target_user_id, signal_data: { type: 'candidate' } });
+    let received = 0;
+    run.client.on('huddle:signal', () => { received += 1; });
+    signal('nobody');
+    await until('the slow signal is being checked', () => run.packetChecks() === 2);
+    for (let sent = 0; sent < 300; sent += 1) signal('nobody');
+    signal(user.id);
+    await until('the one to somebody else arrives', () => received === 1);
+    assert.equal(run.online(), true);
+    assert.deepEqual(room.errors, []);
+    packets[1]!.pass();
+    await until('the others are handled', () => room.errors.length === 301);
+    assert.equal(room.inCall(), true);
+  } finally {
+    await run.close();
+    huddle.destroyRoom(room.id);
+  }
+});

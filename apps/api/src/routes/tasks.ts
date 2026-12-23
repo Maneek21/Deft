@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -20,13 +20,14 @@ import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibl
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
-import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
+import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
 import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
+import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
@@ -67,10 +68,15 @@ import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../l
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
+import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
+import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
 
 export const taskRoutes = new Hono();
+
+/** What a change of a task answers: its row, the version of the text in it, and the mark of its sign-off now. */
+const CHANGED_TASK = { ...getTableColumns(tasks), text_version: textVersionSql, sign_off: signOffMarkSql };
 
 // Whatever a request would change about a task, nothing changes in a deleted
 // project. Names that share the place of a task's id ("bulk", "labels") are
@@ -339,12 +345,16 @@ async function dispatchMentionNotifications(params: {
 // apps/api/src/lib/task-dependency.ts (shared with the agent add_dependency
 // tool). Imported at top of file.
 
-// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts)
+// GET /api/tasks/my — my tasks across all projects (?without=description, ?ids=a,b: lib/task-list-query.ts), or with
+// ?person= the tasks of someone on the Team card that this owner or admin may see (lib/team-workload.ts)
 taskRoutes.get('/my', async (c) => {
   try {
     const user = c.get('user');
     const query = parseTaskListQuery(c.req.query());
     if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
+    const person = c.req.query('person');
+    const refusal = person === undefined ? null : await personListRefusal(user, person);
+    if (refusal) return c.json(refusal.body, refusal.status);
 
     const result = await db.select({
       id: tasks.id,
@@ -366,6 +376,7 @@ taskRoutes.get('/my', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_prefix: projects.prefix,
     })
@@ -374,12 +385,10 @@ taskRoutes.get('/my', async (c) => {
       .where(
         and(
           // Primary assignee or co-assignee, in a live project.
-          assignedToUserSql(user.id),
-          liveProjectSql(),
-          eq(tasks.is_deleted, false),
-          eq(tasks.is_template, false),
-          eq(tasks.org_id, user.org_id),
-          isNull(tasks.parent_task_id),
+          assignedToUserSql(person ?? user.id),
+          listedTaskSql(user.org_id),
+          // A person sees all of their own tasks; of another's, those they may see.
+          person === undefined ? undefined : visibleTaskCondition(user.id),
           taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
@@ -628,6 +637,8 @@ taskRoutes.get('/table', async (c) => {
       return c.json({ error: 'Invalid table query', code: 'VALIDATION_ERROR' }, 400);
     }
     const query = parsed.data;
+    const refusal = query.personId === null ? null : await personListRefusal(user, query.personId);
+    if (refusal) return c.json(refusal.body, refusal.status);
     const decodedCursor = decodeTaskTableCursor(query.cursor);
     if (query.cursor && !decodedCursor) {
       return c.json({ error: 'Invalid cursor', code: 'INVALID_CURSOR' }, 400);
@@ -651,6 +662,7 @@ taskRoutes.get('/table', async (c) => {
     const cursorSignature = JSON.stringify({
       projectId: query.projectId,
       mine: query.mine,
+      personId: query.personId,
       assigneeIds: query.assigneeIds,
       priorities: query.priorities,
       statuses: query.statuses,
@@ -700,6 +712,7 @@ taskRoutes.get('/table', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -757,6 +770,8 @@ taskRoutes.get('/table/export', async (c) => {
     const user = c.get('user');
     const parsed = parseTaskTableQuery(c.req.query());
     if (!parsed.success) return c.json({ error: 'Invalid table query', code: 'VALIDATION_ERROR' }, 400);
+    const refusal = parsed.data.personId === null ? null : await personListRefusal(user, parsed.data.personId);
+    if (refusal) return c.json(refusal.body, refusal.status);
     const file = await exportTasksCsv(parsed.data, user, c.req.query('tz'), c.req.raw.signal);
     return new Response(file.body, {
       headers: {
@@ -987,6 +1002,9 @@ taskRoutes.post('/:id/assignees', async (c) => {
 
     await db.transaction(async (tx) => {
       const added = await tx.insert(taskAssignees).values({ task_id: taskId, user_id: assigneeId }).onConflictDoNothing().returning({ id: taskAssignees.id });
+      if (added.length > 0) {
+        await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId, start: 'task.assigned' }] });
+      }
       if (!agent) return;
       // A personal agent works on it only if its owner added it, so say who did (lib/agent-personal-work.ts).
       const line = { org_id: user.org_id, task_id: taskId, user_id: user.id, action: ADDED_AN_ASSIGNEE, new_value: assigneeId };
@@ -1161,6 +1179,8 @@ taskRoutes.get('/:id', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      text_version: textVersionSql,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_deleted: projects.is_deleted,
       project_prefix: projects.prefix,
@@ -1811,6 +1831,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -2372,6 +2393,7 @@ taskRoutes.patch('/:id', async (c) => {
     const statusActivityId = crypto.randomUUID();
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
+    let heldRuleJobIds: string[] = [];
     const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
       if (activityEntries.length === 0) return;
       await executor.insert(taskActivity).values(
@@ -2454,7 +2476,7 @@ taskRoutes.patch('/:id', async (c) => {
         const [updated] = await tx.update(tasks)
           .set(updateData)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .returning();
+          .returning(CHANGED_TASK);
         if (!updated) {
           taskDeleted = true;
           return null;
@@ -2471,8 +2493,11 @@ taskRoutes.patch('/:id', async (c) => {
           }
         }
         await writeActivity(tx);
+        const ruleChanges: TaskRuleChange[] = [];
+        if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
+        if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
+        const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
         if (typeof updateData.status === 'string') {
-          const hold = ['done', 'cancelled'].includes(updateData.status) || assigneeActuallyChanged || parsed.data.due_date !== undefined;
           const jobId = await enqueueTaskStatusEffects(tx, {
             org_id: user.org_id,
             task_id: taskId,
@@ -2483,16 +2508,19 @@ taskRoutes.patch('/:id', async (c) => {
             activity_id: statusActivityId,
             notice_id: statusNoticeId,
             handed_over: assigneeActuallyChanged,
+            rules_started: true,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
         }
+        const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
+        if (hold) heldRuleJobIds = ruleJobIds;
         return updated;
       });
     } else {
       const [updated] = await db.update(tasks)
         .set(updateData)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        .returning();
+        .returning(CHANGED_TASK);
       if (!updated) taskDeleted = true;
       else await writeActivity(db);
       updatedTask = updated ?? null;
@@ -2630,6 +2658,8 @@ taskRoutes.patch('/:id', async (c) => {
       await releaseTaskStatusEffects(heldEffectsJobId)
         .catch(() => console.warn('[tasks] status effects not released early'));
     }
+    await releaseTaskRules(user.org_id, heldRuleJobIds)
+      .catch(() => console.warn('[tasks] task rules not released early'));
 
     // Whoever has the task open sees the new text.
     if (updateData.description !== undefined) {
@@ -2713,40 +2743,44 @@ taskRoutes.post('/:id/duplicate', async (c) => {
     const refusal = await taskAddRefusal(user.org_id, user.id, original.project_id);
     if (refusal) return c.json(refusal, 403);
 
-    const taskNumber = await reserveNextTaskNumber({
-      projectId: original.project_id,
-      orgId: user.org_id,
-    });
-
     const [project] = await db.select({ prefix: projects.prefix, name: projects.name })
       .from(projects).where(eq(projects.id, original.project_id)).limit(1);
 
     const assignmentRevisionId = original.assignee_id ? crypto.randomUUID() : null;
     // A copy of a restricted task is hidden from the same people.
     const restriction = await restrictionForCopy(original);
-    const [dup] = await db.insert(tasks).values({
-      org_id: user.org_id,
-      project_id: original.project_id,
-      number: taskNumber,
-      title: original.title + ' (copy)',
-      description: original.description,
-      status: 'backlog',
-      priority: original.priority,
-      assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
-        kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
-      })} then ${original.assignee_id}::text else null end` : null,
-      created_by: user.id,
-      sort_order: 0,
-      metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
-    }).returning();
-
-    // Copy labels
     const originalLabels = await db.select().from(taskLabels).where(eq(taskLabels.task_id, taskId));
-    for (const label of originalLabels) {
-      await db.insert(taskLabels).values({ task_id: dup!.id, label_id: label.label_id }).catch(() => {});
-    }
+    const dup = await db.transaction(async (tx) => {
+      const taskNumber = await reserveNextTaskNumber({
+        projectId: original.project_id,
+        orgId: user.org_id,
+        executor: tx,
+      });
+      const [copy] = await tx.insert(tasks).values({
+        org_id: user.org_id,
+        project_id: original.project_id,
+        number: taskNumber,
+        title: original.title + ' (copy)',
+        description: original.description,
+        status: 'backlog',
+        priority: original.priority,
+        assignee_id: original.assignee_id ? sql`case when ${personalWorkAllowedSql({
+          kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
+        })} then ${original.assignee_id}::text else null end` : null,
+        created_by: user.id,
+        sort_order: 0,
+        metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
+      }).returning();
 
-    await db.insert(taskActivity).values({ org_id: user.org_id, task_id: dup!.id, user_id: user.id, action: 'created' });
+      // Copy labels
+      if (originalLabels.length > 0) {
+        await tx.insert(taskLabels).values(originalLabels.map((label) => ({ task_id: copy!.id, label_id: label.label_id }))).onConflictDoNothing();
+      }
+
+      await tx.insert(taskActivity).values({ org_id: user.org_id, task_id: copy!.id, user_id: user.id, action: 'created' });
+      await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([copy!]) });
+      return copy;
+    });
 
     // An agent hears about its copy as about a new task. Someone else's
     // personal agent is left out of it, and the person is told.
@@ -3000,6 +3034,8 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      /** The safety check refused it: nobody can open it. */
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(taskAttachments)
       .innerJoin(files, and(
         eq(taskAttachments.file_id, files.id),
@@ -3020,6 +3056,7 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(files)
       .where(and(eq(files.task_id, taskId), eq(files.org_id, user.org_id)))
       .orderBy(desc(files.created_at));

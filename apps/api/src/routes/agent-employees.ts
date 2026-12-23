@@ -93,7 +93,7 @@ import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-s
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { currentAgentOwnerId, currentEmployeeOwnerSql, employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { agentsWhoseOwnerLeft, takeOverAgent } from '../lib/agent-ownership.js';
-import { stopSchedulesInTx, tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
+import { stopSchedulesInTx, tellSchedulesStopped, whoSchedules, type StoppedSchedule } from '../lib/agent-schedules.js';
 import { findPersonalAgent, FIXED_AGENT_REFUSAL, isPausedByAdmin, isPersonalAgent, PAUSED_BY_ADMIN_MESSAGE, personalAgentProgram } from '../lib/personal-agent-rule.js';
 import { closeStoppedAgentWorkInTx, countRequestsStoppedBy, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { ASKER_LOST_ACCESS_REASON, askerAuthoritySql } from '../lib/agent-channel-authority.js';
@@ -142,7 +142,7 @@ async function mayChangeState(user: { id: string; org_id: string }, id: string):
  */
 const PERSONAL_AGENT_FIELDS = [
   'id', 'org_id', 'user_id', 'name', 'slug', 'avatar_url', 'runtime_kind', 'role', 'job_title', 'is_active', 'created_by', 'created_at',
-  'personal_agent', 'management', 'owner_left', 'access_profile', 'program_status', 'program_access', 'viewer_can_use',
+  'personal_agent', 'can_have_schedules', 'management', 'owner_left', 'access_profile', 'program_status', 'program_access', 'viewer_can_use',
   'heartbeat_enabled', 'wake_mode', 'is_byoa',
 ];
 const PERSONAL_AGENT_COUNTS = [
@@ -150,6 +150,9 @@ const PERSONAL_AGENT_COUNTS = [
 ];
 /** Null only without the mark, so an agent marked with a program this version does not know stays private too. */
 const personalAgentMark = (overrides: unknown) => (isPersonalAgent(overrides) ? personalAgentProgram(overrides) ?? 'other' : null);
+/** Whether the settings pages may speak of schedules (lib/agent-schedules.ts decides). */
+const canHaveSchedules = (agent: { runtime_kind: string; heartbeat_overrides: unknown }) =>
+  whoSchedules({ personal: isOwnAgent(agent.runtime_kind), personalAgent: isPersonalAgent(agent.heartbeat_overrides) }) !== 'nobody';
 function personalAgentForOthers<T extends object>(row: T, viewer: { id: string; role?: string | null }): T {
   const full = row as Record<string, unknown>;
   if (!full.personal_agent || (full.access_profile as { owner_user_id?: string | null } | undefined)?.owner_user_id === viewer.id) return row;
@@ -291,6 +294,7 @@ agentEmployeeRoutes.get('/', async (c) => {
         return rows.map(({ ownerLeft, ...row }) => ({
           ...employeeForViewer(row, user, ownerLeft),
           personal_agent: personalAgentMark(row.heartbeat_overrides),
+          can_have_schedules: canHaveSchedules(row),
           management: managementFor(user.role, ownerOnly.has(row.user_id)),
           ...(manager && { owner_left: ownerLeft }),
           access_profile: namedAgentProfile(row, ownerLeft, ownerNames),
@@ -769,6 +773,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
     return c.json(personalAgentForOthers({
       ...agentForViewer(employeeForViewer(employee, user, ownerLeft)),
       personal_agent: personalAgentMark(employee.heartbeat_overrides),
+      can_have_schedules: canHaveSchedules(employee),
       management,
       ...((user.role === 'owner' || user.role === 'admin') && { owner_left: ownerLeft }),
       access_profile: namedAgentProfile(employee, ownerLeft, ownerNames),
@@ -3658,6 +3663,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         user_id: employee.user_id,
         name: employee.name,
         runtime_kind: employee.runtime_kind,
+        can_have_schedules: canHaveSchedules(employee),
         job_title: employee.job_title,
         wake_mode: employee.wake_mode,
         certification_status: employee.certification_status,

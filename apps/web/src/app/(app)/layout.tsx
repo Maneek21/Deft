@@ -864,6 +864,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               onToggleExpanded={huddleState.toggleExpanded}
               onLeave={huddleState.leaveHuddle}
               onToggleCamera={() => { void huddleState.toggleCamera(); }}
+              screen={{
+                sharer: huddleState.screenSharer, mine: huddleState.sharingScreen, ending: huddleState.screenEnding, supported: huddleState.canShareScreen,
+                onToggle: () => { void huddleState.toggleScreen(); },
+              }}
             />
           )}
           <BottomNotices>

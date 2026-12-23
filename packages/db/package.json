@@ -23,7 +23,12 @@
     "./task-imports": "./src/task-import-schema.ts",
     "./space-sections": "./src/space-section-schema.ts",
     "./project-updates": "./src/project-update-schema.ts",
-    "./task-time": "./src/task-time-schema.ts"
+    "./task-time": "./src/task-time-schema.ts",
+    "./task-sign-offs": "./src/task-sign-off-schema.ts",
+    "./member-exports": "./src/member-export-schema.ts",
+    "./document-outside-links": "./src/document-outside-link-schema.ts",
+    "./event-reminders": "./src/event-reminder-schema.ts",
+    "./task-rules": "./src/task-rule-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

@@ -7,7 +7,10 @@
  * fits: a drive file's version (in the trash, the newest, or an older one), a
  * file on a message, task, document or note, or other (not attached yet).
  * Clips have their own table; a deleted clip's recording stays on disk and
- * counts too.
+ * counts too. So do the zips people made of their own data (member-exports.ts).
+ * The copies of documents kept with links outside
+ * (lib/document-outside-links.ts) count with "other"; their images are files
+ * of the documents and are counted there.
  *
  * The sums read every file of the workspace, so they are kept for a minute and
  * requests at the same time share one run. Callers check the role first
@@ -16,7 +19,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 
-export const STORAGE_KINDS = ['drive_files', 'older_versions', 'trash', 'attachments', 'clips', 'other'] as const;
+export const STORAGE_KINDS = ['drive_files', 'older_versions', 'trash', 'attachments', 'clips', 'downloads', 'other'] as const;
 type StorageKind = (typeof STORAGE_KINDS)[number];
 export type StorageSums = Record<StorageKind, number>;
 
@@ -39,8 +42,10 @@ function storageSumsQuery(orgId: string) {
   const attachedBy = (table: string) => sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} link WHERE link.org_id = ${orgId} AND link.file_id = file.id)`;
   const sumOf = (kind: StorageKind) => sql`coalesce(sum(size_bytes) FILTER (WHERE kind = ${kind}), 0) AS ${sql.identifier(kind)}`;
   return sql`
-    SELECT ${sql.join(STORAGE_KINDS.filter((kind) => kind !== 'clips').map(sumOf), sql`, `)},
-      (SELECT coalesce(sum(file_size), 0) FROM clips WHERE org_id = ${orgId}) AS clips
+    SELECT ${sql.join(STORAGE_KINDS.filter((kind) => kind !== 'clips' && kind !== 'downloads').map(sumOf), sql`, `)},
+      (SELECT coalesce(sum(file_size), 0) FROM clips WHERE org_id = ${orgId}) AS clips,
+      (SELECT coalesce(sum(size_bytes), 0) FROM member_exports WHERE org_id = ${orgId} AND status = 'ready') AS downloads,
+      (SELECT coalesce(sum(copy_bytes), 0) FROM document_outside_links WHERE org_id = ${orgId}) AS document_copies
     FROM (
       SELECT file.size_bytes, CASE
           WHEN version.file_id IS NOT NULL THEN CASE
@@ -61,8 +66,9 @@ function storageSumsQuery(orgId: string) {
 
 async function readSums(orgId: string): Promise<StorageSums> {
   runs += 1;
-  const { rows: [row] } = await db.execute<Record<StorageKind, string>>(storageSumsQuery(orgId));
-  return Object.fromEntries(STORAGE_KINDS.map((kind) => [kind, Number(row![kind])])) as StorageSums;
+  const { rows: [row] } = await db.execute<Record<StorageKind | 'document_copies', string>>(storageSumsQuery(orgId));
+  const sums = Object.fromEntries(STORAGE_KINDS.map((kind) => [kind, Number(row![kind])])) as StorageSums;
+  return { ...sums, other: sums.other + Number(row!.document_copies) };
 }
 
 export function storageSums(orgId: string, now = Date.now()): Promise<StorageSums> {

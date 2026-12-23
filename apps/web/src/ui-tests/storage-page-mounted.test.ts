@@ -19,7 +19,7 @@ const ORIGIN = 'http://127.0.0.1';
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
 const TOKEN = `header.${Buffer.from(JSON.stringify({ id: 'viewer', org_id: 'org', sid: 's', jti: 'j' })).toString('base64url')}.signature`;
-const KINDS = { drive_files: 3 * GB, older_versions: 512 * MB, trash: 0, attachments: 20 * MB, clips: 1.5 * MB, other: 40_000 };
+const KINDS = { drive_files: 3 * GB, older_versions: 512 * MB, trash: 0, attachments: 20 * MB, clips: 1.5 * MB, downloads: 7 * MB, other: 40_000 };
 const hosted = (used: number, warning: string | null) => ({
   hosted: true, disk: { used_bytes: used * GB, limit_bytes: 90 * GB, remaining_bytes: Math.max(0, 90 - used) * GB, warning }, files_bytes: 4 * GB, kinds: KINDS,
 });
@@ -122,7 +122,7 @@ test('hosted: one bar that ends at the limit, two numbers, the kinds and the way
     const share = await bar.evaluate((el: HTMLElement) => el.firstElementChild!.getBoundingClientRect().width / el.getBoundingClientRect().width);
     assert.ok(Math.abs(share - 0.5) < 0.01, `half full, was ${share}`);
     const text = await textOf(tab);
-    for (const part of ['45 GB used', '45 GB can still be uploaded', 'Files in drives', '3 GB', 'Older versions', '512 MB', 'Trash', '0 MB', '20 MB', 'Clips', '1.5 MB', 'Other']) {
+    for (const part of ['45 GB used', '45 GB can still be uploaded', 'Files in drives', '3 GB', 'Older versions', '512 MB', 'Trash', '0 MB', '20 MB', 'Clips', '1.5 MB', 'Downloads of your data', '7 MB', 'Other']) {
       assert.ok(text.includes(part), `${part} in: ${text}`);
     }
     assert.equal(await tab.getByRole('link', { name: 'Open Drive' }).getAttribute('href'), '/drive');
@@ -174,6 +174,17 @@ test('no files yet only when nothing takes space, and an error with a way to try
   await failed.tab.getByRole('button', { name: 'Try again' }).click();
   await failed.tab.getByRole('meter').waitFor();
   await failed.tab.close();
+});
+
+test('Other names the copies of docs shared outside, on a hosted workspace and on any other', async () => {
+  for (const [body, says] of [
+    [hosted(45, null), 'Everything else on the disk, such as custom emoji and files not attached yet, and copies of docs shared outside.'],
+    [{ hosted: false, disk: { free_bytes: GB }, files_bytes: GB, kinds: KINDS }, 'Files not attached to anything yet, and copies of docs shared outside. Custom emoji and files of apps are not counted.'],
+  ] as const) {
+    const { tab } = await open('owner', [body]);
+    await tab.getByText(says, { exact: true }).waitFor();
+    await tab.close();
+  }
 });
 
 test('nothing is wider than a phone', async () => {

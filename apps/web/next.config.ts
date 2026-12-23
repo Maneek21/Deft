@@ -46,6 +46,9 @@ function connectSources(url: string): string[] {
   return [`${secure ? 'https' : 'http'}://${parsed.host}`, `${secure ? 'wss' : 'ws'}://${parsed.host}`];
 }
 
+/** Where a form may be sent, and what a frame may open beside the players of a document: this site and the API, for the downloads the browser saves itself (lib/your-data-download.ts). */
+const siteAndApi = ["'self'", connectSources(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001')[0]].join(' ');
+
 const connectSrc = [...new Set([
   "'self'",
   ...connectSources(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'),
@@ -96,9 +99,10 @@ const nextConfig: NextConfig = {
   // It does NOT by itself stop a script already running on the page from
   // leaking data another way: `img-src` still allows any https address
   // (external avatars and link-preview images need it), and navigation is
-  // not restricted. `form-action 'self'` and `base-uri 'self'` close two
-  // cheap routes (every form in the app submits through script to the page
-  // itself; nothing uses <base>). `object-src` is left to `default-src
+  // not restricted. `form-action` and `base-uri 'self'` close two
+  // cheap routes: every form in the app submits through script to the page
+  // itself, except the one that starts a download, which goes to the API in a
+  // hidden frame (`frame-src`); nothing uses <base>. `object-src` is left to `default-src
   // 'self'`: PDF previews open as blob documents that inherit this policy,
   // and 'none' could block the browser's PDF viewer there.
   async headers() {
@@ -109,8 +113,8 @@ const nextConfig: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          // Calls (huddles) use the microphone, and the camera for video (#791): this site only, never embedded pages.
-          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=()' },
+          // Calls (huddles) use the microphone, and the camera for video (#791), and can share a screen: this site only, never embedded pages.
+          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), display-capture=(self), geolocation=()' },
           {
             key: 'Content-Security-Policy',
             value: [
@@ -131,9 +135,10 @@ const nextConfig: NextConfig = {
               // EMBED_FRAME_ORIGINS). On every page, not only on documents:
               // going to a document from another page inside the app keeps
               // the policy of the page that was opened first.
-              "frame-src 'self' https://embed.figma.com https://www.youtube-nocookie.com https://www.loom.com",
+              // The API is the hidden frame that starts a download.
+              `frame-src ${siteAndApi} https://embed.figma.com https://www.youtube-nocookie.com https://www.loom.com`,
               "frame-ancestors 'none'",
-              "form-action 'self'",
+              `form-action ${siteAndApi}`,
               "base-uri 'self'",
             ].join('; '),
           },
@@ -210,6 +215,16 @@ const nextConfig: NextConfig = {
         // it. The token is after `#`, so it is never sent; the page is kept
         // out of caches and search all the same.
         source: '/f/link',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'private, no-store' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      },
+      {
+        // A copy of a doc shared outside (app/d-shared): the same. Its
+        // stricter content policy is set by proxy.ts.
+        source: '/d-shared',
         headers: [
           { key: 'Referrer-Policy', value: 'no-referrer' },
           { key: 'Cache-Control', value: 'private, no-store' },

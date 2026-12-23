@@ -40,6 +40,7 @@ import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { buildTaskAssignmentRevisionMetadataSql } from '../lib/task-assignment-revision.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants } from '../socket.js';
@@ -62,6 +63,7 @@ import {
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
 import { endMemberFileLinksInTx } from '../lib/drive-file-links.js';
+import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
@@ -325,6 +327,8 @@ async function afterWorkspaceAccessEnded(
   if (!(await afterCommitStep(() => emitWebSessionRevocations(sessionIds)))) {
     console.error('[members] revoking web sessions after a removal failed');
   }
+  // The downloads they made go from the disk now.
+  await kickMemberExports();
   // DFX2: receipts and attention items of the actions closed in the removal.
   if (!(await afterCommitStep(() => finishLostRoomCancellations(orgId, closedActions)))) {
     console.error('[members] finishing closed room actions after a removal failed');
@@ -487,6 +491,9 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
       sql`${tasks.status} NOT IN ('done', 'cancelled')`,
     ))
     .returning({ id: tasks.id });
+  await startTaskRules(tx, {
+    orgId, actorUserId: drive.actorId, changes: reassignedTasks.map((task) => ({ taskId: task.id, start: 'task.assigned' })),
+  });
 
   const reassignedProjects = await tx
     .update(projects)
@@ -1998,7 +2005,10 @@ memberRoutes.patch('/:id', async (c) => {
         const change = { orgId: currentUser.org_id, userIds: [memberId, ...pausedAccounts] };
         documentLoss = { change, result: await applyAccessLossInTx(tx, change) };
       }
-      if (becomingGuest) await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
+      if (becomingGuest) {
+        await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
+        await endMemberExportsInTx(tx, currentUser.org_id, memberId, 'became_guest');
+      }
       return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, notice };
     }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
@@ -2018,6 +2028,8 @@ memberRoutes.patch('/:id', async (c) => {
       return seatRefused(c, changed.seatRefusal, callerRole);
     }
     await finishMembershipNotice(changed.notice);
+    // The downloads they made go from the disk now.
+    if (changed.role === 'guest') await kickMemberExports();
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
     await tellSchedulesStopped(changed.stoppedSchedules);
     if (changed.role !== changed.previousRole) {

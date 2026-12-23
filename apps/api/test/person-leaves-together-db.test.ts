@@ -189,7 +189,8 @@ test('search finds the tasks of an import and of a template, and no secret; stor
   const groups = (body: Record<string, any>) => Object.entries(body).filter(([, value]) => Array.isArray(value) && value.length > 0);
   for (const actor of [owner, person.id]) {
     for (const secret of secrets) {
-      const answer = await request(actor, 'GET', `/search?q=${encodeURIComponent(secret.slice(0, 40))}`);
+      // A minus in front would ask for everything without that word.
+      const answer = await request(actor, 'GET', `/search?q=${encodeURIComponent(secret.slice(0, 40).replace(/^-+/, ''))}`);
       assert.equal(answer.status, 200);
       assert.deepEqual(groups(answer.body), [], 'nothing holds it');
     }

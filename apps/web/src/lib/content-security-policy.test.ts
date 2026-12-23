@@ -28,13 +28,16 @@ test('page may connect only to itself and the configured API and live-connection
   // policy does not stop every way a page script could leak data.
   assert.match(policy, /img-src 'self' data: blob: https:/);
   assert.match(policy, /frame-ancestors 'none'/);
-  assert.match(policy, /form-action 'self'/);
+  // Forms and frames: this site and the API, for downloads the browser saves itself; frames also the players of a document.
+  for (const [name, also] of [['form-action', ''], ['frame-src', ` ${EMBED_FRAME_ORIGINS.join(' ')}`]]) {
+    assert.deepEqual(policy.split('; ').filter((part) => part.startsWith(`${name} `)), [`${name} 'self' https://api.acme.deft.example${also}`]);
+  }
   assert.match(policy, /base-uri 'self'/);
 });
 
-test('page may frame only itself and the three players a document can show', () => {
+test('page may frame only itself, the API and the three players a document can show', () => {
   const policy = pagePolicy({ NEXT_PUBLIC_API_URL: 'https://api.acme.deft.example', NEXT_PUBLIC_WS_URL: 'https://api.acme.deft.example' });
-  assert.deepEqual(policy.split('; ').filter((part) => /^(frame|child)-src /.test(part)), [`frame-src 'self' ${EMBED_FRAME_ORIGINS.join(' ')}`]);
+  assert.deepEqual(policy.split('; ').filter((part) => /^(frame|child)-src /.test(part)), [`frame-src 'self' https://api.acme.deft.example ${EMBED_FRAME_ORIGINS.join(' ')}`]);
   // The other sites get nothing else: no script, connection, style or media from them.
   for (const origin of EMBED_FRAME_ORIGINS) assert.equal(policy.split(origin).length, 2);
 });
@@ -55,6 +58,8 @@ test('prebuilt image: placeholders in the policy become the real origins at star
   const policy = pagePolicy({ NEXT_PUBLIC_API_URL: '__DEFT_API_URL__', NEXT_PUBLIC_WS_URL: '__DEFT_WS_URL__', NEXT_PUBLIC_APP_URL: '__DEFT_APP_URL__' });
   assert.equal(connectSrc(policy),
     "connect-src 'self' __DEFT_API_ORIGIN__ __DEFT_API_WS_ORIGIN__ __DEFT_WS_ORIGIN__ __DEFT_WS_WS_ORIGIN__");
+  assert.match(policy, /; form-action 'self' __DEFT_API_ORIGIN__;/);
+  assert.match(policy, /; frame-src 'self' __DEFT_API_ORIGIN__ https:\/\/embed\.figma\.com /);
   // Run the image's start-time injection over a routes manifest carrying the policy.
   const { injectPublicEnv } = await import('../../../../scripts/inject-public-env.mjs');
   const root = await mkdtemp(join(tmpdir(), 'deft-csp-'));
@@ -143,5 +148,6 @@ test('calls may use the camera and microphone on this site only; location stays 
     assert.equal(rules.camera, '(self)', `${page}: camera for this site only (was: ${policy})`);
     assert.equal(rules.microphone, '(self)', `${page}: microphone for this site only`);
     assert.equal(rules.geolocation, '()', `${page}: no location`);
+    assert.equal(rules['display-capture'], '(self)', `${page}: a shared screen for this site only`);
   }
 });

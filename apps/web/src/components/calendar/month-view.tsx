@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, type CSSProperties } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, daySummary, type ItemTint } from '@/lib/calendar';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, briefFor, daySummary, type ItemTint } from '@/lib/calendar';
+import { eventKey } from '@/lib/event-repeat';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
 import { dateKeyInUserTimezone, formatEventTime } from '@/lib/time';
@@ -225,7 +226,7 @@ function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>)
   const items: FlatItem[] = [];
   for (const e of bucket.events) {
     const time = isAllDayEvent(e) ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
-    items.push({ id: e.id, type: 'event', title: e.title, time, hasBrief: briefs?.has(e.id), tint: getEventTint(e.source), event: e });
+    items.push({ id: eventKey(e), type: 'event', title: e.title, time, hasBrief: Boolean(briefFor(briefs, e)), tint: getEventTint(e.source), event: e });
   }
   for (const t of bucket.tasks) {
     items.push({ id: t.id, type: 'task', title: t.title, task: t });

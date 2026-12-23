@@ -27,6 +27,7 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
@@ -39,6 +40,7 @@ import {
   withoutTaskAssignmentMetadata,
 } from '../lib/task-assignment-revision.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { signOffMarkSql } from '../lib/task-sign-off-sql.js';
 
 export const projectRoutes = new Hono();
 
@@ -622,6 +624,7 @@ async function listProjectTasks(c: any) {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -781,6 +784,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'task', id: task!.id }, task!.description, { previous: null });
       }
+      await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: newTaskChanges([task!]) });
 
         return task!;
     } });

@@ -85,12 +85,13 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
   return pair;
 }
 
-export async function verifyWebAccess(token: string) {
+/** `reader`: the caller's transaction, to ask on its own connection. */
+export async function verifyWebAccess(token: string, reader: Pick<typeof db, 'select'> = db) {
   const payload = claims(token, 'web-access');
   const hosted = isHostedMode();
   // Keep the session even when membership has ended, so we can distinguish
   // an unavailable session from an inactive member before checking two-step.
-  const query = db.select({
+  const query = reader.select({
     revoked_at: webSessions.revoked_at,
     expires_at: webSessions.expires_at,
     created_at: webSessions.created_at,

@@ -115,6 +115,8 @@ type Mode = {
   personal?: boolean;
   /** The drive's members (MEMBERS when not given). */
   members?: () => unknown[];
+  /** A move makes the document's links for people outside work again. */
+  linksWorkAgain?: boolean;
   /** More drives in the caller's list (move targets). */
   extraDrives?: unknown[];
   /** POST /api/drives/d1/members (201 when not given). */
@@ -289,7 +291,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     const moveMatch = /^\/api\/documents\/([^/]+)\/move$/.exec(url.pathname);
     if (moveMatch && method === 'POST') {
       store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
-      return send(200, { success: true });
+      return send(200, { moved_ids: [moveMatch[1]], links_work_again: mode.linksWorkAgain === true });
     }
     const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
     if (documentMatch && method === 'DELETE') {
@@ -1143,7 +1145,15 @@ test('Drive page (U9b g): Move… from the row menu moves the document to anothe
     await dialog.waitFor({ state: 'detached' });
     await tab.getByRole('link', { name: 'Budget' }).waitFor({ state: 'detached' });
     await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    assert.equal(await tab.getByText('Its links for people outside work again.').count(), 0);
     await tab.close();
+    // A move that makes its links outside work again says so.
+    const back = await open(browser, { ...still('edit'), extraDrives: [archive], linksWorkAgain: true });
+    await back.tab.getByRole('button', { name: 'Actions for Budget' }).click();
+    await back.tab.getByRole('menuitem', { name: 'Move…' }).click();
+    await back.tab.getByRole('dialog', { name: 'Move document' }).getByRole('button', { name: 'Move', exact: true }).click();
+    await back.tab.getByRole('status').filter({ hasText: 'Its links for people outside work again.' }).waitFor();
+    await back.tab.close();
   } finally {
     await browser.close();
   }

@@ -727,7 +727,7 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE` | `60` | 1 to 10000 | Requests to addresses people give (link previews, calendar feeds) a minute |
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR` | `1000` | 1 to 100000 | The same, an hour |
 | `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES` | `500` | 1 to 1000000 | Scheduled messages waiting at once |
-| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once |
+| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once; one on an event counts once, also when it repeats |
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
 
@@ -741,9 +741,9 @@ Owners and admins see the storage limit in **Settings → Storage** and get one 
 | `DEFT_WORKER_FALLBACK_POLL_MS` | `10000` | Sets the interval between fallback polls while connected, capped at 12000 ms. Without the listener the default is 1000 ms. |
 | `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
 | `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
-| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
-| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file. |
-| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files. |
+| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports, and previews and copies of docs for people outside. Each Drive upload counts once. |
+| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file, or openings of one link to a copy of a doc. |
+| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files and to copies of docs. The images of copies are counted apart, with ten times this allowance. |
 
 Forward the `Retry-After` response header through your proxy. If an uncached MCP gateway check receives HTTP 429 with `Retry-After: 1`, wait one second before retrying. Deft permits two concurrent uncached gateway scans per API process and one per source address.
 
@@ -779,6 +779,43 @@ download that version. Uploading a new version does not change it.
   copied again.
 - **Limits.** Downloads through links have four slots of their own, at most two
   for one address, apart from those of signed-in people.
+
+### Links to a copy of a doc for people without an account
+
+Someone who may share a doc, guests excepted, can choose **Share outside** in its
+Share window. Deft first shows the page as people outside will see it, with a list
+of what was left out, and then makes the link. The link shows that copy: later
+changes to the doc don't show until someone chooses **Update the copy**, which
+shows the new page first and keeps the address and the end date. Sheets have no
+such links.
+
+These links follow the rules of links to Drive files above: the same end dates,
+20 at a time for each doc, the same page when a link has stopped, and the same list
+and switch in **Settings → Links outside**. What differs:
+
+- **What is in a copy.** Text, headings, lists, tables, code and images, up to the
+  size a doc may have. People mentioned stay as plain names. Tasks, docs, files,
+  live task views, Knowledge pages and chat messages, and links and addresses that
+  lead into the workspace, are replaced by "Not part of this copy". Comments,
+  suggestions, history, author names, the drive and the folder are never in it.
+  A Figma, YouTube or Loom block is a plain link to that site.
+- **Your addresses.** Deft knows the workspace's own addresses from
+  `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`, `DEFT_PUBLIC_URL` and the address
+  the person making the link has open. A link to another address of yours, such as
+  an old domain, stays in the copy.
+- **Images.** PNG, JPEG, GIF and WebP images of the doc, at most 100, up to 10 MB
+  each and 100 MB together. Others, SVG among them, and images on other sites are
+  left out.
+- **Address.** Links are `/d-shared#<token>` on your web address, and the page uses
+  `POST /api/file-links/document` and `POST /api/file-links/document-image`. The
+  page has a strict content security policy of its own; a proxy must not replace it.
+- **When a link stops.** Also when the doc or its drive goes to the trash, and when
+  the person who made it may no longer share the doc.
+- **What is kept.** The copy is deleted when its link is turned off, when its maker
+  leaves or becomes a guest, and within an hour of its end. Copies count in the
+  workspace's storage under **Other**.
+- **Records.** The audit log has an entry when a link is made, updated, copied again
+  or turned off, and for each opening.
 
 ### Health checks and a paused start
 

@@ -16,6 +16,13 @@ export type CalEvent = {
   documents?: Array<{ id: string; title: string }>;
   /** False when the viewer is an attendee of someone else's event: read-only. */
   viewer_is_owner?: boolean;
+  /** True when the viewer is on someone else's event and can say yes, maybe or no. */
+  viewer_can_reply?: boolean;
+  /** Set when the event meets in a channel: that channel, or null when the viewer can't open it. */
+  meeting_channel?: { id: string; name: string | null } | null;
+  /** One date of an event that repeats: which, and the first date, which an edit changes. */
+  event_date?: string;
+  series?: { start: string; end: string | null };
 };
 
 /** `legacy`: the id is an old note id (from the API's `notes` key), not a document id. */
@@ -41,7 +48,15 @@ export type CalBrief = {
   brief_text: string;
   created_at: string;
   generator?: 'agent' | 'fallback' | 'native' | null;
+  /** The date a repeating event's brief is for. */
+  event_date?: string | null;
 };
+
+/** The brief of an entry of the calendar: a repeating event has one at a time, for one of its dates. */
+export function briefFor(briefs: Map<string, CalBrief> | undefined, event: Pick<CalEvent, 'id' | 'event_date'>): CalBrief | undefined {
+  const brief = briefs?.get(event.id);
+  return brief && (!event.event_date || brief.event_date === event.event_date) ? brief : undefined;
+}
 
 // ═══ Constants ═══
 

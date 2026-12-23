@@ -122,6 +122,7 @@ export default function HeartbeatsPage() {
           is_active: emp.is_active,
           owner_left: emp.owner_left,
           runtime_kind: emp.runtime_kind,
+          can_have_schedules: emp.can_have_schedules,
           access_profile: emp.access_profile,
           last_mcp_call_at: emp.last_mcp_call_at,
         });

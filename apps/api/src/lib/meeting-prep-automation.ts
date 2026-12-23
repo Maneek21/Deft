@@ -30,6 +30,7 @@ import { visibleTaskCondition } from './task-visibility.js';
 import { previousMeetingNotes, type PreviousMeetingNotes } from './meeting-notes.js';
 import { documentRoleFor } from './document-access.js';
 import { emitToUser } from '../socket.js';
+import { eventOn, type SeriesDay } from './event-repeat.js';
 
 type MeetingEvidence = {
   source_id: string;
@@ -272,8 +273,9 @@ async function synthesizeMeetingPrep(
   }
 }
 
-export async function generateMeetingPrep(eventId: string, now = new Date()) {
-  const [meeting] = await db.select({
+/** The brief of a meeting, once per start. `day`: which date of a repeating event it is. */
+export async function generateMeetingPrep(eventId: string, now = new Date(), day?: SeriesDay) {
+  const [row] = await db.select({
     id: events.id,
     org_id: events.org_id,
     user_id: events.user_id,
@@ -284,6 +286,7 @@ export async function generateMeetingPrep(eventId: string, now = new Date()) {
   }).from(events)
     .innerJoin(orgs, eq(events.org_id, orgs.id))
     .where(eq(events.id, eventId)).limit(1);
+  const meeting = row && (day ? eventOn(row, day) : { ...row, event_date: undefined });
   if (!meeting?.user_id) throw new Error('Meeting or recipient not found');
   const recipientId = meeting.user_id;
 
@@ -397,6 +400,7 @@ export async function generateMeetingPrep(eventId: string, now = new Date()) {
     if (notification) emitToUser(notification.org_id, meeting.user_id, 'notification:new', notification);
     emitToUser(meeting.org_id, meeting.user_id, 'meeting-brief:new', {
       event_id: meeting.id,
+      ...(day ? { event_date: day.date } : {}),
       event_title: meeting.title,
       brief_text: briefText,
       generator: synthesis.generator,

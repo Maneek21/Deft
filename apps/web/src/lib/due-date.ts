@@ -37,6 +37,12 @@ export function formatDueDate(
   return day ? day.toLocaleDateString(locale, options) : null;
 }
 
+/** Two dates as one span, e.g. "14 to 21 Dec" or "28 Dec to 4 Jan". */
+export function formatDayRange(from: string, to: string): string {
+  const [first, last] = [from, to].map((value) => ({ day: formatDueDate(value, { day: 'numeric' }), month: formatDueDate(value, { month: 'short' }) }));
+  return `${first!.day}${first!.month === last!.month ? '' : ` ${first!.month}`} to ${last!.day} ${last!.month}`;
+}
+
 /**
  * Whether a due date matches a due filter, as the server's task table counts:
  * overdue is before the viewer's local today, today is today, and this week is

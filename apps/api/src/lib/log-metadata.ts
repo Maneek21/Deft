@@ -1,3 +1,5 @@
+import { constants } from 'node:os';
+
 // Runtime validation matters here: even typed job records can originate in a
 // database or external runtime. Never stringify arbitrary values or errors.
 export function logNumber(value: unknown): number | '<redacted>' {
@@ -16,12 +18,12 @@ const JOB_NAMES = new Set([
   'embed-content', 'document-attachments-reconcile', 'picture-preview', 'memory-extract', 'memory-capture', 'chat-knowledge-batch',
   'blocked-alert', 'duplicate-detect', 'clip-process', 'agent-employee-message', 'agent-delivery-line',
   'agent-employee-task', 'plan-executor', 'agent-employee-trigger', 'employee-trigger',
-  'workflow-execute', 'task-status-effects', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
+  'workflow-execute', 'task-status-effects', 'task-rule-web-send', 'app-run-attempt', 'app-run-attention', 'app-public-ingress',
   'certification-noop', 'app-integration-knowledge', 'app-integration-knowledge-repair',
   'app-resource-sync-scan', 'app-automation-scan', 'app-automation-fire',
   'standup-generate', 'nudge-check', 'meeting-prep-check', 'people-graph',
   'manager-pulse', 'burnout-detect', 'weekly-digest', 'wiki-lint', 'agent-daily-reset',
-  'reminder-fire', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
+  'reminder-fire', 'event-reminder-fire', 'event-reminder-zone', 'scheduled-message-send', 'agent-schedule-scan', 'agent-schedule-run', 'agent-heartbeat', 'heartbeat-native',
   'trigger-dispatch', 'ics-sync', 'github-sync-scan', 'github-sync-connection',
   'chat-observation-backfill', 'attention-maintenance', 'stopped-agent-work-sweep', 'document-suggestion-expiry', 'document-suggestion-expired-notice', 'document-notice', 'document-history-retention',
   'app-integration-notification',
@@ -33,11 +35,11 @@ export function logJobName(value: unknown): string {
 }
 
 export function logQueueName(value: unknown): string {
-  return value === 'agent-jobs' || value === 'scheduled-jobs' || value === 'task-effects' ? value : 'unknown-queue';
+  return value === 'agent-jobs' || value === 'scheduled-jobs' || value === 'task-effects' || value === 'web-sends' ? value : 'unknown-queue';
 }
 
 export function logSignal(value: unknown): string {
-  return value === 'SIGTERM' || value === 'SIGINT' ? value : 'unknown-signal';
+  return typeof value === 'string' && Object.hasOwn(constants.signals, value) ? value : 'unknown-signal';
 }
 
 const CAPACITY_FIELDS = {

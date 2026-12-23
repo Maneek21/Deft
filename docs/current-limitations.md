@@ -73,6 +73,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
+- **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
@@ -86,6 +87,12 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Native Slack, Gmail, GitHub, Google Calendar OAuth, Linear, and Notion connectors are not part of the current self-hosted v1 promise.
 - External tools should be connected through a customer-owned agent runtime or MCP server.
 - Calendar subscriptions through ICS are read-only and are fetched only from public internet addresses on ports 80 and 443, except exact feed URLs a self-hosted operator lists in `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`; native Deft calendar events are writable inside Deft.
+- People on a Deft event say yes, maybe or no in Notifications or in the event, until it ends. Everybody on the event sees the answers, and its organizer has one notice with them. A guest answers and joins the meeting in Notifications only, because guests do not see calendar events. A guest who organizes an event gets answers only from people they share a room with. Agents and people outside the workspace are not told, no email is sent, and events from subscribed calendars, accepted invitations and events made by apps take no answer.
+- An event's meeting link is an https address or a channel. A channel's name shows only to people who can open it. Deft does not create Google Meet, Zoom or Microsoft Teams meetings.
+- A Deft event repeats every day, week or month, on the day of its first date. The 31st falls on the last day of a shorter month. An edit changes all its dates; one date can be deleted but not changed on its own. The clock time follows the time zone of the person who made it.
+- The published calendar feed has a repeating event as one series, with its deleted dates left out.
+- Everyone who sees an event can set their own reminder on it: at the start, or 5, 10 or 30 minutes, an hour or a day before. Nobody else sees it. A repeating event reminds before every date. An all-day event starts at the person's own midnight, also after a change of time zone. After a time in which the server was off, the reminder that was waiting comes late, and those of other missed dates do not come.
+- A single event that is taken out of a subscribed calendar goes from Deft after the next complete reading, unless it has already begun.
 
 ## Apps and Modules
 
@@ -115,6 +122,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Web application only; no native desktop or mobile app.
 - No offline-first mode.
 - Huddles are browser-based and are not a substitute for a dedicated large-group meeting platform.
+- Cameras and screen sharing work in huddles of up to four people. One person at a time can share a screen, a window or a tab; when a fifth person joins, sharing stops and cameras go off. Sharing needs a computer: phones can watch only. The sound of the computer is not sent, and nothing is recorded. While someone shares, their screen takes the place of their camera.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.
 - Some lower-frequency settings and administrative flows have less dogfood depth than chat, tasks, knowledge, MCP, and agent workflows.
