@@ -126,6 +126,11 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
     if (shuttingDown) { await stopWorkers({ timeoutMs: 10_000 }); throw Error('Server stopping'); }
   }, { keepRetrying: true, onFailure: (attempt) => console.warn(`[startup] Job workers attempt ${logNumber(attempt)} failed`) });
   if (shuttingDown) return;
+  // Downloads of a person's own data (lib/member-exports.ts); a paused start makes and deletes none.
+  if (workersReady && startupPlan.initScheduler) {
+    const { startMemberExports } = await import('./lib/member-exports.js');
+    await startMemberExports();
+  }
   if (workersReady && !startupPlan.initScheduler) console.log('[startup] Paused: job workers idle, scheduler not started');
   else if (workersReady) console.log('[startup] Job workers and scheduler started');
   else console.warn('[startup] Job workers unavailable after bounded startup retries');
@@ -195,7 +200,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   try {
     const { stopWorkers } = await import('./workers/index.js');
+    const { stopMemberExports } = await import('./lib/member-exports.js');
     const results = await Promise.allSettled([
+      stopMemberExports(),
       stopWorkers({ timeoutMs: 10_000 }),
       collabStopped,
       socketClosed,

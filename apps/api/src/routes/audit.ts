@@ -46,6 +46,8 @@ const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'resource_relation_set',
   // An import of tasks: the project's id and how many tasks and labels.
   'task_import',
+  // A person's download of their own data: its size, whose it was and why it was deleted.
+  'member_export',
   'org',
 ]);
 

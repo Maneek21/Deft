@@ -57,7 +57,7 @@ function scopeSentence(manifest: ExportManifest, memberName: string | null): str
 
 /** README.txt and README.html: what is in this archive, how much of each, and what is not. */
 export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifest, memberName: string | null, filesIncluded: number,
-  documentsWritten = 0): Promise<void> {
+  documentsWritten = 0, filesLeftOutReason: string = ATTACHMENTS_NOT_COPIED): Promise<void> {
   const omissions = [...writer.omissionSummary.values()];
   const counts = manifest.datasets.map((dataset) => [LABELS[dataset.path] ?? dataset.path, dataset.records, dataset.path] as const);
   const text = [
@@ -70,7 +70,7 @@ export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifes
     `Attachment files included: ${filesIncluded}`,
     `Documents as Markdown: ${documentsWritten}, one file per document in the documents folder`,
     `Workspace key: ${manifest.workspace_key === 'not_supplied' ? 'not supplied' : 'supplied, but this version does not decrypt'}; encrypted private assistant conversations are listed without their text.`,
-    ...(manifest.attachments.single_workspace_declared ? [] : [ATTACHMENTS_NOT_COPIED]),
+    ...(manifest.attachments.single_workspace_declared ? [] : [filesLeftOutReason]),
     `Database schema read: ${manifest.database_schema}`,
     '',
     'Open README.html in a web browser to read the conversations. Every data file is listed in manifest.json and',
@@ -94,7 +94,7 @@ export async function writeReadme(writer: ArchiveWriter, manifest: ExportManifes
 ${manifest.complete ? 'Everything in scope is included.' : `<strong>${manifest.omissions} item(s) could not be included</strong>; see below.`}</p>
 <p><a href="conversations/index.html">Read the conversations</a> · ${filesIncluded} attachment files are in the <code>attachments</code> folder
 · ${documentsWritten} documents are in the <code>documents</code> folder as Markdown.</p>
-${manifest.attachments.single_workspace_declared ? '' : `<p><strong>${escapeHtml(ATTACHMENTS_NOT_COPIED)}</strong></p>`}
+${manifest.attachments.single_workspace_declared ? '' : `<p><strong>${escapeHtml(filesLeftOutReason)}</strong></p>`}
 <h2>What is in it</h2><table><tr><th>Kind</th><th>Count</th><th>File</th></tr>${counts.map(([label, records, path]) =>
   `<tr><td>${escapeHtml(label)}</td><td>${records}</td><td><a href="${href(path, 0)}">${escapeHtml(path)}</a></td></tr>`).join('')}</table>
 <h2>Not included</h2><ul>${manifest.not_included.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
