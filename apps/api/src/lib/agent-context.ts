@@ -93,6 +93,7 @@ import {
   answersAsDefty, deftyConversationAudience, personVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
+import { readHeldRows, shownSql, type LeftOutReport } from './held-read-report.js';
 
 // Workspace-wide views of people and of the agent roster: a guest sees only
 // the people who share a space with them, so Defty does not run these for one.
@@ -100,6 +101,11 @@ const GUEST_REFUSED_PEOPLE_TOOLS = new Set([
   'get_team_workload', 'get_user_activity', 'get_workload_balance', 'find_expert', 'get_team_dynamics',
   'get_team_performance', 'analyze_skills_gap', 'list_agent_employees', 'get_agent_economics',
 ]);
+
+// Held reads whose rows have no fixed order (relationships, page links, counts
+// by status): only comparing the asker's read tells whether something was left
+// out, so in a shared conversation both reads start together.
+const COMPARED_HELD_READS = new Set(['get_task_dependencies', 'get_project_progress', 'wiki_search', 'wiki_read']);
 
 type Citation = { type: string; id: string; title: string; url?: string };
 
@@ -183,7 +189,12 @@ export async function executeToolCall(
   }
   // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
   const searchTime = new Date();
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
+  const report: LeftOutReport = {};
+  // The asker's own read, only to compare: its result never leaves this function.
+  const readAsAsker = () => executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime)
+    .then((asker) => ({ result: asker.result }), () => null);
+  const together = COMPARED_HELD_READS.has(toolName) ? readAsAsker() : undefined;
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, report);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -191,15 +202,11 @@ export async function executeToolCall(
   // counts too (read_canvas's room check, a drive name taken out).
   if (DOCUMENT_HELD_READS.has(toolName)) return response.withheld || response.withheldDocuments?.length ? { ...response, withheld: true } : response;
   if (!AUDIENCE_HELD_READS.has(toolName)) return response;
-  // Did the readers' check leave anything out? The asker's own read is run
-  // only to compare: its result never leaves this function.
-  let withheld = false;
-  try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
-    withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
-  } catch {
-    withheld = false;
-  }
+  // Did the readers' check leave anything out? The read says so itself when
+  // it can tell. Otherwise it is compared with the asker's own read.
+  if (report.leftOut !== undefined && !report.unsure) return report.leftOut ? { ...response, withheld: true } : response;
+  const asker = await (together ?? readAsAsker());
+  const withheld = asker !== null && JSON.stringify(asker.result) !== JSON.stringify(response.result);
   return withheld ? { ...response, withheld: true } : response;
 }
 
@@ -228,6 +235,12 @@ async function executeToolCallFor(
    */
   documentAudience: DeftyAudience | null,
   searchTime = new Date(),
+  /**
+   * For a read held to `audience`: `leftOut` is set to whether the asker's own
+   * read would have returned a different result, or left unset (or `unsure`)
+   * when this read cannot tell: the caller then compares the two reads.
+   */
+  report?: LeftOutReport,
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -329,11 +342,11 @@ async function executeToolCallFor(
 
   // The one task-read gate: every task row, title and count Defty reads here
   // passes it, held to the readers in a shared conversation.
-  const taskReadConditions = async (): Promise<any[]> => {
+  const taskReadConditions = async (heldTo = audience): Promise<any[]> => {
     const conditions: any[] = [
       eq(projects.is_deleted, false),
       visibleTaskCondition(_userId),
-      ...(audience ? [taskVisibleToAudienceSql(audience)] : []),
+      ...(heldTo ? [taskVisibleToAudienceSql(heldTo)] : []),
     ];
     const access = await employeeProjectAccess();
     if (!access) return conditions;
@@ -345,10 +358,10 @@ async function executeToolCallFor(
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
   // reader in a shared conversation.
-  const projectReadConditions = async (): Promise<any[]> => {
+  const projectReadConditions = async (heldTo = audience): Promise<any[]> => {
     const asker = visibleProjectSql(_userId);
-    if (audience) {
-      const held = projectVisibleToAudienceSql(audience);
+    if (heldTo) {
+      const held = projectVisibleToAudienceSql(heldTo);
       const access = await employeeProjectAccess();
       if (!access || (access.resolved && access.unrestricted)) return [asker, held];
       if (!access.resolved) return [sql`false`];
@@ -532,34 +545,48 @@ async function executeToolCallFor(
           publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId),
           sql`${spaceMembers.id} IS NOT NULL`,
         ),
-        // In a shared conversation, only rooms every reader can read.
-        ...(audience ? [roomReadableByAudienceSql(audience, messages.space_id, sql`${orgId}`)] : []),
       ];
 
       // Resolve only readable rooms, preferring exact names; never select an arbitrary partial match.
       if (params.space_id || params.space_name) {
-        const rows = await db.select({ id: spaces.id, name: spaces.name }).from(spaces)
+        const roomReport: LeftOutReport = {};
+        const rows = await readHeldRows(audience, report && roomReport, 51, ({ filter, mark, take }) => db
+          .select({ id: spaces.id, name: spaces.name, order: spaces.id, shown: shownSql(roomReadableByAudienceSql(mark, spaces.id, spaces.org_id)) }).from(spaces)
           .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, _userId)))
           .where(and(eq(spaces.org_id, orgId), eq(spaces.is_archived, false),
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
-            ...(audience ? [roomReadableByAudienceSql(audience, spaces.id, spaces.org_id)] : []),
+            ...(filter ? [roomReadableByAudienceSql(filter, spaces.id, spaces.org_id)] : []),
             params.space_id ? eq(spaces.id, String(params.space_id)) : ilike(spaces.name, `%${escapeSearchLike(String(params.space_name))}%`)))
-          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(51);
+          .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(take));
+        // The asker's name may mean another room: only comparing both reads can tell.
+        if (roomReport.leftOut) report = undefined;
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.space_name).toLowerCase());
         const matches = exact.length ? exact : rows;
+        if (matches.length !== 1 && report) report.leftOut = false;
         if (matches.length !== 1) return { result: { error: matches.length ? 'Room name is ambiguous; choose a room from list_spaces.' : 'Readable room not found.',
           code: matches.length ? 'SPACE_AMBIGUOUS' : 'SPACE_NOT_FOUND', matches: matches.slice(0, 20) }, citations: [] };
         conditions.push(eq(messages.space_id, matches[0]!.id));
       }
       if (params.author_name) {
-        const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined, lookup: true });
+        const [author, askersAuthor] = await Promise.all([
+          resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, audience: audience ?? undefined, lookup: true }),
+          report ? resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId, lookup: true }) : null,
+        ]);
+        // The asker would get another error (one that lists matches) or messages: a different result either way.
+        if (report && (!author.ok || !askersAuthor?.ok)) report.leftOut = true;
+        // The asker's name means someone else: only comparing both reads can tell.
+        else if (author.ok && askersAuthor?.ok && askersAuthor.value.id !== author.value.id) report = undefined;
         // People the asker can see are not always people every reader can: a shared conversation lists none.
         if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: author.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(messages.user_id, author.value.id));
       }
 
-      const results = await db
+      // In a shared conversation, only rooms every reader can read.
+      const found = await readHeldRows(audience, report, limit, ({ filter, mark, take }) => db
         .select({
+          shown: shownSql(roomReadableByAudienceSql(mark, messages.space_id, sql`${orgId}`)),
+          order: messages.created_at,
+          author: messageAuthorForAgents,
           id: messages.id,
           content: messages.content,
           user_name: audience
@@ -581,9 +608,12 @@ async function executeToolCallFor(
             eq(spaceMembers.user_id, _userId),
           ),
         )
-        .where(and(...conditions))
+        .where(and(...conditions, ...(filter ? [roomReadableByAudienceSql(filter, messages.space_id, sql`${orgId}`)] : [])))
         .orderBy(desc(messages.created_at))
-        .limit(limit);
+        .limit(take));
+      // `author` is the asker's view of the name, only to tell that it was held back.
+      if (report) report.leftOut ||= found.some((row) => row.author !== row.user_name);
+      const results = found.map(({ author: _author, ...row }) => row);
 
       // Resolve space names
       const spaceIds = [...new Set(results.map((r) => r.space_id))];
@@ -640,7 +670,6 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(tasks.org_id, orgId),
         eq(tasks.is_deleted, false),
-        ...(await taskReadConditions()),
       ];
 
       if (params.query) {
@@ -669,22 +698,31 @@ async function executeToolCallFor(
       }
       if (params.assignee_name) {
         const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId, lookup: true });
+        // The asker's own read lists the matches here, so it always differs.
+        if (!resolved.ok && report) report.leftOut = true;
         if (!resolved.ok) return { result: { error: 'Assignee is missing or ambiguous.', code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: resolved.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(tasks.assignee_id, resolved.value.id));
       }
       if (params.project_name) {
-        const rows = await db.select({ id: projects.id, name: projects.name }).from(projects)
-          .where(and(eq(projects.org_id, orgId), eq(projects.is_deleted, false), ...(await projectReadConditions()),
-            ilike(projects.name, `%${escapeSearchLike(String(params.project_name))}%`))).orderBy(desc(sql`lower(${projects.name}) = ${String(params.project_name).toLowerCase()}`), projects.name, projects.id).limit(51);
+        const projectReport: LeftOutReport = {};
+        const rows = await readHeldRows(audience, report && projectReport, 51, async ({ filter, mark, take }) => db
+          .select({ id: projects.id, name: projects.name, order: projects.id, shown: shownSql(projectVisibleToAudienceSql(mark)) }).from(projects)
+          .where(and(eq(projects.org_id, orgId), eq(projects.is_deleted, false), ...(await projectReadConditions(filter)),
+            ilike(projects.name, `%${escapeSearchLike(String(params.project_name))}%`))).orderBy(desc(sql`lower(${projects.name}) = ${String(params.project_name).toLowerCase()}`), projects.name, projects.id).limit(take));
+        // The asker's name may mean another project: only comparing both reads can tell.
+        if (projectReport.leftOut) report = undefined;
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.project_name).toLowerCase());
         const matches = exact.length ? exact : rows;
+        if (matches.length !== 1 && report) report.leftOut = false;
         if (matches.length !== 1) return { result: { error: matches.length ? 'Project name is ambiguous; use list_projects.' : 'Readable project not found.',
           code: matches.length ? 'PROJECT_AMBIGUOUS' : 'PROJECT_NOT_FOUND', matches: matches.slice(0, 20) }, citations: [] };
         conditions.push(eq(tasks.project_id, matches[0]!.id));
       }
 
-      const results = await db
+      const results = await readHeldRows(audience, report, 20, async ({ filter, mark, take }) => db
         .select({
+          shown: shownSql(taskVisibleToAudienceSql(mark)),
+          order: tasks.updated_at,
           id: tasks.id,
           number: tasks.number,
           title: tasks.title,
@@ -698,9 +736,9 @@ async function executeToolCallFor(
         .from(tasks)
         .innerJoin(projects, eq(tasks.project_id, projects.id))
         .leftJoin(users, eq(tasks.assignee_id, users.id))
-        .where(and(...conditions))
+        .where(and(...conditions, ...(await taskReadConditions(filter))))
         .orderBy(desc(tasks.updated_at))
-        .limit(20);
+        .limit(take));
 
       results.forEach((t) => {
         citations.push({
@@ -723,7 +761,6 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(tasks.org_id, orgId),
         eq(tasks.is_deleted, false),
-        ...(await taskReadConditions()),
         or(
           eq(tasks.assignee_id, _userId),
           sql`EXISTS (SELECT 1 FROM ${taskAssignees} WHERE ${taskAssignees.task_id} = ${tasks.id} AND ${taskAssignees.user_id} = ${_userId})`,
@@ -736,8 +773,10 @@ async function executeToolCallFor(
         conditions.push(sql`${tasks.status} NOT IN ('done', 'cancelled')`);
       }
 
-      const myResults = await db
+      const myResults = await readHeldRows(audience, report, 50, async ({ filter, mark, take }) => db
         .select({
+          shown: shownSql(taskVisibleToAudienceSql(mark)),
+          order: tasks.updated_at,
           id: tasks.id,
           number: tasks.number,
           title: tasks.title,
@@ -751,9 +790,9 @@ async function executeToolCallFor(
         .from(tasks)
         .innerJoin(projects, eq(tasks.project_id, projects.id))
         .leftJoin(users, eq(tasks.assignee_id, users.id))
-        .where(and(...conditions))
+        .where(and(...conditions, ...(await taskReadConditions(filter))))
         .orderBy(desc(tasks.updated_at))
-        .limit(50);
+        .limit(take));
 
       myResults.forEach((t) => {
         citations.push({
@@ -787,8 +826,10 @@ async function executeToolCallFor(
         }
       }
 
-      const [task] = await db
+      const [task] = await readHeldRows(audience, report, Infinity, async ({ filter, mark }) => db
         .select({
+          shown: shownSql(taskVisibleToAudienceSql(mark)),
+          order: tasks.id,
           id: tasks.id,
           number: tasks.number,
           title: tasks.title,
@@ -809,9 +850,9 @@ async function executeToolCallFor(
           eq(tasks.id, taskId),
           eq(tasks.org_id, orgId),
           eq(tasks.is_deleted, false),
-          ...(await taskReadConditions()),
+          ...(await taskReadConditions(filter)),
         ))
-        .limit(1);
+        .limit(1));
 
       if (!task) return { result: { error: 'Task not found' }, citations: [] };
 
@@ -847,8 +888,10 @@ async function executeToolCallFor(
 
       // Use the same live read boundary for children as for the parent.
       // Descriptions and old comments are not an authoritative subtask list.
-      const subtasks = await db
+      const subtasks = await readHeldRows(audience, report, Infinity, async ({ filter, mark }) => db
         .select({
+          shown: shownSql(taskVisibleToAudienceSql(mark)),
+          order: sql`(${tasks.sort_order}, ${tasks.number})::text`,
           id: tasks.id,
           number: tasks.number,
           title: tasks.title,
@@ -864,9 +907,9 @@ async function executeToolCallFor(
           eq(tasks.parent_task_id, task.id),
           eq(tasks.org_id, orgId),
           eq(tasks.is_deleted, false),
-          ...(await taskReadConditions()),
+          ...(await taskReadConditions(filter)),
         ))
-        .orderBy(tasks.sort_order, tasks.number);
+        .orderBy(tasks.sort_order, tasks.number));
 
       const taskUrl = `/tasks?task=${encodeURIComponent(`${task.project_prefix}-${task.number}`)}`;
       citations.push({
@@ -1117,21 +1160,22 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(projects.org_id, orgId),
         eq(projects.is_deleted, false),
-        ...(await projectReadConditions()),
       ];
       if (!includeArchived) {
         conditions.push(eq(projects.is_archived, false));
       }
-      const rows = await db
+      const rows = await readHeldRows(audience, report, Infinity, async ({ filter, mark }) => db
         .select({
+          shown: shownSql(projectVisibleToAudienceSql(mark)),
+          order: projects.name,
           id: projects.id,
           name: projects.name,
           prefix: projects.prefix,
           is_archived: projects.is_archived,
         })
         .from(projects)
-        .where(and(...conditions))
-        .orderBy(projects.name);
+        .where(and(...conditions, ...(await projectReadConditions(filter))))
+        .orderBy(projects.name));
       return { result: rows, citations: [] };
     }
 
