@@ -22,6 +22,7 @@ const KINDS: ReadonlyArray<{ kind: StorageKind; label: string; hint: string }> =
   { kind: 'trash', label: 'Trash', hint: 'Deleted files with all their versions, kept for 30 days.' },
   { kind: 'attachments', label: 'Files in chat, tasks and documents', hint: 'Counted once, even when attached in several places.' },
   { kind: 'clips', label: 'Clips', hint: 'Voice and video recordings.' },
+  { kind: 'downloads', label: 'Downloads of your data', hint: 'Zip files people made of what they can see, kept for 48 hours.' },
 ];
 
 function Amount({ bytes, label }: { bytes: number; label: string }) {

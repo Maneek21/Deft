@@ -34,6 +34,7 @@ import { adminListedDriveCondition, canHoldDocumentAccess, driveWithoutManagerCo
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentUpdated } from './document-access-events.js';
 import { endMemberFileLinksInTx } from './drive-file-links.js';
+import { endMemberExportsInTx } from './member-exports.js';
 import { lockAccountInTx } from './drive-locks.js';
 
 /** The pool by default, or a caller's transaction. */
@@ -87,6 +88,7 @@ export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userI
   }
   losses.push(await accessLossInTx(tx, { orgId, userIds: [userId] }));
   await endMemberFileLinksInTx(tx, orgId, userId, 'maker_left');
+  await endMemberExportsInTx(tx, orgId, userId, 'left');
   return losses;
 }
 

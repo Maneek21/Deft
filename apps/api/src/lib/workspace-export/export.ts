@@ -32,6 +32,10 @@ export type ExportOptions = Readonly<{
   databaseSchema?: string;
   batchSize?: number;
   onFetch?: (rows: number) => void;
+  /** Told the size of every write before it is made; one that throws stops the export. */
+  onBytes?: (bytes: number) => void;
+  /** What the archive says about attachment files that were not copied, in place of the command's own words. */
+  filesLeftOutReason?: string;
   /** Test seam: called after each JSON Lines record is written. */
   onRecord?: () => void;
   /** Test seam: runs after each dataset file is complete. */
@@ -73,6 +77,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
     const ctx: ExportContext = { orgId: workspace.id, scope };
     const writer = await ArchiveWriter.create(options.outDir);
     writer.onRecord = options.onRecord;
+    writer.onBytes = options.onBytes;
     try {
       await writer.writeJson('data/workspace.json', {
         id: workspace.id, name: workspace.name, slug: workspace.slug, timezone: workspace.timezone, created_at: workspace.created_at,
@@ -91,7 +96,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
         await options.afterDataset?.(dataset.path);
       }
       const attachments = await exportAttachments(snapshot, writer, ctx, options.uploadsDir,
-        { hooks: options.hooks, singleWorkspaceDatabase: options.singleWorkspaceDatabase });
+        { hooks: options.hooks, singleWorkspaceDatabase: options.singleWorkspaceDatabase, leftOutReason: options.filesLeftOutReason });
       datasets.push({ path: attachments.path, records: attachments.records });
       datasets.push(...await exportModules(snapshot, writer, ctx));
       await writeTranscripts(snapshot, writer, ctx);
@@ -117,7 +122,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
           datasets,
           not_included: NOT_INCLUDED,
         };
-        await writeReadme(writer, manifest, memberName, attachments.files_copied, documentsWritten);
+        await writeReadme(writer, manifest, memberName, attachments.files_copied, documentsWritten, options.filesLeftOutReason);
         await writer.writeJson('manifest.json', manifest);
       });
       return { root: writer.root, manifest };

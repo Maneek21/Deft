@@ -28,6 +28,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
       { name: 'Appearance', href: '/settings/appearance', description: 'Light or dark, and your accent colour.' },
       { name: 'Personal AI connections', href: '/settings/mcp-access', description: 'Connect Codex, Claude or another AI client acting as you.' },
       { name: 'Calendar connections', href: '/settings/calendar', description: 'Manage your external calendar subscriptions and personal Deft feed.' },
+      { name: 'Download your data', href: '/settings/your-data', description: 'A zip file with what you can see here.', roles: ['owner', 'admin', 'member'] },
     ],
   },
   {

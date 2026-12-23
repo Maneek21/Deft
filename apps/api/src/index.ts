@@ -44,6 +44,7 @@ import { taskRoutes } from './routes/tasks.js';
 import { taskImportRoutes } from './routes/task-imports.js';
 import { timeRoutes } from './routes/time.js';
 import { taskSignOffRoutes } from './routes/task-sign-offs.js';
+import { memberExportDownloadRoutes, memberExportRoutes } from './routes/member-exports.js';
 import { agentRoutes } from './routes/agent.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { searchRoutes } from './routes/search.js';
@@ -323,6 +324,11 @@ app.route('/api/invites', inviteRoutes);
 // mounted after authMiddleware below.
 app.route('/api/file-links', createPublicFileLinkRoutes());
 
+// A person's download of their own data: the browser sends a form with a pass
+// that works once (routes/member-exports.ts). Exactly this POST is open.
+app.on('POST', '/api/member-exports/download', defaultLimiter);
+app.route('/api/member-exports', memberExportDownloadRoutes);
+
 // Browser errors, reported by the web app to its own cell, signed in or not.
 // Hosted cells scrub and forward them; every other install keeps nothing.
 // Its own limits per session and per client address (routes/telemetry.ts).
@@ -456,6 +462,7 @@ app.route('/api/calendar', calendarRoutes);
 app.route('/api/events', eventRoutes);
 app.route('/api/agent-employees', agentEmployeeRoutes);
 app.route('/api/personal-agents', personalAgentRoutes);
+app.route('/api/member-exports', memberExportRoutes);
 app.route('/api/mcp-connections', mcpConnectionRoutes);
 app.route('/api/mcp-access', mcpAccessRoutes);
 app.route('/api/oauth', oauthProtectedRoutes);

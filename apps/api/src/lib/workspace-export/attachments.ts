@@ -368,6 +368,8 @@ export type AttachmentOptions = Readonly<{
    * the export stops if the database shows any other workspace.
    */
   singleWorkspaceDatabase?: boolean;
+  /** Why files are not copied, in place of the command's own words. */
+  leftOutReason?: string;
 }>;
 
 export type AttachmentSummary = Readonly<{
@@ -404,7 +406,7 @@ export async function exportAttachments(snapshot: Snapshot, writer: ArchiveWrite
   for await (const row of rows()) {
     const result = row.attached_as === 'ambiguous'
       ? { reason: 'Linked to more than one message or task, so Deft shows it to nobody.' }
-      : !copy ? NOT_COPIED
+      : !copy ? (options.leftOutReason ? { reason: options.leftOutReason } : NOT_COPIED)
         : await copyFile(writer, uploadsRoot, row, options.hooks ?? {});
     await list.write({
       id: row.id, filename: row.filename, mime_type: row.mime_type, size_bytes: row.size_bytes,

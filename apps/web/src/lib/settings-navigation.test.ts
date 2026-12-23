@@ -11,8 +11,8 @@ test('OAuth consent names the settings page where members can revoke access', ()
   assert.ok(consent.includes(`Settings → ${destination.name}`), `Expected Settings → ${destination.name}`);
 });
 
-test('members and guests see personal settings without admin destinations; members also see Task templates', () => {
-  for (const [role, more] of [['member', ['/settings/library']], ['guest', []]] as const) {
+test('members and guests see personal settings without admin destinations; members also see Download your data and Task templates', () => {
+  for (const [role, more] of [['member', ['/settings/your-data', '/settings/library']], ['guest', []]] as const) {
     const items = getSettingsNavGroups(role).flatMap((group) => group.items);
     assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/appearance', '/settings/mcp-access', '/settings/calendar', ...more, '/license']);
   }
