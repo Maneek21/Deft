@@ -105,6 +105,7 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (ofProject || bare === '/api/tasks/my') return { body: asked(ofProject ? data.tasks.filter((t) => t.project_id === ofProject[1]) : data.tasks, full) };
   if (bare === '/api/projects/p1/velocity') return { body: { average: 0 } };
   if (bare.endsWith('/dependencies')) return { body: { blocks: [], blocked_by: [], relates_to: [] } };
+  if (bare.endsWith('/sign-offs')) return { body: { requests: [], can_ask: true } };
   if (bare.endsWith('/references')) return { body: { references: [] } };
   if (bare.endsWith('/module-records')) return { body: { links: [], total: 0, limit: 25, offset: 0, next_offset: null } };
   if (bare.startsWith('/api/')) return { body: [] };
@@ -903,7 +904,8 @@ for (const retry of [false, true]) {
       await hold(page, 'POST /api/tasks/t4/comments');
       await (retry ? panel.getByRole('button', { name: 'Retry' }) : send).click();
       await panel.getByRole('button', { name: 'Sending...' }).waitFor();
-      await words.click();
+      // Not where the first click was: two clicks there this soon are a double click, which selects the word.
+      await words.click({ position: { x: 60, y: 12 } });
       for (const key of keys) await page.keyboard.press(key);
       // The browser tells the editor of a moved cursor a moment after the key, later than this can type.
       await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
@@ -3136,4 +3138,65 @@ test('a date typed into the due date filter stays as typed, and the list follows
   const until = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_to=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
   assert.ok(until.every((date: string) => date === '2027-01-15'), until.join(' '));
   assert.deepEqual(errors, []);
+});
+
+const REQUEST = {
+  id: 'r1', status: 'waiting', version: 'f1', changed: null, person: { id: 'u-priya', name: 'Priya Shah' }, asked_by: { id: 'u-leo', name: 'Leo Brandt' },
+  file: { id: 'f1', name: 'poster.pdf' }, note: 'Print tonight', comment: null, asked_at: '2026-12-01T09:00:00.000Z', closed_at: null, person_unavailable: false, can_answer: true, can_take_back: false,
+};
+const SIGNED = { ...REQUEST, status: 'signed_off', closed_at: '2026-12-02T09:00:00.000Z', can_answer: false };
+const POSTER = { id: 'f1', filename: 'poster.pdf', mime_type: 'application/pdf', size_bytes: 2048, storage_key: 'k', created_at: '2026-12-01T09:00:00.000Z', can_remove: true };
+const answers = (page: any, next: Record<string, unknown>) => page.evaluate((more: any) => { Object.assign((window as any).__deftTestData.answers, more); }, next);
+const cardMark = (page: any) => page.locator('[data-task-card="t4"] [data-sign-off]').first();
+const OPEN_TASK = '/tasks?project=p1&view=board&task=FEST-4';
+
+test('after a change here the open task and its card say Changed since, without the live connection', async (t) => {
+  for (const change of ['title', 'file'] as const) {
+    const changed = { ...SIGNED, changed: change === 'file' ? 'file_gone' : 'text', file: change === 'file' ? { id: null, name: 'poster.pdf' } : null };
+    const { page, errors } = await open(t, {
+      at: OPEN_TASK, tasks: [{ ...TASKS[0], sign_off: { state: 'signed_off', person_name: 'Priya Shah' } }, ...TASKS.slice(1)],
+      answers: { 'GET /api/tasks/t4/sign-offs': { requests: [{ ...SIGNED, ...(change === 'title' ? { file: null } : {}) }], can_ask: true }, 'GET /api/tasks/t4/attachments': [POSTER] },
+    });
+    const panel = panelOf(page);
+    await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    assert.equal(await cardMark(page).getAttribute('data-sign-off'), 'signed_off');
+    await answers(page, { 'GET /api/tasks/t4/sign-offs': { requests: [changed], can_ask: true } });
+    if (change === 'title') {
+      await panel.getByRole('tab', { name: /^Activity/ }).click();
+      await panel.getByText('No activity yet').waitFor();
+      await answers(page, { 'GET /api/tasks/t4/activity': [{ id: 'a1', action: 'title_changed', field: 'title', old_value: 'Saddle stitch and trim', new_value: 'Fold and trim', user_name: 'Priya Shah', user_id: 'u-priya', created_at: '2026-12-03T09:00:00.000Z' }] });
+      await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+      await panel.getByLabel('Task title').fill('Fold and trim');
+      await panel.getByText('Saddle stitch and trim').waitFor();
+    } else {
+      await panel.getByRole('tab', { name: /^Attachments/ }).click();
+      await panel.getByRole('button', { name: 'Remove poster.pdf' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+    }
+    await panel.getByText(/Changed since/).waitFor();
+    await panel.getByRole('button', { name: 'Ask again' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a guest who is asked finds the file and the two buttons on the task, and signs off', async (t) => {
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, {
+      at: OPEN_TASK, width, user: { role: 'guest' }, projects: [{ ...PROJECT, can_add_tasks: false }],
+      answers: { 'GET /api/tasks/t4/sign-offs': { requests: [REQUEST], can_ask: false }, 'GET /api/tasks/t4/attachments': [{ ...POSTER, can_remove: false }] },
+    });
+    const part = panelOf(page).getByRole('region', { name: 'Sign-off' });
+    await part.getByText('Waiting for Priya Shah to sign off.').waitFor();
+    await part.getByRole('button', { name: 'poster.pdf' }).waitFor();
+    await part.getByText('Print tonight').waitFor();
+    assert.deepEqual(await part.getByRole('button').allTextContents(), ['poster.pdf', 'Sign off', 'Ask for changes', 'Show history']);
+    await answers(page, { 'GET /api/tasks/t4/sign-offs': { requests: [SIGNED], can_ask: false } });
+    await part.getByRole('button', { name: 'Sign off', exact: true }).press('Enter');
+    await part.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    assert.equal(await sent(page, 'POST', '/api/tasks/t4/sign-offs/r1/answer'), 1);
+    assert.deepEqual(await part.getByRole('button').allTextContents(), ['poster.pdf', 'Show history']);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(errors, []);
+  }
 });

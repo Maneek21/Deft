@@ -176,6 +176,7 @@ after switching them off.
   note it was moved from, once the document is deleted.
 - Hours people wrote down on tasks. An owner or admin can download them from the
   **Hours** page.
+- Sign-offs of tasks: the requests, the answers and their comments.
 - Notifications, agent actions and approvals, agent run history, AI memory,
   generated briefings and standups.
 - Every credential and secret Deft stores: passwords, sessions, tokens, API

@@ -4,7 +4,7 @@ import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
 
-import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useState, useEffect, useCallback, useMemo, useReducer, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
@@ -50,6 +50,8 @@ import { branchNameKey, CopyBranchNameButton } from './copy-branch-name-button';
 import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
+import { TaskSignOff } from './task-sign-off';
+import { signOffActivityText, type SignOffMark } from '@/lib/task-sign-offs';
 import {
   ArrowLeft,
   Calendar,
@@ -142,6 +144,10 @@ type Task = {
   recurrence: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
   // Task 4.11 — skill-defined custom field payload (deal_value, contact, etc).
   metadata?: Record<string, any> | null;
+  /** The version of the title and description this is (a sign-off names it). */
+  text_version?: string;
+  /** Where its sign-off stands, as cards and rows show it. */
+  sign_off?: SignOffMark | null;
   created_at: string;
   updated_at: string;
 };
@@ -1104,11 +1110,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (activeTaskId.current !== id) return;
       attachmentRead.current.arrived.add(file.id);
       setAttachments((current) => [...current.filter((known) => known.id !== file.id), file]);
+      countChange();
     },
     onFailed: (id, file) => {
       if (activeTaskId.current !== id) toastRef.current({ message: `"${file.name}" did not upload. Open its task to try again.`, tone: 'error' });
     },
   }));
+  /** Counts what this person changed here: the sign-off, and an open Activity tab, are then read again. */
+  const [changes, countChange] = useReducer((count: number) => count + 1, 0);
   const uploadOfTask = () => uploads.of(taskId);
   const { upload, largeFile } = useSyncExternalStore(uploads.subscribe, uploadOfTask, uploadOfTask);
   useEffect(() => () => uploads.stopAll(), [uploads]);
@@ -1151,6 +1160,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (!stillOpen()) return;
       setTask(previous => previous?.id === taskId ? { ...previous, ...result } : previous);
       if (task?.id === taskId) onUpdated({ ...task, ...result });
+      countChange();
     },
   });
   /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
@@ -1158,6 +1168,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     if (!stillOpen()) return;
     setTask(changed);
     onUpdated(changed);
+    countChange();
+  };
+  /** The mark of the sign-off as it was read a moment ago, for the task here and its card or row. */
+  const showMark = (mark: SignOffMark | null) => {
+    if (!stillOpen() || task?.id !== taskId) return;
+    if (task.sign_off?.state === mark?.state && task.sign_off?.person_name === mark?.person_name) return;
+    setTask((current) => current?.id === taskId ? { ...current, sign_off: mark } : current);
+    onUpdated({ ...task, sign_off: mark });
   };
   useEffect(() => {
     if (!unlisted || access.current.refused) return;
@@ -1356,6 +1374,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
       if (res.ok) {
         removedFiles.current.add(file.id);
         setAttachments((current) => current.filter((known) => known.id !== file.id));
+        countChange();
         return;
       }
       toast({ message: await deletedProjectText(res) ?? `"${file.filename}" could not be removed. ${res.status === 404 ? 'It may be gone already, or you may no longer be allowed to remove it.' : 'Try again.'}`, tone: 'error' });
@@ -1540,7 +1559,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
 
   useEffect(() => {
     if (activeTab === 'activity') loadActivity();
-  }, [activeTab, loadActivity]);
+  }, [activeTab, loadActivity, changes]);
 
   // Title edit with debounce
   const handleTitleChange = (value: string) => {
@@ -2094,6 +2113,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
               </button>
             </div>
           )}
+
+          <TaskSignOff taskId={taskId} files={attachments} textVersion={task.text_version} changes={changes}
+            onTextOutdated={() => void loadTask(true)} onFilesOutdated={() => void loadAttachments()} onMark={showMark} onActed={() => { if (activeTab === 'activity') void loadActivity(); }} />
 
           {/* Mobile expand/collapse toggle */}
           {isMobile && (
@@ -2813,7 +2835,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                             </span>
                           </>
                         ) : (
-                          <>{taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
+                          <>{signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
                         )}
                         {!!a.field && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>

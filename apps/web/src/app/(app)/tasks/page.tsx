@@ -68,6 +68,7 @@ import {
 import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
+import type { SignOffMark } from '@/lib/task-sign-offs';
 
 type Task = {
   id: string;
@@ -101,6 +102,7 @@ type Task = {
   subtask_count: number;
   subtask_done_count: number;
   estimation?: string | null;
+  sign_off?: SignOffMark | null;
   created_at: string;
   updated_at: string;
 };
@@ -613,8 +615,10 @@ export default function TasksPage() {
   // change at once, more of them once a second. The table reads its page again: its order, filters and
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const signedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
+    signedTaskIdsRef.current = new Set(tasks.filter((task) => task.sign_off).map((task) => task.id));
   }, [tasks]);
 
   useEffect(() => {
@@ -647,6 +651,10 @@ export default function TasksPage() {
       if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')) changes.everything();
       else changes.changed(ids);
     };
+    // No list shows a description, but the mark of a sign-off says whether it changed.
+    const onDescription = (payload: TaskEventPayload) => {
+      if (taskEventIds(payload).some((id) => signedTaskIdsRef.current.has(id))) onTaskEvent(payload);
+    };
     const onDeleted = (payload: TaskEventPayload) => {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
@@ -668,6 +676,7 @@ export default function TasksPage() {
     socket.on('task:created', onTaskEvent);
     socket.on('task:updated', onTaskEvent);
     socket.on('task:bulk_updated', onTaskEvent);
+    socket.on('task:description_changed', onDescription);
     socket.on('task:deleted', onDeleted);
     socket.on('disconnect', onLost);
     socket.on('presence:init', onBack);
@@ -681,6 +690,7 @@ export default function TasksPage() {
       socket.off('task:created', onTaskEvent);
       socket.off('task:updated', onTaskEvent);
       socket.off('task:bulk_updated', onTaskEvent);
+      socket.off('task:description_changed', onDescription);
       socket.off('task:deleted', onDeleted);
     };
   }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);

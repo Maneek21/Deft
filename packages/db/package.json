@@ -23,7 +23,8 @@
     "./task-imports": "./src/task-import-schema.ts",
     "./space-sections": "./src/space-section-schema.ts",
     "./project-updates": "./src/project-update-schema.ts",
-    "./task-time": "./src/task-time-schema.ts"
+    "./task-time": "./src/task-time-schema.ts",
+    "./task-sign-offs": "./src/task-sign-off-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

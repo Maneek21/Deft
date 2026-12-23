@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
-import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
@@ -69,8 +69,12 @@ import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-
 import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
+import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
 
 export const taskRoutes = new Hono();
+
+/** What a change of a task answers: its row, the version of the text in it, and the mark of its sign-off now. */
+const CHANGED_TASK = { ...getTableColumns(tasks), text_version: textVersionSql, sign_off: signOffMarkSql };
 
 // Whatever a request would change about a task, nothing changes in a deleted
 // project. Names that share the place of a task's id ("bulk", "labels") are
@@ -366,6 +370,7 @@ taskRoutes.get('/my', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_prefix: projects.prefix,
     })
@@ -700,6 +705,7 @@ taskRoutes.get('/table', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -1161,6 +1167,8 @@ taskRoutes.get('/:id', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      text_version: textVersionSql,
+      sign_off: signOffMarkSql,
       project_name: projects.name,
       project_deleted: projects.is_deleted,
       project_prefix: projects.prefix,
@@ -1811,6 +1819,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
       is_deleted: tasks.is_deleted,
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
+      sign_off: signOffMarkSql,
       assignee_name: users.name,
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
@@ -2454,7 +2463,7 @@ taskRoutes.patch('/:id', async (c) => {
         const [updated] = await tx.update(tasks)
           .set(updateData)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .returning();
+          .returning(CHANGED_TASK);
         if (!updated) {
           taskDeleted = true;
           return null;
@@ -2492,7 +2501,7 @@ taskRoutes.patch('/:id', async (c) => {
       const [updated] = await db.update(tasks)
         .set(updateData)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-        .returning();
+        .returning(CHANGED_TASK);
       if (!updated) taskDeleted = true;
       else await writeActivity(db);
       updatedTask = updated ?? null;
@@ -3000,6 +3009,8 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      /** The safety check refused it: nobody can open it. */
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(taskAttachments)
       .innerJoin(files, and(
         eq(taskAttachments.file_id, files.id),
@@ -3020,6 +3031,7 @@ taskRoutes.get('/:id/attachments', async (c) => {
       storage_key: files.storage_key,
       created_at: files.created_at,
       uploaded_by: files.uploaded_by,
+      refused: sql<boolean>`${files.processing_status} = 'blocked'`,
     }).from(files)
       .where(and(eq(files.task_id, taskId), eq(files.org_id, user.org_id)))
       .orderBy(desc(files.created_at));

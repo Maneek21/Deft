@@ -51,6 +51,7 @@ async function giveItems(world: AccessWorld): Promise<Item[]> {
     if (type === 'document_access_request') return id(world.requests);
     if (type === 'agent_action') return id(world.actions);
     if (type === 'wiki_page') return id(world.wiki);
+    if (type === 'task_sign_off') return id(signOffs);
     return Array.from({ length: 4 }, () => randomUUID());
   };
   /** A notice's metadata and link: whatever else it names, each with a rule of its own. */
@@ -65,6 +66,10 @@ async function giveItems(world: AccessWorld): Promise<Item[]> {
     const message = pick(world.messages);
     return { metadata, link: chance(0.3) ? `/chat?space=${message.space_id}&message=${message.id}` : null };
   };
+  const signOffs = world.tasks.map((task) => ({
+    id: randomUUID(), org_id: org, task_id: task.id, asked_by: pick(world.people), person_id: pick(world.people), version: 'v', status: 'signed_off', closed_at: new Date(),
+  }));
+  await world.insert('task_sign_offs', signOffs);
   const rows: Array<Record<string, unknown>> = [];
   const add = (user_id: string, source_type: string, source_id: string, metadata: Record<string, unknown>, link: string | null, kind = 'test') => {
     const item = randomUUID();
@@ -124,7 +129,9 @@ for (const seed of [20261223, 7, 4242]) {
         const together = await filterVisibleAttentionItemsForDelivery(items);
         const shown = new Set(together.map((item) => item.id));
         assert.equal(shown.size, together.length, 'no item twice');
-        const wrong = items.filter((item) => shown.has(item.id) !== alone.has(item.id) || shown.has(item.id) !== reference.has(item.id));
+        const wrong = items.filter((item) => shown.has(item.id) !== alone.has(item.id)
+          // Release 170 had no items about sign-offs: the others must be as it had them.
+          || (item.source_type !== 'task_sign_off' && shown.has(item.id) !== reference.has(item.id)));
         assert.deepEqual(wrong.map((item) => describe(world, item)), [], `${when}: ${wrong.length} of ${items.length} differ`);
         for (const item of items) for (const key of [item.source_type, `role ${world.roleOf.get(item.user_id)}`]) {
           const count = tally.get(key) ?? { shown: 0, hidden: 0 };

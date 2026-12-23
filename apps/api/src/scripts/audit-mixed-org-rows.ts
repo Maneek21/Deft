@@ -261,6 +261,7 @@ export const UNCONSTRAINED_REFS: Array<[child: string, col: string, parent: stri
   ['tasks', 'recurrence_source_id', 'tasks'],
   ['note_folders', 'parent_folder_id', 'note_folders'],
   ['files', 'task_id', 'tasks'],
+  ['task_sign_offs', 'file_id', 'files'],
   ['agent_session_turns', 'space_id', 'spaces'],
   ['agent_session_turns', 'triggering_message_id', 'messages'],
   ['agent_cooperative_log', 'session_turn_id', 'agent_session_turns'],
@@ -460,6 +461,8 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['space_sections', 'user_id'],
   ['space_section_channels', 'user_id'],
   ['task_time_entries', 'user_id'],
+  ['task_sign_offs', 'asked_by'],
+  ['task_sign_offs', 'person_id'],
   ['channel_hooks', 'created_by'],
   ['channel_hooks', 'revoked_by'],
   // A hook's sender is a users.kind = system row with no org_members row by

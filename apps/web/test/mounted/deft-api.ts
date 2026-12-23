@@ -44,6 +44,7 @@ function route(path: string, method: string): Route {
   }
   if (path === '/api/groups' && method === 'GET') return { body: [] };
   if (path === '/api/tasks/search' && method === 'GET') return { body: [] };
+  if (/^\/api\/tasks\/[^/]+\/sign-offs$/.test(path) && method === 'GET') return { body: { requests: [], can_ask: true } };
   return { body: {} };
 }
 
