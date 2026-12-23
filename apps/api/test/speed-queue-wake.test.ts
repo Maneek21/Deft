@@ -1303,7 +1303,7 @@ test('writers: no holder hints and no lease notices; a renewal is the plain stat
   assert.match(renew, /RETURNING id\n/);
 });
 
-test('writer SQL: due-now marker on run times; a release sends a due-now wake only when a waiter of its space is visible', () => {
+test('writer SQL: due-now marker on run times; a release sends a due-now wake only when a waiter of its workspace is visible', () => {
   const helpers = sourceOf('queue-wake-sql.ts');
   assert.match(functionBody(helpers, 'export function queueWakeNotify('),
     /CASE WHEN \(\$\{at\}\)::timestamptz <= now\(\) THEN '!' ELSE '' END/, 'a run time due at write says so');
@@ -1311,7 +1311,8 @@ test('writer SQL: due-now marker on run times; a release sends a due-now wake on
   assert.match(release, /queueWakeNotify\(sql`\$\{row\}\.queue`, sql`now\(\)`\)/, 'the wake is a due-now notice');
   assert.match(release, /WHERE EXISTS \(/, 'sent only when a waiter is visible');
   assert.match(release, /waiting\.run_at <= now\(\)/, 'only a due waiter');
-  assert.match(release, /waiting\.data->>'spaceId' = \$\{row\}\.data->>'spaceId'/, 'of the same space');
+  assert.match(release, /waiting\.org_id = \$\{row\}\.org_id/, 'of the same workspace');
+  assert.doesNotMatch(release, /spaceId|count\(/, 'whichever its space, however many replies run: the claim decides');
   assert.match(release, /\$\{row\}\.name = 'agent-reply'/, 'nothing for any other job');
 });
 

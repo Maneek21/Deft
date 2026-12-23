@@ -34,13 +34,16 @@ function queueWakeSend(payload: SQL): SQL {
 
 /**
  * For a reply that stops running (completed, retried, deferred; `row`: id,
- * queue, name, org_id, data): when a reply of the same space is due and
- * waiting in the settling statement's snapshot, the space is free now, so
- * send a due-now notice (`<queue>:<ms>!`). Nothing otherwise, and nothing
- * for any other job. Inside the settling statement: no extra statement. A
- * waiter the statement cannot see (committed after its snapshot) is claimed
- * by the poll at the holder's lease end, which the queue's empty claims
- * report (queues.ts dequeueJob), or at the latest by the fixed fallback.
+ * queue, name, org_id): when another reply of the same workspace is due and
+ * waiting in the settling statement's snapshot, it may run now, so send a
+ * due-now notice (`<queue>:<ms>!`). Whether it really may is the claim's to
+ * decide: replies ending and claims under way do not see each other here, so
+ * a count of running replies could say no when the answer is yes. Nothing
+ * when none waits, and nothing for any other job. Inside the settling
+ * statement: no extra statement. A waiter the statement cannot see (committed
+ * after its snapshot) is claimed by the poll at the holder's lease end, which
+ * the queue's empty claims report (queues.ts dequeueJob), or at the latest by
+ * the fixed fallback.
  */
 export function queueWakeReplyRelease(row: SQL): SQL {
   return sql`CASE WHEN ${row}.name = 'agent-reply' THEN coalesce((
@@ -49,7 +52,7 @@ export function queueWakeReplyRelease(row: SQL): SQL {
       SELECT 1 FROM job_queue waiting
       WHERE waiting.status = 'pending' AND waiting.queue = ${row}.queue AND waiting.name = 'agent-reply'
         AND waiting.id <> ${row}.id AND waiting.run_at <= now()
-        AND waiting.org_id = ${row}.org_id AND waiting.data->>'spaceId' = ${row}.data->>'spaceId'
+        AND waiting.org_id = ${row}.org_id
     )), true) END`;
 }
 
