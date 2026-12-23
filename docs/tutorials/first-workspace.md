@@ -16,6 +16,10 @@ Post this message:
 
 **Check:** the message appears in `launch-room` under your name. Public means visible within your workspace; it does not publish the conversation on the web.
 
+### Pin what people look for
+
+Pin a message from its **…** menu or its pin button, and it stays in the bar above the chat. Links in it can be opened from the bar: up to three stand there, and **+2 more** opens the list of pinned messages with all of them. A press on the rest of a row goes to the message. When a pinned message is edited, deleted or unpinned, the bar changes for everyone who has the channel open.
+
 ## 2. Create a project
 
 Use **Create project** beside Projects. Name it **Launch pilot** and enter **LNCH** in **Prefix**. Use two to six characters. Deft removes spaces and capitalizes the prefix.
