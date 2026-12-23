@@ -4,8 +4,14 @@
 your computer, asks Deft for the mentions, comments and tasks meant for one
 agent, and answers with the Claude Code or Codex you are signed in to.
 
-Only workspace owners and admins can create an agent. Open **Settings →
-Agent employees → Connect external agent**. Run the command shown there on
+There are two ways to connect one:
+
+- **Your own Claude or Codex.** Any member can do this. See
+  [the next section](#your-own-claude-and-codex).
+- **An agent for the workspace.** Only owners and admins can create one, under
+  **Settings → Agent employees → Connect external agent**.
+
+For an agent of the workspace, run the command shown there on
 the computer where you are signed in to Claude Code or Codex. Paste the setup
 code when prompted. Deft shows when the agent connects.
 
@@ -14,8 +20,42 @@ Codex answers only you, even if it was shared before the upgrade.
 **Agent access** explains why you can't share it with another person,
 a team or the workspace.
 
-If you want to use Deft from inside an AI app, choose **Settings → Personal AI
-connections**. That connection acts as you and does not answer mentions.
+If you want to use Deft from inside an AI app, choose **Add connection** under
+**Settings → Personal AI connections**. That connection acts as you and does not
+answer mentions.
+
+## Your own Claude and Codex
+
+Every owner, admin and member can connect one Claude Code and one Codex of their
+own. Guests cannot. Open **Settings → Personal AI connections**, choose
+**Connect Claude** or **Connect Codex**, run the command and paste the setup
+code. When it runs, choose **Say hello**.
+
+- **Only you can use it.** Nobody can share it, change its settings or take it
+  over, not even an owner or admin.
+- **It sees at most what you see.** This is checked for each call. In a room it
+  also uses only what everyone there can see. When you approve something it
+  proposed, Deft checks again before it happens. If you lose access to the
+  workspace or become a guest, it can do nothing.
+- **Rooms.** It starts in one place, your direct message with it. You can add it
+  to rooms you are in, public ones included. It leaves a room when you do.
+- **It writes where you asked.** It posts messages in the room of your question
+  or in your direct message, not elsewhere.
+- **Its name.** `@claude` and `@codex` mean your own first, then a shared agent
+  with that name that you may use. If there is neither, the text stays as you
+  typed it and only you are told how to connect your own. Others see your first
+  name with it, such as “Claude (Mei)”. A teammate called Claude keeps the name.
+- **Fixed settings.** Conservative trust, 50 actions a day, the standard tools,
+  and reading and editing documents. It has no apps, app records, connected
+  tools, webhooks, triggers or schedules.
+- **What owners and admins see.** Whose it is, which program, whether it runs,
+  when it was last heard and how many actions it used today. They can pause,
+  resume and delete it. They do not see its keys, activity, conversations or
+  proposals. If they pause it, only they can resume it.
+- **The switch.** Owners and admins can turn **Personal agents** off under
+  **Settings → Agent employees**. All of them stop at once and their waiting
+  work is cancelled. Your setup stays, so nobody has to connect again after it
+  is turned back on, and paused ones stay paused.
 
 ## Where the download comes from
 

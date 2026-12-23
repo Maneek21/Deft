@@ -29,7 +29,11 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## AI and agents
 
-- Only workspace owners and admins can create agents. An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
+- Only workspace owners and admins can create shared agents. Every member can connect one [Claude Code and one Codex of their own](agent-bridge.md#your-own-claude-and-codex); guests cannot.
+- Your own Claude or Codex has fixed settings: it proposes changes for your approval and takes at most 50 actions a day. It has no apps, app records, connected tools, webhooks, triggers or schedules, and it does not run plans. Team details and workloads, calendar events and work records are not available to it either.
+- Your own Claude or Codex writes messages only where you asked it. In a direct message with you, it cannot post to a room; ask it in that room instead.
+- Before going back to 171, turn **Personal agents** off under **Agent employees** and pause the ones that are connected. 171 does not know the switch or these limits.
+- An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
 - When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
 - Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.

@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- **Your own Claude and Codex.** Every member can connect their own Claude Code and Codex under **Settings → Personal AI connections** and reach them as `@claude` and `@codex`. Only their owner can use them, and they see at most what their owner sees. Owners and admins can pause or delete them, and switch them off for the workspace under **Agent employees**.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
