@@ -9,6 +9,7 @@ import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { agentNoteVisibleSql } from '../retrieve-context.js';
 import { canReadMessage, canReadTask } from './attachments.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
+import { personalWriteRefusal } from './personal-access.js';
 import { roomLookupRefusal, WRITE_TOOL_PLACES } from './room-reads.js';
 import type { ToolContext } from './types.js';
 
@@ -21,7 +22,7 @@ export async function roomToolRefusal(tool: string, args: Record<string, unknown
   if (!ctx.room) return null;
   const refusal = roomLookupRefusal(tool, ctx.room);
   if (refusal || !WRITE_TOOL_PLACES[tool] || WRITE_TOOL_PLACES[tool] === 'work') return refusal;
-  return await roomWriteRefusal(tool, args, ctx) ?? await employeeMentionWriteError(tool, args, ctx);
+  return await personalWriteRefusal(tool, args, ctx) ?? await roomWriteRefusal(tool, args, ctx) ?? await employeeMentionWriteError(tool, args, ctx);
 }
 
 /** Check references before a write can disclose its target, create a DM or

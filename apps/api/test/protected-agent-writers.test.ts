@@ -58,6 +58,12 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/ensure-defty-membership.ts|function backfillDeftyEmployeeRows|insert agent_employees': { n: 1, why: "Defty's own system row for a workspace without one; insert only" },
   // Creating a new agent: a new agent is never owner or admin.
   'routes/agent-employees.ts|POST /|insert agent_employees': { n: 1, why: 'creates a new member-level agent' },
+  // A member's own Claude or Codex: always a new member-level agent, or its owner's own keys.
+  'lib/personal-agents.ts|function connectPersonalAgent|insert agent_employees': { n: 1, why: 'creates a new member-level agent for the caller, under the lock of their membership' },
+  'lib/personal-agents.ts|function connectPersonalAgent|insert agent_employee_skills': { n: 1, why: 'the workspace skill of that new agent' },
+  'lib/personal-agents.ts|function issueKeys|issue mcp_tokens': { n: 1, why: 'helper; for the new agent in the transaction that makes it, and in renewPersonalAgentKeys inside the choke point' },
+  'lib/personal-agents.ts|function issueKeys|issue agent_channel_tokens': { n: 1, why: 'helper; for the new agent in the transaction that makes it, and in renewPersonalAgentKeys inside the choke point' },
+  'lib/personal-agents.ts|function renamePersonalAgents|update agent_employees': { n: 1, why: 'writes only the name, which follows the name of the person who made it' },
   // Removing a member through Members: the membership locked path decides first.
   'routes/members.ts|function endWorkspaceAccess|update mcp_tokens': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },
   'routes/members.ts|function endWorkspaceAccess|update api_keys': { n: 1, why: 'removal, after authorizeMembershipOperation under lockMembership (lib/membership-guard.ts)' },

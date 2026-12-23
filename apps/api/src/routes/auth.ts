@@ -1,3 +1,4 @@
+import { renamePersonalAgents } from '../lib/personal-agents.js';
 import { isDatabaseFailure } from '../lib/database-connection-errors.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -772,6 +773,8 @@ authRoutes.patch('/me', async (c) => {
       notification_preferences: users.notification_preferences,
       show_read_receipts: users.show_read_receipts,
     });
+
+    if (updates.name !== undefined) await renamePersonalAgents(payload.id);
 
     return c.json({ success: true, user: { ...updated, role: membership.role } });
   } catch (err) {

@@ -24,6 +24,7 @@
 // and falls back to env when missing — see `resolveApiKey` and `getModelConfig`
 // in llm.ts.
 
+import { writeAiConfig } from './personal-agent-rule.js';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -106,7 +107,7 @@ async function readStored(orgId: string): Promise<OrgAIConfigStored> {
 }
 
 async function writeStored(orgId: string, next: OrgAIConfigStored): Promise<void> {
-  await db.update(orgs).set({ ai_config: next }).where(eq(orgs.id, orgId));
+  await writeAiConfig(orgId, next, db);
 }
 
 /**

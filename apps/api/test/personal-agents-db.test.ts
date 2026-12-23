@@ -1,0 +1,524 @@
+/**
+ * Every member's own Claude and Codex (lib/personal-agents.ts), through the
+ * routes people and agents use.
+ *
+ * Run:
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/personal-agents-db.test.ts
+ */
+import { afterEach, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { Hono } from 'hono';
+import { sql } from 'drizzle-orm';
+import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { setEmbedConfig } from '../src/lib/embed.js';
+import { renamePersonalAgents } from '../src/lib/personal-agents.js';
+import { agentChannelRoutes } from '../src/routes/agent-channel.js';
+import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
+import { agentRoutes } from '../src/routes/agent.js';
+import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
+import { memberRoutes } from '../src/routes/members.js';
+import { messageRoutes } from '../src/routes/messages.js';
+import { orgRoutes } from '../src/routes/org.js';
+import { personalAgentRoutes } from '../src/routes/personal-agents.js';
+import { spaceRoutes } from '../src/routes/spaces.js';
+
+const options = { skip: !safeTestDatabaseUrl() };
+type Workspace = Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
+type Reply = { status: number; body: any };
+type Own = { id: string; userId: string; slug: string; name: string; mcp: string; channel: string };
+
+let ws: Workspace;
+let owner: string, admin: string, mei: string, bob: string, guest: string, general: string;
+
+const app = new Hono();
+app.route('/mcp', mcpServerV1Routes);
+app.route('/channel', agentChannelRoutes);
+app.use('/web/*', async (c, next) => {
+  const id = c.req.header('x-user')!, orgId = c.req.header('x-org')!;
+  const [row] = (await ws.run(sql`SELECT role FROM org_members WHERE org_id = ${orgId} AND user_id = ${id}`)).rows as Array<{ role: string }>;
+  c.set('user' as never, { id, org_id: orgId, role: row?.role ?? 'member' } as never);
+  await next();
+});
+app.route('/web/personal', personalAgentRoutes);
+app.route('/web/agents', agentEmployeeRoutes);
+app.route('/web/agent', agentRoutes);
+app.route('/web/spaces', spaceRoutes);
+app.route('/web/messages', messageRoutes);
+app.route('/web/members', memberRoutes);
+app.route('/web/org', orgRoutes);
+
+async function web(user: string, method: string, path: string, body?: unknown, orgId = ws.orgId): Promise<Reply> {
+  const response = await app.request(`/web${path}`, {
+    method, headers: { 'content-type': 'application/json', 'x-user': user, 'x-org': orgId }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: response.status, body: await response.json().catch(() => null) };
+}
+
+async function mcp(key: string, method: string, params: object = {}, event?: string): Promise<Reply> {
+  const response = await app.request('/mcp', {
+    method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(event ? { 'x-deft-channel-event': event } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+async function tool(agent: Own, name: string, args: object = {}, event?: string): Promise<{ error: boolean; text: string }> {
+  const { status, body } = await mcp(agent.mcp, 'tools/call', { name, arguments: args }, event);
+  assert.ok(body.result, `${name}: ${status} ${JSON.stringify(body)}`);
+  return { error: body.result.isError === true, text: body.result.content[0].text };
+}
+/** 200: the key was accepted (the empty request itself is not). */
+const channelStatus = async (agent: Own) => {
+  const { status } = await app.request('/channel/connect', { headers: { authorization: `Bearer ${agent.channel}` } });
+  return status === 400 ? 200 : status;
+};
+
+async function connect(user: string, program: 'claude' | 'codex' = 'claude'): Promise<Own> {
+  const made = await web(user, 'POST', '/personal', { program });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const { agent, keys } = made.body;
+  return { id: agent.id, userId: agent.user_id, slug: agent.slug, name: agent.name, ...keys };
+}
+const rows = async (query: ReturnType<typeof sql>) => (await ws.run(query)).rows as any[];
+const seats = async (userId: string) => (await rows(sql`SELECT space_id FROM space_members WHERE user_id = ${userId}`)).map((row) => row.space_id);
+const dmOf = async (agent: Own) => (await rows(sql`SELECT s.id FROM spaces s JOIN space_members m ON m.space_id = s.id WHERE m.user_id = ${agent.userId} AND s.type = 'dm'`))[0].id as string;
+/** A question of `asker` in `spaceId` that the agent has in hand. */
+async function ask(agent: Own, spaceId: string, asker: string, status = 'delivered'): Promise<string> {
+  const id = randomUUID(), message = await ws.say(spaceId, asker);
+  const claimed = status === 'delivered';
+  await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status,
+      claim_owner, claim_token, claimed_at, lease_expires_at, delivered_at)
+    VALUES (${id}, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${spaceId}, ${asker}, '{"author_role":"member"}', ${`q-${id}`}, ${status},
+      ${claimed ? 'w' : null}, ${claimed ? randomUUID() : null}, ${claimed ? sql`now()` : null}, ${claimed ? sql`now() + interval '5 minutes'` : null}, ${claimed ? sql`now()` : null})`);
+  return id;
+}
+const finish = (agent: Own) => ws.run(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now() WHERE agent_employee_id = ${agent.id}`);
+
+beforeEach(async () => {
+  ws = await createAgentAccessWorkspace('Own agents');
+  owner = await ws.person('Olga Owner', 'owner');
+  admin = await ws.person('Abel Admin', 'admin');
+  mei = await ws.person('Mei Lin');
+  bob = await ws.person('Bob Stone');
+  guest = await ws.person('Gus Guest', 'guest');
+  general = await ws.room('public', [owner, admin, mei, bob]);
+});
+afterEach(async () => {
+  const made = await rows(sql`SELECT user_id FROM agent_employees WHERE org_id = ${ws.orgId}`);
+  await ws.run(sql`DELETE FROM agent_employee_skills WHERE agent_employee_id IN (SELECT id FROM agent_employees WHERE org_id = ${ws.orgId})`);
+  await ws.drop();
+  for (const { user_id } of made) await ws.run(sql`DELETE FROM users WHERE id = ${user_id}`);
+});
+
+test('an active member, admin and owner connect their own; a guest, a deactivated person and someone from elsewhere do not', options, async () => {
+  for (const person of [owner, admin, mei]) await connect(person);
+  assert.deepEqual([(await web(guest, 'POST', '/personal', { program: 'claude' })).status, (await web(guest, 'GET', '/personal')).body.can_connect], [403, false]);
+  await ws.run(sql`UPDATE org_members SET is_active = false WHERE user_id = ${bob} AND org_id = ${ws.orgId}`);
+  assert.equal((await web(bob, 'POST', '/personal', { program: 'claude' })).status, 403);
+  assert.equal((await web(bob, 'GET', '/personal')).status, 403);
+  const other = await createAgentAccessWorkspace('Elsewhere');
+  try {
+    const stranger = await other.person('Sue');
+    assert.equal((await web(stranger, 'POST', '/personal', { program: 'claude' })).status, 403);
+  } finally { await other.drop(); }
+});
+
+test('the member chooses only the program; everything else is fixed', options, async () => {
+  for (const body of [{}, { program: 'gemini' }, { program: 'claude', trust_level: 'autonomous' }, { program: 'claude', name: 'Boss' }, null]) {
+    assert.equal((await web(mei, 'POST', '/personal', body)).status, 400, JSON.stringify(body));
+  }
+  const agent = await connect(mei);
+  const [row] = await rows(sql`SELECT * FROM agent_employees WHERE id = ${agent.id}`);
+  assert.deepEqual([row.trust_level, row.max_daily_actions, row.runtime_kind, row.mcp_connection_ids, row.disabled_tools, row.space_ids, row.heartbeat_enabled, row.created_by],
+    ['conservative', 50, 'claude_code', null, null, null, false, mei]);
+  assert.deepEqual([row.name, agent.slug, row.heartbeat_overrides.personal_agent], ['Claude (Mei)', 'claude-mei', 'claude']);
+  const [token] = await rows(sql`SELECT scopes FROM mcp_tokens WHERE agent_employee_id = ${agent.id} AND revoked_at IS NULL`);
+  assert.deepEqual([...token.scopes].sort(), ['read:modules', 'read:workspace', 'write:workspace']);
+  // It sits in one room: the direct message with its owner, not the public ones.
+  const [dm] = await seats(agent.userId);
+  assert.equal((await seats(agent.userId)).length, 1);
+  assert.deepEqual((await rows(sql`SELECT user_id FROM space_members WHERE space_id = ${dm}`)).map((r) => r.user_id).sort(), [mei, agent.userId].sort());
+});
+
+test('one of each program, also when two requests arrive at once', options, async () => {
+  const answers = await Promise.all([1, 2, 3].map(() => web(mei, 'POST', '/personal', { program: 'claude' })));
+  assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409]);
+  assert.equal(answers.find((answer) => answer.status === 409)!.body.code, 'ALREADY_CONNECTED');
+  await connect(mei, 'codex');
+  assert.equal((await rows(sql`SELECT 1 FROM agent_employees WHERE org_id = ${ws.orgId} AND created_by = ${mei}`)).length, 2);
+});
+
+test('a client cannot mark an agent as personal', options, async () => {
+  const made = await web(admin, 'POST', '/agents', {
+    name: 'Helper', role: 'custom', system_prompt: 'x', runtime_kind: 'claude_code', heartbeat_overrides: { personal_agent: 'claude' }, personal_agent: 'claude',
+  });
+  assert.equal(made.status, 201);
+  const [row] = await rows(sql`SELECT heartbeat_overrides, user_id FROM agent_employees WHERE id = ${made.body.employee.id}`);
+  assert.equal('personal_agent' in row.heartbeat_overrides, false);
+  assert.deepEqual(await seats(row.user_id), [general], 'the usual way still joins the public rooms');
+  assert.equal((await web(mei, 'POST', '/agents', { name: 'Mine', role: 'custom', system_prompt: 'x' })).status, 403);
+});
+
+test('others see whose it is and how it is doing, never its content or keys', options, async () => {
+  const agent = await connect(mei);
+  for (const viewer of [owner, admin]) {
+    const { status, body } = await web(viewer, 'GET', `/agents/${agent.id}`);
+    assert.equal(status, 200);
+    assert.equal(body.access_profile.owner_name, 'Mei Lin');
+    assert.equal(body.personal_agent, 'claude');
+    assert.equal(body.daily_action_count, 0);
+    for (const field of ['system_prompt', 'heartbeat_overrides', 'connection_notes', 'expertise_description', 'mcp_token_hash']) assert.equal(field in body, false, field);
+    const listed = (await web(viewer, 'GET', '/agents?expand=stats')).body.find((row: any) => row.id === agent.id);
+    assert.equal(listed.max_daily_actions, 50);
+    for (const field of ['system_prompt', 'heartbeat_overrides', 'pending_action_count', 'recent_turn_count_24h']) assert.equal(field in listed, false, field);
+    for (const page of ['turns', 'heartbeats', 'activity', 'developer', 'certification', 'turns/x/receipt']) {
+      assert.equal((await web(viewer, 'GET', `/agents/${agent.id}/${page}`)).status, 403, page);
+    }
+    assert.deepEqual((await web(viewer, 'GET', '/personal')).body.agents, []);
+    assert.equal((await web(viewer, 'POST', `/personal/${agent.id}/setup-code`)).status, 403);
+  }
+  const forBob = (await web(bob, 'GET', `/agents/${agent.id}`)).body;
+  assert.deepEqual([forBob.name, 'daily_action_count' in forBob], ['Claude (Mei)', false]);
+  const [mine] = (await web(mei, 'GET', '/personal')).body.agents;
+  assert.deepEqual([mine.id, mine.program, 'keys' in mine], [agent.id, 'claude', false]);
+});
+
+test('nobody changes its settings or opens it to others, its owner and the workspace owner included', options, async () => {
+  const agent = await connect(mei), ownersOwn = await connect(owner);
+  for (const [actor, id] of [[owner, agent.id], [admin, agent.id], [mei, agent.id], [owner, ownersOwn.id]] as const) {
+    for (const [method, path, body] of [
+      ['PUT', 'access-preset', { access_policy: { preset: 'workspace' } }], ['PUT', '', { runtime_kind: 'custom_mcp' }], ['PUT', '', { space_ids: [general] }],
+      ['PATCH', '', { trust_level: 'autonomous' }], ['PATCH', '', { max_daily_actions: 500 }], ['PATCH', 'document-access', { read: true, write: true }],
+      ['POST', 'clone', {}], ['POST', 'regenerate-token', {}], ['POST', 'regenerate-channel-token', {}], ['POST', 'save-as-template', {}], ['POST', 'take-over', {}],
+    ] as const) {
+      const { status } = await web(actor, method, `/agents/${id}${path ? `/${path}` : ''}`, body);
+      assert.equal(status, 403, `${method} ${path}`);
+    }
+  }
+  // The write behind every such route refuses too.
+  const { manageAgent } = await import('../src/lib/agent-management.js');
+  for (const changes of [undefined, {}, { webhook: true }, { is_active: false, trust_level: 'autonomous' }, { takeOver: true }]) {
+    for (const actor of [owner, mei]) {
+      const answer = await manageAgent({ userId: actor, orgId: ws.orgId, memberAccess: 'creator', changes }, agent.id, async () => true);
+      assert.equal(answer.ok, false, JSON.stringify(changes));
+    }
+  }
+  const [row] = await rows(sql`SELECT trust_level, max_daily_actions, runtime_kind FROM agent_employees WHERE id = ${agent.id}`);
+  assert.deepEqual(row, { trust_level: 'conservative', max_daily_actions: 50, runtime_kind: 'claude_code' });
+});
+
+test('its owner pauses, resumes, renews and deletes it; an admin pauses, resumes and deletes it; nobody else', options, async () => {
+  const agent = await connect(mei);
+  for (const other of [bob, guest]) for (const act of ['pause', 'resume']) assert.equal((await web(other, 'POST', `/agents/${agent.id}/${act}`)).status, 403);
+  assert.equal((await web(bob, 'DELETE', `/agents/${agent.id}`)).status, 403);
+
+  assert.equal((await web(mei, 'POST', `/agents/${agent.id}/pause`)).status, 200);
+  assert.equal((await mcp(agent.mcp, 'ping')).status, 403);
+  assert.equal((await web(mei, 'POST', `/agents/${agent.id}/resume`)).status, 200);
+  assert.equal((await mcp(agent.mcp, 'ping')).status, 200);
+
+  const renewed = await web(mei, 'POST', `/personal/${agent.id}/setup-code`);
+  assert.equal(renewed.status, 200);
+  assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, await channelStatus(agent)], [401, 401]);
+  Object.assign(agent, renewed.body.keys);
+  assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, await channelStatus(agent)], [200, 200]);
+
+  assert.equal((await web(admin, 'POST', `/agents/${agent.id}/pause`)).status, 200);
+  assert.equal((await web(mei, 'POST', `/agents/${agent.id}/resume`)).status, 403, 'an admin’s pause holds');
+  assert.equal((await web(mei, 'DELETE', `/agents/${agent.id}`)).status, 403, 'nor is it replaced');
+  assert.equal((await web(mei, 'GET', '/personal')).body.agents[0].paused_by_admin, true);
+  assert.equal((await web(admin, 'POST', `/agents/${agent.id}/resume`)).status, 200);
+  assert.equal((await mcp(agent.mcp, 'ping')).status, 200);
+
+  const unused = await dmOf(agent);
+  assert.equal((await web(mei, 'DELETE', `/agents/${agent.id}`)).status, 200);
+  assert.equal((await rows(sql`SELECT is_archived FROM spaces WHERE id = ${unused}`))[0].is_archived, true, 'an empty direct message goes with it');
+  assert.equal((await mcp(agent.mcp, 'ping')).status, 401);
+  const next = await connect(mei);
+  const used = await dmOf(next);
+  await ws.say(used, mei);
+  assert.equal((await web(admin, 'DELETE', `/agents/${next.id}`)).status, 200);
+  assert.equal((await rows(sql`SELECT is_archived FROM spaces WHERE id = ${used}`))[0].is_archived, false);
+});
+
+test('off stops every way in and what waits; on again needs no new setup and resumes no pause', options, async () => {
+  const agent = await connect(mei), paused = await connect(bob);
+  await web(admin, 'POST', `/agents/${paused.id}/pause`);
+  const waiting = await ask(agent, await dmOf(agent), mei, 'pending');
+  const action = randomUUID();
+  await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
+    VALUES (${action}, ${ws.orgId}, ${agent.userId}, ${agent.id}, 'task_create', '{"title":"x"}', 'quick', 'pending', 'mcp')`);
+
+  for (const person of [mei, bob, guest]) assert.equal((await web(person, 'PUT', '/personal/setting', { enabled: false })).status, 403);
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: 'no' })).status, 400);
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: false })).status, 200);
+
+  assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, (await mcp(agent.mcp, 'tools/list')).status, await channelStatus(agent)], [403, 403, 403]);
+  assert.equal((await rows(sql`SELECT status FROM agent_channel_events WHERE id = ${waiting}`))[0].status, 'cancelled');
+  assert.notEqual((await rows(sql`SELECT approval_status FROM agent_actions WHERE id = ${action}`))[0].approval_status, 'pending');
+  assert.equal((await web(guest, 'POST', '/personal', { program: 'codex' })).status, 403);
+  assert.equal((await web(mei, 'POST', '/personal', { program: 'codex' })).body.code, 'PERSONAL_AGENTS_OFF');
+  const refused = await web(mei, 'POST', `/messages/${await dmOf(agent)}`, { content: `<@${agent.userId}|Claude> hello` });
+  assert.equal(refused.body.agent_access_notice, 'Claude (Mei) won’t respond. Personal agents are off in this workspace.');
+  assert.equal((await rows(sql`SELECT 1 FROM job_queue WHERE org_id = ${ws.orgId} AND name = 'agent-employee-message' AND status = 'pending'`)).length, 0);
+
+  // Other settings are written back whole; the switch stays.
+  await setEmbedConfig(ws.orgId, { provider: 'off' });
+  assert.equal((await web(admin, 'PUT', '/org/ai-config', { ollama_url: '', transcription: { provider: 'openai' } })).status, 200);
+  const [org] = await rows(sql`SELECT ai_config FROM orgs WHERE id = ${ws.orgId}`);
+  assert.deepEqual([org.ai_config.personal_agents, org.ai_config.transcription.provider], [false, 'openai']);
+
+  assert.equal((await web(owner, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, await channelStatus(agent)], [200, 200]);
+  assert.equal((await mcp(paused.mcp, 'ping')).status, 403);
+  for (const unreadable of ['[]', '{"personal_agents":"yes"}']) {
+    await ws.run(sql`UPDATE orgs SET ai_config = ${unreadable}::jsonb WHERE id = ${ws.orgId}`);
+    assert.equal((await mcp(agent.mcp, 'ping')).status, 403, unreadable);
+    await setEmbedConfig(ws.orgId, { provider: 'off' });
+    assert.equal((await mcp(agent.mcp, 'ping')).status, 403, `${unreadable} after another setting`);
+  }
+});
+
+test('an owner who is deactivated or becomes a guest leaves it with nothing', options, async () => {
+  const agent = await connect(mei);
+  for (const change of [sql`role = 'guest'`, sql`is_active = false`]) {
+    await ws.run(sql`UPDATE org_members SET ${change} WHERE org_id = ${ws.orgId} AND user_id = ${mei}`);
+    assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, await channelStatus(agent)], [403, 403]);
+    await ws.run(sql`UPDATE org_members SET role = 'member', is_active = true WHERE org_id = ${ws.orgId} AND user_id = ${mei}`);
+    assert.equal((await mcp(agent.mcp, 'ping')).status, 200);
+  }
+});
+
+test('tools it cannot be limited in are neither listed nor run', options, async () => {
+  const agent = await connect(mei);
+  const listed = (await mcp(agent.mcp, 'tools/list')).body.result.tools.map((each: { name: string }) => each.name);
+  assert.ok(listed.includes('task_query') && listed.includes('document_edit'));
+  for (const name of ['module_list', 'events_query', 'team_workload', 'work_record_get', 'workspace_plan_import']) {
+    assert.equal(listed.includes(name), false, name);
+    assert.deepEqual(await tool(agent, name, {}), { error: true, text: 'Personal agents can’t use this.' }, name);
+  }
+});
+
+test('it reads at most what its owner may see, also outside a request', options, async () => {
+  const agent = await connect(mei);
+  const both = await ws.task(owner, { visibleTo: [mei, agent.userId] });
+  const agentOnly = await ws.task(owner, { visibleTo: [agent.userId] });
+  const ownerOnly = await ws.task(owner, { visibleTo: [mei] });
+  const read = async (id: string) => !(await tool(agent, 'task_detail', { task_identifier: id })).error;
+  assert.deepEqual([await read(both), await read(agentOnly), await read(ownerOnly)], [true, false, false]);
+  await ws.run(sql`UPDATE tasks SET metadata = jsonb_set(metadata, '{visible_user_ids}', ${JSON.stringify([agent.userId])}::jsonb) WHERE id = ${both}`);
+  assert.equal(await read(both), false, 'what its owner lost a moment ago is gone');
+
+  const shared = await ws.commentedDocument(owner, [mei, agent.userId]), hidden = await ws.commentedDocument(owner, [agent.userId]);
+  assert.equal((await tool(agent, 'document_get', { document_id: shared.documentId })).error, false);
+  assert.equal((await tool(agent, 'document_get', { document_id: hidden.documentId })).error, true);
+
+  const room = await ws.room('private', [bob]);
+  await ws.join(room, agent.userId);
+  await ws.say(room, bob, 'zebra secret'); await ws.say(general, bob, 'zebra public');
+  const found = await tool(agent, 'messages_search', { query: 'zebra' });
+  assert.ok(found.text.includes('zebra public') && !found.text.includes('zebra secret'), found.text);
+});
+
+test('the lookups it has all answer, and it finds its own notes again', options, async () => {
+  const agent = await connect(mei);
+  for (const [name, args] of [
+    ['platform_context', {}], ['task_query', {}], ['messages_search', { query: 'x1' }], ['fetch_unread', {}], ['poll_pending_work', {}], ['member_list', {}],
+    ['team_list', {}], ['memory_list', {}], ['memory_recall', { query: 'paper' }], ['document_search', { query: 'paper' }], ['drive_list', {}],
+    ['project_progress', { project_name: 'none' }], ['space_memory_get', { space_id: await dmOf(agent), key: 'k' }],
+  ] as const) {
+    const answer = await tool(agent, name, args);
+    assert.equal(/can’t use this|threw/.test(answer.text), false, `${name}: ${answer.text}`);
+    if (name !== 'project_progress') assert.equal(answer.error, false, `${name}: ${answer.text}`);
+  }
+  const written = await tool(agent, 'memory_write', { type: 'fact', title: 'Paper supplier', body: 'We order paper from Nordpapier.', idempotency_key: 'n1' });
+  assert.equal(written.error, false, written.text);
+  assert.match((await tool(agent, 'memory_recall', { query: 'Nordpapier' })).text, /Nordpapier/);
+  for (const table of ['wiki_ops_log', 'wiki_pages']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
+});
+
+test('it writes only where it was asked, among people who may read what it read', options, async () => {
+  const agent = await connect(mei), dm = await dmOf(agent);
+  const refusal = 'A personal agent can only write where it was asked. Ask it in that room.';
+  const say = (target: object, event?: string) => tool(agent, 'send_message', { target, content: 'hi' }, event);
+  assert.equal((await say({ space_id: dm })).error, false);
+  assert.equal((await say({ user_id: mei })).error, false);
+  assert.equal((await rows(sql`SELECT 1 FROM spaces WHERE org_id = ${ws.orgId} AND type = 'dm'`)).length, 1, 'no second direct message');
+  for (const target of [{ space_id: general }, { user_id: bob }, { thread_id: await ws.say(general, bob) }]) {
+    assert.deepEqual(await say(target), { error: true, text: refusal }, JSON.stringify(target));
+  }
+  // Naming the direct message in another field does not carry a message past the check.
+  for (const [name, args] of [
+    ['message_post', { space_id: general, target: { space_id: dm } }], ['message_post', { space_id: general, resolved_space_id: dm }],
+    ['message_post', { space_id: dm, parent_id: await ws.say(general, bob) }], ['send_message', { target: { space_id: general }, resolved_space_id: dm }],
+  ] as const) assert.equal((await tool(agent, name, { ...args, content: 'slipped' })).error, true, JSON.stringify(args));
+  assert.equal((await rows(sql`SELECT 1 FROM messages WHERE space_id = ${general} AND user_id = ${agent.userId}`)).length, 0);
+  assert.equal((await tool(agent, 'space_memory_set', { space_id: general, key: 'k', value: 'v' })).error, true);
+
+  assert.equal((await web(mei, 'POST', `/spaces/${general}/members`, { user_id: agent.userId })).status, 201);
+  assert.equal((await say({ space_id: general })).text, refusal, 'a seat alone does not carry private reading into the room');
+  const asked = await ask(agent, general, mei);
+  assert.equal((await say({ space_id: general }, asked)).error, false);
+  assert.equal((await say({ space_id: dm }, asked)).error, true, 'and to no other place');
+  const agentsTask = await ws.task(owner, { visibleTo: [mei, agent.userId] });
+  assert.equal((await tool(agent, 'task_detail', { task_identifier: agentsTask }, asked)).error, true, 'the room’s other readers count');
+  await finish(agent);
+});
+
+test('only its owner adds it to a room they are in, and it leaves with them', options, async () => {
+  const agent = await connect(mei);
+  const room = await ws.room('private', [admin, mei]), elsewhere = await ws.room('private', [admin]);
+  assert.equal((await web(admin, 'POST', `/spaces/${room}/members`, { user_id: agent.userId })).status, 403);
+  assert.equal((await web(mei, 'POST', `/spaces/${elsewhere}/members`, { user_id: agent.userId })).status, 403);
+  assert.equal((await web(bob, 'POST', '/spaces', { name: 'dm', type: 'dm', user_ids: [agent.userId] })).status, 403);
+  assert.equal((await web(mei, 'POST', `/spaces/${room}/members`, { user_id: agent.userId })).status, 201);
+  const asked = await ask(agent, room, mei);
+  assert.equal((await tool(agent, 'send_message', { target: { space_id: room }, content: 'here' }, asked)).error, false);
+  assert.equal((await web(admin, 'DELETE', `/spaces/${room}/members/${mei}`)).status, 200);
+  assert.equal((await seats(agent.userId)).includes(room), false);
+  assert.equal((await rows(sql`SELECT status FROM agent_channel_events WHERE id = ${asked}`))[0].status, 'cancelled');
+  const late = await mcp(agent.mcp, 'tools/call', { name: 'send_message', arguments: { target: { space_id: room }, content: 'still' } });
+  assert.ok(late.body.error || late.body.result.isError);
+  assert.equal((await rows(sql`SELECT 1 FROM messages WHERE space_id = ${room} AND content = 'still'`)).length, 0);
+});
+
+test('a proposal is its owner’s alone, and is checked again when it runs', options, async () => {
+  const agent = await connect(mei);
+  const task = await ws.task(owner, { visibleTo: [mei, agent.userId] });
+  const propose = async (title: string) => {
+    const answer = await tool(agent, 'task_update', { task_id: task, patch: { title } });
+    assert.equal(answer.error, false, answer.text);
+    return (await rows(sql`SELECT id FROM agent_actions WHERE org_id = ${ws.orgId} AND approval_status = 'pending' ORDER BY created_at DESC LIMIT 1`))[0].id as string;
+  };
+  const title = async () => (await rows(sql`SELECT title FROM tasks WHERE id = ${task}`))[0].title;
+  const first = await propose('Renamed');
+  for (const other of [owner, admin, bob]) {
+    for (const list of ['pending', 'recent']) assert.equal(JSON.stringify((await web(other, 'GET', `/agent/actions/${list}`)).body).includes(first), false, list);
+    assert.notEqual((await web(other, 'POST', `/agent/actions/${first}/approve`, {})).status, 200);
+    assert.notEqual((await web(other, 'POST', `/agent/actions/${first}/reject`, {})).status, 200);
+  }
+  assert.ok(JSON.stringify((await web(mei, 'GET', '/agent/actions/pending')).body).includes(first));
+  const approved = await web(mei, 'POST', `/agent/actions/${first}/approve`, {});
+  assert.deepEqual([approved.status, await title()], [200, 'Renamed'], JSON.stringify(approved.body));
+  for (const other of [owner, admin]) assert.equal(JSON.stringify((await web(other, 'GET', '/agent/actions/recent')).body).includes(first), false);
+
+  const second = await propose('Too late');
+  await ws.run(sql`UPDATE tasks SET metadata = jsonb_set(metadata, '{visible_user_ids}', ${JSON.stringify([agent.userId])}::jsonb) WHERE id = ${task}`);
+  const refused = await web(mei, 'POST', `/agent/actions/${second}/approve`, {});
+  assert.notEqual(refused.status, 200);
+  assert.equal(await title(), 'Renamed');
+});
+
+test('what its owner approves is done, for each kind of proposal', options, async () => {
+  const agent = await connect(mei);
+  const known = await ws.task(owner);
+  const drive = (await ws.commentedDocument(owner, [mei, agent.userId]));
+  for (const [name, args, done] of [
+    ['task_create', { title: 'Order paper', project_id: (await rows(sql`SELECT project_id FROM tasks WHERE id = ${known}`))[0].project_id }, sql`SELECT 1 FROM tasks WHERE org_id = ${ws.orgId} AND title = 'Order paper'`],
+    ['document_create', { title: 'Paper prices', drive_id: drive.driveId, markdown: 'Ten a box.' }, sql`SELECT 1 FROM documents WHERE org_id = ${ws.orgId} AND title = 'Paper prices'`],
+    ['document_comment', { document_id: drive.documentId, body_markdown: 'Looks right', idempotency_key: 'c1' }, sql`SELECT 1 FROM document_comments c JOIN agent_actions a ON a.id = c.action_id WHERE c.org_id = ${ws.orgId} AND c.body_text = 'Looks right' AND a.executed_at IS NOT NULL`],
+    ['wiki_create', { title: 'Paper sizes', content: 'A4 and A5.', type: 'concept' }, sql`SELECT 1 FROM wiki_pages WHERE org_id = ${ws.orgId} AND title = 'Paper sizes'`],
+  ] as const) {
+    const answer = await tool(agent, name, args);
+    assert.equal(answer.error, false, `${name}: ${answer.text}`);
+    assert.equal((await rows(done)).length, 0, `${name} waits`);
+    const [{ id }] = await rows(sql`SELECT id FROM agent_actions WHERE org_id = ${ws.orgId} AND approval_status = 'pending'`);
+    const approved = await web(mei, 'POST', `/agent/actions/${id}/approve`, {});
+    assert.equal(approved.status, 200, `${name}: ${JSON.stringify(approved.body)}`);
+    assert.equal((await rows(done)).length, 1, `${name} ran`);
+  }
+  for (const table of ['wiki_ops_log', 'wiki_pages']) await ws.run(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${ws.orgId}`);
+});
+
+test('what it did for an answer in a shared room is shown to its owner only', options, async () => {
+  const { agentRunDetailAudience, emitMessageToSpaceViewers } = await import('../src/lib/agent-message-run-details.js');
+  const agent = await connect(mei);
+  await web(mei, 'POST', `/spaces/${general}/members`, { user_id: agent.userId });
+  const id = await ws.say(general, agent.userId, 'Here it is.');
+  const metadata = { is_agent_reply: true, agent_blocks: [{ type: 'text', text: 'Here it is.' }, { type: 'tool_use', id: 't1', name: 'task_query', input: { search: 'private words' } }] };
+  await ws.run(sql`UPDATE messages SET metadata = ${JSON.stringify(metadata)}::jsonb, parent_id = ${await ws.say(general, mei)} WHERE id = ${id}`);
+  const [row] = await rows(sql`SELECT * FROM messages WHERE id = ${id}`);
+  for (const [viewer, role] of [[owner, 'owner'], [admin, 'admin'], [bob, 'member']] as const) {
+    assert.equal((await agentRunDetailAudience({ id: viewer, org_id: ws.orgId, role }, [row])).has(id), false, role);
+  }
+  const heard = new Map<string, string>();
+  const sockets = [owner, admin, bob].map((user) => ({ rooms: new Set([`org-user:${ws.orgId}:${user}`]), emit: (_event: string, body: unknown) => { heard.set(user, JSON.stringify(body)); return true; } }));
+  await emitMessageToSpaceViewers({ to: () => ({ emit: () => true }), in: () => ({ fetchSockets: async () => sockets }) } as never, { orgId: ws.orgId, spaceId: general, event: 'message:new', message: row });
+  for (const [user, body] of heard) assert.equal(body.includes('private words'), false, user);
+});
+
+test('an ended owner’s proposals do not pass to the admins', options, async () => {
+  const agent = await connect(mei);
+  const id = randomUUID();
+  await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
+    VALUES (${id}, ${ws.orgId}, ${agent.userId}, ${agent.id}, 'task_create', '{"title":"private plan"}', 'quick', 'pending', 'mcp')`);
+  const { loadActionReviewers } = await import('../src/lib/agent-action-requester.js');
+  const reviewers = async () => (await loadActionReviewers((await rows(sql`SELECT * FROM agent_actions WHERE id = ${id}`)) as never)).get(id);
+  assert.deepEqual(await reviewers(), [mei]);
+  await ws.run(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${mei}`);
+  assert.deepEqual(await reviewers(), []);
+  for (const other of [owner, admin]) {
+    for (const list of ['pending', 'recent']) assert.equal(JSON.stringify((await web(other, 'GET', `/agent/actions/${list}`)).body).includes(id), false, list);
+    assert.notEqual((await web(other, 'POST', `/agent/actions/${id}/reject`, {})).status, 200);
+  }
+});
+
+test('@claude means your own, then the shared one you may use, else nobody and a private hint', options, async () => {
+  const post = async (user: string, content: string) => (await web(user, 'POST', `/messages/${general}`, { content })).body;
+  const hint = '@claude reached nobody. Connect your own Claude in Settings, Personal AI connections.';
+  const agent = await connect(mei);
+  assert.deepEqual([(await post(mei, '@claude hi')).content, (await post(bob, '@claude hi')).content], [`<@${agent.userId}|Claude (Mei)> hi`, '@claude hi']);
+  assert.equal((await post(bob, '@claude hi')).agent_access_notice, hint);
+  assert.equal((await post(bob, 'no handle')).agent_access_notice, undefined);
+  assert.equal((await post(bob, '@claude-mei hi')).agent_access_notice, 'Claude (Mei) answers only Mei Lin.');
+
+  const absent = await post(mei, '@claude hi');
+  assert.deepEqual(absent.agents_not_in_room, [{ user_id: agent.userId, can_add: true, message: 'Claude (Mei) isn’t in this room, so it can’t see your message.' }]);
+  const jobs = async () => (await rows(sql`SELECT 1 FROM job_queue WHERE org_id = ${ws.orgId} AND name = 'agent-employee-message' AND data->>'employeeId' = ${agent.id}`)).length;
+  assert.equal(await jobs(), 0);
+  await web(mei, 'POST', `/spaces/${general}/members`, { user_id: agent.userId });
+  assert.equal((await post(mei, '@claude hi')).agents_not_in_room, undefined);
+  assert.equal(await jobs(), 1);
+
+  const shared = await ws.agent('Claude', owner, { preset: 'workspace' });
+  assert.deepEqual([(await post(mei, '@claude hi')).content, (await post(bob, '@claude hi')).content], [`<@${agent.userId}|Claude (Mei)> hi`, `<@${shared.userId}|Claude> hi`]);
+  assert.equal((await post(bob, '@claude hi')).agent_access_notice, undefined);
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = ${shared.id}`);
+  const denied = await post(bob, '@claude hi');
+  assert.deepEqual([denied.content, denied.agent_access_notice], ['@claude hi', hint]);
+
+  await ws.person('Claude Monet');
+  const ambiguous = await post(mei, '@claude hi');
+  assert.deepEqual([ambiguous.content, ambiguous.agent_access_notice], ['@claude hi', undefined]);
+});
+
+test('its name follows its owner, and the handle stays free for a shared agent', options, async () => {
+  const agent = await connect(mei, 'codex');
+  await ws.run(sql`UPDATE users SET name = 'Maya Lin' WHERE id = ${mei}`);
+  await renamePersonalAgents(mei);
+  assert.deepEqual((await rows(sql`SELECT e.name, u.name AS account FROM agent_employees e JOIN users u ON u.id = e.user_id WHERE e.id = ${agent.id}`))[0], { name: 'Codex (Maya)', account: 'Codex (Maya)' });
+  assert.equal((await web(owner, 'POST', '/agents', { name: 'Codex', role: 'custom', system_prompt: 'x' })).status, 201);
+});
+
+test('removing its owner pauses it, and a returning person starts anew', options, async () => {
+  const agent = await connect(mei);
+  assert.equal((await web(admin, 'DELETE', `/members/${mei}`)).status, 200);
+  const [row] = await rows(sql`SELECT is_active FROM agent_employees WHERE id = ${agent.id}`);
+  assert.deepEqual([row.is_active, (await mcp(agent.mcp, 'ping')).status], [false, 401]);
+  assert.equal((await web(admin, 'POST', `/agents/${agent.id}/resume`)).status, 409);
+  assert.equal((await web(admin, 'POST', `/agents/${agent.id}/take-over`)).status, 403);
+  await ws.run(sql`UPDATE org_members SET is_active = true WHERE org_id = ${ws.orgId} AND user_id = ${mei}`);
+  assert.deepEqual((await web(mei, 'GET', '/personal')).body.agents, []);
+  await connect(mei);
+  assert.equal((await web(admin, 'DELETE', `/agents/${agent.id}`)).status, 200);
+});
+
+test('Defty lists somebody’s own agent to its owner only', options, async () => {
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  const agent = await connect(mei);
+  const shared = await ws.agent('Helper', owner, { preset: 'workspace' });
+  const listed = async (user: string) => ((await executeToolCall('list_agent_employees', {}, ws.orgId, user)).result as { employees: { id: string }[] }).employees.map(({ id }) => id);
+  assert.deepEqual([(await listed(mei)).includes(agent.id), (await listed(mei)).includes(shared.id)], [true, true]);
+  for (const other of [bob, owner, admin]) assert.deepEqual([(await listed(other)).includes(agent.id), (await listed(other)).includes(shared.id)], [false, true]);
+});

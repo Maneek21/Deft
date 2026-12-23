@@ -1,4 +1,5 @@
 import { mayRunApprovedAction } from './agent-personal-work.js';
+import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
@@ -1695,6 +1696,8 @@ export async function executeAction(
     }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
       return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
     }
+    const personalRefusal = agentEmployeeId ? await personalActionRefusal(orgId, actionId) : null;
+    if (personalRefusal) return { success: false, result: null, error: personalRefusal };
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);
       if (referenceError) return { success: false, result: null, error: referenceError };

@@ -15,7 +15,7 @@ const dispatch = 'The dispatch record goes to canActorInvokeEmployee with its ov
 const projection = 'created_by: agentEmployees.created_by,';
 const inventory: Record<string, Read[]> = {
   'lib/agent-owner-rule.ts': [
-    ['ownerId: agentEmployees.created_by,', 'Input to the shared SQL membership check.'],
+    ['ownerId: agentEmployees.created_by,', 'Input to the shared SQL membership check, with and without the switch for personal agents.', 2],
     ["typeof employee.created_by !== 'string'", 'Reject an absent creator.'],
     ['employee.created_by.trim() || null', 'Normalize a creator after the owner check.'],
   ],
@@ -29,10 +29,22 @@ const inventory: Record<string, Read[]> = {
   'lib/agent-channel-authority.ts': [
     ['ownerId: sql`ae.created_by`,', 'Input to currentAgentOwnerSql in the claim query.'],
     ['ownerId: sql`asked_agent.created_by`,', 'Input to agentAccessAllowsSql for individual requests.'],
+    ['seated_agent.created_by', 'A personal agent works only beside the person who made it; it grants nobody anything.'],
   ],
   'lib/agent-personal-program.ts': [
     ["ownerId: column('created_by'),", 'Input to currentAgentOwnerSql for the named agent row.'],
+    ["then ${column('created_by')} end", 'Keeps the proposals of a personal agent from everyone else once its owner has left.'],
   ],
+  'lib/personal-agent-rule.ts': [
+    ['found.created_by AS owner_id', 'findPersonalAgent drops it for an owner who left.'],
+    ['eq(agentEmployees.created_by, ownerId)', 'personalAgentsOfSql leaves out agents whose owner left.'],
+  ],
+  'lib/personal-agents.ts': [
+    ['ownerId: agentEmployees.created_by }', 'Named when the switch cancels waiting work.'],
+    ['eq(agentEmployees.created_by, ownerId)', 'Rename the agents that carry the name of the person who made them.'],
+  ],
+  'lib/module-action-visibility.ts': [['private_agent.created_by', 'Hides what a personal agent did from everyone else, owners and admins included.']],
+  'lib/agent-message-run-details.ts': [['agent_employees.created_by IS DISTINCT FROM', 'Hides the run details of a personal agent from everyone else.']],
   'lib/retrieve-context.ts': [['ownerId: sql`note_owner.created_by`,', 'Input to currentAgentOwnerSql for unbound notes.']],
   'lib/defty-audience.ts': [['ownerId: sql`connected.created_by`,', 'Input to currentAgentOwnerSql for unrestricted tasks.']],
   'lib/agent-trigger-authority.ts': [
@@ -56,7 +68,7 @@ const inventory: Record<string, Read[]> = {
     ['t.created_by', 'Task mention author.'], ['d.created_by', 'Document mention author.'],
   ],
   // Ambiguous aliases in unrelated queries. Keep these exceptions local.
-  'routes/spaces.ts': [['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
+  'routes/spaces.ts': [['eq(agentEmployees.created_by, userId)', 'A personal agent leaves a room with the person who made it.'], ['existing.created_by', 'Space creator.'], ['space.created_by === user.id', 'Space visibility.'], ['created_by === user.id', 'Room management.', 2]],
   'lib/drive-files.ts': [['row.created_by', 'File and version authors.', 2]],
   'lib/drives-move/placement.ts': [['created_by = ${authorId}', 'Folder creator.'], ['d.createdBy', 'Document author.'], ['v.createdBy', 'Version author.']],
   'lib/app-integration-destination-runtime.ts': [['row.created_by', 'Document move actor.']],

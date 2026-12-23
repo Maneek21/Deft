@@ -1,10 +1,11 @@
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { agentChannelEvents, agentEmployees, users } from '@deft/db/schema';
 import { manageAgent, refuseAgentManagement, type AgentManagementTx, type ManagedAgent, type ManagementActor } from './agent-management.js';
 import { accessLossInTx, finishAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged } from './document-access-events.js';
 import { refreshDeliveryLines } from './agent-delivery-line.js';
 import { unansweredWorkSql } from './agent-daily-limit.js';
+import { isPausedByAdmin, PAUSED_BY_ADMIN, PAUSED_BY_ADMIN_MESSAGE } from './personal-agent-rule.js';
 import { workspaceAgentNames } from './agent-names.js';
 
 /** Chat and members read the account name. Keep it with the employee edit
@@ -31,6 +32,18 @@ export async function syncAgentAccountName(tx: AgentManagementTx, employee: type
   refuseAgentManagement({ status: 403, error: 'This account does not belong to this agent.', code: 'FORBIDDEN' });
 }
 
+/** A personal agent an owner or admin paused stays paused until one of them resumes it, which also clears a stop after errors. */
+async function personalAgentPause(tx: AgentManagementTx, agent: ManagedAgent, row: SQL | undefined, active: boolean): Promise<Partial<typeof agentEmployees.$inferInsert>> {
+  const settings = agentEmployees.heartbeat_overrides;
+  if (!active) return agent.ownedByActor ? {} : { heartbeat_overrides: sql`${settings} || ${JSON.stringify({ [PAUSED_BY_ADMIN]: true })}::jsonb` };
+  const [current] = await tx.select({ settings }).from(agentEmployees).where(row).for('no key update');
+  if (!agent.actorIsManager) {
+    if (isPausedByAdmin(current?.settings)) refuseAgentManagement({ status: 403, error: PAUSED_BY_ADMIN_MESSAGE, code: 'FORBIDDEN' });
+    return {};
+  }
+  return { heartbeat_overrides: sql`${settings} - ${PAUSED_BY_ADMIN}::text`, unhealthy: false, unhealthy_reason: null };
+}
+
 /** The settings page and personal tools change the same employee under the
  * same locks. A restart can be part of a larger settings edit. */
 export async function changeAgentState(
@@ -54,6 +67,7 @@ export async function changeAgentState(
       updates.unhealthy_reason = null;
     }
     if (state === 'paused' || state === 'active') updates.is_active = state === 'active';
+    if (agent.personalAgent && updates.is_active !== undefined) Object.assign(updates, await personalAgentPause(tx, agent, current, updates.is_active));
     const [employee] = Object.keys(updates).length
       ? await tx.update(agentEmployees).set(updates).where(current).returning()
       : await tx.select().from(agentEmployees).where(current).limit(1);
