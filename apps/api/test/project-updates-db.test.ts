@@ -11,8 +11,12 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 import { closeDb } from '../src/lib/db.js';
 import type { DeftyAudience } from '../src/lib/defty-audience.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
+import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { humanProjectGet, humanProjectProgress, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { projectProgress } from '../src/lib/mcp-tools/reports.js';
+import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { authMiddleware } from '../src/middleware/auth.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { projectHealthRoutes, projectUpdateRoutes } from '../src/routes/project-updates.js';
 
@@ -24,8 +28,10 @@ const q = async (text: string, values: unknown[] = []) => (await c.query(text, v
 const id = () => randomUUID();
 const org = id(), otherOrg = id();
 const tag = org.slice(0, 6);
-const P = { owner: id(), admin: id(), lead: id(), member: id(), guest: id(), guestLead: id(), left: id(), agent: id(), employeeUser: id(), outsider: id() };
+const P = { owner: id(), admin: id(), lead: id(), member: id(), guest: id(), guestLead: id(), left: id(), agent: id(), employeeUser: id(), outsider: id(), scoped: id() };
+const scopedEmployee = id(), defty = id();
 const room = id(), hallway = id();
+const openTask = id(), closedTask = id();
 const project = id(), closedProject = id(), guestLed = id(), agentLed = id(), archived = id(), deleted = id(), elsewhere = id();
 
 function as(userId: string, orgId = org) {
@@ -35,6 +41,7 @@ function as(userId: string, orgId = org) {
   app.route('/api/projects', projectRoutes);
   app.route('/api/projects', projectUpdateRoutes);
   app.route('/api/project-health', projectHealthRoutes);
+  app.route('/api/inbox', inboxRoutes);
   return app;
 }
 async function call(user: string, method: string, path: string, body?: unknown, options: { org?: string; key?: string } = {}) {
@@ -52,6 +59,24 @@ const marks = async (user: string, orgId = org) => (await call(user, 'GET', '/ap
 const mark = async (user: string, where = project) => (await marks(user)).find((row) => row.project_id === where)?.health ?? null;
 const notices = () => q(`SELECT * FROM notifications WHERE org_id = $1 ORDER BY created_at`, [org]);
 
+/** The text of every statement while `run` goes on; `after` is awaited when each has ended. */
+async function statements(run: () => Promise<unknown>, after?: (text: string) => Promise<unknown>): Promise<string[]> {
+  const seen: string[] = [];
+  const query = pg.Client.prototype.query as any;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    if (this === c) return query.apply(this, args);
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+    seen.push(text);
+    if (!after) return query.apply(this, args);
+    // The pool hands a callback on; a transaction awaits a promise.
+    const done = args.at(-1);
+    if (typeof done === 'function') return query.apply(this, [...args.slice(0, -1), (...answer: unknown[]) => { void after(text).finally(() => done(...answer)); }]);
+    return query.apply(this, args).then(async (result: unknown) => { await after(text); return result; });
+  } as any;
+  try { await run(); } finally { pg.Client.prototype.query = query; }
+  return seen;
+}
+
 before(async () => {
   await c.connect();
   await q(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Health', $2), ($3, 'Elsewhere', $4)`, [org, `health-${tag}`, otherOrg, `health-x-${tag}`]);
@@ -59,13 +84,15 @@ before(async () => {
     [P.owner, 'Olive Owner', 'owner', 'human', org], [P.admin, 'Ada Admin', 'admin', 'human', org], [P.lead, 'Lena Lead', 'member', 'human', org],
     [P.member, 'Mo Member', 'member', 'human', org], [P.guest, 'Gus Guest', 'guest', 'human', org], [P.guestLead, 'Gil Guestlead', 'guest', 'human', org],
     [P.left, 'Lee Left', 'admin', 'human', org], [P.agent, 'Rob Agent', 'admin', 'agent', org], [P.employeeUser, 'Emp Loyee', 'admin', 'human', org],
-    [P.outsider, 'Otto Outsider', 'owner', 'human', otherOrg],
+    [P.outsider, 'Otto Outsider', 'owner', 'human', otherOrg], [P.scoped, 'Sky Scoped', 'member', 'agent', org],
   ];
   for (const [who, name, role, kind, where] of people) {
     await q(`INSERT INTO users (id, email, name, kind, is_agent) VALUES ($1, $2, $3, $4, $5)`, [who, `${name.split(' ')[0]!.toLowerCase()}-${tag}@test.local`, name, kind, kind === 'agent']);
     await q(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`, [where, who, role, who !== P.left]);
   }
   await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, expertise_description, system_prompt, created_by) VALUES ($1, $2, $3, 'Emp Loyee', $4, 'custom', 'x', 'x', $5)`, [id(), org, P.employeeUser, `emp-${tag}`, P.owner]);
+  await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, expertise_description, system_prompt, created_by, project_ids) VALUES ($1, $2, $3, 'Sky Scoped', $4, 'custom', 'x', 'x', $5, $6)`, [scopedEmployee, org, P.scoped, `sky-${tag}`, P.owner, [project]]);
+  await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, expertise_description, system_prompt, created_by, runtime_kind, is_byoa, is_deleted) VALUES ($1, $2, $3, 'Defty', $4, 'custom', 'x', 'x', $5, $6, false, true)`, [defty, org, P.agent, DEFTY_SYSTEM_EMPLOYEE_SLUG, P.owner, DEFTY_SYSTEM_RUNTIME_KIND]);
   await q(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $3, 'shared', 'private', $4), ($2, $3, 'hallway', 'private', $4)`, [room, hallway, org, P.owner]);
   for (const [where, who] of [[room, P.guest], [room, P.lead], [room, P.left], [hallway, P.guestLead]]) await q(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [where, who]);
   for (const [where, name, prefix, own, lead, old, gone] of [
@@ -74,19 +101,23 @@ before(async () => {
     [archived, 'Old', 'HEE', org, P.lead, true, false], [deleted, 'Gone', 'HEF', org, P.lead, false, true], [elsewhere, 'Other', 'HEA', otherOrg, P.outsider, false, false],
   ]) await q(`INSERT INTO projects (id, org_id, name, prefix, lead_id, is_archived, is_deleted) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [where, own, name, prefix, lead, old, gone]);
   for (const where of [project, archived, deleted]) await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [where, room]);
+  for (const [task, where, title] of [[openTask, project, 'Print posters'], [closedTask, closedProject, 'Fire the vendor']]) {
+    await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, $4, $5)`, [task, org, where, title, P.owner]);
+  }
 });
 
 async function clear() {
   for (const table of ['notifications', 'attention_events', 'attention_items', 'project_updates', 'native_create_requests', 'job_queue']) {
     await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]).catch((error) => { if (error.code !== '42703') throw error; });
   }
-  await q(`UPDATE projects SET lead_id = $2 WHERE id = $1`, [project, P.lead]);
+  await q(`UPDATE projects SET lead_id = $2, is_archived = false WHERE id = $1`, [project, P.lead]);
   await q(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [P.lead]);
 }
 beforeEach(clear);
 after(async () => {
   await clear();
   await q(`DELETE FROM project_spaces WHERE project_id = ANY($1::text[])`, [[project, archived, deleted]]);
+  await q(`DELETE FROM tasks WHERE org_id = $1`, [org]);
   await q(`DELETE FROM projects WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
   await q(`DELETE FROM space_members WHERE space_id = ANY($1::text[])`, [[room, hallway]]);
   await q(`DELETE FROM spaces WHERE org_id = $1`, [org]);
@@ -235,11 +266,33 @@ test('whoever stops being the lead posts no more, and what they wrote stays', as
   assert.equal((await post(P.lead)).status, 403);
   assert.equal((await list(P.lead)).body.can_post, false);
   assert.equal((await post(P.member, 'on_track')).status, 201);
-  assert.equal((await list(P.guest)).body.updates[1].note, '<p>Mine</p>');
+  const mine = async () => (await list(P.lead)).body.updates.find((row: any) => row.id === update.id);
+  assert.deepEqual([(await mine()).can_edit, (await mine()).can_delete], [false, false]);
+  for (const [method, body] of [['PATCH', { health: 'on_track', note: '' }], ['DELETE', undefined]] as const) {
+    const refused = await call(P.lead, method, at(project, update.id), body);
+    assert.deepEqual([refused.status, refused.body.code], [403, 'FORBIDDEN'], method);
+  }
+  assert.deepEqual([(await mine()).health, (await mine()).note, (await mine()).edited], ['at_risk', '<p>Mine</p>', false]);
+  // The lead again: theirs to correct again.
+  await q(`UPDATE projects SET lead_id = $2 WHERE id = $1`, [project, P.lead]);
+  assert.deepEqual([(await mine()).can_edit, (await mine()).can_delete], [true, true]);
+  assert.equal((await call(P.lead, 'PATCH', at(project, update.id), { health: 'at_risk', note: '<p>Mine still</p>' })).status, 200);
   // Made a guest: no more changes either.
   await q(`UPDATE org_members SET role = 'guest' WHERE user_id = $1`, [P.lead]);
   assert.equal((await call(P.lead, 'PATCH', at(project, update.id), { health: 'on_track', note: '' })).status, 403);
   assert.equal((await call(P.lead, 'DELETE', at(project, update.id))).status, 403);
+});
+
+test('an admin who becomes a member corrects and deletes nothing in a project they do not lead', async () => {
+  const { update } = (await post(P.admin, 'at_risk', '<p>Mine</p>')).body;
+  await q(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [P.admin]);
+  try {
+    assert.equal((await call(P.admin, 'PATCH', at(project, update.id), { health: 'on_track', note: '' })).status, 403);
+    assert.equal((await call(P.admin, 'DELETE', at(project, update.id))).status, 403);
+    assert.equal(await mark(P.member), 'at_risk');
+  } finally {
+    await q(`UPDATE org_members SET role = 'admin' WHERE user_id = $1`, [P.admin]);
+  }
 });
 
 test('what someone wrote stays when they leave, and can still be deleted', async () => {
@@ -273,6 +326,48 @@ test('an archived project is read, and takes no new update', async () => {
   assert.equal((await post(P.owner, 'on_track', '', deleted)).status, 404);
 });
 
+test('an update of an archived project is corrected by nobody, tells nobody new, and an owner or admin deletes it', async () => {
+  const byLead = (await post(P.lead, 'at_risk', '<p>Late</p>')).body.update.id, byOwner = (await post(P.owner, 'on_track', '<p>Fine</p>')).body.update.id;
+  await q(`UPDATE projects SET is_archived = true WHERE id = $1`, [project]);
+  const note = `<p>[[deft:person:${P.member}]]</p>`;
+  for (const [user, update] of [[P.lead, byLead], [P.owner, byOwner]] as const) {
+    const refused = await call(user, 'PATCH', at(project, update), { health: 'off_track', note });
+    assert.deepEqual([refused.status, refused.body.code], [409, 'PROJECT_ARCHIVED']);
+  }
+  assert.equal((await call(P.member, 'PATCH', at(project, byLead), { health: 'off_track', note })).status, 403);
+  assert.equal((await notices()).length, 0);
+  const may = async (user: string) => (await list(user)).body.updates.map((row: any) => [row.id, row.health, row.edited, row.can_edit, row.can_delete]);
+  assert.deepEqual(await may(P.lead), [[byOwner, 'on_track', false, false, false], [byLead, 'at_risk', false, false, false]]);
+  assert.deepEqual(await may(P.owner), [[byOwner, 'on_track', false, false, true], [byLead, 'at_risk', false, false, true]]);
+  const kept = await call(P.lead, 'DELETE', at(project, byLead));
+  assert.deepEqual([kept.status, kept.body.code], [409, 'PROJECT_ARCHIVED']);
+  assert.equal((await call(P.admin, 'DELETE', at(project, byLead))).status, 200);
+  assert.equal((await call(P.owner, 'DELETE', at(project, byOwner))).status, 200);
+  assert.deepEqual((await list(P.member)).body.updates, []);
+});
+
+test('the marks leave out archived projects and read one update for each project', async () => {
+  await q(`INSERT INTO project_updates (id, org_id, project_id, author_id, health) VALUES ($1, $2, $3, $4, 'on_track')`, [id(), org, archived, P.lead]);
+  await post(P.lead, 'off_track');
+  await post(P.lead, 'at_risk');
+  await post(P.lead, 'off_track', '', closedProject);
+  const seen = await statements(async () => {
+    assert.deepEqual((await marks(P.owner)).map((row) => [row.project_id, row.health]).sort(), [[project, 'at_risk'], [closedProject, 'off_track']].sort());
+  });
+  const reads = seen.filter((text) => text.includes('project_updates'));
+  assert.equal(reads.length, 1);
+  assert.match(reads[0]!, /join lateral[\s\S]*limit/i);
+  assert.deepEqual((await marks(P.guest)).map((row) => row.project_id), [project]);
+});
+
+test('every read of the updates names the workspace, the start of a page too', async () => {
+  for (let i = 0; i < 21; i += 1) await q(`INSERT INTO project_updates (id, org_id, project_id, author_id, health) VALUES ($1, $2, $3, $4, 'on_track')`, [id(), org, project, P.lead]);
+  const cursor = (await list(P.lead)).body.next_cursor;
+  const seen = await statements(async () => assert.equal((await list(P.lead, project, { cursor })).body.updates.length, 1));
+  const [page] = seen.filter((text) => text.includes('page_start'));
+  assert.match(page!, /page_start\.org_id = \$/);
+});
+
 test('a mention tells people who can open the project, once, and nobody else', async () => {
   const chip = (who: string) => `[[deft:person:${who}]]`;
   const note = `<p>${chip(P.member)} ${chip(P.guest)} ${chip(P.guestLead)} ${chip(P.left)} ${chip(P.outsider)} ${chip(P.agent)} ${chip(P.employeeUser)} ${chip(P.lead)} @Ada Admin and @Mo Member</p>`;
@@ -286,6 +381,39 @@ test('a mention tells people who can open the project, once, and nobody else', a
   // A correction tells only the people it adds.
   await call(P.lead, 'PATCH', at(project, update.id), { health: 'at_risk', note: `${note}<p>${chip(P.owner)}</p>` });
   assert.deepEqual((await notices()).slice(3).map((n) => n.user_id), [P.owner]);
+});
+
+test('a correction reads the people once, and tells only those who are still active', async () => {
+  const chip = (who: string) => `[[deft:person:${who}]]`;
+  const { update } = (await post(P.lead, 'at_risk', `<p>${chip(P.admin)}</p>`)).body;
+  const people = (text: string) => /select "users"\."id", "users"\."name", "users"\."email"/.test(text);
+  let left = false;
+  try {
+    const seen = await statements(
+      () => call(P.lead, 'PATCH', at(project, update.id), { health: 'at_risk', note: `<p>${chip(P.admin)} ${chip(P.member)} ${chip(P.owner)}</p>` }),
+      // The member leaves right after the names were read.
+      async (text) => { if (people(text) && !left) { left = true; await q(`UPDATE org_members SET is_active = false WHERE user_id = $1`, [P.member]); } });
+    assert.equal(seen.filter(people).length, 1);
+    assert.deepEqual((await notices()).map((n) => n.user_id), [P.admin, P.owner]);
+  } finally {
+    await q(`UPDATE org_members SET is_active = true WHERE user_id = $1`, [P.member]);
+  }
+});
+
+test('a guest who loses the project loses its updates, its mark and the notice of the mention', async () => {
+  await post(P.lead, 'at_risk', `<p>[[deft:person:${P.guest}]] please look</p>`);
+  const inbox = async () => (await call(P.guest, 'GET', '/api/inbox')).body.items.map((item: any) => item.title);
+  assert.deepEqual(await inbox(), ['Lena Lead mentioned you in an update on Launch']);
+  assert.equal(await mark(P.guest), 'at_risk');
+  await q(`DELETE FROM project_spaces WHERE project_id = $1`, [project]);
+  try {
+    assert.equal((await list(P.guest)).status, 404);
+    assert.deepEqual(await marks(P.guest), []);
+    assert.deepEqual(await inbox(), []);
+    assert.equal((await call(P.guest, 'GET', '/api/inbox?count_only=1')).body.count ?? 0, 0);
+  } finally {
+    await q(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
+  }
 });
 
 test('people of the project get no notice of an update that names nobody', async () => {
@@ -310,6 +438,47 @@ test('an agent reads the newest update in project progress, held to who asked an
   assert.deepEqual(await progress(P.member, closedProject, together), { error: 'Project not found' });
   assert.deepEqual(await progress(P.guest, closedProject), { error: 'Project not found' });
   assert.equal((await progress(P.member, guestLed)).latest_update, null);
+});
+
+test('an agent limited to some projects reads their updates, and no name of a task elsewhere', async () => {
+  await post(P.owner, 'at_risk', `<p>[[deft:task:${openTask}]] waits for [[deft:task:${closedTask}]]</p>`);
+  await post(P.lead, 'off_track', '<p>Secret</p>', closedProject);
+  const ctx = { org_id: org, employee_id: scopedEmployee, employee_slug: `sky-${tag}` } as unknown as ToolContext;
+  const read = await projectProgress({ project_id: project }, ctx);
+  assert.equal(JSON.parse(read.content[0]!.text).latest_update.note, '@HEA-1 · Print posters waits for @Task');
+  const other = await projectProgress({ project_id: closedProject }, ctx);
+  assert.equal(other.isError, true);
+  assert.ok(!other.content[0]!.text.includes('Secret'));
+  // Working on a member's behalf, it stays held to its own projects.
+  const forMember = (await executeToolCall('get_project_progress', { project_id: project }, org, P.member, undefined, scopedEmployee)).result as any;
+  assert.ok(!forMember.latest_update.note.includes('Fire the vendor'), forMember.latest_update.note);
+  // Defty reads as the member who asks.
+  const byDefty = (await executeToolCall('get_project_progress', { project_id: project }, org, P.member, undefined, defty)).result as any;
+  assert.equal(byDefty.latest_update?.note, '@HEA-1 · Print posters waits for @HEB-1 · Fire the vendor', JSON.stringify(byDefty));
+  const byGuest = (await executeToolCall('get_project_progress', { project_id: project }, org, P.guest)).result as any;
+  assert.equal(byGuest.latest_update.note, '@HEA-1 · Print posters waits for @Task');
+});
+
+test('a person’s AI app reads the newest update of every project they can open, with one query', async () => {
+  await post(P.owner, 'on_track', '<p>Old</p>');
+  await post(P.owner, 'at_risk', `<p>[[deft:task:${closedTask}]]</p>`);
+  await post(P.lead, 'off_track', '<p>Secret</p>', closedProject);
+  const read = async (user: string) => {
+    let projects: any[] = [];
+    const seen = await statements(async () => {
+      const result = await humanProjectProgress({}, { org_id: org, user_id: user, scopes: ['read:workspace', 'read:tasks'], role: 'member' } as unknown as HumanToolContext);
+      projects = JSON.parse(result.content[0]!.text).projects;
+    });
+    assert.equal(seen.filter((text) => text.includes('project_updates')).length, 1);
+    return new Map(projects.map((row) => [row.project.id, row.latest_update]));
+  };
+  const member = await read(P.member);
+  assert.deepEqual([member.get(project).health, member.get(project).note, member.get(project).posted_by], ['At risk', '@HEB-1 · Fire the vendor', 'Olive Owner']);
+  assert.deepEqual([member.get(closedProject).health, member.get(closedProject).note], ['Off track', 'Secret']);
+  assert.equal(member.get(guestLed), null);
+  const guest = await read(P.guest);
+  assert.deepEqual([...guest.keys()].sort(), [project, archived].sort());
+  assert.deepEqual([guest.get(project).note, guest.get(project).posted_by], ['@Task', 'A collaborator']);
 });
 
 test('a person’s AI app reads the newest update of a project they can open', async () => {

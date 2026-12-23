@@ -790,3 +790,21 @@ test('Defty lists somebody’s own agent to its owner only', options, async () =
   assert.deepEqual([(await listed(mei)).includes(agent.id), (await listed(mei)).includes(shared.id)], [true, true]);
   for (const other of [bob, owner, admin]) assert.deepEqual([(await listed(other)).includes(agent.id), (await listed(other)).includes(shared.id)], [false, true]);
 });
+
+test('its project progress shows the newest update of a project its member can open, and names no task the member cannot', options, async () => {
+  const agent = await connect(mei);
+  const own = await ws.task(mei), hidden = await ws.task(owner, { visibleTo: [owner] });
+  const update = (note: string) => ws.run(sql`INSERT INTO project_updates (id, org_id, project_id, author_id, health, note)
+    VALUES (${randomUUID()}, ${ws.orgId}, ${ws.projectId}, ${owner}, 'at_risk', ${note})`);
+  await update(`<p>[[deft:task:${own}]] waits for [[deft:task:${hidden}]]</p>`);
+  const read = await tool(agent, 'project_progress', { project_id: ws.projectId });
+  assert.equal(read.error, false, read.text);
+  const { latest_update: latest } = JSON.parse(read.text);
+  assert.deepEqual([latest.health, latest.note, latest.posted_by], ['At risk', '@SHOP-1 · Pick a name waits for @Task', 'Olga Owner']);
+  // Answering in a room with a guest who can't open the project, it reads none of it.
+  const room = await ws.room('private', [mei, guest, agent.userId]);
+  const event = await ask(agent, room, mei);
+  const shared = await tool(agent, 'project_progress', { project_id: ws.projectId }, event);
+  assert.equal(shared.error, true, shared.text);
+  assert.ok(!shared.text.includes('Pick a name'));
+});

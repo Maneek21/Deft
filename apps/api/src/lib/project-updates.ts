@@ -7,9 +7,10 @@
 //   writer they share no room with as "A collaborator".
 // - Post: an active owner or admin, or the active member who leads the
 //   project; never a guest or an agent, and not on an archived project.
-// - Correct: the writer, while they are an active member who is no guest.
-//   The time it was posted stays, so a correction does not make it newer.
-// - Delete: the writer (the same way), an owner or an admin.
+// - Correct: the writer, while they may post there. The time it was posted
+//   stays, so a correction does not make it newer.
+// - Delete: the writer (the same way), and any owner or admin, on an archived
+//   project too.
 //
 // The role and the lead are read from the database and locked in the
 // transaction of the write, so a change beside it cannot slip through.
@@ -35,7 +36,7 @@ import { nativeCreateWithExecutor, NativeCreateError } from './native-create.js'
 import { resolveNativeMentions } from './native-mentions.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
-import { canSeePerson, isGuestRole, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
+import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
 import { plainMentionIds } from './plain-mentions.js';
 import { toPlainText } from './plain-text.js';
 import { canManageProjectLifecycle } from './project-lifecycle.js';
@@ -51,8 +52,9 @@ const PAGE = 20;
 const NOT_FOUND = () => new NativeCreateError('Project not found', 'NOT_FOUND', 404);
 const NO_UPDATE = () => new NativeCreateError('Update not found', 'NOT_FOUND', 404);
 const refused = (what: string) => new NativeCreateError(what, 'FORBIDDEN', 403);
+const archivedProject = (what: string) => new NativeCreateError(`This project is archived and ${what}`, 'PROJECT_ARCHIVED', 409);
 
-type Access = { name: string; archived: boolean; /** May post here, were it not archived. */ writes: boolean; /** Owner or admin. */ manages: boolean; /** A person who is no guest. */ member: boolean };
+type Access = { name: string; archived: boolean; /** May post here, were it not archived. */ writes: boolean; /** Owner or admin. */ manages: boolean };
 
 /** What `actor` may do with the updates of a project they can open, or null when they can't open it. */
 async function accessTo(tx: Reader, actor: Actor, projectId: string, lock = false): Promise<Access | null> {
@@ -70,7 +72,6 @@ async function accessTo(tx: Reader, actor: Actor, projectId: string, lock = fals
     name: row.name, archived: row.archived,
     writes: person && canManageProjectLifecycle(row.role, actor.userId, row.lead),
     manages: person && (row.role === 'owner' || row.role === 'admin'),
-    member: person && !isGuestRole(row.role),
   };
 }
 
@@ -99,7 +100,7 @@ async function viewsFor(tx: Reader, actor: Actor, access: Access, rows: StoredVi
   const visible = await visiblePersonIds(await peopleViewer(actor.orgId, actor.userId, tx), tx);
   return rows.map((row) => {
     const seen = canSeePerson(visible, row.author_id);
-    const own = row.author_id === actor.userId && access.member;
+    const own = row.author_id === actor.userId && access.writes && !access.archived;
     return {
       id: row.id, health: row.health, note: row.note, created_at: row.created_at, edited: row.edited_at !== null,
       author_id: seen ? row.author_id : null, author_name: seen ? row.author_name : 'A collaborator', author_avatar: null,
@@ -119,7 +120,8 @@ export async function projectUpdatesPage(actor: Actor, projectId: string, cursor
       const [from] = await tx.select({ id: projectUpdates.id }).from(projectUpdates)
         .where(and(eq(projectUpdates.id, cursor), eq(projectUpdates.org_id, actor.orgId), eq(projectUpdates.project_id, projectId))).limit(1);
       if (!from) throw new NativeCreateError('Invalid cursor', 'VALIDATION_ERROR', 400);
-      after = sql`(${projectUpdates.created_at}, ${projectUpdates.id}) < (SELECT page_start.created_at, page_start.id FROM project_updates page_start WHERE page_start.id = ${from.id})`;
+      after = sql`(${projectUpdates.created_at}, ${projectUpdates.id}) < (SELECT page_start.created_at, page_start.id FROM project_updates page_start
+        WHERE page_start.id = ${from.id} AND page_start.org_id = ${actor.orgId})`;
     }
     const rows = await tx.select(columns).from(projectUpdates).innerJoin(users, eq(users.id, projectUpdates.author_id))
       .where(and(live(actor.orgId, projectId), after)).orderBy(desc(projectUpdates.created_at), desc(projectUpdates.id)).limit(PAGE + 1);
@@ -133,15 +135,18 @@ export async function projectUpdatesPage(actor: Actor, projectId: string, cursor
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
 
-/** The mark of every project the reader can open that has one. */
+/** The newest update of the project beside it in the query (a lateral join): one look-up in project_updates_project_idx. */
+const newestUpdate = (orgId: string) => db.select().from(projectUpdates)
+  .where(and(eq(projectUpdates.org_id, orgId), eq(projectUpdates.project_id, projects.id), isNull(projectUpdates.deleted_at)))
+  .orderBy(desc(projectUpdates.created_at), desc(projectUpdates.id)).limit(1).as('newest_update');
+
+/** The mark of every project the reader can open that has one and is not archived. */
 export async function projectHealthMarks(actor: Actor) {
-  return db.selectDistinctOn([projectUpdates.project_id], {
-    project_id: projectUpdates.project_id, health: projectUpdates.health, created_at: projectUpdates.created_at,
-  }).from(projectUpdates)
-    .innerJoin(projects, and(eq(projects.id, projectUpdates.project_id), eq(projects.org_id, projectUpdates.org_id)))
+  const newest = newestUpdate(actor.orgId);
+  return db.select({ project_id: projects.id, health: newest.health, created_at: newest.created_at }).from(projects)
     .innerJoin(orgMembers, and(eq(orgMembers.org_id, projects.org_id), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true)))
-    .where(and(eq(projectUpdates.org_id, actor.orgId), isNull(projectUpdates.deleted_at), eq(projects.is_deleted, false), visibleProjectSql(actor.userId)))
-    .orderBy(projectUpdates.project_id, desc(projectUpdates.created_at), desc(projectUpdates.id));
+    .innerJoinLateral(newest, sql`true`)
+    .where(and(eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false), eq(projects.is_archived, false), visibleProjectSql(actor.userId)));
 }
 
 async function viewOf(tx: CoreDatabaseTransaction, actor: Actor, access: Access, projectId: string, id: string): Promise<ProjectUpdateView | undefined> {
@@ -157,7 +162,7 @@ export async function postProjectUpdate(actor: Actor, projectId: string, input: 
     const access = await accessTo(tx, actor, projectId, true);
     if (!access) throw NOT_FOUND();
     if (!access.writes) throw refused('Only the project lead, an owner or an admin can post an update');
-    if (access.archived) throw new NativeCreateError('This project is archived and takes no new updates', 'PROJECT_ARCHIVED', 409);
+    if (access.archived) throw archivedProject('takes no new updates');
     const { value, replayed } = await nativeCreateWithExecutor(tx, {
       orgId: actor.orgId, userId: actor.userId, operation: 'project.update', key, payload: { project_id: projectId, health: input.health, note },
       create: async (inner) => {
@@ -179,14 +184,15 @@ async function lockedUpdate(tx: CoreDatabaseTransaction, actor: Actor, projectId
   if (!access) throw NOT_FOUND();
   const [row] = await tx.select().from(projectUpdates).where(and(live(actor.orgId, projectId), eq(projectUpdates.id, id))).limit(1).for('update');
   if (!row) throw NO_UPDATE();
-  return { access, row, own: row.author_id === actor.userId && access.member };
+  return { access, row, own: row.author_id === actor.userId && access.writes };
 }
 
 export async function correctProjectUpdate(actor: Actor, projectId: string, id: string, input: ProjectUpdateInput): Promise<ProjectUpdateView> {
   const note = keptNote(input.note);
   const done = await db.transaction(async (tx) => {
     const { access, row, own } = await lockedUpdate(tx, actor, projectId, id);
-    if (!own) throw refused('Only the person who wrote an update can correct it');
+    if (!own) throw refused('Only the person who wrote an update can correct it, while they can post one here');
+    if (access.archived) throw archivedProject('its updates can no longer be corrected');
     if (row.health !== input.health || row.note !== note) {
       await tx.update(projectUpdates).set({ health: input.health, note, edited_at: new Date() })
         .where(and(eq(projectUpdates.id, id), eq(projectUpdates.org_id, actor.orgId)));
@@ -200,33 +206,37 @@ export async function correctProjectUpdate(actor: Actor, projectId: string, id: 
 export async function deleteProjectUpdate(actor: Actor, projectId: string, id: string): Promise<void> {
   await db.transaction(async (tx) => {
     const { access, own } = await lockedUpdate(tx, actor, projectId, id);
-    if (!own && !access.manages) throw refused('Only the person who wrote an update, an owner or an admin can delete it');
+    if (!own && !access.manages) throw refused('Only an owner, an admin or the person who wrote an update, while they can post one here, can delete it');
+    if (access.archived && !access.manages) throw archivedProject('only an owner or an admin can delete its updates');
     await tx.update(projectUpdates).set({ deleted_at: new Date(), deleted_by: actor.userId })
       .where(and(eq(projectUpdates.id, id), eq(projectUpdates.org_id, actor.orgId)));
   });
 }
 
-/** The people `note` names, by a mention from the list or a plain "@name", of those its writer can see. */
-async function mentionedPeople(actor: Actor, note: string): Promise<Set<string>> {
+/** The people `note` names and `before` does not, by a mention from the list or a plain "@name", of those its writer can see. */
+async function newlyMentioned(actor: Actor, note: string, before: string): Promise<Set<string>> {
   if (!note.includes('@') && !note.includes('deft')) return new Set();
   const viewer = await peopleViewer(actor.orgId, actor.userId);
   const people = await db.select({ id: users.id, name: users.name, email: users.email }).from(users)
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, actor.orgId), eq(orgMembers.is_active, true)))
     .where(personVisibleSql(viewer, users.id));
   const known = new Set(people.map((person) => person.id));
-  const chosen = extractNativeMentions(note).filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id);
-  const typed = plainMentionIds(toPlainText(stripNativeMentionAtoms(conversationText(note))), people);
-  return new Set([...chosen, ...typed].filter((id) => known.has(id) && id !== actor.userId));
+  const namedIn = (text: string) => [
+    ...extractNativeMentions(text).filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id),
+    ...plainMentionIds(toPlainText(stripNativeMentionAtoms(conversationText(text))), people),
+  ];
+  const old = new Set(before ? namedIn(before) : []);
+  return new Set(namedIn(note).filter((id) => known.has(id) && id !== actor.userId && !old.has(id)));
 }
 
 /** After the commit: tells the people `note` names and `before` did not. The notice does not quote the note. Never throws. */
 async function tellMentioned(actor: Actor, projectId: string, projectName: string, updateId: string, note: string, before: string): Promise<void> {
   try {
-    const named = await mentionedPeople(actor, note);
-    if (named.size && before) for (const id of await mentionedPeople(actor, before)) named.delete(id);
+    const named = await newlyMentioned(actor, note, before);
     if (!named.size) return;
-    // Agents are left out; the rest must be able to open the project themselves.
+    // Agents are left out; the rest must be active members now and able to open the project themselves.
     const readers = await db.select({ id: users.id }).from(users)
+      .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, actor.orgId), eq(orgMembers.is_active, true)))
       .innerJoin(projects, and(eq(projects.id, projectId), eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false)))
       .where(and(inArray(users.id, [...named]), eq(users.kind, 'human'), visibleProjectSql(users.id),
         sql`NOT EXISTS (SELECT 1 FROM agent_employees told_employee WHERE told_employee.user_id = ${users.id} AND told_employee.org_id = ${actor.orgId})`));
@@ -249,20 +259,40 @@ async function tellMentioned(actor: Actor, projectId: string, projectName: strin
   }
 }
 
+type UpdateReaders = {
+  /** Everyone who reads the answer. */
+  audience?: DeftyAudience | null;
+  /** The agent that reads as `viewer`, its own user: a name outside its projects and chats is left out. */
+  employeeId?: string;
+};
+
 /**
- * The newest update as text, for an agent or a person's AI app. Call it only
- * for a project already found readable for `viewer` and for everyone in
- * `audience`; the names in it are held to both here.
+ * The newest update of each of `projectIds` as text, by project, for an agent
+ * or a person's AI app. Only projects `viewer` can open have one here; the
+ * caller has checked that everyone in `audience` can open them too. The names
+ * in the updates are held to both.
  */
-export async function latestProjectUpdateText(viewer: Actor, projectId: string, audience?: DeftyAudience | null) {
-  const [row] = await db.select(columns).from(projectUpdates).innerJoin(users, eq(users.id, projectUpdates.author_id))
-    .where(live(viewer.orgId, projectId)).orderBy(desc(projectUpdates.created_at), desc(projectUpdates.id)).limit(1);
-  if (!row) return null;
-  const seen = canSeePerson(await visiblePersonIds(await peopleViewer(viewer.orgId, viewer.userId)), row.author_id)
-    && (await peopleVisibleToAudience(audience, [row.author_id])).has(row.author_id);
-  const [note] = await mentionPreviewTexts(viewer, [projectNoteTokens(row.note)], (reader, refs) => resolveNativeMentions({ ...reader, audience: audience ?? undefined }, refs));
-  return {
-    health: PROJECT_HEALTH_LABELS[row.health], note: note || null, posted_by: seen ? row.author_name : 'A collaborator',
+export async function latestProjectUpdateTexts(viewer: Actor, projectIds: string[], { audience, employeeId }: UpdateReaders = {}) {
+  if (!projectIds.length) return new Map<string, never>();
+  const newest = newestUpdate(viewer.orgId);
+  const rows = await db.select({
+    project_id: projects.id, health: newest.health, note: newest.note, author_id: newest.author_id,
+    created_at: newest.created_at, edited_at: newest.edited_at, author_name: users.name,
+  }).from(projects).innerJoinLateral(newest, sql`true`).innerJoin(users, eq(users.id, newest.author_id))
+    .where(and(eq(projects.org_id, viewer.orgId), inArray(projects.id, projectIds), eq(projects.is_deleted, false), visibleProjectSql(viewer.userId)));
+  if (!rows.length) return new Map<string, never>();
+  const visible = await visiblePersonIds(await peopleViewer(viewer.orgId, viewer.userId));
+  const shown = await peopleVisibleToAudience(audience, [...new Set(rows.map((row) => row.author_id))]);
+  const notes = await mentionPreviewTexts(viewer, rows.map((row) => projectNoteTokens(row.note)),
+    (reader, refs) => resolveNativeMentions({ ...reader, employeeId, audience: audience ?? undefined }, refs));
+  return new Map(rows.map((row, at) => [row.project_id, {
+    health: PROJECT_HEALTH_LABELS[row.health], note: notes[at] || null,
+    posted_by: canSeePerson(visible, row.author_id) && shown.has(row.author_id) ? row.author_name : 'A collaborator',
     posted_at: row.created_at, age_days: projectUpdateAgeDays(row.created_at), edited: row.edited_at !== null,
-  };
+  }]));
+}
+
+/** latestProjectUpdateTexts for one project; null when it has none. */
+export async function latestProjectUpdateText(viewer: Actor, projectId: string, readers?: UpdateReaders) {
+  return (await latestProjectUpdateTexts(viewer, [projectId], readers)).get(projectId) ?? null;
 }

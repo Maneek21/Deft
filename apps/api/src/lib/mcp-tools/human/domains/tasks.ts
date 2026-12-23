@@ -10,7 +10,7 @@ import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } f
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
-import { latestProjectUpdateText } from '../../../project-updates.js';
+import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -900,12 +900,11 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
     completion_rate: summary.total_tasks > 0 ? Number((summary.done_tasks / summary.total_tasks).toFixed(2)) : 0,
   }));
 
-  if (hasSpecificProject) {
-    if (!result[0]) return errorResult('project_progress: project not found');
-    return textResult({ ...result[0], latest_update: await latestProjectUpdateText({ orgId: ctx.org_id, userId: ctx.user_id }, result[0].project.id) });
-  }
-
-  return textResult({ projects: result });
+  if (hasSpecificProject && !result[0]) return errorResult('project_progress: project not found');
+  const shown = hasSpecificProject ? result.slice(0, 1) : result;
+  const updates = await latestProjectUpdateTexts({ orgId: ctx.org_id, userId: ctx.user_id }, shown.map(({ project }) => project.id));
+  const withUpdates = shown.map((summary) => ({ ...summary, latest_update: updates.get(summary.project.id) ?? null }));
+  return textResult(hasSpecificProject ? withUpdates[0]! : { projects: withUpdates });
 }
 
 /** Someone's personal agent leads a project only by its owner's choice, as on POST and PATCH /api/projects. */

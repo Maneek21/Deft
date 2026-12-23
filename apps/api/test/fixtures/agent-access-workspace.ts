@@ -100,5 +100,5 @@ export async function createAgentAccessWorkspace(label: string) {
     await run(sql`DELETE FROM orgs WHERE id = ${orgId}`);
   }
 
-  return { orgId, person, agent, join, room, team, say, task, commentedDocument, drop, run };
+  return { orgId, projectId, person, agent, join, room, team, say, task, commentedDocument, drop, run };
 }
