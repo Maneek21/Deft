@@ -47,6 +47,7 @@ import { compileMessageModuleCsvImport } from '../../lib/module-csv-import.js';
 import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-import.js';
 import { beforeDeftyMessage } from '../../lib/defty-message-order.js';
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
+import { RetryLaterJobError } from '../../lib/queues.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
 import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
@@ -2597,7 +2598,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         }
         return;
       }
-      if (pendingActions.length === 0 || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
+      if (pendingActions.length === 0 || err instanceof RetryLaterJobError || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
         'I drafted the action, but I could not create the approval card.',

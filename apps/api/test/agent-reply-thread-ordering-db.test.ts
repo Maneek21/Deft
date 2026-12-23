@@ -7,11 +7,11 @@
  * Run only against a disposable DB:
  *   pnpm --filter @deft/api test test/agent-reply-thread-ordering-db.test.ts
  */
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
-import { inArray, sql } from 'drizzle-orm';
+import { inArray, sql, type SQL } from 'drizzle-orm';
 import { jobQueue } from '@deft/db/schema';
 import { AGENT_REPLIES_PER_WORKSPACE, agentRepliesPerWorkspace } from '../src/lib/agent-reply-limit.js';
 import { closeDb, db } from '../src/lib/db.js';
@@ -21,12 +21,17 @@ import { QUEUE_WAKE_CHANNEL, parseQueueWakePayload } from '../src/lib/queue-wake
 const orgIds: string[] = [];
 let listener: pg.Client;
 let notices = 0;
+/** Those that say a job is due on receipt. */
+let dueNow = 0;
 
 before(async () => {
   listener = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await listener.connect();
   listener.on('notification', (message) => {
-    if (parseQueueWakePayload(message.payload)?.queue === QUEUE_NAMES.AGENT_JOBS) notices += 1;
+    const wake = parseQueueWakePayload(message.payload);
+    if (wake?.queue !== QUEUE_NAMES.AGENT_JOBS) return;
+    notices += 1;
+    if (wake.dueNow) dueNow += 1;
   });
   await listener.query(`LISTEN ${QUEUE_WAKE_CHANNEL}`);
 });
@@ -43,10 +48,10 @@ function newOrg(): string {
   return id;
 }
 
-async function ask(orgId: string, spaceId: string, parentId?: string): Promise<string> {
+async function ask(orgId: string, spaceId: string, parentId?: string | null): Promise<string> {
   const messageId = crypto.randomUUID();
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'agent-reply', {
-    orgId, spaceId, messageId, ...(parentId ? { parentId } : {}), userId: 'u', orgName: 'Org', content: 'hi',
+    orgId, spaceId, messageId, ...(parentId === undefined ? {} : { parentId }), userId: 'u', orgName: 'Org', content: 'hi',
   }, { orgId, dedupeKey: `agent-reply:${messageId}` });
   return messageId;
 }
@@ -57,6 +62,17 @@ const finish = async (job: DequeuedJob | null) => {
   assert.equal(await completeJob(job.id, job.lockToken), true);
 };
 const messageOf = (job: DequeuedJob | null) => job?.data.messageId;
+
+/** Start counting notices from here, once every earlier one has arrived. */
+async function resetNotices(): Promise<void> {
+  await listener.query('SELECT 1');
+  await delay(100);
+  notices = 0;
+}
+async function noticed(): Promise<boolean> {
+  for (let i = 0; i < 100 && notices === 0; i += 1) await delay(10);
+  return notices > 0;
+}
 
 test('questions in different threads of one space are answered at the same time', async () => {
   const orgId = newOrg();
@@ -168,17 +184,127 @@ test('a reply that stops while the workspace is at its limit wakes one waiting i
     const jobs: DequeuedJob[] = [];
     for (let job = await claim(orgId); job; job = await claim(orgId)) jobs.push(job);
     assert.equal(jobs.length, AGENT_REPLIES_PER_WORKSPACE);
-    await listener.query('SELECT 1');
-    await delay(100);
-    notices = 0;
+    await resetNotices();
     assert.equal(await stop(jobs.pop()!), true);
-    for (let i = 0; i < 100 && notices === 0; i += 1) await delay(10);
-    assert.ok(notices >= 1, 'woken without waiting for the next poll');
+    assert.ok(await noticed(), 'woken without waiting for the next poll');
     const next = await claim(orgId);
     assert.ok(next);
     await finish(next);
     for (const job of jobs) await finish(job);
   }
+});
+
+test('a message with a null, missing or empty parentId is outside a thread', async () => {
+  const outside: Array<string | null | undefined> = [null, undefined, ''];
+  for (const one of outside) {
+    for (const two of outside) {
+      const orgId = newOrg();
+      const spaceId = crypto.randomUUID();
+      const first = await ask(orgId, spaceId, one);
+      const second = await ask(orgId, spaceId, two);
+      const threaded = await ask(orgId, spaceId, crypto.randomUUID());
+      const running = await claim(orgId);
+      assert.equal(messageOf(running), first);
+      const parallel = await claim(orgId);
+      assert.equal(messageOf(parallel), threaded, `${JSON.stringify(two)} waits for ${JSON.stringify(one)}; a thread does not`);
+      assert.equal(await claim(orgId), null);
+      await finish(running);
+      const next = await claim(orgId);
+      assert.equal(messageOf(next), second);
+      await finish(next);
+      await finish(parallel);
+    }
+  }
+});
+
+test('a reply that fails and will be retried wakes one waiting in another room at the limit', async () => {
+  const orgId = newOrg();
+  for (let i = 0; i < AGENT_REPLIES_PER_WORKSPACE; i += 1) await ask(orgId, crypto.randomUUID());
+  const waiting = await ask(orgId, crypto.randomUUID());
+  const jobs: DequeuedJob[] = [];
+  for (let job = await claim(orgId); job; job = await claim(orgId)) jobs.push(job);
+  assert.equal(jobs.length, AGENT_REPLIES_PER_WORKSPACE);
+  await resetNotices();
+  dueNow = 0;
+  const failing = jobs.pop()!;
+  assert.equal(await failJob(failing.id, failing.lockToken, 'x'), true);
+  assert.ok(await noticed());
+  await delay(100);
+  assert.equal(dueNow, 1, 'one notice due now, besides the one for its own later retry');
+  const next = await claim(orgId);
+  assert.equal(messageOf(next), waiting);
+  await finish(next);
+  for (const job of jobs) await finish(job);
+});
+
+test('a reply that ends while another claim is not yet committed still wakes a waiting reply', async () => {
+  const orgId = newOrg();
+  for (let i = 0; i < AGENT_REPLIES_PER_WORKSPACE; i += 1) await ask(orgId, crypto.randomUUID());
+  const taken = await ask(orgId, crypto.randomUUID());
+  const waiting = await ask(orgId, crypto.randomUUID());
+  const jobs: DequeuedJob[] = [];
+  for (let job = await claim(orgId); job; job = await claim(orgId)) jobs.push(job);
+  await finish(jobs.pop()!);
+
+  // A claim takes the free place, but has not committed when the next reply ends.
+  const claiming = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await claiming.connect();
+  try {
+    await claiming.query('BEGIN');
+    await claiming.query(`UPDATE job_queue SET status = 'running', lock_token = 'claiming', lock_expires_at = now() + interval '30 seconds'
+      WHERE org_id = $1 AND data->>'messageId' = $2`, [orgId, taken]);
+    await resetNotices();
+    await finish(jobs.pop()!);
+    assert.ok(await noticed(), 'the ending reply saw fewer than the limit running, and still sends its notice');
+    await claiming.query('COMMIT');
+  } finally {
+    await claiming.end();
+  }
+  const next = await claim(orgId);
+  assert.equal(messageOf(next), waiting);
+  await finish(next);
+  for (const job of jobs) await finish(job);
+});
+
+test('a reply that ends sends no notice when no due reply of its workspace waits', async () => {
+  const orgId = newOrg();
+  const other = newOrg();
+  await ask(orgId, crypto.randomUUID());
+  const running = await claim(orgId);
+  await ask(other, crypto.randomUUID());
+  await enqueue(QUEUE_NAMES.AGENT_JOBS, 'employee-trigger', { orgId }, { orgId });
+  await ask(orgId, crypto.randomUUID());
+  await db.execute(sql`UPDATE job_queue SET run_at = now() + interval '1 hour'
+    WHERE org_id = ${orgId} AND status = 'pending' AND name = 'agent-reply'`);
+  await resetNotices();
+  await finish(running);
+  await delay(300);
+  assert.equal(notices, 0);
+});
+
+test('the workspaces at their limit are worked out once per claim, not once per waiting reply', async () => {
+  const orgId = newOrg();
+  for (let i = 0; i < AGENT_REPLIES_PER_WORKSPACE; i += 1) await ask(orgId, crypto.randomUUID());
+  const jobs: DequeuedJob[] = [];
+  for (let job = await claim(orgId); job; job = await claim(orgId)) jobs.push(job);
+  for (let i = 0; i < 20; i += 1) await ask(orgId, crypto.randomUUID());
+  // The claim's own statement, explained: every part that reads the queue runs at most once.
+  const execute = db.execute.bind(db);
+  let plan = '';
+  const spy = mock.method(db, 'execute', async (query: SQL) => {
+    const explained = await execute(sql`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${query}`);
+    plan = (explained.rows as Array<Record<string, string>>).map((line) => line['QUERY PLAN']).join('\n');
+    return { rows: [] };
+  });
+  try {
+    await claim(orgId);
+  } finally {
+    spy.mock.restore();
+  }
+  const scans = [...plan.matchAll(/Scan .*on job_queue.*loops=(\d+)/g)].map((match) => Number(match[1]));
+  assert.ok(scans.length >= 2, plan);
+  assert.ok(scans.every((loops) => loops <= 1), plan);
+  for (const job of jobs) await finish(job);
 });
 
 test('the workspace limit leaves one worker slot for other work', () => {

@@ -115,11 +115,12 @@ async function loadOrgEmbedConfig(orgId: string | null | undefined): Promise<Emb
  *
  * Throws on network/HTTP failure, or when the whole answer has not arrived
  * within `timeoutMs` (its connection is then closed), so worker queues can retry.
+ * A caller's own `signal` stops the request in the same way, with its reason.
  */
 export async function embed(
   text: string,
   orgId: string | null | undefined,
-  { timeoutMs = EMBED_BACKGROUND_TIMEOUT_MS }: { timeoutMs?: number } = {},
+  { timeoutMs = EMBED_BACKGROUND_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<number[] | null> {
   assertNotPaused('the embedding provider');
   const cfg = await loadOrgEmbedConfig(orgId);
@@ -152,7 +153,7 @@ export async function embed(
         input: trimmed,
         dimensions: EMBED_DIMS,
       }),
-      signal: abort.signal,
+      signal: signal ? AbortSignal.any([abort.signal, signal]) : abort.signal,
     });
 
     if (!res.ok) {

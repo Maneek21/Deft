@@ -4,7 +4,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { OBSERVE_CHAT_MESSAGE_JOB, markObservationFailedFromJobData } from './chat-observation.js';
-import { agentReplySameTurnSql, workspaceRepliesAtLimitSql } from './agent-reply-limit.js';
+import { agentReplySameTurnSql, workspacesAtReplyLimitSql } from './agent-reply-limit.js';
 import { queueWakeNotify, queueWakeReplyRelease } from './queue-wake-sql.js';
 import { reportQueueNext } from './queue-wake.js';
 import { logJobName } from './log-metadata.js';
@@ -207,7 +207,8 @@ export async function dequeueJob(
   // read, so the waker's clock offset never depends on when it handles this.
   const sentAt = performance.now();
   const result = await db.execute(sql`
-    WITH claimed AS (
+    WITH full_workspaces AS MATERIALIZED (${workspacesAtReplyLimitSql(QUEUE_NAMES.AGENT_JOBS)}
+    ), claimed AS (
     UPDATE job_queue
     SET status = 'running',
         started_at = now(),
@@ -241,12 +242,15 @@ export async function dequeueJob(
         -- running after its job timeout (120s default) settled the row.
         -- Disabled/invalid general timeouts fall back to 120s for agent-reply,
         -- so a hung occurrence cannot renew its hold indefinitely.
-        -- One workspace runs at most AGENT_REPLIES_PER_WORKSPACE at once.
+        -- One workspace runs at most AGENT_REPLIES_PER_WORKSPACE at once (the
+        -- same single process assumed). The full ones are worked out once per
+        -- claim and tested first, so their waiting replies cost no inner scan.
         AND (
           candidate.name <> 'agent-reply'
           OR candidate.queue <> ${QUEUE_NAMES.AGENT_JOBS}
           OR (
-            NOT EXISTS (
+            (candidate.org_id IS NULL OR candidate.org_id NOT IN (SELECT org_id FROM full_workspaces))
+            AND NOT EXISTS (
               SELECT 1 FROM job_queue other
               WHERE other.status IN ('running', 'pending')
                 AND other.queue = ${QUEUE_NAMES.AGENT_JOBS}
@@ -260,7 +264,6 @@ export async function dequeueJob(
                     AND (other.created_at, other.id) < (candidate.created_at, candidate.id))
                 )
             )
-            AND NOT ${workspaceRepliesAtLimitSql(sql`candidate.queue`, sql`candidate.org_id`)}
           )
         )
       ORDER BY
@@ -355,7 +358,7 @@ export async function completeJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id, queue, name, org_id, data
+    RETURNING id, queue, name, org_id
     )
     SELECT settled.id, ${queueWakeReplyRelease(sql`settled`)} AS released FROM settled
   `);
@@ -473,7 +476,7 @@ export async function deferJob(
       AND status = 'running'
       AND lock_token = ${lockToken}
       AND lock_expires_at > now()
-    RETURNING id, queue, run_at, name, status, org_id, data
+    RETURNING id, queue, run_at, name, status, org_id
     )
     SELECT deferred.id, ${queueWakeNotify(sql`deferred.queue`, sql`deferred.run_at`)} AS woke,
       ${queueWakeReplyRelease(sql`deferred`)} AS released
