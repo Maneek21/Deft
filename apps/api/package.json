@@ -34,7 +34,7 @@
     "dotenv": "^18.0.9",
     "drizzle-orm": "^0.45.4",
     "fflate": "0.8.3",
-    "hono": "^4.13.16",
+    "hono": "^4.13.27",
     "hono-rate-limiter": "^0.5.4",
     "jsonwebtoken": "^9.0.3",
     "mammoth": "1.13.1",
