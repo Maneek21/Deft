@@ -17,7 +17,7 @@ import { createRoot } from 'react-dom/client';
 import { TaskImportDialog } from '@/components/task-import-dialog';
 window.__said = [];
 createRoot(document.getElementById('root')).render(createElement(TaskImportDialog, { projects: window.__projects, projectId: window.__projects[0]?.id ?? null, canCreateProject: window.__canCreate,
-  onClose: () => window.__said.push('close'), onChanged: () => window.__said.push('changed'), onShow: (id) => window.__said.push('show ' + id) }));`;
+  onClose: () => window.__said.push('close'), onChanged: () => (window.__said.push('changed')), onShow: (id) => window.__said.push('show ' + id) }));`;
 
 const PROJECT = { id: 'p1', name: 'Harbor Lit Fest', prefix: 'FEST' };
 const CHECK: ImportCheck = {

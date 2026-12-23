@@ -239,6 +239,25 @@ test('every row with a problem is named with its line, and only what is wrong is
   assert.equal((await q(`SELECT count(*)::int n FROM tasks c JOIN tasks p ON p.id = c.parent_task_id WHERE c.org_id = $1 AND p.parent_task_id IS NOT NULL`, [org]))[0].n, 0);
 });
 
+test('when the top of three levels is skipped, the lowest goes under the one between them', async () => {
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Top', $4)`, [id(), org, project, P.owner]);
+  const { body } = await check(P.member, 'Key,Title,Parent key\n1,Top,\n2,Middle,1\n3,Low,2');
+  assert.deepEqual(body.preview.map((t: any) => [t.title, t.parent]), [['Middle', null], ['Low', 'Middle']]);
+  assert.deepEqual(body.problems.map((p: any) => p.line), [3]);
+});
+
+test('labels: too many new ones are refused, and imports at the same time make each once', async () => {
+  const many = await check(P.member, `Title,Labels\n${Array.from({ length: 501 }, (_, i) => `T${i},L${i}`).join('\n')}`);
+  assert.deepEqual([many.status, many.body.code], [400, 'TOO_MANY_LABELS']);
+  const csvs = [[project, 'Title,Labels\nA,Same'], [seenProject, 'Title,Labels\nB,Same'], [guestProject, 'Title,Labels\nC,same']] as const;
+  const digests = await Promise.all(csvs.map(async ([where, csv]) => (await check(P.member, csv, { project_id: where })).body.digest));
+  const made = await Promise.all(csvs.map(([where, csv], at) => send(P.member, csv, { project_id: where }, digests[at])));
+  // The ones that came later find the label there, which is what they would have shown had they been checked now.
+  assert.deepEqual(made.map((r) => r.status), [201, 201, 201], JSON.stringify(made.map((r) => r.body)));
+  assert.equal((await q(`SELECT count(*)::int n FROM labels WHERE org_id = $1`, [org]))[0].n, 1);
+  assert.equal((await q(`SELECT count(*)::int n FROM task_labels l JOIN tasks t ON t.id = l.task_id WHERE t.org_id = $1`, [org]))[0].n, 3);
+});
+
 test('a title that is there already is skipped unless chosen; a hidden one is never told', async () => {
   await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Write  Brief', $4)`, [id(), org, project, P.owner]);
   await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, metadata) VALUES ($1, $2, $3, 2, 'Secret', $4, '{"visibility":"restricted"}')`, [id(), org, project, P.owner]);

@@ -288,6 +288,8 @@ export default function TasksPage() {
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  /** An import made a project that neither this page nor the sidebar knows: both read it when the page loads again. */
+  const importMadeProject = useRef(false);
   const [pasteTaskText, setPasteTaskText] = useState('');
   const [pasteCreating, setPasteCreating] = useState(false);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
@@ -1294,13 +1296,19 @@ export default function TasksPage() {
       projects={importProjects}
       projectId={!isMyTasksView && selectedProject && canAddTo(selectedProject) ? selectedProject.id : null}
       canCreateProject={canCreateProject}
-      onClose={() => setImportOpen(false)}
-      onChanged={() => { void loadTasks(); void readLabels(); }}
+      onClose={() => { setImportOpen(false); if (importMadeProject.current) window.location.reload(); }}
+      onChanged={(projectId) => {
+        if (!projects.some((project) => project.id === projectId)) importMadeProject.current = true;
+        void loadTasks();
+        void readLabels();
+      }}
       onShow={(projectId) => {
+        const address = `/tasks?project=${encodeURIComponent(projectId)}`;
+        if (importMadeProject.current) { window.location.assign(address); return; }
         setImportOpen(false);
         if (!isMyTasksView && projectId === selectedProject?.id) return;
         setUserSelectedView(false);
-        router.push(`/tasks?project=${encodeURIComponent(projectId)}`);
+        router.push(address);
       }}
     />
   );

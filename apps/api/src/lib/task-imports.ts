@@ -40,6 +40,8 @@ import { visibleTaskSql } from './task-visibility.js';
 
 export const UNDO_HOURS = 24;
 const PREVIEW_ROWS = 20;
+/** More than this is a column of other text matched with Labels by mistake. */
+const MAX_NEW_LABELS = 500;
 
 type Actor = { orgId: string; userId: string };
 type Reader = Pick<CoreDatabaseTransaction, 'select' | 'execute'>;
@@ -253,23 +255,23 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
     };
     for (const [row, place] of placeOf) {
       const name = cell(file.rows[row]!, 'parent_key').slice(0, 60);
-      let parent = parentRow(row);
+      const parent = parentRow(row);
       if (parent === undefined) continue;
       const task = planned[place]!;
       const alone = (why: string) => problem(row, task.title, `Parent “${name}” ${why}. The task is added without a parent.`);
       if (parent === null) { alone('is not one row of this file'); continue; }
+      // Up to the highest ancestor that is imported: subtasks go one level deep.
       const seen = new Set([row]);
-      let deep = false;
-      for (let above = parentRow(parent); above !== undefined && above !== null && !seen.has(parent); above = parentRow(parent)) {
-        seen.add(parent);
-        parent = above;
-        deep = true;
+      const direct = parent;
+      let top: number | null = null;
+      for (let above: number | null | undefined = parent; above !== undefined && above !== null; above = parentRow(above)) {
+        if (seen.has(above)) { top = null; break; }
+        seen.add(above);
+        if (placeOf.has(above)) top = above;
       }
-      if (seen.has(parent)) { alone('leads back to the task itself'); continue; }
-      const parentPlace = placeOf.get(parent);
-      if (parentPlace === undefined) { alone('is not imported'); continue; }
-      task.parent = parentPlace;
-      if (deep) problem(row, task.title, `Subtasks go one level deep. The task is added under “${planned[parentPlace]!.title.slice(0, 60)}”.`);
+      if (top === null) { alone(placeOf.has(direct) ? 'leads back to itself' : 'is not imported'); continue; }
+      task.parent = placeOf.get(top)!;
+      if (top !== direct) problem(row, task.title, `Subtasks go one level deep. The task is added under “${planned[task.parent]!.title.slice(0, 60)}”.`);
     }
   }
 
@@ -278,12 +280,16 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
   for (const label of orgLabels) if (!labelIds.has(sameName(label.name))) labelIds.set(sameName(label.name), label.id);
   // Everyone who can add tasks can also make labels (POST /api/tasks/labels), so none is ever dropped.
   const newLabels = [...new Map(planned.flatMap((task) => task.labels).filter((name) => !labelIds.has(sameName(name))).map((name) => [sameName(name), name])).values()];
+  if (newLabels.length > MAX_NEW_LABELS) {
+    throw new NativeCreateError(`This would create ${newLabels.length.toLocaleString('en-US')} labels. Match Labels with another column, or ignore it.`, 'TOO_MANY_LABELS', 400);
+  }
 
   return {
     project, columns, people, known, statuses, priorities, peopleValues, order, askedDates: guessed.order === null ? guessed.example : null, missing,
     planned, existing, newLabels, labelIds,
     problems: [...problems].sort(([a], [b]) => a - b).map(([, entry]) => entry),
-    digest: nativeCreateRequestHash([project.id, project.name, project.prefix, planned, newLabels, existing.length]),
+    // Not whether a label is new: someone may have made it since, and the tasks come out the same.
+    digest: nativeCreateRequestHash([project.id, project.name, project.prefix, planned, existing.length]),
   };
 }
 type Plan = Awaited<ReturnType<typeof planTaskImport>>;
@@ -437,7 +443,8 @@ export async function runTaskImport(actor: Actor, bytes: Uint8Array, fileName: s
       replay: async (_tx, id) => (await reading.select().from(taskImports)
         .where(and(eq(taskImports.id, id), eq(taskImports.org_id, actor.orgId), eq(taskImports.created_by, actor.userId))).limit(1))[0],
       create: async () => {
-        // Two imports into one project take turns, so the second sees the titles of the first.
+        // The imports of a workspace take turns, so the second sees the titles and labels of the first.
+        await reading.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`task-import:${actor.orgId}`}, 0))`);
         if (options.project_id) {
           await reading.select({ id: projects.id }).from(projects).where(and(eq(projects.id, options.project_id), eq(projects.org_id, actor.orgId))).for('update');
         }
@@ -486,7 +493,7 @@ export async function undoableTaskImports(actor: Actor) {
       eq(projects.is_deleted, false), visibleProjectSql(actor.userId),
     ))
     .orderBy(desc(taskImports.imported_at)).limit(20);
-  return rows.map(({ row, project, importer }) => ({ ...importView(row, project), importer: row.created_by === actor.userId ? null : importer }));
+  return rows.map(({ row: taskImport, project, importer }) => ({ ...importView(taskImport, project), importer: taskImport.created_by === actor.userId ? null : importer }));
 }
 
 /**

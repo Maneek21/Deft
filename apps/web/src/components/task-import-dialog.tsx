@@ -27,7 +27,7 @@ type Props = {
   canCreateProject: boolean;
   onClose: () => void;
   /** Tasks were made or taken back: what is on screen may be old. */
-  onChanged: () => void;
+  onChanged: (projectId: string) => void;
   /** Opens the project the tasks went to. */
   onShow: (projectId: string) => void;
 };
@@ -181,7 +181,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
         intent.current.acknowledgeSuccess(key);
         setDone(body.import);
         setStep('done');
-        onChanged();
+        onChanged(body.import.project.id);
       } else if (body?.code === 'IMPORT_CHANGED') {
         if (await read(file, importTarget, choices)) setError(body.error);
       } else {
@@ -207,7 +207,7 @@ export function TaskImportDialog({ projects, projectId, canCreateProject, onClos
       setDone(body.import);
       setRecent((list) => list.filter((one) => one.id !== which.id));
       setStep('done');
-      onChanged();
+      onChanged(body.import.project.id);
     } catch {
       setError(OFFLINE);
     } finally {
