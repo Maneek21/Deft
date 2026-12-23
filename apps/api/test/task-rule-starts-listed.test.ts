@@ -1,7 +1,8 @@
 // Task rules start from every change (lib/task-rules.ts). This test lists all
 // places that write a task's status, make a task or give one to somebody, and
-// fails when a place neither starts the rules in the same function or
-// transaction nor stands below with the reason why it does not.
+// fails when a place neither starts the rules in its own transaction (or,
+// without one, its own function) nor stands below with the reason why it does
+// not.
 // Run: pnpm --filter @deft/api test test/task-rule-starts-listed.test.ts
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -15,13 +16,16 @@ const src = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const SKIPPED = new Set(['scripts']);
 const STARTS = 'startTaskRules';
 
-/** `file > function`: why its writes start no rule. */
-const NO_RULES: Record<string, string> = {
-  'workers/handlers/workflow-execute.ts > handleWorkflowExecute': 'the steps of a rule never start rules',
-  'lib/task-imports.ts > writeTaskImport': 'imported tasks do not start rules',
-  'routes/task-templates.ts > POST /:id/apply-template': 'tasks from a template do not start rules',
-  'lib/workspace-plan-import.ts > executeWorkspacePlanImport': 'imported tasks do not start rules',
-  'lib/agent-ownership.ts > transferTasks': 'the same agent keeps its tasks under a new account',
+/** `file > function`: how many of its writes start no rule, and why. */
+const NO_RULES: Record<string, [writes: number, why: string]> = {
+  'workers/handlers/workflow-execute.ts > handleWorkflowExecute': [1, 'the steps of a rule never start rules'],
+  'lib/task-imports.ts > writeTaskImport': [2, 'imported tasks do not start rules'],
+  'routes/task-templates.ts > POST /:id/apply-template': [1, 'tasks from a template do not start rules'],
+  'lib/workspace-plan-import.ts > executeWorkspacePlanImport': [1, 'imported tasks do not start rules'],
+  'lib/agent-ownership.ts > transferTasks': [3, 'the same agent keeps its tasks under a new account'],
+  'routes/tasks.ts > PATCH /:id': [1, 'the write without a transaction is only for an edit of neither status nor assignee'],
+  'lib/mcp-tools/human/domains/tasks.ts > humanTaskUpdate': [1, 'the write without a transaction is only for an edit of neither status nor assignee'],
+  'lib/mcp-tools/writes.ts > executeTaskUpdate': [1, 'one write for both: the transaction it is handed to starts them, and without one it is only for an edit of neither status nor assignee'],
 };
 
 type Write = { at: string; line: number; columns: string[] | null; starts: boolean };
@@ -47,27 +51,29 @@ function columnsOf(arg: ts.Expression | undefined): string[] | null {
 
 const isFunction = (node: ts.Node): node is ts.FunctionLikeDeclaration =>
   ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node);
-const contains = (node: ts.Node, name: string): boolean => {
+/** Whether a function calls `name` itself, not in a function or transaction inside it. */
+const calls = (node: ts.Node, name: string): boolean => {
   if (ts.isCallExpression(node) && node.expression.getText() === name) return true;
-  return ts.forEachChild(node, (child) => contains(child, name) || undefined) ?? false;
+  return ts.forEachChild(node, (child) => (!isFunction(child) && calls(child, name)) || undefined) ?? false;
 };
+const isTransaction = (node: ts.Node): boolean =>
+  ts.isCallExpression(node.parent) && node.parent.expression.getText().endsWith('.transaction');
 
 export function taskWrites(path: string, text: string): Write[] {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const file = relative(src, path).replaceAll('\\', '/');
   const writes: Write[] = [];
   const add = (node: ts.Node, columns: string[] | null) => {
-    // The innermost function is the one that must start the rules, unless it is
-    // a helper that hands its write back to a transaction beside it.
+    // Rules started elsewhere, in another branch or after the transaction, are
+    // not those of this change, or could be lost.
+    const around: ts.FunctionLikeDeclaration[] = [];
+    for (let up: ts.Node | undefined = node; up; up = up.parent) if (isFunction(up)) around.push(up);
+    const owner = around.find(isTransaction) ?? around[0];
+    const starts = owner !== undefined && calls(owner, STARTS);
     let named = 'top level';
-    let starts = false;
-    let transaction = false;
     for (let up: ts.Node | undefined = node; up; up = up.parent) {
       if (!isFunction(up)) continue;
       const call: ts.Node | undefined = up.parent && ts.isCallExpression(up.parent) ? up.parent : undefined;
-      if (!transaction && contains(up, STARTS)) starts = true;
-      // Rules started outside the transaction of the change could be lost.
-      if (call && (call as ts.CallExpression).expression.getText().endsWith('.transaction')) transaction = true;
       if (ts.isFunctionDeclaration(up) && up.name) { named = up.name.text; break; }
       const route: string | undefined = call && /Routes\.(get|post|put|patch|delete)$/.test((call as ts.CallExpression).expression.getText())
         ? `${(call as ts.CallExpression).expression.getText().split('.').pop()!.toUpperCase()} ${((call as ts.CallExpression).arguments[0] as ts.StringLiteral).text}` : undefined;
@@ -110,10 +116,11 @@ const METHODS_THAT_MAKE: Array<[string, string]> = [['insert', 'tasks'], ['inser
 test('every place that changes a task starts the task rules', () => {
   const writes = files(src).flatMap((path) => taskWrites(path, readFileSync(path, 'utf8')));
   assert.ok(writes.length >= 24, `only ${writes.length} writes were found`);
-  const missing = writes.filter((write) => !write.starts && !NO_RULES[write.at]).map((write) => `${write.at} (line ${write.line})`);
-  assert.deepEqual(missing, [], 'call startTaskRules in the same transaction, or list the place in NO_RULES with the reason');
-  const used = new Set(writes.filter((write) => !write.starts).map((write) => write.at));
-  assert.deepEqual(Object.keys(NO_RULES).filter((at) => !used.has(at)), [], 'NO_RULES names places that no longer exist');
+  const silent: Record<string, number[]> = {};
+  for (const write of writes) if (!write.starts) (silent[write.at] ??= []).push(write.line);
+  const wrong = Object.entries(silent).filter(([at, lines]) => lines.length !== NO_RULES[at]?.[0]).map(([at, lines]) => `${at} (line ${lines.join(', ')})`);
+  assert.deepEqual(wrong, [], 'call startTaskRules in the same transaction, or list the place in NO_RULES with the number of its writes and the reason');
+  assert.deepEqual(Object.keys(NO_RULES).filter((at) => !silent[at]), [], 'NO_RULES names places that no longer exist');
 });
 
 test('a new place that does not start them is found', () => {
@@ -130,4 +137,7 @@ test('a new place that does not start them is found', () => {
   assert.deepEqual(found(`await db.update(tasks).set({ title: 'x' }); throw Error('Could not update tasks');`), []);
   assert.deepEqual(found(`await db.transaction(async (tx) => { await tx.update(tasks).set({ status: 'done' }); await startTaskRules(tx, x); });`), [{ at, starts: true }]);
   assert.deepEqual(found(`await db.transaction(async (tx) => { await tx.update(tasks).set({ status: 'done' }); }); await startTaskRules(db, x);`), [{ at, starts: false }]);
+  assert.deepEqual(found(`if (x) { await db.transaction(async (tx) => { await tx.update(tasks).set({ status: 'done' }); await startTaskRules(tx, x); }); } else { await db.update(tasks).set(changes); }`),
+    [{ at, starts: true }, { at, starts: false }], 'a second branch that does not');
+  assert.deepEqual(found(`const write = (e) => e.update(tasks).set(changes); await db.transaction(async (tx) => { await write(tx); await startTaskRules(tx, x); });`), [{ at, starts: false }]);
 });
