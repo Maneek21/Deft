@@ -8,6 +8,8 @@ export type PinnedMessage = {
   id: string;
   message_id: string;
   content: string;
+  /** The message it replies to: a reply is read in its thread. */
+  parent_id?: string | null;
   author_name: string;
   created_at: string;
   pinned_at: string;
@@ -38,15 +40,18 @@ export function usePins(spaceId: string) {
     else if (Array.isArray(next)) setHeld({ spaceId, list: next });
   }, [spaceId]);
 
-  /** A change to one pinned message. A read that is on its way may have missed it, so that one is done again. */
+  /** A change to one pinned message; the same list says there was none. A read that is on its way may have missed it, so that one is done again. */
   const change = useCallback((apply: (list: PinnedMessage[]) => PinnedMessage[]) => {
-    setHeld((current) => (current.spaceId === spaceId ? { spaceId, list: apply(current.list) } : current));
+    setHeld((current) => {
+      const list = current.spaceId === spaceId ? apply(current.list) : current.list;
+      return list === current.list ? current : { spaceId, list };
+    });
     if (ended.current !== newest.current) void reloadPins();
   }, [reloadPins, spaceId]);
 
   /** Takes a message off the list once the server has unpinned or deleted it. */
   const dropPin = useCallback((messageId: string) => {
-    change((list) => list.filter((pin) => pin.message_id !== messageId));
+    change((list) => (list.some((pin) => pin.message_id === messageId) ? list.filter((pin) => pin.message_id !== messageId) : list));
   }, [change]);
 
   useEffect(() => {
@@ -57,7 +62,8 @@ export function usePins(spaceId: string) {
     const onUpdated = () => { void reloadPins(); };
     const onDeleted = (message: { id: string }) => dropPin(message.id);
     const onEdited = (message: { id: string; content: string }) => {
-      change((list) => list.map((pin) => (pin.message_id === message.id ? { ...pin, content: message.content } : pin)));
+      change((list) => (list.some((pin) => pin.message_id === message.id)
+        ? list.map((pin) => (pin.message_id === message.id ? { ...pin, content: message.content } : pin)) : list));
     };
     socket?.on('pins:updated', onUpdated);
     socket?.on('message:deleted', onDeleted);
