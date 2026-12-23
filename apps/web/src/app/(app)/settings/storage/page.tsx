@@ -72,8 +72,8 @@ function Use({ data }: { data: StorageUse }) {
 function Storage({ data }: { data: StorageUse }) {
   const warning = data.hosted ? data.disk?.warning : null;
   const other = data.hosted && data.disk
-    ? 'Everything else on the disk, such as custom emoji and files not attached yet.'
-    : 'Files not attached to anything yet, and copies of documents shared outside. Custom emoji and files of apps are not counted.';
+    ? 'Everything else on the disk, such as custom emoji and files not attached yet, and copies of docs shared outside.'
+    : 'Files not attached to anything yet, and copies of docs shared outside. Custom emoji and files of apps are not counted.';
   return (
     <div className="flex flex-col gap-4">
       {warning === 'near' && <Callout tone="warn">More than 80% of the file storage is used. When it is full, new files are refused.</Callout>}

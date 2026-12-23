@@ -215,6 +215,40 @@ test('Share outside shows the copy and what was left out, then makes the link to
   await tab.context().close();
 });
 
+test('the preview loads at most three pictures at a time, shows them all, and a limit is said in words', async () => {
+  const count = 9;
+  const images = Array.from({ length: count }, (_, i) => `file${i}`);
+  const many = { ...shown('d'.repeat(64)), images, page: { ...PAGE, content: { type: 'doc', content: images.map((_, image) => ({ type: 'image', attrs: { image, width: 40, height: 20 } })) } } };
+  let previews = 0;
+  const { tab, seen } = await openPage(browser, '/share', (r) => {
+    if (r.path === `${LINKS}/preview`) return ++previews === 1 ? { status: 429, body: { error: 'Upload rate limit hit.', code: 'UPLOAD_RATE_LIMITED' } } : { body: many };
+    if (r.path === LINKS) return { body: { enabled: true, links: [] } };
+    return base(r);
+  }, { signedIn: true });
+  // Each picture is held until the test lets it go.
+  const held: Array<() => void> = [];
+  let most = 0;
+  await tab.route('**/api/files/file*', async (route: any) => {
+    seen.push({ method: 'GET', path: new URL(route.request().url()).pathname, body: null, headers: {} });
+    await new Promise<void>((resolve) => { held.push(resolve); most = Math.max(most, held.length); });
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
+  });
+  await tab.getByRole('button', { name: 'Share outside' }).click();
+  await tab.getByText('That was a lot in one minute. Wait a moment and try again.').waitFor();
+  await tab.getByRole('button', { name: 'Try again' }).click();
+  for (let left = count; left > 0; left -= 1) {
+    const until = Date.now() + 5000;
+    while (held.length < Math.min(3, left) && Date.now() < until) await tab.waitForTimeout(20);
+    await tab.waitForTimeout(60);
+    assert.equal(held.length, Math.min(3, left));
+    held.shift()!();
+  }
+  await tab.waitForFunction((n: number) => document.querySelectorAll('[data-outside-preview] article img').length === n, count);
+  assert.equal(most, 3);
+  assert.deepEqual(seen.filter((r) => r.path.startsWith('/api/files/')).map((r) => r.path).sort(), images.map((id) => `/api/files/${id}`));
+  await tab.context().close();
+});
+
 test('the live links: copy, update the copy after its preview, turn off; one that stopped says why', async () => {
   const state = { links: [link('one', { open_count: 3, last_opened_at: inDays(-0.1) }), link('two', { created_by_name: 'Leo', works: false })] };
   const { tab, seen } = await openPage(browser, '/share', (r) => {

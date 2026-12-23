@@ -11,7 +11,7 @@ import { useEffect, useId, useMemo, useRef, useState, type JSX } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import {
-  documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
+  atMost, documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
 } from '@/lib/document-outside-links';
 import { FILE_LINK_DAY_OPTIONS, makerCannotShare, type MadeFileLink } from '@/lib/file-links';
 import { protectedFilePath } from '@/lib/protected-file';
@@ -20,8 +20,11 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { absolute, copyText, LinkField, TurnOffLinkDialog } from '@/components/drive/file-links';
-import { fetchScopedJson, sendWrite, type SessionScope } from './document-keys';
+import { fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
 import { OutsideDocument } from './outside-document';
+
+/** Previews and copies share a limit a minute with uploads, whose words are about those. */
+const refusalText = ({ code, message }: Refusal) => (code === 'UPLOAD_RATE_LIMITED' ? 'That was a lot in one minute. Wait a moment and try again.' : message);
 
 const muted = { color: 'var(--on-surface-variant)' } as const;
 
@@ -45,17 +48,17 @@ export function ShareDocumentOutsideDialog({ documentId, title, heading, scope, 
     let current = true;
     setPreview({ kind: 'loading' });
     void sendWrite<DocumentCopyPreview>(() => api.post(`${path}/preview`), 'Could not make the preview').then((outcome) => {
-      if (current) setPreview(outcome.ok ? { kind: 'ready', copy: outcome.body } : { kind: 'failed', message: outcome.refusal.message });
+      if (current) setPreview(outcome.ok ? { kind: 'ready', copy: outcome.body } : { kind: 'failed', message: refusalText(outcome.refusal) });
     });
     return () => { current = false; };
   }, [path, attempt]);
 
   const copy = preview.kind === 'ready' ? preview.copy : null;
-  // The doc's own files, read as the person looking: the same pictures the link will give by number.
-  const load = useMemo<LoadImage>(() => async (image, signal) => {
+  // The doc's own files, read as the person looking, three at a time: the same pictures the link will give by number.
+  const load = useMemo<LoadImage>(() => atMost(3, async (image, signal) => {
     const fileId = copy?.images[image];
     return fileId ? pictureOf(await api.fetch(protectedFilePath(fileId), { signal })) : null;
-  }, [copy]);
+  }), [copy]);
   const page = useMemo(() => copy && {
     ...copy.page, expires_at: link?.expires_at ?? new Date(Date.now() + Number(days) * 86_400_000).toISOString(),
   }, [copy, days, link]);
@@ -75,7 +78,7 @@ export function ShareDocumentOutsideDialog({ documentId, title, heading, scope, 
     } else if (outcome.refusal.code === 'COPY_CHANGED') {
       setNote({ tone: 'warn', text: 'The doc changed. This is the new preview: look at it again first.' });
       setAttempt((n) => n + 1);
-    } else setNote({ tone: 'error', text: outcome.refusal.message });
+    } else setNote({ tone: 'error', text: refusalText(outcome.refusal) });
   };
 
   if (made) {

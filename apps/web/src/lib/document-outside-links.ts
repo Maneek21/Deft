@@ -80,26 +80,31 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
   signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 });
 
-/** The pictures of a link's copy, at most two at a time, as many as the API sends one address. When it is busy it is asked again. */
-export function outsideImages(token: string): LoadImage {
+/** `load`, at most `most` at a time; the others wait their turn. */
+export function atMost(most: number, load: LoadImage): LoadImage {
   let running = 0;
   const waiting: Array<() => void> = [];
   return async (image, signal) => {
-    while (running >= 2) await new Promise<void>((resolve) => { waiting.push(resolve); });
+    while (running >= most) await new Promise<void>((resolve) => { waiting.push(resolve); });
     running += 1;
     try {
-      for (let attempt = 0; attempt < 6 && !signal.aborted; attempt += 1) {
-        try {
-          const res = await send('document-image', token, signal, { image });
-          if (res.status !== 503 && res.status !== 429) return await pictureOf(res);
-          await res.arrayBuffer();
-        } catch { /* no connection: tried again below */ }
-        await pause(1000 * (attempt + 1), signal);
-      }
-      return null;
+      return signal.aborted ? null : await load(image, signal);
     } finally {
       running -= 1;
       waiting.shift()?.();
     }
   };
 }
+
+/** The pictures of a link's copy, at most two at a time, as many as the API sends one address. When it is busy it is asked again. */
+export const outsideImages = (token: string): LoadImage => atMost(2, async (image, signal) => {
+  for (let attempt = 0; attempt < 6 && !signal.aborted; attempt += 1) {
+    try {
+      const res = await send('document-image', token, signal, { image });
+      if (res.status !== 503 && res.status !== 429) return await pictureOf(res);
+      await res.arrayBuffer();
+    } catch { /* no connection: tried again below */ }
+    await pause(1000 * (attempt + 1), signal);
+  }
+  return null;
+});
