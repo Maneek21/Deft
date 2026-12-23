@@ -810,29 +810,28 @@ spaceRoutes.post('/:id/read', async (c) => {
     // showed. Read up to that message, never past it (one still on its way to the
     // screen stays unread, so its phone alert still goes) and never back.
     if (through !== undefined) {
-      const moved = typeof through === 'string'
-        ? await db.update(spaceMembers)
-            // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
-            // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
-            .set({
-              last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${messages.created_at} THEN ${messages.id} ELSE ${spaceMembers.last_read_message_id} END`,
-              last_read_at: sql`GREATEST(${spaceMembers.last_read_at}, ${messages.created_at})`,
-            })
-            .from(spaces)
-            .innerJoin(messages, and(
-              eq(messages.id, through),
-              eq(messages.space_id, spaces.id),
-              eq(messages.org_id, spaces.org_id),
-              isNull(messages.parent_id),
-            ))
-            .where(ownRow)
-            .returning({ id: spaceMembers.id })
-        : [];
-      if (moved.length === 0) {
+      const moveTo = (messageId: string) => db.update(spaceMembers)
+        // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
+        // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
+        .set({
+          last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${messages.created_at} THEN ${messages.id} ELSE ${spaceMembers.last_read_message_id} END`,
+          last_read_at: sql`GREATEST(${spaceMembers.last_read_at}, ${messages.created_at})`,
+        })
+        .from(spaces)
+        .innerJoin(messages, and(
+          eq(messages.id, messageId),
+          eq(messages.space_id, spaces.id),
+          eq(messages.org_id, spaces.org_id),
+          isNull(messages.parent_id),
+        ))
+        .where(ownRow)
+        .returning({ id: spaceMembers.id });
+      if (typeof through !== 'string' || (await moveTo(through)).length === 0) {
         // Nothing moved: say why, to a member only.
         if (!await requireSpaceMembership(spaceId, user.id, user.org_id)) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
         if (typeof through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
-        return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+        // Someone added to the room since the update is a member only now, so it is tried once more.
+        if ((await moveTo(through)).length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       }
       // A mention read here is seen in the Inbox too (168 M1); never fails the read.
       await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
