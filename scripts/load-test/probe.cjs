@@ -16,8 +16,21 @@ let processor = process.cpuUsage();
 let peakRss = 0;
 let peakHeap = 0;
 let waits = [];
+/** The connection pools of the API, and what their samples add up to. */
+const pools = new Set();
+let connections = { samples: 0, inUse: 0, peakInUse: 0, peakWaiting: 0 };
 
 const sample = () => {
+  let inUse = 0;
+  let waiting = 0;
+  for (const pool of pools) {
+    inUse += pool.totalCount - pool.idleCount;
+    waiting += pool.waitingCount;
+  }
+  connections = {
+    samples: connections.samples + 1, inUse: connections.inUse + inUse,
+    peakInUse: Math.max(connections.peakInUse, inUse), peakWaiting: Math.max(connections.peakWaiting, waiting),
+  };
   const memory = process.memoryUsage();
   peakRss = Math.max(peakRss, memory.rss);
   peakHeap = Math.max(peakHeap, memory.heapUsed);
@@ -28,6 +41,7 @@ setInterval(sample, 250).unref();
 const { Pool } = createRequire(path.join(process.cwd(), 'package.json'))('pg');
 const connect = Pool.prototype.connect;
 Pool.prototype.connect = function timedConnect(callback) {
+  pools.add(this);
   const asked = performance.now();
   const got = () => { waits.push(performance.now() - asked); };
   if (typeof callback === 'function') {
@@ -47,12 +61,14 @@ createServer((_request, response) => {
     peakRssBytes: peakRss,
     peakHeapBytes: peakHeap,
     loopDelayMs: { p50: overPeriod(delay.percentile(50)), p95: overPeriod(delay.percentile(95)), p99: overPeriod(delay.percentile(99)), max: overPeriod(delay.max) },
+    connections: { averageInUse: connections.inUse / connections.samples, peakInUse: connections.peakInUse, peakWaiting: connections.peakWaiting },
     connectionWaitsMs: waits.map((wait) => Math.round(wait * 100) / 100),
   });
   processor = process.cpuUsage();
   peakRss = 0;
   peakHeap = 0;
   waits = [];
+  connections = { samples: 0, inUse: 0, peakInUse: 0, peakWaiting: 0 };
   delay.reset();
   response.setHeader('Content-Type', 'application/json');
   response.end(body);

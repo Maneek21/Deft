@@ -63,8 +63,12 @@ export function readTable(name: string): Table {
 
 type LiveSocket = {
   connected: boolean;
+  /** Connected, or connecting again by itself. */
+  active: boolean;
+  connect(): void;
+  timeout(ms: number): { emit(event: string, ...values: unknown[]): void };
   io: { engine?: { transport?: { ws?: { _socket?: NetSocket } } } };
-  on(event: string, listener: (payload: Row) => void): void;
+  on(event: string, listener: (payload: Row & string) => void): void;
   emit(event: string, ...values: unknown[]): void;
   onAny(listener: (event: string, payload: Row) => void): void;
   disconnect(): void;
@@ -75,6 +79,13 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** SWR leaves out a focus or timer read when the same one started this recently. */
 const SAME_READ_MS = 2_000;
 const IDS_PER_READ = 100;
+/** Answers kept to ask "has it changed?": many more than a tab asks for again. */
+const KEPT_ANSWERS = 500;
+/** A sign-in lasts 15 minutes; the next one is asked for earlier, and again soon when that fails. */
+const RENEW_AFTER_MS = 12 * 60_000;
+const RENEW_AGAIN_MS = 10_000;
+/** The web app's wait after the server refused a live connection (lib/socket.ts). */
+const CONNECT_AGAIN_MS = 2_000;
 
 const { io } = packageOf<{ io(url: string, options: Row): LiveSocket }>('apps/web', 'socket.io-client');
 
@@ -102,6 +113,9 @@ export class Tab {
   project: string | null = null;
   visible = true;
   private token = '';
+  private refreshToken = '';
+  private renewal: NodeJS.Timeout | undefined;
+  private closed = false;
   private socket: LiveSocket | null = null;
   private messageIds: string[] = [];
   /** Counts screens: the answers of a screen that was left change nothing. */
@@ -165,7 +179,8 @@ export class Tab {
           const status = response.statusCode ?? 0;
           const answer = status === 304 && known ? known.answer : null;
           const { etag } = response.headers;
-          if (etag && status === 200 && method === 'GET') this.etags.set(url, { etag, answer: body(chunks, response.headers['content-encoding']) });
+          if (etag && status === 200 && method === 'GET') this.keep(url, { etag, answer: body(chunks, response.headers['content-encoding']) });
+          else if (answer) this.keep(url, known!);
           finish(status, null, () => JSON.parse((answer ?? body(chunks, response.headers['content-encoding'])).toString('utf8')));
         });
       });
@@ -176,24 +191,55 @@ export class Tab {
     });
   }
 
-  async signIn(email: string, password: string): Promise<void> {
-    const answer = await this.send('POST', '/api/auth/login', { email, password });
-    if (answer.status !== 200) throw new Error(`Sign-in failed (${answer.status})`);
-    const session = answer.json() as { accessToken: string; user: { id: string } };
+  /** The most recently used answers stay. */
+  private keep(url: string, answer: { etag: string; answer: Buffer }): void {
+    this.etags.delete(url);
+    this.etags.set(url, answer);
+    if (this.etags.size > KEPT_ANSWERS) this.etags.delete(this.etags.keys().next().value!);
+  }
+
+  /** Asks for new tokens; the status of the answer. */
+  private async session(url: string, payload: Row): Promise<number> {
+    const answer = await this.send('POST', url, payload);
+    if (answer.status !== 200) return answer.status;
+    const session = answer.json() as { accessToken: string; refreshToken: string; user?: { id: string } };
     this.token = session.accessToken;
-    this.me = session.user.id;
+    this.refreshToken = session.refreshToken;
+    if (session.user) this.me = session.user.id;
+    return 200;
+  }
+
+  /** For a run longer than a sign-in lasts. When the renewal gets no answer its token may be used up: sign in anew. */
+  keepSignedIn(email: string, password: string): void {
+    const renew = async () => {
+      const done = await this.session('/api/auth/refresh', { refreshToken: this.refreshToken }) === 200
+        || await this.session('/api/auth/login', { email, password }) === 200;
+      if (!this.closed) this.renewal = setTimeout(renew, done ? RENEW_AFTER_MS : RENEW_AGAIN_MS);
+    };
+    this.renewal = setTimeout(renew, RENEW_AFTER_MS);
+  }
+
+  async signIn(email: string, password: string): Promise<void> {
+    const status = await this.session('/api/auth/login', { email, password });
+    if (status !== 200) throw new Error(`Sign-in failed (${status})`);
     const rooms = await this.send('GET', '/api/spaces');
     this.rooms.push(...(rooms.json() as { id: string; name: string; type: string }[]));
   }
 
   async load(): Promise<void> {
-    const socket = io(this.origin, { auth: { token: this.token }, transports: ['websocket'], forceNew: true });
+    const socket = io(this.origin, { auth: (give: (auth: Row) => void) => give({ token: this.token }), transports: ['websocket'], forceNew: true });
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('No live connection')), 15_000);
       socket.on('presence:init', () => { clearTimeout(timer); resolve(); });
     });
     socket.onAny((event, payload) => this.received(event, payload));
+    // The server ends a live connection with its sign-in, and a restart ends all: connect again as the web app does.
+    socket.on('disconnect', (reason) => { if (reason === 'io server disconnect' && !this.closed) socket.connect(); });
+    socket.on('connect_error', () => {
+      setTimeout(() => { if (!this.closed && !socket.active) socket.connect(); }, CONNECT_AGAIN_MS);
+    });
+    socket.on('connect', () => this.reconnected());
     await this.run(this.table.load, 0);
     // Tabs were not opened at the same moment: the table's timers start at different times, the same in every run.
     for (const entry of this.table.timers) {
@@ -214,7 +260,19 @@ export class Tab {
     this.room = room;
     const entries = this.table.openRoom.filter((entry) => !entry.from || entry.from === from);
     if (from === 'elsewhere') this.messageIds = [];
-    return this.run(entries, this.screen += 1, new Promise<void>((resolve) => { this.socket!.emit('space:join', room, () => resolve()); }));
+    return this.run(entries, this.screen += 1, this.join(room));
+  }
+
+  /** Until the live connection is in the room, or the answer is lost. */
+  private join(room: string): Promise<void> {
+    return new Promise((resolve) => { this.socket!.timeout(REQUEST_TIMEOUT_MS).emit('space:join', room, () => resolve()); });
+  }
+
+  /** Connected again: into the open room, what a join leads to there, and the badge. */
+  private reconnected(): void {
+    if (this.room) void this.run(this.table.openRoom.filter(({ after }) => after), this.screen, this.join(this.room));
+    const badge = this.table.load.find(({ request }) => request.startsWith(this.table.badge));
+    if (badge) void this.perform(badge);
   }
 
   async openBoard(project: string): Promise<{ shown: number | null; settled: number }> {
@@ -236,6 +294,8 @@ export class Tab {
   }
 
   close(): void {
+    this.closed = true;
+    clearTimeout(this.renewal);
     for (const timer of this.timers) clearTimeout(timer);
     for (const { timer } of this.waiting.values()) clearTimeout(timer);
     this.socket?.disconnect();

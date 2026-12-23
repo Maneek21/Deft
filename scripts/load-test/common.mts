@@ -21,6 +21,16 @@ export async function connectDatabase(url: string): Promise<DatabaseClient> {
   return client;
 }
 
+/** For a run that outlives a restart of the database: connects again by itself, and gives up on a query after a while. */
+export function reconnectingDatabase(url: string): Pick<DatabaseClient, 'query' | 'end'> {
+  type Pool = DatabaseClient & { on(event: 'error', listener: () => void): void };
+  const { Pool } = packageOf<{ Pool: new (config: Row) => Pool }>('packages/db', 'pg');
+  const pool = new Pool({ connectionString: testDatabaseUrl(url), max: 1, connectionTimeoutMillis: 5_000, query_timeout: 5_000 });
+  // The next query reports a lost connection.
+  pool.on('error', () => undefined);
+  return pool;
+}
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** The origin of an address on this machine; every other address is refused. */
