@@ -9,7 +9,8 @@ import { onSessionEnd } from './session-local-data';
  * the same local copy. Only this page keeps it: the browser stores no answer,
  * so the next page load reads the photo again.
  */
-const ADDRESS = /^\/api\/avatars\/[A-Za-z0-9_-]+\/[0-9a-f]{64}$/;
+/** A profile photo, or the workspace's logo, whose address also changes with every upload. */
+const ADDRESS = /^\/api\/(?:avatars\/[A-Za-z0-9_-]+\/[0-9a-f]{64}|workspace\/logo\/[0-9a-f-]{36}\.(?:png|jpg|webp))$/;
 const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const READS_AT_ONCE = 6;
 const RETRY_MS = 30_000;

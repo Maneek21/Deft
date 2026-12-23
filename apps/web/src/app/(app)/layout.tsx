@@ -89,7 +89,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { user, org, loading, paused, sessionCacheScope, updateOrg } = useAuth();
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
@@ -424,6 +424,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       ), { revalidate: members => !members });
     };
     socket.on('user:status_changed', handleStatusChanged);
+    // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
+    socket.on('workspace:updated', updateOrg);
 
     // Idle detection: 5 minutes of no mouse/keyboard → idle
     let idleTimer: ReturnType<typeof setTimeout>;
@@ -452,6 +454,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
       socket.off('user:status_changed', handleStatusChanged);
+      socket.off('workspace:updated', updateOrg);
       clearTimeout(idleTimer);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('keydown', resetIdleTimer);

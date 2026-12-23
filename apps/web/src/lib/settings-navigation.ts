@@ -34,6 +34,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     label: 'Workspace',
     description: 'People and tools shared by your workspace.',
     items: [
+      { name: 'Workspace', href: '/settings/workspace', description: 'Workspace name, logo and time zone.', roles: ADMIN_ROLES },
       { name: 'People', href: '/settings/members', description: 'Invite people and manage workspace access.', roles: ADMIN_ROLES },
       { name: 'Drives', href: '/settings/drives', description: 'Private drives that need a manager.', roles: ADMIN_ROLES },
       { name: 'Teams', href: '/settings/teams', description: 'Manage team membership and linked work.', roles: ADMIN_ROLES },

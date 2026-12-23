@@ -40,7 +40,7 @@ export async function avatarDataUrl(file: File): Promise<string> {
         context.fillRect(0, 0, SIDE, SIDE);
       }
       for (const quality of [0.85, 0.7, 0.5, 0.3]) {
-        const blob = await encode(canvas, type, quality);
+        const blob = await encodeCanvas(canvas, type, quality);
         if (blob?.type !== type) break;
         if (blob.size <= MAX_BYTES) return await readDataUrl(blob);
       }
@@ -51,11 +51,11 @@ export async function avatarDataUrl(file: File): Promise<string> {
   }
 }
 
-function unreadable(): Error {
+export function unreadable(): Error {
   return new Error('Could not read that image.');
 }
 
-function loadImage(url: string): Promise<HTMLImageElement> {
+export function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
@@ -64,7 +64,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function encode(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | null> {
+export function encodeCanvas(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob | null> {
   return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
 }
 
