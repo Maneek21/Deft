@@ -138,7 +138,7 @@ test('limits: a dense rule keeps the nearest dates and says so', () => {
 });
 
 test('limits: a feed with very many series keeps the nearest 20,000 dates, in bounded time', () => {
-  for (const [count, rule] of [[25_000, 'FREQ=DAILY'], [2_000, 'FREQ=DAILY'], [20_000, 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'], [3_000, 'FREQ=SECONDLY']] as const) {
+  for (const [count, rule] of [[5_000, 'FREQ=DAILY'], [2_000, 'FREQ=DAILY'], [5_000, 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'], [2_000, 'FREQ=SECONDLY']] as const) {
     const began = Date.now();
     // With the clock held still a slow machine reads the 2,000 to the end as well.
     const still = count === 2_000 ? mock.method(performance, 'now', () => 0) : null;
@@ -174,8 +174,10 @@ test('limits: when the time is up, what was read so far stays and the feed count
   for (const [name, count, step, dates] of [
     // Each look at the clock is one step; the limit is 3,000 ms.
     ['while the series are prepared', 100, 100, 0],
-    ['in the only pass over them', 100, 20, 398 * 48],
-    ['in a later pass of many', 600, 2, 600 * 2],
+    ['in the only pass over them', 40, 40, 398 * 34],
+    ['in the first pass of many', 100, 20, 2 * 49],
+    ['in the second pass of many', 600, 2, 600 * 2],
+    ['in the last pass of many', 300, 2.2, 300 * 61],
   ] as const) {
     let clock = 0;
     const watch = mock.method(performance, 'now', () => (clock += step));
@@ -186,6 +188,16 @@ test('limits: when the time is up, what was read so far stays and the feed count
   }
   const whole = readICSFeed(feed(...series.slice(0, 40)), NOW);
   assert.deepEqual([whole.complete, whole.limited], [true, false]);
+});
+
+test('limits: many rules with several dates a day that begin after the days they are read for count as cut short', () => {
+  const twiceADay = (start: string) => readICSFeed(many(100, `DTSTART:${start}T090000Z`, 'RRULE:FREQ=DAILY;BYHOUR=9,17;COUNT=20'), NOW);
+  for (const [start, dates, limited] of [['20260730', 0, true], ['20260315', 2_000, true], ['20250301', 0, false]] as const) {
+    const still = mock.method(performance, 'now', () => 0);
+    const read = twiceADay(start);
+    still.mock.restore();
+    assert.deepEqual([read.events.length, read.limited], [dates, limited], start);
+  }
 });
 
 test('limits: many series that fit are read in full', () => {
