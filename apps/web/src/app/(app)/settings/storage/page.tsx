@@ -81,7 +81,7 @@ function Storage({ data }: { data: StorageUse }) {
       <section aria-label="Storage use" className="deft-soft-card p-5"><Use data={data} /></section>
       <section aria-labelledby="storage-kinds-heading" className="deft-soft-card p-5">
         <h2 id="storage-kinds-heading" className="deft-section-title" style={{ color: 'var(--on-surface)' }}>What takes the space</h2>
-        {data.files_bytes === 0 ? (
+        {Object.values(data.kinds).every((bytes) => bytes === 0) ? (
           <p className="mt-2 text-[13px]" style={muted}>No files yet.</p>
         ) : (
           <>

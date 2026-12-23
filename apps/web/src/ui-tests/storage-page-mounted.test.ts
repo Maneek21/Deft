@@ -157,10 +157,18 @@ test('self-hosted: what the files take and the free space, without a limit; an u
   }
 });
 
-test('no files yet, and an error with a way to try again', async () => {
+test('no files yet only when nothing takes space, and an error with a way to try again', async () => {
   const empty = await open('owner', [{ hosted: false, disk: { free_bytes: GB }, files_bytes: 0, kinds: Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, 0])) }]);
   await empty.tab.getByText('No files yet.').waitFor();
   await empty.tab.close();
+  // Space used by what the database does not list: the kinds show it, under Other.
+  const none = Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, 0]));
+  const used = await open('owner', [{ ...hosted(45, null), files_bytes: 0, kinds: { ...none, other: 45 * GB } }]);
+  await used.tab.getByRole('meter').waitFor();
+  const text = await textOf(used.tab);
+  assert.match(text, /Files in drives .* 0 MB .* Other .* 45 GB/);
+  assert.doesNotMatch(text, /No files yet/);
+  await used.tab.close();
   const failed = await open('owner', [500, hosted(45, null)]);
   await failed.tab.getByRole('alert').filter({ hasText: 'Couldn’t load the storage use.' }).waitFor();
   await failed.tab.getByRole('button', { name: 'Try again' }).click();
