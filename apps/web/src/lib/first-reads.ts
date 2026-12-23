@@ -6,7 +6,7 @@
 export function firstReadsFor(pathname: string | null, search: string): string[] {
   if (pathname !== '/chat') return [];
   const spaceId = new URLSearchParams(search).get('space');
-  // An id goes into a request path as it is, so only what an id is made of.
-  if (!spaceId || !/^[A-Za-z0-9_-]+$/.test(spaceId)) return [];
+  // An id goes into a request path as it is, so only what an id is made of, and no longer than one.
+  if (!spaceId || !/^[A-Za-z0-9_-]{1,128}$/.test(spaceId)) return [];
   return ['/api/spaces', `/api/messages/${spaceId}`];
 }

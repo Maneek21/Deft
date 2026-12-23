@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
+import { api, SessionRefreshRateLimitedError, SIGN_IN_CHECK_TIMEOUT_MS, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -289,7 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     try {
       // Each request times out on its own: a refresh that waits out a 429 must not use up /me's time.
-      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: 10_000 });
+      const res = await api.fetch('/api/auth/me', { requestTimeoutMs: SIGN_IN_CHECK_TIMEOUT_MS });
       // Expired: the refused refresh cleared the tokens. That reply still ends the session, like any 401.
       const expired = res.status === 401 && storedSessionIdentity() === null;
       if (!authGeneration.current.isCurrent(generation) || (!expired && replaced())) return;
@@ -330,6 +330,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setOrg(null);
         setPaused(null);
       } else {
+        api.dropReadsAhead();
         setConnectionInterrupted(true);
       }
     } catch (error) {
@@ -348,6 +349,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       // Unavailable identity checks cannot establish either access or logout.
       // Hide workspace content while retrying, retaining credentials and drafts.
+      api.dropReadsAhead();
       setConnectionInterrupted(true);
     } finally {
       if (identityRequest.current === request) identityRequest.current = null;

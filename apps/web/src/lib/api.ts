@@ -263,8 +263,10 @@ export async function refreshAccessToken(): Promise<string | null> {
 // only by asking for the same path (api.get), and screens wait for the check.
 type ReadAhead = { token: string; response: Promise<Response>; answeredAt: number | null };
 const readsAhead = new Map<string, ReadAhead>();
-/** An answer older than this when it is asked for is read again. */
+/** An answer older than this when it is asked for is read again. One nobody asked for is dropped. */
 const READ_AHEAD_MAX_AGE_MS = 5_000;
+/** How long the sign-in check, and a read sent with it, waits for its answer. */
+export const SIGN_IN_CHECK_TIMEOUT_MS = 10_000;
 onSessionEnd(() => readsAhead.clear());
 
 class ApiClient {
@@ -302,9 +304,9 @@ class ApiClient {
     return this.accessToken;
   }
 
-  private async fetchWithRetry(url: string, options: RequestInit, timeoutMs?: number): Promise<Response> {
+  private async fetchWithRetry(url: string, options: RequestInit, timeoutMs?: number, once = false): Promise<Response> {
     const method = (options.method ?? 'GET').toUpperCase();
-    const retries = method === 'GET' || method === 'HEAD' ? 2 : 0;
+    const retries = !once && (method === 'GET' || method === 'HEAD') ? 2 : 0;
 
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
@@ -327,10 +329,11 @@ class ApiClient {
   /**
    * `requestTimeoutMs` times out each network request on its own, so waiting
    * for a session refresh (which can take a while after a 429) never uses up
-   * the time of the request sent after it.
+   * the time of the request sent after it. `ahead` is for readAhead: no retry
+   * after a network error and no error report, since the screen asks again.
    */
-  async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number } = {}): Promise<Response> {
-    const { requestTimeoutMs, ...options } = requestOptions;
+  async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number; ahead?: boolean } = {}): Promise<Response> {
+    const { requestTimeoutMs, ahead = false, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
@@ -350,6 +353,8 @@ class ApiClient {
       if (hasWebSessionChanged(requestSessionAnchor, currentAccessToken, currentRefreshToken)) {
         return new Response(null, { status: 401 });
       }
+      // Refused: the sign-in check, sent with this read, ends the session.
+      if (ahead && !currentAccessToken) return new Response(null, { status: 401 });
     }
 
     const requestAccessToken = this.accessToken;
@@ -361,7 +366,7 @@ class ApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
+    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
 
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
@@ -375,10 +380,10 @@ class ApiClient {
       // asking for one more.
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
         const stillSignedIn = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
         if (response.status !== 401 || !isSameWebSession(requestAccessToken, stillSignedIn)) {
-          noteApiResponse(method, path, response);
+          if (!ahead) noteApiResponse(method, path, response);
           return calmPausedRefusal(response, method);
         }
       }
@@ -386,7 +391,7 @@ class ApiClient {
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
       } else {
         const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
         if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
@@ -402,27 +407,36 @@ class ApiClient {
     }
 
     // A 5xx is reported to this workspace's own server (lib/error-telemetry.ts).
-    noteApiResponse(method, path, response);
+    if (!ahead) noteApiResponse(method, path, response);
     return calmPausedRefusal(response, method);
   }
 
-  /** Asks for `path` now, for the first `get` of it. */
+  /** Asks for `path` now, once, for the first `get` of it. */
   readAhead(path: string): void {
     const token = readStoredAccessToken() ?? localStorage.getItem('deft-refresh-token');
     if (!token || !isSameWebSession(token, token)) return;
-    const read: ReadAhead = { token, answeredAt: null, response: this.fetch(path).then(async (response) => {
+    const waiting = readsAhead.get(path);
+    if (waiting && isSameWebSession(waiting.token, token)) return;
+    const drop = () => { if (readsAhead.get(path) === read) readsAhead.delete(path); };
+    const read: ReadAhead = { token, answeredAt: null, response: this.fetch(path, { requestTimeoutMs: SIGN_IN_CHECK_TIMEOUT_MS, ahead: true }).then(async (response) => {
       // The body too, handed over without another turn of the event loop: a
       // chat's catch-up read, which starts moments later, replaces an opening
       // read that is still being read out.
       const body = await response.text();
       read.answeredAt = Date.now();
+      setTimeout(drop, READ_AHEAD_MAX_AGE_MS);
       const whole = new Response(body, { status: response.status, headers: response.headers });
       whole.json = async () => JSON.parse(body);
       return whole;
     }) };
     // A failure is not reported here: `get` asks again.
-    read.response.catch(() => {});
+    read.response.catch(drop);
     readsAhead.set(path, read);
+  }
+
+  /** Forgets what was asked for ahead: each `get` asks for itself. */
+  dropReadsAhead(): void {
+    readsAhead.clear();
   }
 
   async get(path: string) {
@@ -431,8 +445,8 @@ class ApiClient {
     readsAhead.delete(path);
     if (ahead.answeredAt === null || Date.now() - ahead.answeredAt <= READ_AHEAD_MAX_AGE_MS) {
       const response = await ahead.response.catch(() => null);
-      // An answer, or a refusal of this path; anything else is asked again.
-      if (response && (response.ok || response.status === 403 || response.status === 404) && isSameWebSession(ahead.token, readStoredAccessToken())) return response;
+      // An answer, or being told to wait (429). Any other refusal may no longer hold and is asked again.
+      if (response && (response.ok || response.status === 429) && isSameWebSession(ahead.token, readStoredAccessToken())) return response;
     }
     return this.fetch(path);
   }

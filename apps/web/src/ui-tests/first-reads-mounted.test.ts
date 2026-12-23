@@ -66,11 +66,12 @@ before(async () => {
 });
 after(() => browser?.close());
 
+/** Status 0: the connection is lost. */
 type Answer = { status?: number; body: unknown };
 type Server = Record<string, (token: string) => Answer | Promise<Answer>>;
 
 /** Opens `at` signed in. `asked` lists every request, `server` answers the ones a test names; the rest are empty. */
-async function open(t: any, at: string, server: Server) {
+async function open(t: any, at: string, server: Server, tokens: { access: string | null; refresh: string } = { access: session('one'), refresh: session('one') }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   t.after(() => context.close());
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -78,6 +79,9 @@ async function open(t: any, at: string, server: Server) {
   page.setDefaultTimeout(8000);
   const asked: string[] = [];
   const errors: string[] = [];
+  /** Each time the page leaves for the sign-in page. */
+  const left: string[] = [];
+  page.on('console', (line: any) => { if (line.text().includes('redirecting to login')) left.push(line.text()); });
   page.on('pageerror', (error: Error) => errors.push(error.message));
   await page.route('**/*', async (route: any) => {
     const request = route.request();
@@ -87,13 +91,14 @@ async function open(t: any, at: string, server: Server) {
     const token = String(request.headers().authorization ?? '').slice(7);
     const known: Server = { [ME]: () => ({ body: me() }), [ROOMS]: () => ({ body: [room] }), [MESSAGES]: () => ({ body: { messages: [message(SAID)], next_cursor: null } }), ...server };
     const { status = 200, body } = request.method() === 'GET' || known[url.pathname] ? await (known[url.pathname]?.(token) ?? { body: [] }) : { body: {} };
+    if (status === 0) return route.abort().catch(() => {});
     return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
   });
   await page.goto(`${ORIGIN}${at}`);
-  await page.evaluate((token: string) => {
-    localStorage.setItem('deft-access-token', token);
-    localStorage.setItem('deft-refresh-token', token);
-  }, session('one'));
+  await page.evaluate(({ access, refresh }: { access: string | null; refresh: string }) => {
+    if (access) localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', refresh);
+  }, tokens);
   await page.addScriptTag({ content: js });
   const count = (what: string) => asked.filter((one) => one === what).length;
   const until = async (done: () => boolean, what: string) => {
@@ -102,7 +107,7 @@ async function open(t: any, at: string, server: Server) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   };
-  return { page, asked, errors, count, until };
+  return { page, asked, errors, left, count, until };
 }
 function gate() {
   let open = () => {};
@@ -230,4 +235,71 @@ test('another sign-in while the page loads reads the room again as that person',
   check.open();
   await settle();
   assert.ok(!(await text(page)).includes(SAID));
+});
+
+test('a start with only a refresh token refreshes once, for all three', async (t) => {
+  const tokens: string[] = [];
+  const fresh = session('one', 'v2');
+  const refresh = gate();
+  const seen = (body: unknown) => (token: string) => { tokens.push(token); return { body }; };
+  const { page, asked, count, until } = await open(t, '/chat?space=room-1', {
+    '/api/auth/refresh': async () => { await refresh.opened; return { body: { accessToken: fresh, refreshToken: fresh } }; },
+    [ME]: seen(me()), [ROOMS]: seen([room]), [MESSAGES]: seen({ messages: [message(SAID)], next_cursor: null }),
+  }, { access: null, refresh: session('one') });
+  await until(() => count('/api/auth/refresh') === 1, 'the refresh asked');
+  await settle();
+  assert.deepEqual(asked, ['/api/auth/refresh'], 'nothing is sent before the refresh answers');
+  refresh.open();
+  await page.getByText(SAID).waitFor();
+  assert.equal(count('/api/auth/refresh'), 1);
+  assert.equal(count(ROOMS), 1, 'the rooms are read once');
+  assert.deepEqual([...new Set(tokens)], [fresh]);
+});
+
+test('a revoked session tries one refresh and leaves for the sign-in page once', async (t) => {
+  for (const last of [ME, ROOMS, MESSAGES]) {
+    const late = gate();
+    const no = { status: 401, body: { error: 'Revoked', code: 'UNAUTHORIZED' } };
+    const refused = (path: string) => async () => { if (path === last) await late.opened; return no; };
+    const { page, left, count, until } = await open(t, '/chat?space=room-1', { '/api/auth/refresh': () => no, [ME]: refused(ME), [ROOMS]: refused(ROOMS), [MESSAGES]: refused(MESSAGES) });
+    await until(() => left.length > 0, 'left for the sign-in page');
+    late.open();
+    await page.waitForURL('**/login?expired=1');
+    await settle();
+    assert.equal(count('/api/auth/refresh'), 1, `one refresh when ${last} is refused last`);
+    assert.equal(left.length, 1, `one way out when ${last} is refused last`);
+  }
+});
+
+test('a revoked session with only a refresh token does no more than the check alone', async (t) => {
+  const no = () => ({ status: 401, body: { error: 'Revoked', code: 'UNAUTHORIZED' } });
+  const seen: [number, number][] = [];
+  for (const at of ['/chat', '/chat?space=room-1']) {
+    const { left, count, until } = await open(t, at, { '/api/auth/refresh': no, [ME]: no, [ROOMS]: no, [MESSAGES]: no }, { access: null, refresh: session('one') });
+    await until(() => left.length > 0, 'left for the sign-in page');
+    await settle();
+    seen.push([count('/api/auth/refresh'), left.length]);
+  }
+  assert.deepEqual(seen[1], seen[0], 'refreshes, and ways to the sign-in page');
+});
+
+test('after the check found the connection broken, the room is read again', async (t) => {
+  for (const status of [503, 0]) {
+    const check = gate();
+    let broken = true;
+    let version = 'before';
+    const { page, count, until } = await open(t, '/chat?space=room-1', {
+      [ME]: async () => { await check.opened; return broken ? { status, body: { error: 'Down', code: 'UNAVAILABLE' } } : { body: me() }; },
+      [ROOMS]: () => ({ body: [{ ...room, name: `harbour-${version}` }] }),
+    });
+    await until(() => count(ROOMS) === 1 && count(MESSAGES) === 1, 'both asked');
+    await settle();
+    check.open();
+    await page.getByText('Reconnecting to Deft').waitFor();
+    broken = false;
+    version = 'after';
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await page.getByText('harbour-after').first().waitFor();
+    assert.equal(count(ROOMS), 2, `status ${status}`);
+  }
 });
