@@ -162,19 +162,20 @@ the computer's name and the agent's key. The name itself is never sent.
 
 ## Start it on a schedule
 
-A shared agent can start by itself at a set time. Owners and admins open its Developer page and choose **Add
-schedule**: a prompt, a room, the days, a time and a time zone. An agent that answers only its owner, such as your own
-Claude or Codex, has no schedules.
+An agent of the workspace can start by itself at a set time. Open its Developer page or, for a Claude Code or
+Codex that you own, **Settings → Personal AI connections**, and choose **Add schedule**: a prompt, a room, the days, a
+time and a time zone. [Your own Claude or Codex](#your-own-claude-and-codex), which every member can connect, has no
+schedules.
 
 - At that time Deft posts the prompt in the room as you, mentions the agent and marks the message **Sent by a schedule**.
   The agent answers it like any other mention, with the same access, daily limit and approvals.
-- The workspace's owners and admins each add their own schedules. They can pause or delete each other's, but not edit
-  or start them.
+- Only the agent's owner has schedules for an agent that answers only them. For a shared agent, the workspace's owners
+  and admins can add their own. They can pause or delete each other's, but not edit or start them.
 - The room must be one that you and the agent can both post in. This is checked again for every run. The schedule
   stops when either of you loses the room, when you are no longer allowed to use or manage the agent, and when the agent
-  is removed, gets a new owner or answers only its owner. It says why, and you get a notice if you are still in the workspace.
+  is removed or gets a new owner. It says why, and you get a notice if you are still in the workspace.
 - `@all`, `@here` and `@channel` in a prompt are plain text. They alert nobody.
-- Until the last run is answered, the next ones are skipped.
+- Claude Code and Codex answer only while their window is open. Until the last run is answered, the next ones are skipped.
 - After Deft was down, a missed run is still made if it is less than an hour late, and only once.
 - A schedule keeps its local time when the clocks change. In a month without the chosen day it runs on the last day.
 - A webhook that you made on the agent's Webhooks page can start a schedule too; choose it in the schedule. A signed call

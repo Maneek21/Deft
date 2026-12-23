@@ -138,6 +138,43 @@ test('a person\'s own agent has no schedule and no webhook, whoever asks; one fr
   }
 });
 
+test('an owner\'s ordinary Codex has their schedules beside their own one, also while own agents are off', options, async () => {
+  const own = await connect(owner, 'codex');
+  const codex = await ws.agent('Codex', owner, { preset: 'private' });
+  await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${codex.id}`);
+  const shared = await ws.agent('Helper', owner);
+  const room = await ws.room('private', [owner, admin, own.user_id, codex.userId, shared.userId]);
+  const id = await scheduled(owner, codex, room);
+  for (const agent of [codex, own]) {
+    assert.equal((await web(admin, 'POST', '/schedules', schedule(agent, room))).status, agent === own ? 404 : 403);
+  }
+  assert.deepEqual((await web(owner, 'GET', '/schedules/agents')).body, { agents: [{ id: codex.id, name: 'Codex' }] });
+  assert.deepEqual((await web(admin, 'GET', '/schedules/agents')).body, { agents: [] });
+  // What the settings pages read.
+  for (const actor of [owner, admin, member]) {
+    const list = (await web(actor, 'GET', '/agents')).body as unknown as Array<Record<string, any>>;
+    for (const [agentId, can] of [[own.id, false], [codex.id, true], [shared.id, true]] as const) {
+      assert.equal(list.find((each) => each.id === agentId)!.can_have_schedules, can);
+      assert.equal((await web(actor, 'GET', `/agents/${agentId}`)).body.can_have_schedules, can);
+    }
+  }
+  for (const [agentId, can] of [[own.id, false], [codex.id, true], [shared.id, true]] as const) {
+    assert.equal((await web(owner, 'GET', `/agents/${agentId}/developer`)).body.employee.can_have_schedules, can);
+  }
+  const run = async () => {
+    await ws.run(sql`UPDATE agent_schedules SET next_run_at = now() WHERE id = ${id}`);
+    await runDueSchedules();
+    return rows(sql`SELECT user_id FROM messages WHERE space_id = ${room}`);
+  };
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: false })).status, 200);
+  try {
+    assert.deepEqual(await run(), [{ user_id: owner }]);
+    assert.deepEqual(await rows(sql`SELECT status FROM agent_schedules WHERE id = ${id}`), [{ status: 'active' }]);
+  } finally {
+    await web(admin, 'PUT', '/personal/setting', { enabled: true });
+  }
+});
+
 test('the switch ends a wait in an open connection at once and deletes nothing; on again everything is as before', options, async () => {
   const person = await ws.person('Sol');
   const own = await connect(person, 'codex');
@@ -447,6 +484,12 @@ test('two people with schedules on each other\'s agents leave at once', options,
   const people = [await ws.person('Ana', 'admin'), await ws.person('Ben', 'admin')];
   const agents = [await ws.agent('Left', people[0]!), await ws.agent('Right', people[1]!)];
   const ids: string[] = [];
+  // Each also has one on a Codex that answers only them.
+  for (const person of people) {
+    const codex = await ws.agent('Codex', person, { preset: 'private' });
+    await ws.run(sql`UPDATE agent_employees SET runtime_kind = 'codex' WHERE id = ${codex.id}`);
+    ids.push(await scheduled(person, codex, await ws.room('private', [person, codex.userId])));
+  }
   for (const [at, agent] of agents.entries()) {
     const other = people[1 - at]!, room = await ws.room('private', [people[0]!, people[1]!, agent.userId]);
     for (let i = 0; i < 3; i += 1) ids.push(await scheduled(other, agent, room));

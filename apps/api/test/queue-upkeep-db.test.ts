@@ -97,7 +97,11 @@ test('an idle upkeep tick is one statement, and changes nothing', async (t) => {
   await _runUpkeepForTest();
   assert.equal(statements().length, 1);
   assert.deepEqual(await rows(sql`SELECT * FROM job_queue ORDER BY id`), before);
-  for (const key of SCANS) assert.equal(await active(key), undefined, `${key} waits until it is due`);
+  // The nightly trigger is due during one hour of every day, so in that hour the first tick queued it.
+  const nightly = cronTriggerDue();
+  for (const key of SCANS) {
+    assert.equal((await active(key)) !== undefined, nightly && key === 'cron:trigger-dispatch', `${key} waits until it is due`);
+  }
 });
 
 test('a crashed worker\'s job is returned by the next tick; a live one is left alone', async () => {
