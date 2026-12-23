@@ -3,13 +3,13 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { auditLog, orgs } from '@deft/db/schema';
+import { auditLog, orgMembers, orgs } from '@deft/db/schema';
 import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
-import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
+import { activeOrgMembershipWhere, OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { workspaceLogoFiles } from '../lib/uploaded-media.js';
 import {
-  detectWorkspaceLogo, emitWorkspaceUpdated, WORKSPACE_LOGO_MAX_BYTES, workspaceLogoAddress, workspaceLogoFilename,
+  detectWorkspaceLogo, tellWorkspaceUpdated, WORKSPACE_LOGO_MAX_BYTES, workspaceLogoAddress, workspaceLogoFilename,
   workspaceLogoResponse, workspaceNameSchema, workspaceTimezoneSchema,
 } from '../lib/workspace-identity.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
@@ -40,33 +40,46 @@ async function refusal(c: Context): Promise<Response | null> {
     await requireOrgAdminOrOwner(user.org_id, user.id);
     return null;
   } catch (error) {
-    if (error instanceof OrgMembershipError) return c.json({ error: error.message, code: error.code }, error.status as 403);
-    throw error;
+    return refuse(c, error);
   }
 }
 
-/** Runs one change of the workspace while its row is locked, with its audit entries. */
-async function change(orgId: string, work: (tx: Tx, before: Workspace) => Promise<Workspace>): Promise<{ before: Workspace; after: Workspace }> {
+function refuse(c: Context, error: unknown): Response {
+  if (error instanceof OrgMembershipError) return c.json({ error: error.message, code: error.code }, error.status as 403);
+  throw error;
+}
+
+/**
+ * Runs one change of the workspace while its row is locked, with its audit
+ * entries. The person must still be an owner or admin then, and stays one
+ * until it is written.
+ */
+async function change(orgId: string, userId: string, work: (tx: Tx, before: Workspace) => Promise<Workspace>): Promise<{ before: Workspace; after: Workspace }> {
   const done = await db.transaction(async (tx) => {
     const [before] = await tx.select(columns).from(orgs).where(eq(orgs.id, orgId)).limit(1).for('no key update');
     if (!before) throw new Error('Org not found');
+    const [member] = await tx.select({ role: orgMembers.role }).from(orgMembers).where(activeOrgMembershipWhere(orgId, userId)).for('share');
+    if (member?.role !== 'owner' && member?.role !== 'admin') throw new OrgMembershipError('Owner or admin role required', 'FORBIDDEN', 403);
     return { before, after: await work(tx, before) };
   });
-  if (done.before.name !== done.after.name || done.before.logo_url !== done.after.logo_url) emitWorkspaceUpdated(done.after);
+  if (done.before.name !== done.after.name || done.before.logo_url !== done.after.logo_url) await tellWorkspaceUpdated(orgId);
   return done;
 }
 
 /**
- * The page's answer. `timezone_chosen` is false while the zone is still the
- * UTC every workspace started with: nobody has changed it, so the page may
- * offer another.
+ * False while the zone is still the UTC every workspace started with: nobody
+ * has changed it or said to keep it, so the page may offer another.
  */
-async function answer(c: Context, workspace: Workspace) {
-  const [chosen] = workspace.timezone !== 'UTC' ? [true] : await db.select({ id: auditLog.id }).from(auditLog)
+async function timezoneChosen(reader: Pick<Tx, 'select'>, workspace: Workspace): Promise<boolean> {
+  if (workspace.timezone !== 'UTC') return true;
+  const [chosen] = await reader.select({ id: auditLog.id }).from(auditLog)
     .where(and(eq(auditLog.org_id, workspace.id), eq(auditLog.entity_type, 'org'), eq(auditLog.entity_id, workspace.id), eq(auditLog.action, TIMEZONE_CHANGED)))
     .limit(1);
-  return c.json({ ...workspace, timezone_chosen: Boolean(chosen) });
+  return Boolean(chosen);
 }
+
+/** The page's answer. */
+const answer = async (c: Context, workspace: Workspace) => c.json({ ...workspace, timezone_chosen: await timezoneChosen(db, workspace) });
 
 // GET /api/workspace
 workspaceRoutes.get('/', async (c) => {
@@ -90,26 +103,28 @@ workspaceRoutes.patch('/', async (c) => {
       code: 'VALIDATION_ERROR',
     }, 400);
   }
-  const { after } = await change(user.org_id, async (tx, before) => {
+  const done = await change(user.org_id, user.id, async (tx, before) => {
     const next = { ...before, ...parsed.data };
-    if (next.name === before.name && next.timezone === before.timezone) return before;
+    // Asking for the UTC it has says to keep it: recorded once, as a change is.
+    const zoneSaid = next.timezone !== before.timezone || (parsed.data.timezone !== undefined && !await timezoneChosen(tx, before));
+    if (next.name === before.name && !zoneSaid) return before;
     await tx.update(orgs).set(parsed.data).where(eq(orgs.id, before.id));
     const entry = { orgId: before.id, actorType: 'user', actorId: user.id, entityType: 'org', entityId: before.id } as const;
     if (next.name !== before.name) {
       await logAuditEvent({ ...entry, action: 'workspace.renamed', beforeState: { name: before.name }, afterState: { name: next.name } }, tx);
     }
-    if (next.timezone !== before.timezone) {
+    if (zoneSaid) {
       await logAuditEvent({ ...entry, action: TIMEZONE_CHANGED, beforeState: { timezone: before.timezone }, afterState: { timezone: next.timezone } }, tx);
     }
     return next;
-  });
-  return answer(c, after);
+  }).catch((error: unknown) => refuse(c, error));
+  return done instanceof Response ? done : answer(c, done.after);
 });
 
 /** Puts `filename` (null: none) in place of the logo and deletes the file it had. */
 async function replaceLogo(c: Context, filename: string | null) {
   const user = c.get('user');
-  const done = await change(user.org_id, async (tx, current) => {
+  const done = await change(user.org_id, user.id, async (tx, current) => {
     const logo_url = filename && workspaceLogoAddress(filename);
     if (logo_url === current.logo_url) return current;
     await tx.update(orgs).set({ logo_url }).where(eq(orgs.id, current.id));
@@ -122,8 +137,9 @@ async function replaceLogo(c: Context, filename: string | null) {
     // The new file goes only when the workspace is known not to have it.
     const [now] = filename ? await db.select({ logo_url: orgs.logo_url }).from(orgs).where(eq(orgs.id, user.org_id)).limit(1) : [];
     if (filename && now?.logo_url !== workspaceLogoAddress(filename)) await workspaceLogoFiles.delete(filename).catch(() => undefined);
-    throw error;
+    return refuse(c, error);
   });
+  if (done instanceof Response) return done;
   const { before, after } = done;
   const old = before.logo_url === after.logo_url ? null : workspaceLogoFilename(before.logo_url);
   // Nothing names the old file any more, so a failed delete shows nobody anything.

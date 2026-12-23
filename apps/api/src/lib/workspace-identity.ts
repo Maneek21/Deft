@@ -52,11 +52,23 @@ export async function workspaceLogoResponse(orgId: string, filename?: string): P
   } });
 }
 
-/** Tells everybody online in the workspace, guests included, its name and logo: what GET /api/auth/me gives them. */
-export function emitWorkspaceUpdated(org: { id: string; name: string; logo_url: string | null }): void {
-  try {
-    getIO()?.to(`org:${org.id}`).emit('workspace:updated', { id: org.id, name: org.name, logo_url: org.logo_url });
-  } catch {
+const telling = new Map<string, Promise<void>>();
+
+/**
+ * Tells everybody online in the workspace, guests included, its name and logo:
+ * what GET /api/auth/me gives them. Call it after the change is committed. It
+ * sends what the row holds by then, one message of a workspace after the
+ * other, so the last one sent is the last change saved.
+ */
+export function tellWorkspaceUpdated(orgId: string): Promise<void> {
+  const told = (telling.get(orgId) ?? Promise.resolve()).then(async () => {
+    const [org] = await db.select({ id: orgs.id, name: orgs.name, logo_url: orgs.logo_url }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+    if (org) getIO()?.to(`org:${orgId}`).emit('workspace:updated', org);
+  }).catch(() => {
     // Realtime delivery is best-effort; the next page load reads it.
-  }
+  }).finally(() => {
+    if (telling.get(orgId) === told) telling.delete(orgId);
+  });
+  telling.set(orgId, told);
+  return told;
 }

@@ -78,6 +78,39 @@ const INVITE_FAILURES = {
   invalid: { error: 'invalid', code: 'INVITE_INVALID' },
 } as const;
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Whether an open invitation still counts for the account it is for. Asked
+ * when it is shown and again, with `lock`, in the transaction that accepts it.
+ */
+async function inviteStillCounts(reader: Pick<Tx, 'select'>, payload: InvitePayload, user: { password_version: number }, lock = false): Promise<boolean> {
+  const read = reader
+    .select({ id: orgMembers.id, role: orgMembers.role })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.user_id, payload.user_id), eq(orgMembers.org_id, payload.org_id), eq(orgMembers.is_active, true)));
+  const [membership] = await (lock ? read.for('share') : read);
+  if (!membership) return false;
+  // A link is refused if the account's generation has moved at all since
+  // it was made, whoever made it (lib/membership-guard.ts moves it on at
+  // every role or active-state change). A link made before links carried a
+  // generation is refused once the generation has left its starting value 0.
+  const madeAt = payload.password_version ?? 0;
+  if (madeAt !== user.password_version) return false;
+  // And whoever made it must still count (lib/membership-guard.ts): for
+  // someone who is or was an owner or admin, the current owner's link, or
+  // the first-grant link an admin made when inviting someone never
+  // privileged as admin; for anyone else, a link whose maker is still an
+  // active owner or admin. A pending admin invite an admin made before this
+  // release cannot be shown to be a first grant and stops working: the
+  // owner re-sends it.
+  const targetProtected = await isProtectedMembership(reader, payload.org_id, payload.user_id, membership.role);
+  return linkMakerStillCounts(reader, {
+    orgId: payload.org_id, targetUserId: payload.user_id, makerUserId: payload.inviter_id, targetProtected,
+    firstGrant: { role: payload.role, generation: payload.password_version, currentGeneration: user.password_version },
+  });
+}
+
 /** The invitation a link carries, with the account it is for, or why it cannot be shown. */
 async function readInvite(token: string) {
   let payload: InvitePayload;
@@ -103,7 +136,7 @@ async function readInvite(token: string) {
   if (invite.expires_at && invite.expires_at < new Date()) return { failure: INVITE_FAILURES.expired };
 
   const [user] = await db
-    .select({ id: users.id, email: users.email, name: users.name, password_hash: users.password_hash, kind: users.kind })
+    .select({ id: users.id, email: users.email, name: users.name, password_hash: users.password_hash, kind: users.kind, password_version: users.password_version })
     .from(users)
     .where(eq(users.id, payload.user_id))
     .limit(1);
@@ -111,7 +144,9 @@ async function readInvite(token: string) {
   // An agent or system account is never invited: the answer a link that is no good gets.
   if (!user || !canSignIn(user.kind)) return { failure: INVITE_FAILURES.invalid };
 
-  return { payload, invite, accepted: Boolean(invite.accepted_at ?? user.password_hash) };
+  const accepted = Boolean(invite.accepted_at ?? user.password_hash);
+  if (!accepted && !await inviteStillCounts(db, payload, user)) return { failure: INVITE_FAILURES.invalid };
+  return { payload, invite, accepted };
 }
 
 async function previewInvite(c: Context, token: string) {
@@ -199,32 +234,7 @@ inviteRoutes.post('/accept', async (c) => {
     // establishes credentials. Never let a stale pending invite replace
     // credentials established by another invite or an admin recovery.
     if (user.password_hash) return { failure: 'INVITE_ALREADY_ACCEPTED' as AcceptanceFailure };
-    const [membership] = await tx
-      .select({ id: orgMembers.id, role: orgMembers.role })
-      .from(orgMembers)
-      .where(and(eq(orgMembers.user_id, payload.user_id), eq(orgMembers.org_id, payload.org_id), eq(orgMembers.is_active, true)))
-      .for('share');
-    if (!membership) return { failure: 'INVITE_REVOKED' as AcceptanceFailure };
-    // A link is refused if the account's generation has moved at all since
-    // it was made, whoever made it (lib/membership-guard.ts moves it on at
-    // every role or active-state change). A link made before links carried a
-    // generation is refused once the generation has left its starting value 0.
-    const madeAt = payload.password_version ?? 0;
-    if (madeAt !== user.password_version) return { failure: 'INVITE_REVOKED' as AcceptanceFailure };
-    // And whoever made it must still count (lib/membership-guard.ts): for
-    // someone who is or was an owner or admin, the current owner's link, or
-    // the first-grant link an admin made when inviting someone never
-    // privileged as admin; for anyone else, a link whose maker is still an
-    // active owner or admin. A pending admin invite an admin made before this
-    // release cannot be shown to be a first grant and stops working: the
-    // owner re-sends it.
-    const targetProtected = await isProtectedMembership(tx, payload.org_id, payload.user_id, membership.role);
-    if (!await linkMakerStillCounts(tx, {
-      orgId: payload.org_id, targetUserId: payload.user_id, makerUserId: payload.inviter_id, targetProtected,
-      firstGrant: { role: payload.role, generation: payload.password_version, currentGeneration: user.password_version },
-    })) {
-      return { failure: 'INVITE_REVOKED' as AcceptanceFailure };
-    }
+    if (!await inviteStillCounts(tx, payload, user, true)) return { failure: 'INVITE_REVOKED' as AcceptanceFailure };
 
     await tx.update(users).set({ ...updates, password_version: user.password_version + 1 }).where(eq(users.id, payload.user_id));
     await tx.update(invites)

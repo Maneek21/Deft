@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import test, { after, before, beforeEach } from 'node:test';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { env } from '../src/lib/env.js';
 import { getOrgTimezone, resolveViewerTimezone } from '../src/lib/task-dates.js';
 import { workspaceLogoFiles } from '../src/lib/uploaded-media.js';
@@ -138,6 +138,41 @@ test('a role taken away meanwhile ends the access at once', { skip }, async () =
   }
 });
 
+test('a role taken away while a change waits stops the change, and its new logo file is gone', { skip }, async (t) => {
+  const [kept, files] = [await stored(), await logoFiles()];
+  const changes: Array<[string, () => Promise<Response>]> = [
+    ['rename', () => call('PATCH', '/api/workspace', admin, { name: 'Taken' })],
+    ['add a logo', () => upload(admin, PNG)],
+    ['remove the logo', () => call('DELETE', '/api/workspace/logo', admin)],
+  ];
+  // A connection of its own: a transaction sees who waits as it was at its first look.
+  const watcher = new pg.Client({ connectionString: url! });
+  await watcher.connect();
+  t.after(() => watcher.end());
+  for (const [what, act] of changes) {
+    // The change has passed its first look at the role and waits for the workspace row.
+    await client.query('BEGIN');
+    let answer: Promise<Response>;
+    try {
+      await client.query('SELECT id FROM orgs WHERE id = $1 FOR UPDATE', [org]);
+      answer = act();
+      const waiting = async () => (await watcher.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%orgs%'`)).rows[0].n;
+      for (let tries = 0; tries < 100 && await waiting() === 0; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(await waiting(), 1, what);
+      await client.query(`UPDATE org_members SET role = 'member' WHERE user_id = $1`, [admin]);
+    } finally {
+      await client.query('COMMIT');
+    }
+    const response = await answer!;
+    await client.query(`UPDATE org_members SET role = 'admin' WHERE user_id = $1`, [admin]);
+    assert.equal(response.status, 403, what);
+    assert.equal((await response.json() as any).code, 'FORBIDDEN', what);
+    assert.deepEqual(await stored(), kept, what);
+    assert.deepEqual(await logoFiles(), files, what);
+  }
+  assert.deepEqual(await audit(), []);
+});
+
 test('the name is trimmed, 1 to 80 characters, and leaves the slug alone', { skip }, async () => {
   const response = await call('PATCH', '/api/workspace', owner, { name: '  Oak & Sons  ' });
   assert.equal(response.status, 200);
@@ -192,6 +227,41 @@ test('everybody online hears of a new name and a new logo, and no other workspac
     assert.deepEqual(heard.get(outsider), []);
   } finally {
     for (const socket of sockets) socket.disconnect();
+    await io.close();
+  }
+});
+
+test('of two changes at once, the last one saved is the last one heard', { skip, timeout: 60_000 }, async (t) => {
+  const server = createServer();
+  const io = setupSocket(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const socket = connect(`http://127.0.0.1:${(server.address() as any).port}`, { auth: { token: tokens.get(member) }, transports: ['websocket'], reconnection: false });
+  try {
+    const heard: string[] = [];
+    socket.on('workspace:updated', (event: any) => heard.push(event.name));
+    await new Promise((resolve, reject) => { socket.once('presence:init', resolve); socket.once('connect_error', reject); });
+    // The first change is saved, and goes on only once the second is done.
+    let saved!: () => void, goOn!: () => void;
+    const firstSaved = new Promise<void>((resolve) => { saved = resolve; });
+    const secondDone = new Promise<void>((resolve) => { goOn = resolve; });
+    const transaction = db.transaction.bind(db);
+    t.mock.method(db, 'transaction', async (...args: Parameters<typeof transaction>) => {
+      const done = await transaction(...args);
+      saved();
+      await secondDone;
+      return done;
+    }, { times: 1 });
+    const first = call('PATCH', '/api/workspace', owner, { name: 'Oak' });
+    await firstSaved;
+    await call('PATCH', '/api/workspace', admin, { name: 'Elm' });
+    for (let tries = 0; tries < 50 && heard.length < 1; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    goOn();
+    await first;
+    for (let tries = 0; tries < 50 && heard.length < 2; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(heard.length, 2);
+    assert.equal(heard.at(-1), (await stored()).name);
+  } finally {
+    socket.disconnect();
     await io.close();
   }
 });
@@ -312,6 +382,51 @@ test('an open invitation shows its own workspace’s name and logo, and nothing 
   assert.equal((await (await call('GET', '/api/auth/has-workspace', null)).text()).includes('Oak'), false);
 });
 
+test('an invitation that no longer counts shows nothing', { skip }, async () => {
+  await call('PATCH', '/api/workspace', owner, { name: 'Oak' });
+  await upload(owner, PNG);
+  const invitation = async (fields: object = {}) => {
+    const token = jwt.sign({ user_id: invited, org_id: org, email: `${invited}@test.local`, inviter_id: admin, role: 'member', password_version: 0, purpose: 'invite-accept', n: randomUUID(), ...fields },
+      env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
+    await client.query('INSERT INTO invites (id, org_id, email, token, invited_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      [randomUUID(), org, `${invited}@test.local`, token, admin, new Date(Date.now() + 3_600_000)]);
+    return token;
+  };
+  const answers = async (token: string) => {
+    const seen = [];
+    for (const path of ['preview', 'logo']) seen.push(await call('POST', `/api/invites/${path}`, null, { token }));
+    seen.push(await call('GET', `/api/invites/preview/${token}`, null));
+    return seen;
+  };
+  const token = await invitation();
+  const shown = async (what: string) => { for (const response of await answers(token)) assert.equal(response.status, 200, what); };
+  const refused = async (what: string, link = token) => {
+    for (const response of await answers(link)) {
+      assert.equal(response.status, 400, what);
+      assert.deepEqual(await response.json(), { error: 'invalid', code: 'INVITE_INVALID' }, what);
+    }
+    assert.equal((await call('POST', '/api/invites/accept', null, { token: link, password: 'long-enough-1' })).status, 400, what);
+  };
+  await shown('while it counts');
+  for (const [what, undo, redo] of [
+    ['the person was removed', 'UPDATE org_members SET is_active = false WHERE user_id = $1', 'UPDATE org_members SET is_active = true WHERE user_id = $1'],
+    ['the account changed since', 'UPDATE users SET password_version = 1 WHERE id = $1', 'UPDATE users SET password_version = 0 WHERE id = $1'],
+  ] as const) {
+    await client.query(undo, [invited]);
+    try { await refused(what); } finally { await client.query(redo, [invited]); }
+    await shown(`${what}, and back`);
+  }
+  for (const [what, undo, redo] of [
+    ['its maker is a member now', `UPDATE org_members SET role = 'member' WHERE user_id = $1`, `UPDATE org_members SET role = 'admin' WHERE user_id = $1`],
+    ['its maker was removed', 'UPDATE org_members SET is_active = false WHERE user_id = $1', 'UPDATE org_members SET is_active = true WHERE user_id = $1'],
+  ] as const) {
+    await client.query(undo, [admin]);
+    try { await refused(what); } finally { await client.query(redo, [admin]); }
+    await shown(`${what}, and back`);
+  }
+  await refused('made by nobody', await invitation({ inviter_id: undefined }));
+});
+
 test('the time zone is one the clock knows', { skip }, async () => {
   for (const zone of ['Asia/Kolkata', 'America/New_York', 'UTC', 'Europe/Kyiv']) {
     const response = await call('PATCH', '/api/workspace', owner, { timezone: zone });
@@ -346,6 +461,24 @@ test('a workspace that never chose a zone says so, and one that chose UTC does n
   assert.equal((await read()).timezone_chosen, true);
   await call('PATCH', '/api/workspace', owner, { timezone: 'UTC' });
   assert.equal((await read()).timezone_chosen, true);
+});
+
+test('a workspace keeps UTC by saying so, once', { skip }, async () => {
+  for (const as of [member, guest]) assert.equal((await call('PATCH', '/api/workspace', as, { timezone: 'UTC' })).status, 403);
+  // Saving the name chooses no zone.
+  await call('PATCH', '/api/workspace', owner, { name: 'Oak' });
+  assert.equal((await (await call('GET', '/api/workspace', owner)).json() as any).timezone_chosen, false);
+  await client.query('DELETE FROM audit_log WHERE org_id = $1', [org]);
+  for (const as of [admin, owner]) {
+    const kept = await call('PATCH', '/api/workspace', as, { timezone: 'UTC' });
+    assert.equal(kept.status, 200);
+    assert.equal((await kept.json() as any).timezone_chosen, true);
+  }
+  assert.equal((await (await call('GET', '/api/workspace', owner)).json() as any).timezone_chosen, true);
+  assert.equal((await stored()).timezone, 'UTC');
+  assert.deepEqual(await audit(), [{
+    actor_id: admin, action: 'workspace.timezone_changed', entity_type: 'org', entity_id: org, before_state: { timezone: 'UTC' }, after_state: { timezone: 'UTC' },
+  }]);
 });
 
 test('each change is in the audit log once, with what was and what is', { skip }, async () => {
