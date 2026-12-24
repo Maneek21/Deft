@@ -56,7 +56,7 @@ Before moving any client route above from `Pending live HTTPS test` to `Verified
 | Integration Surface | Protocol / Endpoint | Version / Compatibility | Server Contract & Automated Tests | Live External Runtime Qualification |
 | --- | --- | --- | --- | --- |
 | **[`@deft/agent-bridge`](agent-bridge.md)**, served by each workspace at `/downloads/` (provider-neutral client, worker, and personal CLI runners: `--probe`, `--echo`, `--claude-code`, and OpenAI CLI mode) | `deft.agent_channel.v2` over HTTPS | `v0.3.0-preview.171` (`@deft/agent-bridge` `0.1.0`) | `Verified (automated)` | `Pending live HTTPS test` |
-| **Hermes Integration** (`integrations/hermes`) | `deft.agent_channel.v2` + `/api/mcp/hermes/v1` | `deft_release: 0.3.0-preview.171`, `deft_release_compatibility: =0.3.0-preview.171` | `Verified (automated)` | `Pending live HTTPS test` |
+| **Hermes Integration** (`integrations/hermes`) | `deft.agent_channel.v2` + `/api/mcp/hermes/v1` | `deft_release: 0.3.0-preview.171.3`, `deft_release_compatibility: =0.3.0-preview.171.3` | `Verified (automated)` | `Pending live HTTPS test` |
 
 Shared Agent Channel v2 capabilities maintained in `v0.3.0-preview.171`:
 
