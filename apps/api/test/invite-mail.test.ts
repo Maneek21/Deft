@@ -96,6 +96,24 @@ test('a 5xx or no answer gets one more try, with the same request', async () => 
   assert.deepEqual(await sendInviteMail(invite()), {});
 });
 
+test('refused after a try without an answer: it may have been sent, so it is not called refused', async () => {
+  const { askForMail } = await import('../src/lib/hosted-mail.js');
+  for (const first of [500, 'hang', 'refused connection'] as const) {
+    for (const [second, expected] of [[400, 'no_answer'], [401, 'no_answer'], [429, 'no_answer'], [200, 'no_answer'], [202, 'queued'], [404, 'unknown'], [500, 'no_answer']] as const) {
+      forgetInviteMailPauseForTest();
+      service.answers = [first, second];
+      const asked = invite();
+      const body = { request_id: inviteMailRequestId(asked.token), invite_id: asked.personId, kind: 'invite', to: asked.to, token: asked.token, expires_at: asked.expiresAt.toISOString() };
+      assert.equal(await askForMail('invite', body, linkStands), expected, `${first} ${second}`);
+    }
+  }
+  assert.deepEqual(service.problems, []);
+  // On the invitation screen both read "may not have been emailed", and its link stays.
+  forgetInviteMailPauseForTest();
+  service.answers = [500, 400];
+  assert.deepEqual(await sendInviteMail(invite()), { email: 'not_sent' });
+});
+
 test('no answer to both tries: not sent, and nobody is asked for the next minute', async () => {
   for (const always of [500, 'hang', 'refused connection'] as const) {
     forgetInviteMailPauseForTest();

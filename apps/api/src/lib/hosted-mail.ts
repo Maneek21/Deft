@@ -41,9 +41,11 @@
  *
  * Answers: 202, the email is on its way. Anything else below 500 (400 or 404
  * for a kind the service does not know included): no email, and Deft does not
- * ask again. 5xx or no answer: Deft asks once more, with the same request. An
- * 'unread' without an answer is asked for again for up to 24 hours, always with
- * the same request_id and token; its two counts may have changed by then.
+ * ask again. 5xx or no answer: Deft asks once more, with the same request.
+ * After that only 202 and 404 say what became of the email: any other refusal
+ * leaves open whether the first try sent it. An 'unread' without an answer is
+ * asked for again for up to 24 hours, always with the same request_id and
+ * token; its two counts may have changed by then.
  *
  * No names and no text go along. Neither an address nor a token is ever
  * logged, and no failure here is thrown or reported. DEFT_TELEMETRY does not
@@ -59,8 +61,8 @@ export type MailKind = 'invite' | 'confirm' | 'password_reset' | 'unread';
 /**
  * What the hosting service made of a request: 'queued' (202), 'refused' (it
  * will not send it), 'unknown' (it does not offer this email), 'skipped'
- * (not asked, because of the pause), 'no_answer' (no proper answer, so it may
- * have been written down), or null: there is no such service.
+ * (not asked, because of the pause), 'no_answer' (no proper answer to a
+ * try, so it may have been written down), or null: there is no such service.
  */
 export type MailAnswer = 'queued' | 'refused' | 'unknown' | 'skipped' | 'no_answer' | null;
 
@@ -134,7 +136,9 @@ export async function askForMail(
       if (res.status < 500) {
         pausedUntil.delete(kind);
         if (res.status === 404) return 'unknown';
-        return res.status === 202 ? 'queued' : 'refused';
+        if (res.status === 202) return 'queued';
+        // A second try means that the first got no answer, and that one may still arrive.
+        return tried > 0 ? 'no_answer' : 'refused';
       }
     } catch {
       // No answer: it may have been written down, so the second try is the same email.
