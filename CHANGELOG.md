@@ -11,6 +11,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [Unreleased]
 
 - You stay signed in, in every window, when the connection drops while Deft renews your sign-in.
+- When the server cannot renew your sign-in just then, Deft keeps it and tries again.
 - If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
 - **Run `pnpm db:upgrade` before starting the new app.** One add-only upgrade, `0.3.0-preview.171.3`, adds a column to `web_sessions`.
 

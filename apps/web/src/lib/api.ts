@@ -211,7 +211,7 @@ export async function refreshAccessToken(): Promise<string | null> {
     // Another tab may have rotated while this caller waited for the lock.
     if (refresh !== observedRefresh) {
       const access = localStorage.getItem('deft-access-token');
-      if (access) api.setTokens(access, refresh);
+      if (access) api.useStoredTokens(access, refresh);
       return access;
     }
     try {
@@ -238,10 +238,11 @@ export async function refreshAccessToken(): Promise<string | null> {
       // Logout or a new login during the request must not resurrect this session.
       const stored = localStorage.getItem('deft-refresh-token');
       if (stored !== refresh) {
-        // Another window renewed this same session first: what it stored counts.
+        // Another window renewed this same session first: what it stored counts. It may have
+        // signed out, and someone else in, between the two reads, so both must be of this session.
         const access = readStoredAccessToken();
-        if (!stored || !access || !isSameWebSession(refresh, stored)) return null;
-        api.setTokens(access, stored);
+        if (!stored || !access || !isSameWebSession(refresh, stored) || !isSameWebSession(refresh, access)) return null;
+        api.useStoredTokens(access, stored);
         return access;
       }
       // Mirror into the singleton instance and localStorage.
@@ -285,6 +286,12 @@ class ApiClient {
     this.refreshToken = refresh;
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', refresh);
+  }
+
+  /** Takes over what another window stored. Never written back: storage may have moved on since it was read. */
+  useStoredTokens(access: string, refresh: string) {
+    this.accessToken = access;
+    this.refreshToken = refresh;
   }
 
   /** `keepDrafts`: the session ended by itself, so chat drafts wait for the same person. Otherwise it is a sign-out. */
