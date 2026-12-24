@@ -11,10 +11,11 @@ import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
 import { cellKey, createEmptySnapshot, evaluateSheet, planRowSort, SHEET_LIMITS, SHEET_YDOC_KEYS, sheetToCsv, yDocToSnapshot, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
-import { collabTestSeams } from '../src/collab/server.js';
+import { collabStateForTest, collabTestSeams } from '../src/collab/server.js';
+import { hasSizeWarning } from '../src/collab/size-warning.js';
 import { closeDb } from '../src/lib/db.js';
 import { createDocument } from '../src/lib/documents.js';
-import { _getImpexAdmissionStatsForTest } from '../src/lib/impex-admission.js';
+import { _getImpexAdmissionStatsForTest, withAwaitedImpexSlot } from '../src/lib/impex-admission.js';
 import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
 import { applySheetOpsToSnapshot } from '../src/lib/sheet-edit.js';
 import { finishStoredValues } from '../src/lib/sheet-values.js';
@@ -170,6 +171,54 @@ test('an edit that lands while a sort is worked out refuses it; an import goes i
   } finally {
     collabTestSeams.afterWriteFlush = null;
     asha.destroy();
+  }
+});
+
+test('an open sheet is sorted where a second copy of it has no room, and as it reaches the size of the warning', options, async () => {
+  const id = await make(full);
+  const asha = await open(id);
+  const key = cellKey(full.rows[4]!, full.cols[0]!);
+  const restore: Array<() => void> = [];
+  try {
+    restore.push(setCollabLimitsForTest({
+      memoryBudgetBytes: Math.ceil(collabStateForTest().reservedBytes / 0.65),
+      docWarnBytes: collabStateForTest().encodedBytes(id)! - 1_000,
+    }));
+    asha.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(key, 'Just edited');
+    while (asha.provider.unsyncedChanges > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(hasSizeWarning(asha.ydoc), false);
+    const expected_state = Buffer.from(Y.encodeSnapshot(Y.snapshot(asha.ydoc))).toString('base64');
+    const res = await sortByResult(id, { expected_state });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual((await stored(id)).snapshot_json.rows, wantedOrder());
+    for (let n = 0; n < 200 && !hasSizeWarning(asha.ydoc); n += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(hasSizeWarning(asha.ydoc), true);
+    assert.deepEqual(yDocToSnapshot(asha.ydoc).rows, wantedOrder());
+  } finally {
+    for (const undo of restore) undo();
+    asha.destroy();
+  }
+});
+
+test('someone without access is told so while others work on their files, and waits for nobody', options, async () => {
+  const drive = await fx.insertDrive({ kind: 'private', name: 'Closed' });
+  await fx.addDriveMember(drive, { user: fx.people.member }, 'edit');
+  const { id } = await createDocument({ orgId: fx.orgId, userId: fx.people.member, driveId: drive, kind: 'spreadsheet', title: 'Closed' });
+  let done!: () => void;
+  const working = new Promise<void>((resolve) => { done = resolve; });
+  const others = Array.from({ length: 4 }, () => withAwaitedImpexSlot(2, undefined, () => working));
+  try {
+    const answers = Promise.all([
+      fx.request(fx.people.member2, 'GET', `/api/documents/${id}/sheet/export.xlsx`),
+      fx.request(fx.people.member2, 'POST', '/api/documents/import-csv', { drive_id: drive, title: 'Large', csv: Array.from({ length: 4_500 }, (_, n) => `Line ${n} of a file with work in it`).join('\r\n') }),
+    ]);
+    const late = new Promise<null>((resolve) => { setTimeout(() => resolve(null), 3_000).unref(); });
+    const first = await Promise.race([answers, late]);
+    assert.ok(first, 'answered at once');
+    assert.deepEqual(first.map((res) => res.status), [404, 404]);
+  } finally {
+    done();
+    await Promise.allSettled(others);
   }
 });
 

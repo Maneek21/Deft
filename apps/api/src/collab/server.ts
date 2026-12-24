@@ -643,22 +643,14 @@ function createCollabServer(): CollabServer {
     return true;
   };
   /**
-   * Before a frame its document has no room to grow by is refused, documents nobody has open
-   * are stored and let go of, the longest empty first, until it has room or
-   * IDLE_WAIT_MS has passed. Null when there is nothing to wait for. Called
-   * with no lock held, so only this connection waits.
+   * Before anything is refused for want of `need()` bytes, documents nobody has open
+   * are stored and let go of, the longest empty first, until there is room or
+   * IDLE_WAIT_MS has passed. Null when there is nothing to wait for. Holds up
+   * only the caller: nothing here waits for a document somebody has open or writes to.
    */
-  function makeRoom(slot: DocSlot, update: Uint8Array): Promise<unknown> | null {
+  function makeRoom(need: () => number): Promise<unknown> | null {
     const idle = [...docs.values()].filter((other) => other.loaded && !other.unloading && other.connections === 0 && other.writers === 0);
-    if (idle.length === 0) return null;
-    let charge: number;
-    try {
-      charge = chargeFor(update, null);
-    } catch {
-      return null;
-    }
-    const need = () => charge * heapFactorFor(slot.kind);
-    if (!overBudget(need)) return null;
+    if (idle.length === 0 || !overBudget(need)) return null;
     idle.sort((a, b) => (a.emptySince ?? 0) - (b.emptySince ?? 0));
     return settledBy([(async () => {
       for (const other of idle) {
@@ -670,6 +662,16 @@ function createCollabServer(): CollabServer {
         if (!overBudget(need)) return;
       }
     })()], Date.now() + IDLE_WAIT_MS);
+  }
+  /** What a frame asks for: what its document grows by, or a copy of the document where the check may need one (checkSize). */
+  function frameNeed(slot: DocSlot, update: Uint8Array): number {
+    let charge: number;
+    try {
+      charge = chargeFor(update, null);
+    } catch {
+      return 0;
+    }
+    return slot.kind === 'spreadsheet' || !slot.size.fitsFast(charge) ? copyBytes(slot, charge) : charge * heapFactorFor(slot.kind);
   }
   const notePeak = () => {
     testState.peakDocuments = Math.max(testState.peakDocuments, docs.size);
@@ -1200,7 +1202,8 @@ function createCollabServer(): CollabServer {
         console.error('[collab] a live document holds content outside the schema; its stored text was not updated');
       }
     }
-    markSizeWarning(document, encodedStateBytes(document));
+    // Before a prepared change the live state stays what the change was made from: the change brings the warning itself.
+    if (mode !== 'state') markSizeWarning(document, encodedStateBytes(document));
     const state = Y.encodeStateAsUpdate(document);
     // A measurement of the admissions applied so far. A derived store wrote
     // every block id back, so, unless Yjs holds something back, it encodes
@@ -1209,8 +1212,9 @@ function createCollabServer(): CollabServer {
     // while the row is written stay on top of it; a frame measured meanwhile
     // bounds the size more tightly, and that bound stands.
     const account = slot.size;
+    const warningDue = state.byteLength >= COLLAB_LIMITS.docWarnBytes && !hasSizeWarning(document);
     const measured = {
-      bytes: derived && heldBackNothing(document) ? state.byteLength : boundFor(document, state.byteLength),
+      bytes: (derived && heldBackNothing(document) ? state.byteLength : boundFor(document, state.byteLength)) + (warningDue ? SIZE_WARNING_BYTES : 0),
       covered: account.covered(),
     };
     const edit = slot.lastEdit;
@@ -1334,8 +1338,9 @@ function createCollabServer(): CollabServer {
       try {
         const ctx = await authenticateCollab({ token: payload.token, documentName: payload.documentName });
         // Only someone who may open the document learns that there is no room for it. Its size is read when nobody
-        // has it open; from there to the reservation nothing awaits, and a slot made meanwhile is joined.
+        // has it open, and room is made; a slot made meanwhile is joined.
         const estimateBytes = docs.has(documentId) ? 0 : storedEstimate(await readStoredSize(documentId, ctx.orgId));
+        if (!entry.closed && !docs.has(documentId)) await makeRoom(() => estimateBytes + COLLAB_LIMITS.memoryBudgetBytes * GROWTH_ROOM);
         if (entry.closed) throw new CollabRefusal('unauthenticated');
         const full = destroying ? 'busy' : reserveConnection(entry, documentId, estimateBytes);
         if (full) throw new CollabRefusal(full);
@@ -1408,7 +1413,8 @@ function createCollabServer(): CollabServer {
         // Hocuspocus handles one connection's frames strictly in order
         // (Connection.processMessages awaits this hook before the next).
         const update = connection.readOnly ? null : syncUpdateOf(payload.update);
-        const room = update && entry.slot ? makeRoom(entry.slot, update) : null;
+        const slot = entry.slot;
+        const room = update && slot ? makeRoom(() => frameNeed(slot, update)) : null;
         if (room) await room;
         if (update) frameLocks.set(connection, await writerLocks.acquire(entry.documentId!));
         if (!(await fence(entry, connection))) return;
@@ -1872,12 +1878,7 @@ function createCollabServer(): CollabServer {
         const previousJson = slot.lastDerivedJson;
         const counter = slot.changeCounter;
         const account = slot.size;
-        if (overBudget(() => copyBytes(slot))) throw new DocumentWriteRefused('BUSY');
-        const scratchNeed = copyBytes(slot);
         const scratch = new Y.Doc();
-        // The scratch copy is a second copy of the document in memory while the write runs.
-        slot.scratchBytes = scratchNeed;
-        notePeak();
         // The reservation: the write's change is admitted (charged as its
         // delta against the live document) as soon as it is measured, before
         // its store is awaited; a write that then fails gives it back.
@@ -1891,7 +1892,12 @@ function createCollabServer(): CollabServer {
         try {
           let written: Awaited<ReturnType<typeof changeInTx>>;
           try {
+            if (!i.prepared) await makeRoom(() => copyBytes(slot));
             written = await db.transaction((tx) => changeInTx(tx, i, () => {
+              if (overBudget(() => copyBytes(slot))) throw new DocumentWriteRefused('BUSY');
+              // The scratch copy is a second copy of the document in memory while the write runs. A prepared change needs none.
+              slot.scratchBytes = copyBytes(slot);
+              notePeak();
               Y.applyUpdate(scratch, Y.encodeStateAsUpdate(document));
               snapshot.credits = takeBlockCredits(slot);
               snapshot.tags = liveTagCredits(slot);
@@ -2019,6 +2025,7 @@ function createCollabServer(): CollabServer {
       }
       // A cold write holds the document in memory while it runs, and what the write adds from when it is measured.
       let reserved = storedEstimate(await readStoredSize(i.documentId, i.orgId));
+      await makeRoom(() => reserved);
       if (overBudget(() => reserved)) throw new DocumentWriteRefused('BUSY');
       coldReservedBytes += reserved;
       notePeak();

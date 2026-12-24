@@ -22,6 +22,7 @@ import { sheetsEnabled } from './sheets-flag.js';
 import { acquireImpexUploadSlot, withAwaitedImpexSlot } from './impex-admission.js';
 import {
   applyImportedSheet,
+  mayBeCutOff,
   SHEET_SORT_STATE_MAX_CHARS,
   SheetJobRefusal,
   SheetUnreadable,
@@ -159,7 +160,7 @@ export async function readCurrentSheet(
   const snapshot = row.snapshot_json as SheetSnapshotV1;
   let computed = row.computed_json as SheetComputedV1;
   if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile
-    || computed.incomplete === 'time') {
+    || computed.incomplete === 'time' || (computed.incomplete === undefined && mayBeCutOff(computed))) {
     computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   }
 
@@ -367,7 +368,7 @@ async function readExportSource(orgId: string, documentId: string, skipLive: boo
 type SheetExport = { orgId: string; userId: string; documentId: string; signal?: AbortSignal };
 
 /** The spreadsheet's current values as a file, for anyone who can open it. */
-async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, format: ImportFormat, holdsSlot = false): Promise<{ title: string; body: string | Uint8Array }> {
+async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, format: ImportFormat): Promise<{ title: string; body: string | Uint8Array }> {
   if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
@@ -381,20 +382,23 @@ async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, form
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets can be exported as ${format}`);
   }
 
-  let body: string | Uint8Array | null = null;
-  for (let unreadable = 0; body === null; unreadable += 1) {
+  const make = async (holdsSlot: boolean): Promise<string | Uint8Array> => {
     // The stored snapshot is the last one there is.
-    if (unreadable > 2) throw new DocumentWriteRefused('INVALID_CONTENT');
-    try {
-      const { result } = await runSheetJob<'export'>(Number(docRow.bytes), async () => ({
-        kind: 'export', source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
-        format, title: docRow.title, strictNeutralize: i.strictNeutralize,
-      }), { signal: i.signal, holdsSlot });
-      body = result.body;
-    } catch (error) {
-      if (!(error instanceof SheetUnreadable)) rethrowJobError(error);
+    for (let unreadable = 0; unreadable <= 2; unreadable += 1) {
+      try {
+        const { result } = await runSheetJob<'export'>(Number(docRow.bytes), async () => ({
+          kind: 'export', source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
+          format, title: docRow.title, strictNeutralize: i.strictNeutralize,
+        }), { signal: i.signal, holdsSlot });
+        return result.body;
+      } catch (error) {
+        if (!(error instanceof SheetUnreadable)) rethrowJobError(error);
+      }
     }
-  }
+    throw new DocumentWriteRefused('INVALID_CONTENT');
+  };
+  // Only someone who may have the file waits for a turn.
+  const body = format === 'Excel' ? await withAwaitedImpexSlot(2, i.signal, () => make(true)) : await make(false);
 
   // M8 post-live-read access recheck before returning live cells.
   const roleNow = await documentRoleFor(i.userId, i.orgId, i.documentId);
@@ -413,10 +417,8 @@ export async function exportSheetAsCsv(i: SheetExport & { strictNeutralize?: boo
 
 /** Exports a spreadsheet's current values as an Excel file: results, never formulas. */
 export async function exportSheetAsXlsx(i: SheetExport): Promise<{ bytes: Uint8Array; title: string }> {
-  return withAwaitedImpexSlot(2, i.signal, async () => {
-    const { title, body } = await exportSheet(i, 'Excel', true);
-    return { bytes: body as Uint8Array, title };
-  });
+  const { title, body } = await exportSheet(i, 'Excel');
+  return { bytes: body as Uint8Array, title };
 }
 
 /** Refuses anyone who can't edit this spreadsheet. Returns its stored size. */

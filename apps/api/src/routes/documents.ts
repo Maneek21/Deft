@@ -125,7 +125,7 @@ import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
-  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, restoreDocument,
+  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, requireCreatePlace, restoreDocument,
   sharedDocumentsQuery,
   softDeleteDocument, templateContentInTx, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
 } from '../lib/documents.js';
@@ -437,6 +437,8 @@ documentRoutes.post('/import-csv', async (c) => {
     if (!parsed.success) return invalid(c);
     const body = parsed.data;
 
+    // Nobody gets a turn at the heavy work for a place they can't write to.
+    if (body.drive_id) await requireCreatePlace({ orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id });
     const content = await readCsvAsNewSheet({
       csv: body.csv,
       delimiter: body.delimiter,

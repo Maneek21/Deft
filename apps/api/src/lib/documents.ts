@@ -188,6 +188,11 @@ export async function createPlaceRefusal(
   }
 }
 
+/** Refuses a person who may not create a document in this drive or folder, before heavy work for one. createDocumentInTx checks it again, under its locks. */
+export async function requireCreatePlace(place: { orgId: string; userId: string; driveId: string; folderId?: string | null }): Promise<void> {
+  await requireCreateInDrive(db, actorOf(place.orgId, place.userId), place.driveId, place.folderId ?? null, notFound('Drive'));
+}
+
 /** The drive of a live document of `orgId`, or null: read before the locks, checked again under them. */
 async function liveDriveOf(reader: Reader, orgId: string, documentId: string): Promise<string | null> {
   const [row] = await reader.select({ drive_id: documents.drive_id }).from(documents)

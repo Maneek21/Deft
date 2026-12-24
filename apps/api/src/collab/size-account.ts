@@ -115,25 +115,30 @@ export function chargeFor(update: Uint8Array, live: Y.Doc | null, decoded: Decod
 
 /**
  * True when `update` leaves `live` no larger, as near as the update alone
- * can tell: it only deletes, or it brings no more characters and elements
- * than it deletes (two paragraphs joined, a character typed over another).
+ * can tell: it only deletes what `live` holds, or it brings no more characters
+ * and elements than it deletes (two paragraphs joined, a character typed over
+ * another) in few bytes. Deletions of what `live` does not hold yet are kept by
+ * Yjs until it arrives, so those have to be few bytes too.
  */
 export function onlyTakesAway(update: Uint8Array, live: Y.Doc, { structs, ds }: DecodedUpdate): boolean {
   let brought = 0;
   for (const struct of structs) if (struct instanceof Y.Item) brought += struct.length;
-  if (brought === 0) return true;
   let taken = 0;
+  let unknown = false;
   for (const [client, ranges] of ds.clients) {
     const known = live.store.clients.get(client);
+    const held = Y.getState(live.store, client);
     for (const { clock, len } of ranges) {
-      if (!known || clock >= Y.getState(live.store, client)) continue;
       const end = clock + len;
+      if (end > held) unknown = true;
+      if (!known || clock >= held) continue;
       for (let i = Y.findIndexSS(known, clock); i < known.length && known[i]!.id.clock < end; i += 1) {
         const struct = known[i]!;
         if (struct instanceof Y.Item && !struct.deleted) taken += Math.min(end, struct.id.clock + struct.length) - Math.max(clock, struct.id.clock);
       }
     }
   }
+  if (structs.length === 0 && !unknown) return true;
   return brought <= taken && update.byteLength <= taken + ID_WRITEBACK_BYTES;
 }
 

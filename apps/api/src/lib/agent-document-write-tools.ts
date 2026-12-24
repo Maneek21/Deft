@@ -275,19 +275,21 @@ export async function liveBlockIds(orgId: string, documentId: string): Promise<S
   const [row] = await db.select({ id: documents.id }).from(documents)
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
   if (!row) return null;
-  const live = readFromLiveDocument(documentId, orgId, ({ document }) => topLevelBlockIds(document));
-  if (live) return live;
-  const stored = await readCurrentDocument(documentId, orgId);
-  if (!stored) return null;
-  const doc = new Y.Doc();
-  try {
-    Y.applyUpdate(doc, stored);
-    const ids = topLevelBlockIds(doc);
-    if (ids) return ids;
-  } catch {
-    return null;
-  } finally {
-    doc.destroy();
+  const live = readFromLiveDocument(documentId, orgId, ({ document }) => ({ ids: topLevelBlockIds(document) }));
+  if (live?.ids) return live.ids;
+  if (!live) {
+    const stored = await readCurrentDocument(documentId, orgId);
+    if (!stored) return null;
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, stored);
+      const ids = topLevelBlockIds(doc);
+      if (ids) return ids;
+    } catch {
+      return null;
+    } finally {
+      doc.destroy();
+    }
   }
   const state = await liveDocumentState(orgId, documentId);
   return state ? new Set(state.blockIds) : null;

@@ -161,8 +161,12 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
 }
 
 /** Makes `change` on a copy of the sheet, with the checks and the size cap of the document writer (collab/server.ts, changeInTx). */
-function prepareChange(source: SheetSource, limits: SheetJobLimits, change: (doc: Y.Doc, before: SheetSnapshotV1) => void): PreparedSheetChange {
+function prepareChange(
+  source: SheetSource, limits: SheetJobLimits, change: (doc: Y.Doc, before: SheetSnapshotV1) => void, expectedState?: string,
+): PreparedSheetChange {
   const { doc, snapshot: before } = openSource(source);
+  // Before the size warning below makes it another state.
+  if (expectedState !== undefined && !sheetStateMatches(doc, expectedState)) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
   const base = Y.encodeSnapshot(Y.snapshot(doc));
   const vector = Y.encodeStateVector(doc);
   markSizeWarning(doc, encodedStateBytes(doc));
@@ -192,7 +196,6 @@ export const SORT_INCOMPLETE_MESSAGE = 'Deft could not finish calculating this s
 function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimits): SheetJobResults['sort'] {
   let rowCount = 0;
   const change = prepareChange(job.source, limits, (doc, snapshot) => {
-    if (job.expectedState !== undefined && !sheetStateMatches(doc, job.expectedState)) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
     if (!snapshot.cols.includes(job.colId)) throw new SheetJobRefusal(400, 'COLUMN_NOT_FOUND', 'Column not found');
     const computed = finished(evaluateSheet(snapshot, limits), limits);
     // The formulas a cut-off calculation did not reach have no value to sort by.
@@ -211,7 +214,7 @@ function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimit
       const yCells = doc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
       for (const [key, formula] of Object.entries(plan.formulaUpdates)) yCells.set(key, formula);
     });
-  });
+  }, job.expectedState);
   return { change, rowCount };
 }
 

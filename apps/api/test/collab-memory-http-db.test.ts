@@ -251,6 +251,38 @@ test('a document nobody has open is stored and let go of before an edit is refus
   assert.ok((await storedText(idle)).includes('left behind'));
 });
 
+test('documents nobody has open make room for one that is opened and for a write', { skip }, async (t) => {
+  await empty();
+  t.after(setCollabLimitsForTest({ memoryBudgetBytes: 6 * MB, unloadAfterMs: 60_000 }));
+  const wanted = await insert(200_000);
+  const leaveBehind = async () => {
+    const id = await insert(0);
+    const client = await open(t, id);
+    client.typeText(`left behind ${text(300_000)}`);
+    await settled(client);
+    assert.deepEqual(client.closes, []);
+    client.destroy();
+    await pollUntil(() => state().heldDocuments === 0, 'nobody holds it');
+    assert.ok(state().loadedDocumentIds.includes(id), 'it stays loaded for now');
+    return id;
+  };
+  const first = await leaveBehind();
+  await writeDocument({
+    orgId: fx.orgId, documentId: wanted, actor: { kind: 'user', userId: fx.people.member }, reason: 'import',
+    mutate: (ydoc) => {
+      const paragraph = new Y.XmlElement('paragraph');
+      paragraph.insert(0, [new Y.XmlText('written')]);
+      ydoc.getXmlFragment('default').push([paragraph]);
+    },
+  });
+  assert.ok(!state().loadedDocumentIds.includes(first));
+  const second = await leaveBehind();
+  await open(t, wanted);
+  assert.ok(!state().loadedDocumentIds.includes(second));
+  for (const id of [first, second]) assert.ok((await storedText(id)).includes('left behind'));
+  assert.ok((await storedText(wanted)).endsWith('written'));
+});
+
 test('a write to a document nobody has open counts what it adds', { skip }, async (t) => {
   await empty();
   t.after(setCollabLimitsForTest({ memoryBudgetBytes: 3 * MB }));
@@ -332,4 +364,15 @@ test('an update only takes away when it deletes, or brings no more than it delet
   assert.ok(!takes(update((_, first) => first.insert(0, 'a'))));
   assert.ok(!takes(update((_, first) => { first.delete(0, 1); first.insert(0, 'two'); })));
   assert.ok(!takes(update((_, first) => { first.delete(0, 1); first.insertEmbed(0, { data: 'x'.repeat(500) }); })), 'one element of any size');
+  // Deletions of text this document has not received: kept until it arrives, so only a few pass.
+  const deletions = (every: number) => {
+    const other = new Y.Doc();
+    const run = other.getText('elsewhere');
+    run.insert(0, 'x'.repeat(1_000));
+    const vector = Y.encodeStateVector(other);
+    other.transact(() => { for (let at = 999; at > 0; at -= every) run.delete(at, 1); });
+    return Y.encodeStateAsUpdate(other, vector);
+  };
+  assert.ok(takes(deletions(500)));
+  assert.ok(!takes(deletions(2)));
 });
