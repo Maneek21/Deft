@@ -139,7 +139,8 @@ export function SheetGrid({
   const cellBarRef = useRef<HTMLDivElement>(null);
   const rowMenuAnchor = useRef<HTMLElement | null>(null);
   // The cell being edited by its own ids, and what it held when the editor opened: others may move or change it.
-  const editTargetRef = useRef<{ rowId: string; colId: string; raw: CellRawValue | null; text: string } | null>(null);
+  // `pickList`: the edit began in a pick-list, and the column has been one ever since.
+  const editTargetRef = useRef<{ rowId: string; colId: string; raw: CellRawValue | null; text: string; pickList: boolean } | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -260,16 +261,17 @@ export function SheetGrid({
     if (editing && !canEdit) dropEdit('You can no longer edit this sheet');
   }, [editing, canEdit, dropEdit]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editing && !editingHere) dropEdit('That cell is no longer visible');
   }, [editing, editingHere, dropEdit]);
 
   // The column can get another type while someone types in its cell. The edit then goes on in the cell's input, as one
-  // that was open there. A pick-list has none.
+  // that was open there. A pick-list has none, so there the edit ends, wherever it was typed.
   useLayoutEffect(() => {
-    if (typing.takesText || !typing.active || !editingHere) return;
-    if (activePickList) dropEdit('This column is a pick-list now');
-    else endTypingInCell();
+    if (!editingHere || !editTargetRef.current) return;
+    if (!activePickList) editTargetRef.current.pickList = false;
+    else if (!editTargetRef.current.pickList) dropEdit('This column is a pick-list now');
+    if (!typing.takesText && typing.active) endTypingInCell();
   }, [typing.takesText, typing.active, editingHere, activePickList, endTypingInCell, dropEdit]);
 
   useEffect(() => () => {
@@ -402,6 +404,7 @@ export function SheetGrid({
         colId: activeColId,
         raw: snapshot.cells[cellKey(activeRowId, activeColId)] ?? null,
         text: activeCellFormulaOrRaw,
+        pickList: activePickList,
       };
       openedByRef.current = digit === '0' ? null : digit;
       dateKeysRef.current = digit ?? '';
@@ -411,7 +414,7 @@ export function SheetGrid({
       setEditing(true);
       if (source === 'inline') showActiveCell();
     },
-    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, snapshot.cells, showActiveCell],
+    [canEdit, activeRowId, activeColId, activeCellFormulaOrRaw, activePickList, snapshot.cells, showActiveCell],
   );
 
   const commitEdit = useCallback(

@@ -218,12 +218,12 @@ export function applyCellBatchToYDocIfUnchanged(
   return res.ok ? res : { ...res, changed: false };
 }
 
-/** The last cut: its own undo step, and whether anybody has written to its cells since. `stop` ends the watch. */
+/** The last cut: its own undo step, and whether anybody has written to its cells since. `stop` ends the watch, as does anything that makes the cut final. */
 export type CutStep = { step: Y.UndoManager['undoStack'][number]; held: Record<string, CellRawValue | null>; touched: boolean; stop: () => void };
 const emptied = (held: Record<string, CellRawValue | null>) => Object.fromEntries(Object.keys(held).map((key) => [key, null]));
 
-/** Empties the cut cells while they still hold what was copied. The cut is an undo step of its own. */
-export function cutCellsInYDoc(ydoc: Y.Doc, um: Y.UndoManager, held: Record<string, CellRawValue | null>): { res: CellBatchResult; cut: CutStep | null } {
+/** Empties the cut cells while they still hold what was copied. The cut is an undo step of its own. `onStop` runs once, when its watch ends. */
+export function cutCellsInYDoc(ydoc: Y.Doc, um: Y.UndoManager, held: Record<string, CellRawValue | null>, onStop?: () => void): { res: CellBatchResult; cut: CutStep | null } {
   const last = um.undoStack.at(-1);
   um.stopCapturing();
   const res = applyCellBatchToYDocIfUnchanged(ydoc, emptied(held), held);
@@ -232,10 +232,24 @@ export function cutCellsInYDoc(ydoc: Y.Doc, um: Y.UndoManager, held: Record<stri
   if (!step || step === last) return { res, cut: null };
   const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
   const watch = (event: Y.YMapEvent<CellRawValue>) => {
-    if (Object.keys(held).some((key) => event.keysChanged.has(key))) cut.touched = true;
+    if (!Object.keys(held).some((key) => event.keysChanged.has(key))) return;
+    cut.touched = true;
+    stop();
   };
-  const cut: CutStep = { step, held, touched: false, stop: () => cells.unobserve(watch) };
+  let watching = true;
+  const stop = () => {
+    if (!watching) return;
+    watching = false;
+    cells.unobserve(watch);
+    um.off('stack-item-added', stop);
+    um.off('stack-item-popped', stop);
+    onStop?.();
+  };
+  const cut: CutStep = { step, held, touched: false, stop };
+  // The cut's own step is there by now, so the next one to come or go is another change, an undo or a redo.
   cells.observe(watch);
+  um.on('stack-item-added', stop);
+  um.on('stack-item-popped', stop);
   return { res, cut };
 }
 
@@ -514,7 +528,6 @@ export function useSheetModel(args: {
       um.destroy();
       undoManagerRef.current = null;
       lastCutRef.current?.stop();
-      lastCutRef.current = null;
     };
   }, [ydoc]);
 
@@ -604,7 +617,7 @@ export function useSheetModel(args: {
     (held: Record<string, CellRawValue | null>): CellBatchResult => {
       const um = undoManagerRef.current;
       if (!canEdit || !ydoc || !um) return CANNOT_EDIT;
-      const { res, cut } = cutCellsInYDoc(ydoc, um, held);
+      const { res, cut } = cutCellsInYDoc(ydoc, um, held, () => { lastCutRef.current = null; });
       lastCutRef.current?.stop();
       lastCutRef.current = cut;
       return res;
@@ -615,8 +628,8 @@ export function useSheetModel(args: {
   const takeCutBack = useCallback(() => {
     const um = undoManagerRef.current;
     const cut = lastCutRef.current;
+    cut?.stop();
     if (!canEdit || !ydoc || !um || !cut) return false;
-    lastCutRef.current = null;
     return takeCutBackInYDoc(ydoc, um, cut);
   }, [canEdit, ydoc]);
 

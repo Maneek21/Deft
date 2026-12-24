@@ -1524,6 +1524,103 @@ test('a cut is taken back while it is the last change and its cells are untouche
   ydoc.destroy();
 });
 
+/** The cell observers a sheet has now, beyond those it had at the start. */
+const watchers = (ydoc: Y.Doc) => {
+  const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+  const on = new Set<unknown>();
+  const { observe, unobserve } = cells;
+  cells.observe = (f) => { on.add(f); observe.call(cells, f); };
+  cells.unobserve = (f) => { on.delete(f); unobserve.call(cells, f); };
+  return () => on.size;
+};
+
+test('a cut is watched only while a refused paste can still take it back', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  const count = watchers(ydoc);
+  const clipboard: Clipboard = { text: '' };
+  const key = (row: number, col: number) => cellKey(snapshot.rows[row]!, snapshot.cols[col]!);
+  const theirs = (values: Record<string, string | null>) => act(async () => { applyCellBatchToYDoc(ydoc, values, 'remote'); });
+  let show = (_: { canEdit?: boolean; sheet?: Y.Doc }) => {};
+  const other = sheet().ydoc;
+  const otherCount = watchers(other);
+  function Changing() {
+    const [now, set] = useState<{ canEdit?: boolean; sheet?: Y.Doc }>({});
+    show = set;
+    return editor(now.sheet ?? ydoc, { canEdit: now.canEdit ?? true });
+  }
+  const still: string[] = [];
+  const unwatched = (when: string) => { if (count() !== 0) still.push(when); };
+  await mounted(t, createElement(Changing), clipboard, async (page) => {
+    const undo = () => page.click('button[aria-label^="Undo"]');
+    const cut = async (value = 'Tea') => {
+      await theirs({ [key(0, 0)]: value });
+      await page.pick('0:0');
+      await page.press('Cut');
+      assert.equal(at(0, 0), null);
+      assert.equal(count(), 1, 'the new cut is watched');
+    };
+    const paste = async (cell: string) => { await page.pick(cell); await page.press('Paste'); };
+    const refused = () => pasteWhile(page, clipboard, () => applyCellBatchToYDoc(ydoc, { [key(3, 2)]: `Theirs ${Math.random()}` }, 'remote'));
+
+    await cut();
+    await paste('1:0');
+    assert.equal(at(1, 0), 'Tea');
+    unwatched('after a paste that worked');
+
+    await cut();
+    await page.pick('2:2');
+    await page.type('Honey');
+    await page.click('button[aria-label="Commit edit"]');
+    unwatched('after another edit');
+
+    await cut();
+    await undo();
+    assert.equal(at(0, 0), 'Tea');
+    unwatched('after undo');
+    await page.click('button[aria-label^="Redo"]');
+    assert.equal(at(0, 0), null);
+    unwatched('after redo');
+
+    await cut();
+    await cut('Milk');
+
+    await theirs({ [key(1, 1)]: 'Elsewhere' });
+    assert.equal(count(), 1, 'a change to another cell by somebody else');
+    await page.pick('3:2');
+    await refused();
+    assert.equal(at(0, 0), 'Milk', 'a refused paste still takes the cut back');
+    assert.match(said(page), /back in their place/);
+    unwatched('after a refused paste');
+
+    await cut();
+    await theirs({ [key(0, 0)]: 'Theirs' });
+    unwatched('after somebody else wrote to the cut cell');
+
+    await cut();
+    await page.pick('3:2');
+    let release = () => {};
+    clipboard.hold = new Promise<void>((done) => { release = done; });
+    await page.press('Paste');
+    await act(async () => show({ canEdit: false }));
+    await act(async () => { release(); for (let i = 0; i < 20; i += 1) await null; });
+    clipboard.hold = undefined;
+    assert.match(said(page), /still on the clipboard/);
+    unwatched('after a refusal to someone who may no longer edit');
+
+    await act(async () => show({}));
+    await cut();
+    await act(async () => show({ sheet: other }));
+    unwatched('after another sheet was opened');
+    await page.pick('0:0');
+    await page.press('Cut');
+    assert.equal(otherCount(), 1);
+  });
+  if (otherCount() !== 0) still.push('after the sheet was closed');
+  assert.deepEqual(still, [], 'a cut that is over is still watched');
+  ydoc.destroy();
+  other.destroy();
+});
+
 test('300 random orders of changes by two people, with cuts, undo, redo and refused pastes, change only what each step names', () => {
   const COUNT = 300;
   let taken = 0;
