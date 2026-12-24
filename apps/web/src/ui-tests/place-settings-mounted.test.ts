@@ -203,7 +203,7 @@ test('a line whose task was deleted since does not stop the lines after it', asy
   await create(page).click();
   await page.getByText('0 of 2 tasks created.', { exact: false }).waitFor();
   await create(page).click();
-  await page.getByText('1 of 2 tasks created. The previously created resource is no longer available. The remaining lines were not created. Press Create to try again.').waitFor();
+  await page.getByText('1 of 2 tasks created. The previously created resource is no longer available. The remaining line was not created. Press Create to try again.').waitFor();
   assert.equal(await box(page).inputValue(), 'Line 1');
   await create(page).click();
   await gone(dialog(page, 'Paste task titles'));
@@ -292,6 +292,136 @@ test('the key of a line goes when the line is taken out, edited, or the window i
   await create(page).click();
   await sentSoFar(page, 9);
   assert.notEqual((await writes(page))[8].key, sent[0].key);
+});
+
+const coded = (status: number, code: string, error: string) => ({ status, body: { error, code } });
+const failedWith = async (page: any) => { const said = dialog(page, 'Paste task titles').getByRole('alert'); await said.waitFor(); return said.innerText(); };
+/** Whether the browser would ask before the tab is closed or loaded again. */
+const asksBeforeLeaving = (page: any): Promise<boolean> => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+const ended = (page: any, name: string) => page.locator('h1').getByRole('button', { name }).waitFor();
+
+test('a line whose key was used for something else gets a new one and the lines after it go on; a deleted project ends it', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 2': [coded(409, 'IDEMPOTENCY_CONFLICT', 'This create request was already used with different input')] } } });
+  await paste(page, lines(4).join('\n'));
+  await create(page).click();
+  assert.equal(await failedWith(page), '3 of 4 tasks created. This create request was already used with different input. The remaining line was not created. Press Create to try again.');
+  assert.equal(await box(page).inputValue(), 'Line 2');
+  await create(page).click();
+  await gone(dialog(page, 'Paste task titles'));
+  const sent = await writes(page);
+  assert.deepEqual(sent.map((w) => w.body.title), [...lines(4), 'Line 2']);
+  assert.notEqual(sent[1].key, sent[4].key);
+  const deleted = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 2': [coded(409, 'PROJECT_DELETED', 'This project has been deleted')] } } });
+  await paste(deleted.page, lines(4).join('\n'));
+  await create(deleted.page).click();
+  assert.equal(await failedWith(deleted.page), '1 of 4 tasks created. This project has been deleted. The remaining lines were not created.');
+  assert.deepEqual(await titlesSent(deleted.page), ['Line 1', 'Line 2']);
+});
+test('a paused workspace stops at the first line and says so', async (t) => {
+  const paused = 'Nothing was changed: this workspace is paused. See the notice at the top of the page.';
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 1': [coded(503, 'PAUSED', paused)] } } });
+  await paste(page, lines(3).join('\n'));
+  await create(page).click();
+  assert.equal(await failedWith(page), `0 of 3 tasks created. ${paused} The remaining lines were not created.`);
+  assert.deepEqual(await titlesSent(page), ['Line 1']);
+  assert.equal(await box(page).inputValue(), lines(3).join('\n'));
+});
+test('a project that can no longer be opened ends it, without an offer to try again', async (t) => {
+  for (const status of [401, 403]) {
+    const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 1': [refusal(404, 'Project not found')] }, refused: { 'GET /api/projects/p1': refusal(status, 'No') } } });
+    await paste(page, lines(3).join('\n'));
+    await create(page).click();
+    assert.equal(await failedWith(page), '0 of 3 tasks created. Project not found. The remaining lines were not created.', String(status));
+    assert.deepEqual(await titlesSent(page), ['Line 1']);
+  }
+});
+test('the window of a project does not open again by itself when the person comes back', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 60, failTitles: ['Line 3'] } });
+  await paste(page, lines(6).join('\n'));
+  await create(page).click();
+  await sentSoFar(page, 2);
+  await go(page, '/tasks?project=p2&view=board');
+  await ended(page, 'Print shop');
+  await page.getByText('5 of 6 tasks created in Harbor Fest, 1 was not.', { exact: false }).waitFor();
+  await go(page, '/tasks?project=p1&view=board');
+  await ended(page, 'Harbor Fest');
+  await page.waitForTimeout(200);
+  assert.equal(await dialog(page, 'Paste task titles').count(), 0);
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 3');
+  // The same with nothing running: the window was open when the person left.
+  await go(page, '/tasks?project=p2&view=board');
+  await ended(page, 'Print shop');
+  await go(page, '/tasks?project=p1&view=board');
+  await ended(page, 'Harbor Fest');
+  await page.waitForTimeout(200);
+  assert.equal(await dialog(page, 'Paste task titles').count(), 0);
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 3');
+});
+test('while lines are being made the window closes and opens again, and the work goes on', async (t) => {
+  const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 150, failTitles: ['Line 20'] } });
+  const pasting = dialog(page, 'Paste task titles');
+  await paste(page, lines(20).join('\n'));
+  await pasting.getByRole('button', { name: 'Cancel' }).waitFor();
+  await create(page).click();
+  for (const close of [
+    () => page.keyboard.press('Escape'),
+    () => page.mouse.click(5, 5),
+    () => pasting.getByRole('button', { name: 'Close' }).click(),
+  ]) {
+    await pasting.getByRole('progressbar', { name: 'Creating tasks' }).waitFor();
+    assert.equal(await pasting.getByRole('button', { name: 'Cancel' }).count(), 0);
+    await close();
+    await gone(pasting);
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+  }
+  await pasting.getByRole('progressbar', { name: 'Creating tasks' }).waitFor();
+  assert.equal(await box(page).inputValue(), lines(20).join('\n'));
+  await page.keyboard.press('Escape');
+  await page.getByText('19 of 20 tasks created in Harbor Fest, 1 was not. Failed to create task. The remaining line is kept in the project’s Paste tasks window.').waitFor();
+  assert.equal(await pasting.count(), 0);
+  assert.deepEqual(await titlesSent(page), lines(20));
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 20');
+  await pasting.getByRole('button', { name: 'Cancel' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+test('closing or loading the tab again asks first while lines are being made, and only then', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 80 } });
+  await paste(page, lines(6).join('\n'));
+  assert.equal(await asksBeforeLeaving(page), false, 'before');
+  await create(page).click();
+  await sentSoFar(page, 2);
+  assert.equal(await asksBeforeLeaving(page), true, 'while they are made');
+  await go(page, '/drive');
+  await page.getByRole('heading', { name: 'Another page' }).waitFor();
+  assert.equal(await asksBeforeLeaving(page), true, 'on another page too');
+  await page.getByText('6 tasks created in Harbor Fest').waitFor();
+  assert.equal(await asksBeforeLeaving(page), false, 'after');
+  await go(page, '/tasks?project=p1&view=board');
+  await page.evaluate(() => { (window as any).__deftTestData.failTitles = ['Line 2']; });
+  await paste(page, lines(2).join('\n'));
+  await create(page).click();
+  await failedWith(page);
+  assert.equal(await asksBeforeLeaving(page), false, 'after one that failed');
+  await page.evaluate(() => { (window as any).__deftTestData.slow = 400; });
+  await create(page).click();
+  await sentSoFar(page, 9);
+  assert.equal(await asksBeforeLeaving(page), true);
+  await page.evaluate(() => { localStorage.removeItem('deft-access-token'); (window as any).__deftSignOut(); });
+  assert.equal(await asksBeforeLeaving(page), false, 'after a sign-out');
+});
+test('a session that is renewed while lines are being made goes on to the end', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 60 } });
+  await paste(page, lines(8).join('\n'));
+  await create(page).click();
+  await sentSoFar(page, 2);
+  await page.evaluate((token: string) => { localStorage.setItem('deft-access-token', token); (window as any).__deftAccessToken = token; },
+    `${part({ alg: 'none' })}.${part({ id: 'u-priya', org_id: 'org-1', sid: 'mounted-session', iat: 2 })}.y`);
+  await page.getByText('8 tasks created', { exact: true }).waitFor();
+  await gone(dialog(page, 'Paste task titles'));
+  assert.deepEqual(await titlesSent(page), lines(8));
 });
 
 // ── A project ───────────────────────────────────────────────────
@@ -509,6 +639,51 @@ test('on a phone the windows fit, in light and dark, and the keyboard goes back 
     await page.keyboard.press('Escape');
     await gone(dialog(page, 'Drive settings'));
     assert.equal(await opener.evaluate((el: Element) => el === document.activeElement), true);
+  }
+});
+test('a refusal stays readable in the drive’s window until it is closed; then the lists are read again', async (t) => {
+  const full = 'Only people with full access can rename or delete this drive.';
+  const left = 'This drive is no longer there, or you can no longer open it.';
+  for (const [from, what, status, text] of [['page', 'save', 404, left], ['page', 'delete', 403, full], ['menu', 'save', 403, full], ['menu', 'delete', 404, left]] as const) {
+    const name = `${from} ${what} ${status}`;
+    const { page, errors } = await open(t, 'drive', '/drive/d1');
+    if (from === 'page') await page.getByRole('button', { name: 'Drive settings' }).click();
+    else {
+      await page.getByRole('button', { name: 'More for Plans' }).click();
+      await page.getByRole('menuitem', { name: 'Drive settings' }).click();
+    }
+    const settings = dialog(page, 'Drive settings');
+    await settings.getByLabel('Name').fill('Festival plans');
+    // Someone else took the access away, or deleted the drive, since the page was read.
+    await page.evaluate(({ status, method }: any) => {
+      const data = (window as any).__deftTestData;
+      const no = { status, body: { error: 'No', code: 'NO' } };
+      data.refused = { [`${method} /api/drives/d1`]: no };
+      if (status === 404) { data.refused['GET /api/drives/d1'] = no; data.drives = data.drives.filter((d: any) => d.id !== 'd1'); }
+      else data.drives.find((d: any) => d.id === 'd1').role = 'edit';
+    }, { status, method: what === 'save' ? 'PATCH' : 'DELETE' });
+    const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/drives').length);
+    const before = await reads();
+    if (what === 'save') await settings.getByRole('button', { name: 'Save changes' }).click();
+    else {
+      await settings.getByRole('button', { name: /^Delete drive/ }).click();
+      await dialog(page, 'Delete “Plans”?').getByRole('button', { name: 'Delete drive' }).click();
+    }
+    await settings.getByRole('alert').getByText(text).waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await reads(), before, `${name}: nothing is read under the open window`);
+    // The lists can be read again for another reason: the connection came back.
+    await page.evaluate(() => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')); });
+    await gone(page.getByRole('button', { name: 'More for Plans' }));
+    assert.equal(await settings.getByRole('alert').innerText(), text, name);
+    assert.equal(await settings.getByLabel('Name').inputValue(), 'Festival plans', name);
+    const soFar = await reads();
+    await settings.getByRole('button', { name: 'Close' }).click();
+    await gone(settings);
+    await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/drives').length > n, soFar);
+    if (status === 404) await page.getByText("You don't have access to this drive").waitFor();
+    else await gone(page.getByRole('button', { name: 'Drive settings' }));
+    assert.deepEqual(errors, [], name);
   }
 });
 test('My drive says what it is before the list of drives is there', async (t) => {

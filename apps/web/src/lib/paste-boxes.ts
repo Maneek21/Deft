@@ -75,16 +75,18 @@ export async function createPastedTasks(key: string, project: { id: string; name
     if (!here()) return { made: false, stop: true };
     const response = await api.post(`/api/projects/${project.id}/tasks`, { title }, { headers: { 'Idempotency-Key': requestKey } });
     if (response.ok) return { made: true };
-    const body = await response.json().catch(() => null) as { error?: unknown } | null;
+    const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
     const message = typeof body?.error === 'string' && body.error ? body.error : null;
     if (response.status === 429) return { made: false, retryInMs: parseRetryAfterMs(response.headers.get('Retry-After')), message };
     if (response.status === 404 && here()) {
       // Either the project is gone, or the task this line made before has been deleted since. Only the first ends it.
       const place = await api.get(`/api/projects/${project.id}`);
-      return place.ok ? { made: false, forget: true, message } : { made: false, stop: true, blocked: place.status === 404, message };
+      return place.ok ? { made: false, forget: true, message } : { made: false, stop: true, blocked: [401, 403, 404].includes(place.status), message };
     }
-    // Signed out, not allowed or deleted: the next line would hear the same.
-    const refused = [401, 403, 404, 409].includes(response.status);
+    // The server knows this key from another request: only this line needs a new one.
+    if (response.status === 409 && body?.code === 'IDEMPOTENCY_CONFLICT') return { made: false, forget: true, message };
+    // Signed out, not allowed, deleted or paused: the next line would hear the same.
+    const refused = [401, 403, 404, 409].includes(response.status) || body?.code === 'PAUSED';
     return { made: false, stop: refused, blocked: refused, message };
   };
   const wait = async (ms: number) => {
@@ -97,8 +99,14 @@ export async function createPastedTasks(key: string, project: { id: string; name
     progress(null);
   };
 
+  // Closing or loading the tab again would end the work: the browser asks first.
+  const warn = (event: BeforeUnloadEvent) => {
+    if (here() && boxes.get(key)?.running) { event.preventDefault(); event.returnValue = ''; }
+  };
+  window.addEventListener('beforeunload', warn);
   progress(null);
-  const { made, left, message, blocked, retryInMs } = await sendPastedTasks({ titles, keys: box.keys, send, wait, onProgress: (count) => { done = count; progress(null); } });
+  const { made, left, message, blocked, retryInMs } = await sendPastedTasks({ titles, keys: box.keys, send, wait, onProgress: (count) => { done = count; progress(null); } })
+    .finally(() => window.removeEventListener('beforeunload', warn));
   if (!here()) return;
 
   const at = screen?.key === key ? screen : null;
@@ -111,7 +119,7 @@ export async function createPastedTasks(key: string, project: { id: string; name
     const count = `${made} of ${total} task${total === 1 ? '' : 's'} created`;
     const next = retryInMs ? `Try again in about ${roughly(retryInMs)}.` : retryInMs === 0 ? 'Try again later.' : blocked ? null : 'Press Create to try again.';
     const say = (...parts: Array<string | null>) => parts.filter(Boolean).join(' ');
-    update(key, { text: left.join('\n'), running: null, problem: say(`${count}.`, message, 'The remaining lines were not created.', next) });
+    update(key, { text: left.join('\n'), running: null, problem: say(`${count}.`, message, `The remaining line${left.length === 1 ? ' was' : 's were'} not created.`, next) });
     if (!at?.open) {
       toast({ message: say(`${count} in ${project.name}, ${left.length} ${left.length === 1 ? 'was' : 'were'} not.`, message, `The remaining line${left.length === 1 ? ' is' : 's are'} kept in the project’s Paste tasks window.`), tone: 'error' });
     }

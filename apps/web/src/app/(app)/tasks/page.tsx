@@ -249,6 +249,8 @@ export default function TasksPage() {
     failed: null as TablePageAt | null,
   });
   const pasteOpen = pasteProjectId !== null && pasteProjectId === selectedProject?.id;
+  // Another project was chosen: the window is closed for good, and does not open by itself when the person comes back.
+  useEffect(() => setPasteProjectId(null), [selectedProject?.id]);
   const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
   const pasteBox = usePasteBox(pasteKey);
   const pastedTaskTitles = useMemo(() => pastedLines(pasteBox.text), [pasteBox.text]);
@@ -663,13 +665,13 @@ export default function TasksPage() {
   };
 
   // Lines that are being made end on whatever screen is there by then (lib/paste-boxes.ts).
-  useEffect(() => showPasteScreen({ key: pasteKey, open: pasteOpen, close: () => setPasteProjectId(null), reload: loadTasks }));
-  /** Closes the window; what is in the box stays for this project. */
-  const closePaste = () => { if (!pasteBox.running) setPasteProjectId(null); };
+  useEffect(() => showPasteScreen({ key: pasteKey, open: pasteOpen, close: () => setPasteProjectId(null), reload: loadTasks }), [pasteKey, pasteOpen, loadTasks]);
+  /** Closes the window; what is in the box stays for this project, and lines that are being made go on. */
+  const closePaste = () => setPasteProjectId(null);
+  /** Empties the box as well, except while its lines are being made (setPasteText). */
   const cancelPaste = () => {
-    if (pasteKey === null || pasteBox.running) return;
-    setPasteText(pasteKey, '');
-    setPasteProjectId(null);
+    if (pasteKey !== null) setPasteText(pasteKey, '');
+    closePaste();
   };
 
   // External callers (command palette, etc.) can request the quick-create
@@ -1563,7 +1565,7 @@ export default function TasksPage() {
                 </span>
               )}
               <div className="flex gap-2">
-                <button type="button" disabled={pasteBox.running !== null} onClick={cancelPaste} className="deft-btn deft-btn-secondary">Cancel</button>
+                <button type="button" onClick={pasteBox.running ? closePaste : cancelPaste} className="deft-btn deft-btn-secondary">{pasteBox.running ? 'Close' : 'Cancel'}</button>
                 <button type="button" disabled={pastedTaskTitles.length === 0 || pasteTooMany || pasteBox.running !== null} aria-busy={pasteBox.running !== null || undefined} onClick={() => void createPastedTasks(pasteKey, selectedProject, toast)} className="deft-btn deft-btn-primary">
                   {pasteBox.running ? 'Creating...' : pasteTooMany ? 'Create' : `Create ${pastedTaskTitles.length}`}
                 </button>

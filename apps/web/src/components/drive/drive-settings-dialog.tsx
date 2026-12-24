@@ -22,7 +22,10 @@ export type DriveSettingsTarget = Pick<DriveListItem, 'id' | 'name' | 'kind'> & 
 const HOME_KEYS = [FAVORITE_DOCUMENTS_KEY, RECENT_DOCUMENTS_KEY, SHARED_DOCUMENTS_KEY, FAVORITE_FILES_KEY, RECENT_FILES_KEY];
 type HomeRows = { documents?: Array<{ drive_id: string }>; files?: Array<{ drive_id: string }> };
 
-/** `onRemoved`: the drive was deleted. */
+/**
+ * `onRemoved`: the drive was deleted. Who opens it keeps it open until `onClose`, whatever the drive lists say by then: a
+ * refusal has to stay readable.
+ */
 export function DriveSettingsDialog({ drive, onClose, onRemoved }: { drive: DriveSettingsTarget; onClose: () => void; onRemoved?: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -34,12 +37,19 @@ export function DriveSettingsDialog({ drive, onClose, onRemoved }: { drive: Driv
   const [error, setError] = useState<string | null>(null);
   // One press, one request: a second one comes before the window has drawn that it is busy.
   const running = useRef(false);
+  /** The drive was refused: what the lists hold is out of date. */
+  const refused = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const personal = drive.kind === 'personal';
 
   /** Reads the drive lists again, under the plain and the session's own keys, and what `also` names. */
   const refresh = (also?: string) => mutate((key) => typeof key === 'string' && (key.endsWith(DRIVES_KEY) || (also !== undefined && key.endsWith(also))));
+
+  const close = () => {
+    onClose();
+    if (refused.current) void refresh(driveKey(drive.id));
+  };
 
   const run = async (what: 'save' | 'delete', write: () => Promise<WriteOutcome>, after: () => void) => {
     if (running.current) return;
@@ -53,7 +63,7 @@ export function DriveSettingsDialog({ drive, onClose, onRemoved }: { drive: Driv
     if (!outcome.ok) {
       setError(outcome.status === 404 ? 'This drive is no longer there, or you can no longer open it.'
         : outcome.status === 403 ? 'Only people with full access can rename or delete this drive.' : outcome.message);
-      if (outcome.status === 403 || outcome.status === 404) void refresh(driveKey(drive.id));
+      if (outcome.status === 403 || outcome.status === 404) refused.current = true;
       return;
     }
     onClose();
@@ -78,14 +88,14 @@ export function DriveSettingsDialog({ drive, onClose, onRemoved }: { drive: Driv
   return (
     <>
       <AppDialog
-        onClose={() => { if (!running.current) onClose(); }}
+        onClose={() => { if (!running.current) close(); }}
         title="Drive settings"
         width={440}
         initialFocusRef={personal ? closeRef : nameRef}
-        headerActions={<button ref={closeRef} type="button" onClick={onClose} disabled={busy !== null} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
+        headerActions={<button ref={closeRef} type="button" onClick={close} disabled={busy !== null} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
         footer={!personal && (
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={onClose} disabled={busy !== null} className="deft-btn deft-btn-secondary">Cancel</button>
+            <button type="button" onClick={close} disabled={busy !== null} className="deft-btn deft-btn-secondary">Cancel</button>
             <button type="button" onClick={() => void save()} disabled={!canSave} aria-busy={busy === 'save'} className="deft-btn deft-btn-primary">
               {busy === 'save' ? 'Saving...' : 'Save changes'}
             </button>

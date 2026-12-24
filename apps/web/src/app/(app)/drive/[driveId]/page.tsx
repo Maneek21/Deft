@@ -31,7 +31,7 @@ import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DeleteDocumentDialog, DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
 import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-list';
-import { DriveSettingsDialog } from '@/components/drive/drive-settings-dialog';
+import { DriveSettingsDialog, type DriveSettingsTarget } from '@/components/drive/drive-settings-dialog';
 import { trashTabCount } from '@/components/drive/trash-count';
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
 import { DocumentMoveDialog } from '@/components/documents/document-move-dialog';
@@ -79,7 +79,18 @@ function LoadError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** Holds the settings window, so it stays when the drive below it can no longer be opened. */
 export default function DriveDetailPage() {
+  const [settingsDrive, setSettingsDrive] = useState<DriveSettingsTarget | null>(null);
+  return (
+    <>
+      <DriveContent onSettings={setSettingsDrive} />
+      {settingsDrive && <DriveSettingsDialog drive={settingsDrive} onClose={() => setSettingsDrive(null)} />}
+    </>
+  );
+}
+
+function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget) => void }) {
   const { driveId } = useParams<{ driveId: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -123,7 +134,6 @@ export default function DriveDetailPage() {
   const [folderName, setFolderName] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
   /** The document whose Move or Delete dialog is open, from its row menu. */
@@ -352,7 +362,7 @@ export default function DriveDetailPage() {
                 galleryOpen={galleryOpen} onGalleryOpenChange={setGalleryOpen}
               />
               {canManage && (
-                <button type="button" aria-label="Drive settings" title="Drive settings" onClick={() => setSettingsOpen(true)} className="deft-icon-button">
+                <button type="button" aria-label="Drive settings" title="Drive settings" onClick={() => { const target = listed ?? drive.data?.drive; if (target) onSettings(target); }} className="deft-icon-button">
                   <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               )}
@@ -474,9 +484,6 @@ export default function DriveDetailPage() {
           )}
         </div>
       </div>
-      {settingsOpen && canManage && drive.data && (
-        <DriveSettingsDialog drive={listed ?? drive.data.drive} onClose={() => setSettingsOpen(false)} />
-      )}
       {moving !== null && canEdit && (
         <DocumentMoveDialog
           documentId={moving}
