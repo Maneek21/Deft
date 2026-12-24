@@ -10,6 +10,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- An approval card names each task by its key and title, for example `BCN-17 "Test C"`, in chat and in Notifications.
+- When you ask Defty for several steps, its answer names the steps that are not on a card yet and how to go on.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.

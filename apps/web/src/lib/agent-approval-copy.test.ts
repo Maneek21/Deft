@@ -35,3 +35,11 @@ test('E09: no pending approvals means no rewrite', () => {
   assert.equal(inlineApprovalDisplayContent(agentReply, AGENT_TEXT, {}), AGENT_TEXT);
   assert.equal(inlineApprovalDisplayContent(agentReply, AGENT_TEXT, undefined), AGENT_TEXT);
 });
+
+test('the steps without a card stay in the answer above the card', () => {
+  const agentReply = { id: 'agent-msg', metadata: { is_agent_reply: true } };
+  const note = 'These steps are not on a card yet:\n- move the task to To do\n- post a summary in #random\n\nAsk me for them again, one at a time.';
+  const update = 'Use the approval card below this message to approve or dismiss it.';
+  assert.equal(inlineApprovalDisplayContent(agentReply, `${update}\n\n${note}`, pending), `I drafted the update. Review the approval card below.\n\n${note}`);
+  assert.equal(inlineApprovalDisplayContent(agentReply, update, pending), 'I drafted the update. Review the approval card below.');
+});

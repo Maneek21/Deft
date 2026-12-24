@@ -514,3 +514,34 @@ test('a copy keeps named viewers stored as an array or as object keys (both read
   assert.deepEqual(taskRestrictionMetadata({ visibility: 'restricted', visible_user_ids: { a: true } }, ['a']), { visibility: 'restricted', visible_user_ids: ['a'] });
   assert.equal(taskRestrictionMetadata({ visible_user_ids: ['a'] }), undefined);
 });
+
+test('GET /api/tasks/by-key: titles by exact key, only of tasks this viewer may see in their own workspace', async () => {
+  const key = (name: Key) => `${name === 'other' ? otherPrefix : prefix}-${numberOf[name]}`;
+  const path = (keys: string[]) => `/api/tasks/by-key?keys=${encodeURIComponent(keys.join(','))}`;
+  // Another workspace has a task under the same key.
+  const elsewhere = randomUUID(), theirProject = randomUUID(), theirs = randomUUID();
+  await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Elsewhere', $2)`, [elsewhere, `elsewhere-${run}`]);
+  await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, 'Elsewhere', $3, 1)`, [theirProject, elsewhere, prefix]);
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Title of another workspace', $4)`, [theirs, elsewhere, theirProject, owner]);
+  try {
+    for (const viewer of VIEWERS) {
+      const res = await get(viewer, path([key('open'), key('hidden'), key('other'), `${prefix}-99`]));
+      assert.equal(res.status, 200, who(viewer));
+      assert.deepEqual(sorted(res.body.map((task: { id: string }) => task.id)),
+        sorted([ids.open, ids.other, ...(seesRestricted(viewer) ? [ids.hidden] : [])]), who(viewer));
+      assert.equal(mentions(res.text, 'hidden'), seesRestricted(viewer), who(viewer));
+      assert.doesNotMatch(res.text, /another workspace/);
+    }
+    const [row] = (await get(owner, path([key('open')]))).body;
+    assert.deepEqual(row, { id: ids.open, number: 1, project_prefix: prefix, title: titleOf('open') });
+    for (const bad of ['/api/tasks/by-key', '/api/tasks/by-key?keys=', path(['%', key('open')]), path(Array.from({ length: 51 }, (_, i) => `${prefix}-${i + 1}`))]) {
+      const res = await get(owner, bad);
+      assert.equal(res.status, 400, bad);
+      assert.equal(res.body.code, 'VALIDATION_ERROR');
+    }
+  } finally {
+    await c.query('DELETE FROM tasks WHERE org_id = $1', [elsewhere]);
+    await c.query('DELETE FROM projects WHERE org_id = $1', [elsewhere]);
+    await c.query('DELETE FROM orgs WHERE id = $1', [elsewhere]);
+  }
+});

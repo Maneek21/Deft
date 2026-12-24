@@ -26,6 +26,9 @@ export type TaskIdField = { key: string; id: string };
 type MayHoldTasks = { action: string; params: RecordValue; connected_tool?: boolean; content_redacted?: boolean; content_withheld?: boolean };
 const TASK_FIELD = /(?:^|_)task_(?:id|identifier)s?$/;
 
+/** A task's key, as a proposal names it: BCN-17. */
+export const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const isTaskKey = (value: unknown): value is string => typeof value === 'string' && TASK_KEY.test(value.trim());
 export const isRawId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value.trim());
 export const isTaskField = (key: string) => TASK_FIELD.test(key);
 /** A step of a plan that goes to a connected tool: its input is the tool's, whatever its fields are called. */
@@ -36,11 +39,16 @@ export function namesDeftTasks({ action, connected_tool }: Pick<MayHoldTasks, 'a
   return connected_tool !== true && !/^(?:mcp__|module_record|app_run)/.test(action);
 }
 
-export function taskIdFields(action: MayHoldTasks): TaskIdField[] {
+/** The fields that hold a task by its raw id. */
+export const taskIdFields = (action: MayHoldTasks): TaskIdField[] => taskFields(action, isRawId);
+/** The fields that hold a task by its key. */
+export const taskKeyFields = (action: MayHoldTasks): TaskIdField[] => taskFields(action, isTaskKey);
+
+function taskFields(action: MayHoldTasks, names: (value: unknown) => value is string): TaskIdField[] {
   const found: TaskIdField[] = [];
   if (!namesDeftTasks(action) || action.content_redacted || action.content_withheld) return found;
   const add = (key: string, value: unknown) => {
-    if (isRawId(value) && !found.some(field => field.id === value.trim())) found.push({ key, id: value.trim() });
+    if (names(value) && !found.some(field => field.id === value.trim())) found.push({ key, id: value.trim() });
   };
   const read = (value: unknown) => {
     if (Array.isArray(value)) { value.forEach(read); return; }
@@ -86,10 +94,18 @@ export function taskReviewDisplayParams(params: RecordValue, labels?: TaskReview
   return display;
 }
 
-/** "BCN-11, Press embargo list", or nothing when the answer does not say which one it is. */
-function taskName({ project_prefix, number, title }: RecordValue) {
-  const prefix = text(project_prefix), words = text(title).replace(/\s+/g, ' ');
-  return prefix && Number.isSafeInteger(number) && words ? `${prefix}-${number}, ${words}` : '';
+/** `BCN-11 "Press embargo list"`, or nothing when the answer does not say which one it is. */
+function taskName(row: RecordValue) {
+  const key = taskKey(row), words = text(row.title).replace(/\s+/g, ' ');
+  return key && words ? `${key} "${words}"` : '';
+}
+const taskKey = ({ project_prefix, number }: RecordValue) => text(project_prefix) && Number.isSafeInteger(number) ? `${text(project_prefix)}-${number}` : '';
+
+const HEADLINE_TITLE = 80;
+/** The name of a task for a line that has to stay short: its key, and the start of a long title. */
+export function shortTaskName(name: string): string {
+  const [, key, title] = /^(\S+) "([\s\S]*)"$/.exec(name) ?? [];
+  return key && title && title.length > HEADLINE_TITLE ? `${key} "${title.slice(0, HEADLINE_TITLE - 1).trimEnd()}…"` : name;
 }
 
 export function loadTaskReviewLabels(options: {
@@ -103,9 +119,22 @@ export function loadTaskReviewLabels(options: {
   const current = () => !controller.signal.aborted && options.current();
   const finished = (async () => {
     const names: Record<string, string> = {};
-    const targets = options.targets.filter((target, index, all) => UUID.test(target.id)
-      && all.findIndex(other => other.kind === target.kind && other.id === target.id) === index).slice(0, LOOK_UPS);
-    await Promise.all(targets.map(async target => {
+    const once = options.targets.filter((target, index, all) => all.findIndex(other => other.kind === target.kind && other.id === target.id) === index);
+    const targets = once.filter(target => UUID.test(target.id)).slice(0, LOOK_UPS);
+    const keys = once.filter(target => target.kind === 'tasks' && isTaskKey(target.id)).map(target => target.id).slice(0, LOOK_UPS);
+    const byKey = async () => {
+      if (!keys.length || !current()) return;
+      try {
+        const response = await options.request(`/api/tasks/by-key?keys=${encodeURIComponent(keys.join(','))}`, { signal: controller.signal });
+        if (!current() || !response.ok) return;
+        const rows = await response.json();
+        for (const row of Array.isArray(rows) ? rows.map(object) : []) {
+          const key = taskKey(row), name = taskName(row);
+          if (name && keys.includes(key)) names[`tasks:${key}`] = name;
+        }
+      } catch { /* As below: the key stays. */ }
+    };
+    await Promise.all([byKey(), ...targets.map(async target => {
       try {
         if (!current()) return;
         const response = await options.request(`/api/${target.kind}/${encodeURIComponent(target.id)}`, { signal: controller.signal });
@@ -115,7 +144,7 @@ export function loadTaskReviewLabels(options: {
         const name = target.kind === 'tasks' ? taskName(value) : text(value.name);
         if (name) names[`${target.kind}:${target.id}`] = name;
       } catch { /* Names are optional display metadata; canonical targets stay reviewable. */ }
-    }));
+    })]);
     if (current()) options.publish({ key: options.key, names });
   })();
   return { finished, dispose: () => controller.abort() };

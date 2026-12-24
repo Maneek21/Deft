@@ -459,6 +459,30 @@ taskRoutes.get('/search', async (c) => {
   }
 });
 
+// The titles of tasks named by key (BCN-17), for an approval card: only the ones this person may see.
+const taskKeysQuery = z.object({
+  keys: z.string().transform((value) => value.split(',').map((key) => key.trim())).pipe(z.array(z.string().max(32).regex(/^[A-Z0-9]+-\d+$/)).min(1).max(50)),
+});
+taskRoutes.get('/by-key', async (c) => {
+  try {
+    const user = c.get('user');
+    const query = taskKeysQuery.safeParse(c.req.query());
+    if (!query.success) return c.json({ error: 'Give 1 to 50 task keys', code: 'VALIDATION_ERROR' }, 400);
+    return c.json(await db.select({ id: tasks.id, number: tasks.number, project_prefix: projects.prefix, title: tasks.title })
+      .from(tasks)
+      .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
+      .where(and(
+        eq(tasks.org_id, user.org_id),
+        eq(tasks.is_deleted, false),
+        inArray(sql`${projects.prefix} || '-' || ${tasks.number}`, query.data.keys),
+        visibleTaskCondition(user.id),
+      )));
+  } catch (err) {
+    console.error('Failed to read task titles:');
+    return c.json({ error: 'Failed to read task titles', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // ═══ LABEL ROUTES (must be before /:id) ═══
 taskRoutes.get('/labels', async (c) => {
   try {

@@ -89,6 +89,7 @@ async function open(t: any, action: Record<string, unknown>, variant: 'compact' 
     : route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Not found","code":"NOT_FOUND"}' }));
   await page.goto('http://127.0.0.1/page');
   // Answers about tasks that wait until the test gives them.
+  await page.route('**/api/tasks/by-key?**', (route: any) => answerTask(route, task()));
   if (holdTasks) await page.evaluate(() => {
     const own = window.fetch;
     (window as any).__held = [];
@@ -356,7 +357,7 @@ test('a page for readers the server does not know goes to the whole workspace, s
 });
 
 for (const [name, answer, words] of [
-  ['named', FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }), 'Scout wants to comment on BCN-11, Press embargo list, in Beacon'],
+  ['named', FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }), 'Scout wants to comment on BCN-11 "Press embargo list" in Beacon'],
   ['not found', NOT_FOUND, `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
   ['refused', () => ({ status: 403, body: { error: 'No', code: 'FORBIDDEN' } }), `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
   ['failed', () => ({ status: 500, body: { error: 'No', code: 'INTERNAL_ERROR' } }), `Scout wants to comment on task ${TASK.slice(0, 8)}… in Beacon`],
@@ -407,7 +408,7 @@ test('what was decided here keeps the name of its task in its line', async (t) =
     target: { kind: 'project', id: 'p', name: 'Beacon' }, executed_at: new Date().toISOString(),
     receipt: { approved_by_name: 'Nadia', ran_without_approval: false, executed_at: new Date().toISOString(), undone_at: null, undone_by_name: null, can_undo: false, undo_until: null, handed_to_name: null } }),
   'line', 390, NOT_FOUND, FOUND({ id: TASK, number: 11, project_prefix: 'BCN', title: 'Press embargo list', is_deleted: false }));
-  await page.getByText('Defty commented on BCN-11, Press embargo list, in Beacon.').waitFor();
+  await page.getByText('Defty commented on BCN-11 "Press embargo list" in Beacon.').waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -424,15 +425,51 @@ for (const found of [true, false]) {
         answer(new Response(JSON.stringify(yes ? row : { error: 'Task not found', code: 'NOT_FOUND' }), { status: yes ? 200 : 404 }));
       }
     }, [found, TASK, OTHER]);
-    await card.getByText(found ? 'Defty wants to unlink BCN-11, Press list, and BCN-3, Call the venue' : 'Defty wants to unlink task 986c32e8… and task 33333333…', { exact: true }).waitFor();
+    await card.getByText(found ? 'Defty wants to unlink BCN-11 "Press list" and BCN-3 "Call the venue"' : 'Defty wants to unlink task 986c32e8… and task 33333333…', { exact: true }).waitFor();
     await press(page, 'Remove dependency').click();
     const box = page.getByRole('dialog');
     await box.waitFor();
-    assert.ok((await box.innerText()).includes(found ? 'unlink BCN-11, Press list, and BCN-3, Call the venue.' : `unlink task ${TASK} and task ${OTHER}.`));
+    assert.ok((await box.innerText()).includes(found ? 'unlink BCN-11 "Press list" and BCN-3 "Call the venue".' : `unlink task ${TASK} and task ${OTHER}.`));
     assert.equal(await approved(page), 0);
     assert.deepEqual(errors, []);
   });
 }
+
+for (const width of [1440, 390]) {
+  test(`${width} px: a card that knows its task by key says the title, and the present one when it changes before the decision`, async (t) => {
+    let title = 'Test C';
+    const { page, card, errors } = await open(t, post('', { action: 'set_priority', target: null, params: { task_identifier: 'BCN-17', priority: 'p1' } }), 'compact', width, NOT_FOUND,
+      () => ({ status: 200, body: [{ id: TASK, number: 17, project_prefix: 'BCN', title }] }));
+    await card.getByText('Defty wants to set the priority of BCN-17 "Test C"', { exact: true }).waitFor();
+    assert.match(await card.innerText(), /Task\s+BCN-17 "Test C"/);
+    title = 'Test C, second run';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await card.getByText('Defty wants to set the priority of BCN-17 "Test C, second run"', { exact: true }).waitFor();
+    assert.equal(await card.getAttribute('aria-label'), 'Defty wants to set the priority of BCN-17 "Test C, second run"');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await press(page, 'Set priority').click();
+    await page.waitForFunction(() => (window as any).__approved === 1);
+    assert.equal(await page.evaluate(() => (window as any).__sent), JSON.stringify({ task_identifier: 'BCN-17', priority: 'p1' }), 'what is sent stays as it was');
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('a title this person may not see leaves the key alone, and a read that fails keeps the name that was there', async (t) => {
+  const card17 = () => post('', { action: 'set_priority', target: null, params: { task_identifier: 'BCN-17', priority: 'p1' } });
+  const hidden = await open(t, card17(), 'compact', 390, NOT_FOUND, FOUND([]));
+  await press(hidden.page, 'Set priority').click();
+  await hidden.page.waitForFunction(() => (window as any).__approved === 1);
+  let answer: { status: number; body: unknown } | 'broken' = { status: 200, body: [{ id: TASK, number: 17, project_prefix: 'BCN', title: 'Test C' }] };
+  const { page, card } = await open(t, card17(), 'compact', 390, NOT_FOUND, () => answer);
+  await card.getByText('Defty wants to set the priority of BCN-17 "Test C"', { exact: true }).waitFor();
+  answer = 'broken';
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(400);
+  assert.match(await card.innerText(), /BCN-17 "Test C"/);
+  answer = { status: 200, body: [] };
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await card.getByText('Defty wants to set the priority of BCN-17', { exact: true }).waitFor();
+});
 
 test('touch: every button of the card takes a tap over 44 px, compact and full; its round text buttons show 32 px', async (t) => {
   const { page, card } = await open(t, post(LINES), 'compact', 390);

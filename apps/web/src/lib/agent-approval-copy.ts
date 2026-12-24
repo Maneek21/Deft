@@ -1,5 +1,14 @@
-export function normalizeInlineApprovalCopy(content: string, hasInlineApproval: boolean) {
-  if (!hasInlineApproval) return content;
+/** The end of a reply that names the steps without a card, as the server writes it (apps/api lib/agent-asked-steps.ts). */
+const STEPS_NOTE = /(?:^|\n\n)(?=(?:This step is|These steps are) not on a card yet:\n- )/;
+
+export function normalizeInlineApprovalCopy(reply: string, hasInlineApproval: boolean) {
+  if (!hasInlineApproval) return reply;
+  const at = STEPS_NOTE.exec(reply);
+  if (!at) return pointAtCard(reply);
+  return [pointAtCard(reply.slice(0, at.index)), reply.slice(at.index).trim()].filter(Boolean).join('\n\n');
+}
+
+function pointAtCard(content: string) {
 
   const normalized = content
     .replace(

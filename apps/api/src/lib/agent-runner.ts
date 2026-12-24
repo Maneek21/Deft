@@ -71,6 +71,7 @@ Rules:
 - Keep conversation evidence scoped to the current channel or group DM. Quote another channel only when the user explicitly asks for it and can read it. Do not add unrelated project task lists to a conversation answer.
 - Before proposing a write action that names a person (assignee, mentioned user) or project, verify they exist using the appropriate search tool. If the named entity doesn't exist in this workspace, ASK the user to clarify rather than confidently proposing a write against a fabricated name. Never invent a project name to attach a task to — if the user has not named a project, use the single project linked to this space, otherwise the single active accessible project. If several remain, ask which project and name up to five candidates. If the user explicitly says "no project", set project_name to "" (empty string). NEVER default to "General", "Inbox", "Default", or any other invented project name; there is no implicit default project. Same rule for assignee_name when unassigned.
 - For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Notifications, under Needs you. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
+- When a request has several steps, call one write tool for each of them. Say plainly which step you could not propose, and why.
 - After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit.
 - You are responding in a chat thread. Keep your reply as a single cohesive message.
 - Use compact markdown lists when helpful; headings require a requested summary or report.
@@ -416,6 +417,8 @@ export async function runAgentQuery(params: {
   sharedConversationRefused?: true;
   pendingActions: any[];
   executedActions: any[];
+  /** The writes the model asked for that were turned down before they could be proposed, by name. */
+  refusedWrites?: string[];
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
   // Phase 2 — last assistant API response, exposed so agent-reply can
@@ -699,6 +702,7 @@ export async function runAgentQuery(params: {
   let allCitations: any[] = [];
   let pendingActions: any[] = [];
   let executedActions: any[] = [];
+  const refusedWrites: string[] = [];
   /** What the document tools left out of this shared conversation (lib/document-audience.ts). */
   const withheldDocuments: WithheldRef[] = [];
   /** What the document tools showed the model, for the reply's check at write time. */
@@ -948,6 +952,7 @@ export async function runAgentQuery(params: {
         callApprovalTier = 'full';
       }
       if (requestedSourceGrounding && (callIsAction || incidentalWrites.has(tool.name))) {
+        if (callIsAction) refusedWrites.push(tool.name);
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'READ_ONLY_REQUEST', error: 'Source verification permits reads only.' }) });
         continue;
       }
@@ -961,6 +966,7 @@ export async function runAgentQuery(params: {
       if (isAction) {
         const referenceError = await validateNativeAgentMentionWrite(tool.name, tool.input as Record<string, unknown>, orgId, userId, params.agentEmployeeId);
         if (referenceError) {
+          refusedWrites.push(tool.name);
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ error: referenceError }) });
           continue;
         }
@@ -1346,6 +1352,7 @@ export async function runAgentQuery(params: {
     ...(sharedRefusalReply ? { sharedConversationRefused: true as const } : {}),
     pendingActions,
     executedActions,
+    ...(refusedWrites.length ? { refusedWrites } : {}),
     ...(withheld ? { withheld: true } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,

@@ -8,7 +8,7 @@
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
-import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
+import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
 import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
 import { htmlToText } from './strip-html';
@@ -203,13 +203,15 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const route = new Set(MESSAGE_ACTIONS.has(action.action) || (target && !unnamed) ? ROUTE_KEYS[action.action] : []);
   const hidden = (key: string) => HOST_KEYS.has(key) || route.has(key) || HOST_PREFIXES.some((prefix) => key.startsWith(prefix));
   const before = isRecord(action.before_state) ? action.before_state : {};
-  // A raw id tells nobody which task it is, so it is said by name. It stands here only when the look-up found none.
+  // An id or a key tells nobody which task it is, so it is said by name. It stands here alone only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
-  const taskName = (value: unknown) => isRawId(value) ? labels?.names[`tasks:${value.trim()}`] ?? (labels ? value.trim() : 'a task') : valueText('', value);
+  const known = (value: unknown) => typeof value === 'string' ? labels?.names[`tasks:${value.trim()}`] : undefined;
+  const taskName = (value: unknown) => known(value) ?? (isRawId(value) ? (labels ? value.trim() : 'a task') : valueText('', value));
+  const nameable = (value: unknown) => isRawId(value) || known(value) !== undefined;
   const taskNamed = (key: string, value: unknown): string | null => {
     if (!deftTasks || !isTaskField(key)) return null;
     // A title can hold a comma, so named tasks in a list are parted by more than one.
-    return Array.isArray(value) ? value.some(isRawId) ? value.map(taskName).join('; ') : null : isRawId(value) ? taskName(value) : null;
+    return Array.isArray(value) ? value.some(nameable) ? value.map(taskName).join('; ') : null : nameable(value) ? taskName(value) : null;
   };
   const inHeadline = deftTasks ? taskIdsInHeadline({ action: action.action, params }) : [];
   const named = (key: string, value: unknown) => {
@@ -232,7 +234,8 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const changes = Boolean(isRecord(params.patch)) || /(^|_)(update|assign|set|archive|write)(_|$)/.test(action.action);
 
   const add = (key: string, value: unknown, { cleared = false, label = labelOf(key) } = {}) => {
-    if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim())) return;
+    // A title the first line had to cut stands here whole.
+    if (MAIN_TASK.has(key) && isRawId(value) && inHeadline.includes(value.trim()) && shortTaskName(known(value) ?? '') === (known(value) ?? '')) return;
     if (omitted(value)) withheld = true;
     const old = key in before && before[key] !== undefined ? { before: named(key, before[key]) } : {};
     if (isEmpty(value) || (typeof value === 'string' && rich(key) && readableText(value) === '')) {

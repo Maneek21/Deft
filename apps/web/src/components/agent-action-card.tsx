@@ -36,7 +36,7 @@ import { approvalContent, compactBlocks, namedIn } from '@/lib/approval-content'
 import { TaskChangedError, checkApproval, decidedMeanwhile, isCheckingApproval, keepAcceptedInPart, readRestOf, watchApprovals, type ActionNow } from '@/lib/approval-decision';
 import { approvalPress, type ApprovalContentState } from '@/lib/approval-press';
 import { useChatContext } from '@/lib/chat-context';
-import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
+import { loadTaskReviewLabels, namesDeftTasks, taskIdFields, taskKeyFields, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
 import { externalDecisionViewModelFromAgentAction } from '@/lib/external-decision-ui';
@@ -59,6 +59,8 @@ import {
   stricterLevel,
 } from '@/lib/agent-action-presentation';
 
+/** How often a waiting card reads the names of its tasks again: as often as a room reads its approvals. */
+const TASK_NAMES_READ_MS = 30_000;
 const NO_PLACE = 'Deft cannot tell where this will go.';
 const NO_THREAD = 'Deft cannot tell which thread this answers.';
 const ONLY_REQUESTER = 'Only the person who asked can review this.';
@@ -437,27 +439,57 @@ export function AgentActionCard({
   const [waitedFor, setWaitedFor] = useState(serverStatus === 'pending' || action.decided_here ? action.id : null);
   if (serverStatus === 'pending' && waitedFor !== action.id) setWaitedFor(action.id);
   const taskIds = taskIdFields(action);
+  const namedTasks = [...taskIds, ...taskKeyFields(action)];
   const taskTargets = [...(isTaskReview ? taskReviewTargets(action.params) : []),
-    ...(waitedFor === action.id ? taskIds.map(({ id }) => ({ kind: 'tasks' as const, id })) : [])];
+    ...(waitedFor === action.id ? namedTasks.map(({ id }) => ({ kind: 'tasks' as const, id })) : [])];
   const taskTargetsJson = JSON.stringify(taskTargets);
+  const taskNamesCanChange = serverStatus === 'pending' && namedTasks.length > 0;
   const taskLabelKey = user && org && sessionCacheScope && taskTargets.length > 0
     ? JSON.stringify([user.id, org.id, sessionCacheScope, action.id, action.action, taskTargetsJson]) : null;
   const currentTaskLabels = taskReviewLabels?.key === taskLabelKey
     && getActiveSessionCacheScope() === sessionCacheScope ? taskReviewLabels : null;
   useEffect(() => {
     if (!taskLabelKey || !sessionCacheScope) return;
-    const lookup = loadTaskReviewLabels({
-      key: taskLabelKey,
-      targets: JSON.parse(taskTargetsJson),
-      current: () => getActiveSessionCacheScope() === sessionCacheScope,
-      // The main button waits for this, so one that never answers counts as one without a name.
-      request: (path, options) => api.fetch(path, { ...options, requestTimeoutMs: 10_000 }),
-      publish: setTaskReviewLabels,
-    });
-    return lookup.dispose;
-  }, [taskLabelKey, taskTargetsJson, sessionCacheScope]);
+    const look = (again: boolean) => {
+      let unread = false;
+      return loadTaskReviewLabels({
+        key: taskLabelKey,
+        targets: JSON.parse(taskTargetsJson),
+        current: () => getActiveSessionCacheScope() === sessionCacheScope,
+        // The main button waits for this, so one that never answers counts as one without a name.
+        request: async (path, options) => {
+          try {
+            const response = await api.fetch(path, { ...options, requestTimeoutMs: 10_000 });
+            unread ||= response.status >= 500;
+            return response;
+          } catch (err) { unread = true; throw err; }
+        },
+        // A later look that could not be read says nothing new.
+        publish: (labels) => { if (!again || !unread) setTaskReviewLabels(labels); },
+      });
+    };
+    let lookup = look(false);
+    if (!taskNamesCanChange) return lookup.dispose;
+    // A task can get another title while its card waits.
+    let first = true;
+    void lookup.finished.then(() => { first = false; });
+    const lookAgain = () => {
+      if (first || document.visibilityState === 'hidden') return;
+      lookup.dispose();
+      lookup = look(true);
+    };
+    window.addEventListener('focus', lookAgain);
+    document.addEventListener('visibilitychange', lookAgain);
+    const timer = setInterval(lookAgain, TASK_NAMES_READ_MS);
+    return () => {
+      lookup.dispose();
+      window.removeEventListener('focus', lookAgain);
+      document.removeEventListener('visibilitychange', lookAgain);
+      clearInterval(timer);
+    };
+  }, [taskLabelKey, taskTargetsJson, sessionCacheScope, taskNamesCanChange]);
   // Nobody presses before the look-up has said which task it is, or that its id is all there is to say.
-  const tasksUnread = taskIds.length > 0 && !currentTaskLabels;
+  const tasksUnread = namedTasks.length > 0 && !currentTaskLabels;
   const names = waitedFor === action.id ? currentTaskLabels?.names : undefined;
 
   const humanized = humanizeToolName(action.action);

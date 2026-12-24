@@ -8,6 +8,7 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
+import { stepsLeftOut, stepsNote, withStepsNote } from '../../lib/agent-asked-steps.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
@@ -2480,9 +2481,16 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const agentReplyContent = withLeftOutLine(replyWithEdits,
+    const answeredContent = withLeftOutLine(replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
+    // A step that was asked for and has no card is named. Without any card the reply already asks for what is missing.
+    const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
+    const notProposed = [...(result.refusedWrites ?? []), ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly ? [String(action.action)] : [])];
+    // An answer to Defty's question can also take a part of the request back.
+    const takesBack = Boolean(pendingDraft) && /\b(?:no|not|don['’]?t|only|just|instead|skip|forget|never ?mind|without|cancel)\b/i.test(toPlainText(cleanContent));
+    const agentReplyContent = readOnlyRequest || takesBack || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
+      : withStepsNote(answeredContent, stepsNote(stepsLeftOut(pendingDraft?.request_text ?? content, [...pendingActions, ...doneAtOnce], askerApprovalTasks, notProposed)));
 
     const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.
