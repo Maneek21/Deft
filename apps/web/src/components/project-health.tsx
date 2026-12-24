@@ -8,9 +8,8 @@ import { CircleAlert, CircleCheck, CircleX, type LucideIcon } from 'lucide-react
 import useSWR from 'swr';
 import { PROJECT_HEALTH_LABELS, PROJECT_UPDATE_OLD_AFTER_DAYS, projectUpdateAgeDays, type ProjectHealth } from '@deft/shared/project-health';
 import { sessionSWRKey } from '@/lib/session-cache';
+import { marksOf, useProjectList, type HealthMark } from '@/lib/project-list';
 import { fetchScoped, type SessionScope } from './documents/keys';
-
-export type HealthMark = { project_id: string; health: ProjectHealth; created_at: string };
 
 export const HEALTH_LOOK: Record<ProjectHealth, { icon: LucideIcon; tone: string }> = {
   on_track: { icon: CircleCheck, tone: 'done' }, at_risk: { icon: CircleAlert, tone: 'review' }, off_track: { icon: CircleX, tone: 'blocked' },
@@ -42,8 +41,10 @@ export function ProjectHealthPill({ health, since, short = false }: { health: Pr
 
 export const marksKey = (scope: SessionScope) => sessionSWRKey(scope ?? null, '/api/project-health');
 
-/** The mark of each project this person can open, by project. */
+/** The mark of each project this person can open, by project: from the list of projects, or from a server older than this page on its own. */
 export function useProjectHealth(scope: SessionScope): ReadonlyMap<string, HealthMark> {
-  const { data } = useSWR<{ projects?: HealthMark[] }>(marksKey(scope), fetchScoped);
-  return new Map((data?.projects ?? []).map((mark) => [mark.project_id, mark]));
+  const { projects, olderServer } = useProjectList(scope);
+  const { data } = useSWR<{ projects?: HealthMark[] }>(olderServer ? marksKey(scope) : null, fetchScoped);
+  const marks = olderServer ? data?.projects : projects && marksOf(projects);
+  return new Map((marks ?? []).map((mark) => [mark.project_id, mark]));
 }

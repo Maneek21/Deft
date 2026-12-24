@@ -1242,6 +1242,18 @@ test('plain Tasks whose remembered first project is gone opens the first one the
   assert.deepEqual(errors, []);
 });
 
+test('opening a board asks for the projects once, and for nothing about their updates', async (t) => {
+  const listed = { ...PROJECT, can_post_update: true, newest_update: { id: 'n1', health: 'at_risk', note: '<p>Proofs are late</p>', created_at: new Date().toISOString(), edited_at: null, author_id: 'u-priya', author_name: 'Priya Shah' } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board', projects: [listed] });
+  await card(page, 't4').waitFor();
+  const line = page.getByRole('region', { name: 'How this project is doing' });
+  await line.getByText('Proofs are late').waitFor();
+  await line.getByRole('button', { name: 'Add an update' }).waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual([await sent(page, 'GET', '/api/projects'), await sent(page, 'GET', '/api/project-health'), await sent(page, 'GET', '/api/projects/p1/updates')], [1, 0, 0]);
+  assert.deepEqual(errors, []);
+});
+
 test('a remembered first project is read, and not named, when the list of projects cannot be read', async (t) => {
   const { page } = await open(t);
   await card(page, 't4').waitFor();

@@ -360,6 +360,48 @@ test('the marks leave out archived projects and read one update for each project
   assert.deepEqual((await marks(P.guest)).map((row) => row.project_id), [project]);
 });
 
+test('the list of projects gives each reader the newest update and the right to post as the page of updates does', async () => {
+  await post(P.lead, 'on_track', '<p>First</p>');
+  const byLead = (await post(P.lead, 'at_risk', '<p>Second</p>')).body.update.id;
+  await call(P.lead, 'PATCH', at(project, byLead), { health: 'off_track', note: '<p>Corrected</p>' });
+  const gone = (await post(P.owner, 'on_track', '<p>Deleted</p>')).body.update.id;
+  await call(P.owner, 'DELETE', at(project, gone));
+  // Written by somebody the guest of the room shares no room with.
+  await post(P.admin, 'on_track', '<p>From outside</p>', guestLed);
+  await q(`INSERT INTO project_updates (id, org_id, project_id, author_id, health) VALUES ($1, $2, $3, $4, 'on_track')`, [id(), org, archived, P.owner]);
+  await q(`INSERT INTO project_updates (id, org_id, project_id, author_id, health) VALUES ($1, $2, $3, $4, 'on_track')`, [id(), otherOrg, elsewhere, P.outsider]);
+  let compared = 0;
+  const check = async (people: string[], orgId = org) => {
+    for (const user of people) {
+      const rows = (await call(user, 'GET', '/api/projects?include_archived=true', undefined, { org: orgId })).body as any[];
+      const marked = new Map((await marks(user, orgId)).map((row) => [row.project_id, row]));
+      for (const row of rows) {
+        const page = await list(user, row.id, { org: orgId });
+        const [newest] = page.status === 200 ? page.body.updates : [];
+        assert.deepEqual([row.newest_update, row.can_post_update], [
+          newest ? { id: newest.id, health: newest.health, note: newest.note, created_at: newest.created_at, edited_at: row.newest_update?.edited_at, author_id: newest.author_id, author_name: newest.author_name } : null,
+          page.status === 200 && page.body.can_post,
+        ], `${row.name} for ${user}`);
+        assert.equal(row.newest_update !== null && row.newest_update.edited_at !== null, newest?.edited ?? false);
+        assert.ok(!('newest' in row));
+        if (!row.is_archived) {
+          assert.deepEqual(marked.get(row.id), newest && { project_id: row.id, health: newest.health, created_at: newest.created_at, edited_at: row.newest_update.edited_at });
+          compared += 1;
+        }
+      }
+    }
+  };
+  await check([P.owner, P.admin, P.lead, P.member, P.guest, P.guestLead, P.left, P.agent, P.employeeUser, P.scoped]);
+  await check([P.outsider], otherOrg);
+  assert.ok(compared >= 25, `${compared} compared`);
+  const row = async (user: string, where: string) => (await call(user, 'GET', '/api/projects?include_archived=true')).body.find((one: any) => one.id === where);
+  assert.deepEqual([(await row(P.guestLead, guestLed)).newest_update.author_id, (await row(P.guestLead, guestLed)).newest_update.author_name], [null, 'A collaborator']);
+  assert.equal((await row(P.guest, project)).newest_update.author_name, 'Lena Lead');
+  assert.equal((await row(P.owner, project)).newest_update.note, '<p>Corrected</p>');
+  for (const [user, where, may] of [[P.owner, project, true], [P.lead, project, true], [P.member, project, false], [P.guestLead, guestLed, false], [P.agent, agentLed, false],
+    [P.employeeUser, project, false], [P.owner, archived, false]] as const) assert.equal((await row(user, where)).can_post_update, may, `${user} ${where}`);
+});
+
 test('every read of the updates names the workspace, the start of a page too', async () => {
   for (let i = 0; i < 21; i += 1) await q(`INSERT INTO project_updates (id, org_id, project_id, author_id, health) VALUES ($1, $2, $3, $4, 'on_track')`, [id(), org, project, P.lead]);
   const cursor = (await list(P.lead)).body.next_cursor;
