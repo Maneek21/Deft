@@ -14,11 +14,13 @@ test('the list has every zone once, under its current name', () => {
 });
 
 test('two names of one zone are the same zone', () => {
-  for (const [one, other] of [['Asia/Calcutta', 'Asia/Kolkata'], ['Europe/Kiev', 'Europe/Kyiv'], ['Etc/UTC', 'GMT'], ['Europe/Paris', 'Europe/Paris']] as const) {
+  for (const [one, other] of [['Asia/Calcutta', 'Asia/Kolkata'], ['Europe/Kiev', 'Europe/Kyiv'], ['Etc/UTC', 'GMT'], ['US/Eastern', 'America/New_York'],
+    ['Asia/Ulan_Bator', 'Asia/Ulaanbaatar'], ['Europe/Paris', 'Europe/Paris'], ['Made/Up', 'Made/Up']] as const) {
     assert.ok(sameZone(one, other) && sameZone(other, one), one);
   }
   // The same time on the clock does not make them one.
   assert.equal(sameZone('Asia/Kolkata', 'Asia/Colombo'), false);
+  assert.equal(sameZone('Made/Up', 'UTC'), false);
 });
 
 test('a zone is found by any part of its name, now or before', () => {
