@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import { createReminderFromArgs, readReminder, REMINDER_HELP, REMINDER_UNCLEAR, reminderSetNotice } from './reminder-command';
+import { createReminderFromArgs, readReminder, REMINDER_HELP, REMINDER_UNCLEAR, REMINDER_ZONE, reminderSetNotice } from './reminder-command';
 import { interceptsBare } from './slash-command-gate';
 import { getUserTimezone, setUserTimezone } from './time';
 
@@ -168,6 +168,41 @@ const TABLE: ReadonlyArray<readonly [typed: string, at: number | string, text?: 
   ['3:30 tomorrow p.m. call Kai', REMINDER_UNCLEAR],
   ['tomorrow 12:00 midnight call Kai', REMINDER_UNCLEAR],
   ['13:30 a.m. tea', REMINDER_HELP],
+  // A full stop with a letter right after it is part of a word.
+  ...['tomorrow.io demo', 'noon.com order', '3pm.pdf review', '9am.tomorrow check', '15:30.txt review'].map((typed) => [typed, REMINDER_HELP] as const),
+  ['tomorrow.', '2026-12-25 09:00', 'Reminder'],
+  ['tomorrow 3pm.pdf review', REMINDER_UNCLEAR],
+  // A time zone after a clock time.
+  ...['3pm EST call Kai', 'tomorrow 9am UTC deploy', '14:00 GMT check', '3pm UTC+2 call Kai', '3pm GMT-5 call Kai', '3pm UTC+05:30 call Kai', '3pm +02:00 call', '3pm -05:00 call', '3pm +0530 call', '3pm +02 call',
+    '9am tomorrow EST call Kai', '9am EST tomorrow call Kai', 'tomorrow noon CET, call Kai', '3:30 p.m. PST: call Kai', '3pm, EST call Kai', '3pm (EST) call Kai', '3pm EST', 'today 9am EST call Kai',
+    ...'UTC GMT EST EDT CST CDT MST MDT PST PDT CET CEST BST IST JST KST AEST AEDT NZST NZDT SGT HKT'.split(' ').map((zone) => `tomorrow 9am ${zone} call Kai`)].map((typed) => [typed, REMINDER_ZONE] as const),
+  ['9am ist Meeting', '2026-12-25 09:00', 'ist Meeting'],
+  ['3pm IT review', '2026-12-24 15:00', 'IT review'],
+  ['3pm ESTATE papers', '2026-12-24 15:00', 'ESTATE papers'],
+  ['3pm EST-based team', '2026-12-24 15:00', 'EST-based team'],
+  ['3pm: UTC migration', '2026-12-24 15:00', 'UTC migration'],
+  ['3pm +1 for lunch', '2026-12-24 15:00', '+1 for lunch'],
+  ['3pm +44 20 7946 0000', '2026-12-24 15:00', '+44 20 7946 0000'],
+  ['tomorrow UTC deploy', '2026-12-25 09:00', 'UTC deploy'],
+  ['1h UTC deploy', 60, 'UTC deploy'],
+  // A list on the next lines, and a range without its end.
+  ['tomorrow\n- 9am standup\n- 2pm sync', '2026-12-25 09:00', '- 9am standup\n- 2pm sync'],
+  ['3pm\n- 4pm standup', '2026-12-24 15:00', '- 4pm standup'],
+  ['3pm - 4', REMINDER_UNCLEAR],
+  ['3pm – 4', REMINDER_UNCLEAR],
+  ['3pm - 4 reports', '2026-12-24 15:00', '4 reports'],
+  // Only 0 to 59 may be the minutes of an hour.
+  ['1h 99 bottles', 60, '99 bottles'],
+  ['1h 60 bottles', 60, '60 bottles'],
+  ['1h 59 bottles', REMINDER_UNCLEAR],
+  ...['3pm tomorrow.io demo', '3pm tomorrow.Call Kai', '3 p.m. tomorrow.Call Kai'].map((typed) => [typed, REMINDER_HELP] as const),
+  // A word before the time, and a day of the week after it.
+  ...['tomorrow @ 3pm call Kai', 'tomorrow @3pm call Kai', 'tomorrow by 3pm call Kai', 'tomorrow around 3:30pm call Kai', 'tomorrow after 3 pm call Kai', 'tomorrow before noon call Kai', 'tomorrow from 3pm call Kai',
+    'tomorrow (3pm) call Kai', '3pm Friday call Kai', '3pm on Monday call Kai', '15:30, next Tuesday call Kai'].map((typed) => [typed, REMINDER_UNCLEAR] as const),
+  ['tomorrow after lunch call Kai', '2026-12-25 09:00', 'after lunch call Kai'],
+  ['tomorrow @Kai review', '2026-12-25 09:00', '@Kai review'],
+  ["3pm Friday's report", '2026-12-24 15:00', "Friday's report"],
+  ['tomorrow 3pm Friday report', '2026-12-25 15:00', 'Friday report'],
   // No time.
   ...['check email', 'someday call Kai', '', '0m tea', '30 check email', '5 months review', 'tomorrowish call Kai', '999999999999999h tea']
     .map((typed) => [typed, REMINDER_HELP] as const),
@@ -194,6 +229,12 @@ test('a refusal names two forms, and both are read', () => {
     assert.equal(forms.length, 2, message);
     for (const form of forms) assert.equal((read(form) as string[])[1], 'check email', form);
   }
+});
+
+test('a time zone is answered with a form that is read', () => {
+  setUserTimezone('America/New_York');
+  assert.match(REMINDER_ZONE, /your own time zone/);
+  assert.deepEqual(read(/"\/remind ([^"]+)"/.exec(REMINDER_ZONE)![1]!), ['2026-12-25T20:00:00.000Z', 'check email']);
 });
 
 test('an ordinary text never changes the time before it and never loses a word', () => {
