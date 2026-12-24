@@ -2536,7 +2536,6 @@ taskRoutes.patch('/:id', async (c) => {
             assignee_id: updated.assignee_id,
             activity_id: statusActivityId,
             notice_id: statusNoticeId,
-            handed_over: assigneeActuallyChanged,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
         }
@@ -2681,7 +2680,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (heldEffectsJobId) {
       // The change is saved; without the release the job runs when its hold is over.
-      await releaseTaskStatusEffects(heldEffectsJobId)
+      await releaseTaskStatusEffects(heldEffectsJobId, agentDispatchOnUpdate?.queued)
         .catch(() => console.warn('[tasks] status effects not released early'));
     }
 

@@ -35,18 +35,14 @@ export async function handleTaskStatusEffects(job: JobData): Promise<void> {
 
   // The changes of one task are told in the order they were made. The claim
   // already keeps that order (dequeueJob); this is the safety net.
-  const { rows: [self] } = await db.execute<{ too_old: boolean; waits: boolean }>(sql`
-    SELECT self.created_at < now() - interval '24 hours' AS too_old, EXISTS (
+  const { rows: [self] } = await db.execute<{ waits: boolean }>(sql`
+    SELECT EXISTS (
       SELECT 1 FROM job_queue earlier
       WHERE earlier.queue = self.queue AND earlier.name = self.name AND earlier.org_id = self.org_id
         AND earlier.status IN ('pending', 'running')
         AND earlier.data->>'task_id' = self.data->>'task_id'
         AND (earlier.created_at, earlier.id) < (self.created_at, self.id)) AS waits
     FROM job_queue self WHERE self.id = ${job.id}`);
-  if (self?.too_old) {
-    console.warn('[task-status-effects] skipped a change older than 24 hours');
-    return;
-  }
   if (self?.waits) throw new RetryLaterJobError('an earlier change of this task comes first', 1_000);
 
   if (!change.applied) await apply(job, change, orgId);

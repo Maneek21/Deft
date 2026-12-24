@@ -22,8 +22,8 @@ export type TaskStatusEffects = {
   activity_id: string;
   /** The id the assignee's notice takes, so a repeated run finds it. */
   notice_id: string;
-  /** The same request gave the task to this assignee: an agent hears of both in the handover. */
-  handed_over: boolean;
+  /** The same request handed the task to this agent, which hears of both in the handover. Set at the release. */
+  handed_over?: boolean;
 };
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -59,9 +59,12 @@ export async function enqueueTaskStatusEffects(
   return id;
 }
 
-/** Let a held job run now. */
-export async function releaseTaskStatusEffects(jobId: string): Promise<void> {
-  await db.update(jobQueue).set({ run_at: sql`now()` })
+/** Let a held job run now. `handedOver`: an agent was handed the task and needs no second event. */
+export async function releaseTaskStatusEffects(jobId: string, handedOver = false): Promise<void> {
+  await db.update(jobQueue).set({
+    run_at: sql`now()`,
+    ...(handedOver ? { data: sql`${jobQueue.data} || '{"handed_over": true}'::jsonb` } : {}),
+  })
     .where(and(eq(jobQueue.id, jobId), eq(jobQueue.status, 'pending')))
     .returning({ woke: queueWakeReturning() });
 }

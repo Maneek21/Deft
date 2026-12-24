@@ -863,6 +863,24 @@ test('a remembered key still has to match the submitted key and the active row',
   }
 });
 
+test('a key withdrawn while it is compared gets no answer and shows no sign of life', async (t) => {
+  const window = program('key');
+  await window.connect();
+  await heardSecondsAgo(60);
+  // The same key under another hash is not remembered: it is compared again.
+  await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${await bcrypt.hash(bearer, 4)}
+    WHERE agent_employee_id = ${employeeId} AND is_active`);
+  const compare = bcrypt.compare.bind(bcrypt) as (key: string, hash: string) => Promise<boolean>;
+  const compared = t.mock.method(bcrypt, 'compare', async (key: string, hash: string) => {
+    const same = await compare(key, hash);
+    await db.execute(sql`UPDATE agent_channel_tokens SET is_active = false, revoked_at = now() WHERE agent_employee_id = ${employeeId}`);
+    return same;
+  });
+  assert.equal((await window.look()).status, 401);
+  assert.ok(compared.mock.calls.length > 0);
+  assert.ok(Date.now() - new Date((await connection()).last_seen_at!).getTime() > 50_000, 'not heard from');
+});
+
 test('a wrong key with a known prefix is compared once per request and refused as before', async (t) => {
   const window = program('key');
   await window.connect();

@@ -264,6 +264,15 @@ test('an agent given the task with a new status hears of it once', async () => {
   assert.deepEqual((await events(id)).filter((event) => event.kind === 'task.status_changed').map((event) => event.new), ['in_review']);
 });
 
+test('an agent given a task that the same change closes gets no handover, and hears of the closing', async () => {
+  for (const status of ['done', 'cancelled']) {
+    const id = await task();
+    await patch(id, { assignee_id: agent, status });
+    await drain();
+    assert.deepEqual((await events(id)).map((event) => [event.kind, event.new]), [['task.status_changed', status]]);
+  }
+});
+
 test('a task deleted in between tells nobody', async () => {
   const id = await task({ assignee: member });
   await patch(id, { status: 'done' });
@@ -641,15 +650,14 @@ test('at most two of these jobs run at once', async () => {
   assert.deepEqual([most, rows], [2, [{ status: 'completed', n: 2 }, { status: 'pending', n: 1 }]]);
 });
 
-test('a job older than a day tells nobody', async (t) => {
+test('a job that waited for days still tells everyone', async () => {
   const id = await task({ assignee: agent });
   await patch(id, { status: 'done' });
-  await c.query(`UPDATE job_queue SET created_at=now()-interval '25 hours' WHERE org_id=$1`, [org]);
-  const warned = t.mock.method(console, 'warn', () => undefined);
+  await c.query(`UPDATE job_queue SET created_at=now()-interval '3 days' WHERE org_id=$1`, [org]);
   await drain();
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await events(id), await lines(id), await ruleJobs(id)], [[], [], [], 0]);
-  assert.deepEqual(warned.mock.calls.map((call) => call.arguments), [['[task-status-effects] skipped a change older than 24 hours']]);
+  assert.deepEqual((await events(id)).map((event) => event.new), ['done']);
+  assert.equal((await lines(id)).length, 1);
 });
 
 test('a change in a project deleted since tells nobody', async () => {
