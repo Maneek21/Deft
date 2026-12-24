@@ -6,8 +6,8 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { test } from 'node:test';
-import { and, eq, inArray } from 'drizzle-orm';
+import { mock, test } from 'node:test';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { isSafeTestDatabaseTarget } from './fixtures/safe-test-database-target.js';
 
@@ -17,6 +17,16 @@ type Role = 'owner' | 'admin' | 'member' | 'guest';
 test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATABASE_URL on a disposable test database', timeout: 180_000 }, async (t) => {
   const { db, closeDb } = await import('../src/lib/db.js');
   const { attentionItems, notifications, orgs, orgMembers, spaceMembers, spaces, users } = await import('@deft/db/schema');
+  // The real Inbox, except that it cannot be reached for the people named here.
+  const unreachable = new Set<string>();
+  const attention = await import('../src/lib/attention.js');
+  mock.module(new URL('../src/lib/attention.ts', import.meta.url).href, { namedExports: {
+    ...attention,
+    syncNotificationToAttention: async (...args: Parameters<typeof attention.syncNotificationToAttention>) => {
+      if (unreachable.has(args[0].user_id)) throw new Error('unreachable');
+      return attention.syncNotificationToAttention(...args);
+    },
+  } });
   const { memberRoutes } = await import('../src/routes/members.js');
   const { spaceRoutes } = await import('../src/routes/spaces.js');
   const { notifyOwnersOfGeneralGuests } = await import('../src/lib/general-guests.js');
@@ -56,6 +66,9 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
   const keep = (org: Workspace, userId: string, guestIds: string[], roomId = org.generalId) =>
     ask(org, userId, 'POST', '/api/members/general-guests/keep', { room_id: roomId, guest_ids: guestIds });
   const notices = (org: Workspace) => db.select().from(notifications).where(eq(notifications.org_id, org.orgId));
+
+  /** The answer, or null when it does not come while something is held. */
+  const inTime = <T>(answer: Promise<T>) => Promise.race([answer, new Promise<null>((resolve) => { setTimeout(resolve, 4_000, null); })]);
 
   await t.test('owner and admin see the guests by name; a member and a guest are refused', async () => {
     const org = await workspace();
@@ -116,6 +129,122 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
     const elsewhere = await org.guest('Elsewhere Guest');
     assert.equal((await ask(org, org.ownerId, 'POST', `/api/spaces/${other}/members`, { user_id: elsewhere })).status, 201);
     assert.deepEqual(await names(org), ['Elsewhere Guest']);
+  });
+
+  await t.test('a guest another guest adds is still to be decided on', async () => {
+    const org = await workspace();
+    const [ana, asked] = [await org.guest('Ana Guest'), await org.person('Asked In', 'guest')];
+    // A guest adds only people they already share a room with.
+    const other = randomUUID();
+    await db.insert(spaces).values({ id: other, org_id: org.orgId, name: 'client room', type: 'public', created_by: org.ownerId });
+    await org.seat(ana, other);
+    await org.seat(asked, other);
+    const add = (actor: string) => ask(org, actor, 'POST', `/api/spaces/${org.generalId}/members`, { user_id: asked });
+    assert.equal((await add(ana)).status, 201);
+    assert.deepEqual(await names(org), ['Ana Guest', 'Asked In']);
+    assert.equal((await ask(org, org.ownerId, 'DELETE', `/api/spaces/${org.generalId}/members/${asked}`)).status, 200);
+    assert.equal((await add(org.adminId)).status, 201);
+    assert.deepEqual(await names(org), ['Ana Guest'], 'an admin who adds them decides');
+  });
+
+  await t.test('adding someone who is not a guest does not read the choices', async () => {
+    const org = await workspace();
+    const newcomer = await org.person('New Member', 'member');
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE`);
+      const added = await inTime(ask(org, org.ownerId, 'POST', `/api/spaces/${org.generalId}/members`, { user_id: newcomer }));
+      assert.equal(added?.status, 201, 'it does not wait for the audit log');
+    });
+  });
+
+  await t.test('a member made a guest is one to decide on', async () => {
+    const org = await workspace();
+    assert.deepEqual(await names(org), []);
+    assert.equal((await ask(org, org.ownerId, 'PATCH', `/api/members/${org.memberId}`, { role: 'guest' })).status, 200);
+    assert.deepEqual(await names(org), ['Priya Member']);
+  });
+
+  await t.test('while the maker of the room is gone, an owner takes guests out of it, and nobody else does', async () => {
+    const org = await workspace();
+    const second = await org.person('Omar Owner', 'owner'); // not in the room
+    const [ana, ben] = [await org.guest('Ana Guest'), await org.guest('Ben Guest')];
+    const other = randomUUID();
+    await db.insert(spaces).values({ id: other, org_id: org.orgId, name: 'client room', type: 'public', created_by: org.ownerId });
+    for (const id of [second, ana]) await org.seat(id, other);
+    const remove = async (actor: string, target: string, roomId = org.generalId) => {
+      const answer = await ask(org, actor, 'DELETE', `/api/spaces/${roomId}/members/${target}`);
+      return [answer.status, answer.json.code];
+    };
+    const removers = async (id: string) => { const { json } = await read(org, id); return [json.can_remove, json.remover_name]; };
+    const FORBIDDEN = [403, 'FORBIDDEN'];
+
+    // The maker is here: only they can.
+    assert.deepEqual([await remove(second, ana), await removers(second)], [FORBIDDEN, [false, 'Olga Owner']]);
+
+    await db.update(orgMembers).set({ is_active: false }).where(and(eq(orgMembers.org_id, org.orgId), eq(orgMembers.user_id, org.ownerId)));
+    assert.deepEqual([await removers(second), await removers(org.adminId)], [[true, null], [false, null]]);
+    for (const [actor, target, roomId, why] of [
+      [org.adminId, ana, org.generalId, 'an admin'], [org.memberId, ana, org.generalId, 'a member'], [ben, ana, org.generalId, 'a guest'],
+      [second, org.memberId, org.generalId, 'someone who is not a guest'], [second, org.adminId, org.generalId, 'an admin as target'],
+      [second, ana, other, 'another room'],
+    ] as const) assert.deepEqual(await remove(actor, target, roomId), FORBIDDEN, why);
+
+    // An owner elsewhere, with a general room in the same state.
+    const elsewhere = await workspace();
+    const theirs = await elsewhere.guest('Their Guest');
+    await db.update(spaces).set({ created_by: null }).where(eq(spaces.id, elsewhere.generalId));
+    assert.deepEqual(await remove(second, theirs, elsewhere.generalId), FORBIDDEN);
+    assert.equal((await ask(elsewhere, elsewhere.ownerId, 'DELETE', `/api/spaces/${org.generalId}/members/${ana}`)).status, 403);
+
+    assert.deepEqual(await names(org, second), ['Ana Guest', 'Ben Guest'], 'nobody left by a refused try');
+    assert.deepEqual(await remove(second, ana), [200, undefined]);
+    assert.deepEqual(await names(org, second), ['Ben Guest']);
+    assert.deepEqual(await remove(second, ana), [404, 'NOT_FOUND']);
+
+    // A room that names nobody is the same.
+    await db.update(spaces).set({ created_by: null }).where(eq(spaces.id, org.generalId));
+    assert.deepEqual(await removers(second), [true, null]);
+    assert.deepEqual(await remove(second, ben), [200, undefined]);
+
+    // The maker is back: it is theirs again.
+    await db.update(orgMembers).set({ is_active: true }).where(and(eq(orgMembers.org_id, org.orgId), eq(orgMembers.user_id, org.ownerId)));
+    await db.update(spaces).set({ created_by: org.ownerId }).where(eq(spaces.id, org.generalId));
+    const cleo = await org.guest('Cleo Guest');
+    assert.deepEqual([await remove(second, cleo), await remove(org.ownerId, cleo)], [FORBIDDEN, [200, undefined]]);
+  });
+
+  await t.test('with other default rooms, only the general one counts, and the others keep nobody waiting', async () => {
+    const org = await workspace();
+    const room = async (name: string, values: Partial<typeof spaces.$inferInsert>) => {
+      const id = randomUUID();
+      await db.insert(spaces).values({ id, org_id: org.orgId, name, type: 'public', is_default: true, created_by: null, ...values });
+      return id;
+    };
+    const news = await room('news', {});
+    const board = await room('board', { type: 'private', created_at: new Date(Date.now() - 86_400_000) });
+    const ana = await org.person('Ana Guest', 'guest');
+    for (const id of [news, board]) await org.seat(ana, id);
+    assert.deepEqual((await read(org, org.ownerId)).json.guests, []);
+    for (const id of [news, board]) assert.equal((await ask(org, org.ownerId, 'DELETE', `/api/spaces/${id}/members/${ana}`)).status, 403);
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`deft-general-guests:${org.orgId}`}, 0))`);
+      assert.equal(await inTime(notifyOwnersOfGeneralGuests().then(() => 'done')), 'done', 'it does not ask for the workspace\'s lock');
+    });
+    assert.equal((await notices(org)).length, 0);
+    await org.seat(ana);
+    await notifyOwnersOfGeneralGuests();
+    assert.deepEqual([(await notices(org)).map((row) => row.title), (await read(org, org.ownerId)).json.room.name], [['1 guest can read #general'], 'general']);
+  });
+
+  await t.test('a notice that cannot be passed on does not stop the others', async () => {
+    const org = await workspace();
+    const second = await org.person('Omar Owner', 'owner');
+    await org.guest('Ana Guest');
+    unreachable.add(org.ownerId);
+    await notifyOwnersOfGeneralGuests();
+    const items = await db.select().from(attentionItems).where(eq(attentionItems.org_id, org.orgId));
+    assert.deepEqual(items.map((item) => item.user_id), [second]);
+    assert.equal((await notices(org)).length, 2);
   });
 
   await t.test('another workspace is neither seen nor changed', async () => {

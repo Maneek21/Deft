@@ -897,7 +897,7 @@ export default function MembersPage() {
         )}
 
         {/* The person beside the list may be the one who left the room. */}
-        {isAdmin && <GeneralGuestsNotice people={members} onRemoved={(id) => void fetchDetail(id)} />}
+        {isAdmin && (members.length > 0 || directoryFailed) && <GeneralGuestsNotice people={members} onRemoved={(id) => void fetchDetail(id)} />}
 
         {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel

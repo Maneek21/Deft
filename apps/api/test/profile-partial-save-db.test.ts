@@ -76,6 +76,37 @@ test('a save changes only what it sends', { skip: !databaseUrl && 'needs DEFT_TE
     assert.deepEqual(await status(), [null, 'In the field', null]);
   });
 
+  await t.test('a marker or a text alone takes nothing from Do Not Disturb', async () => {
+    for (const [sent, kept] of [
+      [{ text: 'In the field' }, [null, 'In the field', null]], [{ emoji: '🥪' }, ['🥪', null, null]], [{ text: null }, [null, null, null]],
+      [{ emoji: '🥪', expires_at: later }, ['🥪', null, later]],
+      [{ expires_at: later }, ['🌙', 'Do Not Disturb', later]],
+    ] as const) {
+      await save('/api/users/dnd', { enabled: true });
+      assert.equal((await save('/api/users/status', sent)).status, 200);
+      assert.deepEqual(await status(), kept, JSON.stringify(sent));
+    }
+    // One that is over gives nothing either, also when only its marker is replaced.
+    await save('/api/users/status', { ...lunch, expires_at: new Date(Date.now() - 60_000).toISOString() });
+    await save('/api/users/status', { emoji: '🥪' });
+    assert.deepEqual(await status(), ['🥪', null, null]);
+  });
+
+  await t.test('spaces around a marker and a text go, only spaces is empty, and both have a longest length', async () => {
+    await save('/api/users/status', { emoji: ' 🍜 ', text: '  Lunch  ', expires_at: later });
+    assert.deepEqual(await status(), ['🍜', 'Lunch', later]);
+    await save('/api/users/status', { emoji: '  ', text: ' \n ' });
+    assert.deepEqual(await status(), [null, null, null]);
+    const [marker, text] = ['m'.repeat(32), 't'.repeat(10_000)];
+    assert.equal((await save('/api/users/status', { emoji: ` ${marker} `, text: ` ${text} ` })).status, 200);
+    assert.deepEqual(await status(), [marker, text, null]);
+    for (const body of [{ emoji: `${marker}m` }, { text: `${text}t` }]) {
+      const answer = await save('/api/users/status', body);
+      assert.deepEqual([answer.status, answer.json.code], [400, 'VALIDATION_ERROR']);
+    }
+    assert.deepEqual(await status(), [marker, text, null], 'a refused one changes nothing');
+  });
+
   await t.test('emptying the marker and the text clears the end time', async () => {
     await save('/api/users/status', lunch);
     await save('/api/users/status', { emoji: null, text: null });
