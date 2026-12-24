@@ -61,6 +61,7 @@ jobs:
 
   android-build:
     name: Android build and unit tests
+    if: ${{ !endsWith(github.ref_name, '-ios') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults: { run: { working-directory: mobile/android } }
@@ -110,6 +111,7 @@ jobs:
 
   android-ui:
     name: Android UI tests
+    if: ${{ !endsWith(github.ref_name, '-ios') }}
     needs: [deft, android-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -166,6 +168,7 @@ jobs:
 
   ios-build:
     name: iPhone build and unit tests
+    if: ${{ !endsWith(github.ref_name, '-android') }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -187,6 +190,7 @@ jobs:
 
   ios-ui:
     name: iPhone UI tests
+    if: ${{ !endsWith(github.ref_name, '-android') }}
     needs: [deft, ios-build]
     runs-on: macos-26
     timeout-minutes: 30
