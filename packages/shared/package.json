@@ -10,13 +10,19 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./ai-config": "./src/ai-config.ts",
+    "./appearance": "./src/appearance.ts",
+    "./capabilities": "./src/capabilities.ts",
+    "./memory-scope": "./src/memory-scope.ts",
     "./modules": "./src/modules.ts",
     "./module-issues": "./src/module-issues.ts",
+    "./native-mentions": "./src/native-mentions.ts",
     "./resources": "./src/resources.ts",
     "./resources-v2": "./src/resources-v2.ts",
     "./schemas": "./src/schemas.ts",
     "./rich-text": "./src/rich-text.ts",
-    "./task-refs": "./src/task-refs.ts"
+    "./task-refs": "./src/task-refs.ts",
+    "./task-view-config": "./src/task-view-config.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

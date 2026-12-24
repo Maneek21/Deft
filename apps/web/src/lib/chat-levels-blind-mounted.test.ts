@@ -46,7 +46,7 @@ async function bundle(contents: string, stubs: Record<string, string> = {}): Pro
 // ChatContext, serialWrites and SpaceChat itself are production modules, with no source extraction.
 const nullExports = (...names: string[]) => names.map(name => `export const ${name} = () => null;`).join('\n');
 const CHAT_STUBS: Record<string, string> = {
-  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") }; export const parseRetryAfterMs = () => 0; export const refreshBackoffDelayMs = () => 1000;',
+  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") }; export const hasReadAhead = () => false; export const parseRetryAfterMs = () => 0; export const refreshBackoffDelayMs = () => 1000;',
   '@/lib/socket': 'export const getSocket = () => { throw new Error("No live socket is expected in this fixture"); };',
   '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false; export const openDeftyDmOutcome = async () => ({ ok: false }); export const deftyOpenProblem = () => null;',
   '@/lib/auth-context': 'export const useAuth = () => ({ user: { id: "fern", name: "Fern Vale" }, sessionCacheScope: "hostile-fictional-session" });',

@@ -2,7 +2,7 @@ import { ResourceContentDeclarationsSchema, type ResourceContentPolicy } from '.
 import { DeftExperienceRendererProfileSchema, type DeftExperienceRendererProfile } from '../../../../packages/app-kit/src/experience';
 import { RecordStoreDeclarationsSchema, type RecordStoreDeclaration } from '../../../../packages/app-kit/src/app-data';
 import { OwnerConnectionPolicyDeclarationsSchema, type OwnerConnectionPolicyDeclaration } from '../../../../packages/app-kit/src/owner-connection-policy';
-import { canonicalCapabilityJson } from '@deft/shared';
+import { canonicalCapabilityJson } from '@deft/shared/capabilities';
 import { normalizeExperiencePrivateCustody, type ExperiencePrivateCustodyReview } from './app-experience-session';
 import { readableErrorLines, readableErrorText } from './modules';
 

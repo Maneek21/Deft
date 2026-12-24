@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   appAutomationDefinitions,
   appAutomationFires,
@@ -100,6 +100,15 @@ export async function listAppAutomationDefinitionsWithExecutor(
     .limit(input.limit);
 }
 
+/** An active definition within its approved validity window. */
+export function eligibleAppAutomationDefinitionSql(at: Date): SQL {
+  return and(
+    eq(appAutomationDefinitions.state, 'active'),
+    lte(appAutomationDefinitions.valid_from, at),
+    gt(appAutomationDefinitions.valid_until, at),
+  )!;
+}
+
 /**
  * Host-scheduler read across organizations. Results are eligibility-filtered,
  * deterministically ordered, cursor-pageable, and hard bounded so a singleton
@@ -124,9 +133,7 @@ export async function listEligibleAppAutomationDefinitionsWithExecutor(
     )
     : undefined;
   return executor.select().from(appAutomationDefinitions).where(and(
-    eq(appAutomationDefinitions.state, 'active'),
-    lte(appAutomationDefinitions.valid_from, input.eligible_at),
-    gt(appAutomationDefinitions.valid_until, input.eligible_at),
+    eligibleAppAutomationDefinitionSql(input.eligible_at),
     cursorCondition,
   )).orderBy(
     asc(appAutomationDefinitions.org_id),

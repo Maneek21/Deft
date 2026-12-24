@@ -31,6 +31,7 @@ import { orgRoutes } from './routes/org.js';
 import { icsRoutes, icsPublicRoutes } from './routes/ics.js';
 import { inviteRoutes } from './routes/invites.js';
 import { uploadRoutes, fileServingRoutes } from './routes/upload.js';
+import { avatarRoutes } from './routes/avatars.js';
 import { memberRoutes } from './routes/members.js';
 import { projectRoutes } from './routes/projects.js';
 import { taskRoutes } from './routes/tasks.js';
@@ -147,6 +148,7 @@ import {
   mcpLimiter,
   registerUploadLimits,
   uploadLimiter,
+  avatarLimiter,
   defaultLimiter,
   webhookLimiter,
   channelHookIpLimiter,
@@ -173,6 +175,8 @@ const corsPolicy = cors({
     'X-Email-Filename',
     // A drive file's name on upload (routes/drive-files.ts), percent-encoded.
     'X-Deft-File-Name',
+    // Asks for a picture's small preview (routes/upload.ts); in the answer, the full picture's size.
+    'X-Deft-Picture',
     'X-Email-Draft-Revision',
     'Idempotency-Key',
     'Content-Type',
@@ -189,6 +193,7 @@ const corsPolicy = cors({
     'Content-Disposition',
     'X-Content-Type-Options',
     'X-Deft-Error-Reference',
+    'X-Deft-Picture',
     'Retry-After',
     'WWW-Authenticate',
     'Mcp-Session-Id',
@@ -336,6 +341,9 @@ app.route('/api/app-data', appDataActionRoutes);
 // (HMAC-SHA256 single-use X-Deft-Upload-Token issued by drive_upload_prepare).
 app.use('/api/mcp-drive-upload/*', uploadLimiter);
 app.route('/api/mcp-drive-upload', mcpDriveUploadRoutes);
+// A list of many people reads one small picture each: their own budget, so they never use up the app's.
+app.use('/api/avatars/*', authMiddleware, avatarLimiter);
+app.route('/api/avatars', avatarRoutes);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentRouteLimiter);

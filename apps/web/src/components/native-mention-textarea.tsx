@@ -1,7 +1,7 @@
 'use client';
 import { useRef, useState, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
-import { nativeMentionToken } from '@deft/shared';
+import { nativeMentionToken } from '@deft/shared/native-mentions';
 import { NativeMentionPopup, type NativeMentionPopupRef } from './editor/native-mention-popup';
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 

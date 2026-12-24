@@ -66,6 +66,11 @@ type Action = {
   has_receipt?: boolean;
 };
 
+/** What an action was about. A document's title is kept as its size only (an object), so only text is shown. */
+function loggedSubject(params: Action['params']): string {
+  return [params?.title, params?.task_identifier, params?.space_name].find((value) => typeof value === 'string' && value) ?? '';
+}
+
 type Employee = PersonalAgentFacts & AgentContact & {
   id: string;
   name: string;
@@ -673,7 +678,7 @@ export default function AgentSettingsPage() {
                 </span>
                 <span style={{ color: 'var(--foreground)' }}>{labels[a.action] || a.action}</span>
                 <span className="order-last w-full truncate sm:order-none sm:w-auto sm:flex-1" style={{ color: 'var(--muted)' }}>
-                  {a.params?.title || a.params?.task_identifier || a.params?.space_name || ''}
+                  {loggedSubject(a.params)}
                 </span>
                 <span
                   className="px-1.5 py-0.5 rounded text-[11px] font-medium"

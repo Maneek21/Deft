@@ -1564,7 +1564,7 @@ test('load (paired simulation, reply workload): real replies with same-space wai
     assert.equal(summary.pickupCauses.successful, total, `${side}: every pickup attributed`);
   }
   assert.equal(result.notices.leaseOrHint, 0, 'no lease end, hint or release notice is sent any more');
-  assert.ok(result.notices.releaseWake >= 0 && result.notices.releaseWake <= total / 2, 'at most one release wake per waiting reply');
+  assert.ok(result.notices.releaseWake >= 0 && result.notices.releaseWake <= total, 'at most one release wake per finished reply');
   assert.ok(replyFallbackShare <= 0.01,
     `NOT LOWER: ${fresh.pickupCauses.fallbackConservative}/${fresh.pickupCauses.successful} new reply pickups had a fallback among their run's causes`);
   assert.ok(fresh.statementsPerHour < old.statementsPerHour,

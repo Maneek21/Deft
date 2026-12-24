@@ -413,18 +413,19 @@ export function isOnlyForItsOwner(
   return isOwnAgent(employee.runtime_kind) || runsPersonalProgram;
 }
 
-/** Only the current owner may invoke a personal agent. Lookup failures deny access. */
+/** Only the current owner may invoke a personal agent. Lookup failures deny access. Inside a transaction, pass it as `reader`. */
 export async function canActorInvokeEmployee(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'> & { id: string },
   actorId: string,
+  reader: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
   const actorUserId = actorId?.trim();
   if (!orgId || !actorUserId) return false;
   try {
-    if (await actorIsCurrentAgentOwner(db, orgId, employee, actorUserId)) return true;
-    if (!(await isSharedWithActor(orgId, employee, actorUserId))) return false;
-    return !(await answersOnlyItsOwner(orgId, employee.id));
+    if (await actorIsCurrentAgentOwner(reader, orgId, employee, actorUserId)) return true;
+    if (!(await isSharedWithActor(orgId, employee, actorUserId, reader))) return false;
+    return !(await answersOnlyItsOwner(orgId, employee.id, reader));
   } catch {
     return false;
   }
@@ -435,6 +436,7 @@ async function isSharedWithActor(
   orgId: string,
   employee: Pick<AgentAccessEmployeeShape, 'created_by' | 'runtime_kind' | 'heartbeat_overrides' | 'project_ids'>,
   actorUserId: string,
+  reader: Pick<typeof db, 'select'>,
 ): Promise<boolean> {
   const policy = readAgentAccessPolicy(employee);
   // The owner has already been checked. Only ordinary sharing can grant access here.
@@ -443,7 +445,7 @@ async function isSharedWithActor(
 
   if (policy.preset !== 'team' || policy.allowed_team_ids.length === 0) return false;
 
-  const memberships = await db
+  const memberships = await reader
     .select({ team_id: teamMembers.team_id })
     .from(teamMembers)
     .innerJoin(teams, eq(teams.id, teamMembers.team_id))

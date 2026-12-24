@@ -3,15 +3,16 @@ set -eu
 
 api_pid=''
 web_pid=''
+sleep_pid=''
 
 stop_children() {
-  for child_pid in "$api_pid" "$web_pid"; do
+  for child_pid in "$api_pid" "$web_pid" "$sleep_pid"; do
     if [ -n "$child_pid" ]; then
       kill -TERM "$child_pid" 2>/dev/null || true
     fi
   done
 
-  for child_pid in "$api_pid" "$web_pid"; do
+  for child_pid in "$api_pid" "$web_pid" "$sleep_pid"; do
     if [ -n "$child_pid" ]; then
       wait "$child_pid" 2>/dev/null || true
     fi
@@ -55,7 +56,8 @@ if [ "${1:-}" != servers ]; then
   fi
 fi
 
-(cd /app/apps/api && exec node --import tsx src/server.ts) &
+# The image holds the API's sources already compiled; the first import finds them for tsx.
+(cd /app/apps/api && exec node --import /app/scripts/use-api-compile-cache.mjs --import tsx src/server.ts) &
 api_pid=$!
 
 # Keep idle connections open longer than a reverse proxy's (Caddy: 120 s), as the API does.
@@ -71,7 +73,11 @@ while :; do
     if wait "$web_pid"; then child_status=0; else child_status=$?; fi
     break
   fi
-  sleep 0.1
+  # Waiting for a background sleep lets TERM and INT run their trap at once.
+  sleep 1 &
+  sleep_pid=$!
+  wait "$sleep_pid" || true
+  sleep_pid=''
 done
 
 stop_children

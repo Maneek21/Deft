@@ -10,7 +10,8 @@ const listeners = new Map<string, Set<Listener>>();
 const emitted: Array<{ event: string; args: unknown[] }> = [];
 
 const socket = {
-  connected: true,
+  // A test sets this before the page's script runs, for a page that opens without a connection.
+  connected: typeof window === 'undefined' || !window.__deftOffline,
   on(event: string, listener: Listener) {
     const bucket = listeners.get(event) ?? new Set<Listener>();
     bucket.add(listener);
@@ -57,6 +58,7 @@ declare global {
     __deftEmitted?: typeof emittedEvents;
     __deftSocket?: typeof socket;
     __deftSocketToken?: string;
+    __deftOffline?: boolean;
   }
 }
 

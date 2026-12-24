@@ -366,9 +366,10 @@ export async function createComment(userId: string, orgId: string, documentId: s
     return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
   });
   await tryCommentNotices(notices);
+  let cannotOpen: string[] = [];
   if (notices?.mentioned.length) {
     const anchorMeta = extractDocumentCommentAnchorMetadata(resolvedTarget.blockId, resolvedTarget.anchor);
-    await tryDispatchMentionedAgentsOnDocumentComment({
+    cannotOpen = await tryDispatchMentionedAgentsOnDocumentComment({
       orgId,
       documentId,
       commentId: id,
@@ -381,7 +382,7 @@ export async function createComment(userId: string, orgId: string, documentId: s
       mentionedUserIds: notices.mentioned,
     });
   }
-  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
+  return { id, ...(await accessNoticeFor(orgId, userId, notices, cannotOpen)) };
 }
 
 /** A reply by `userId` (comment or above) in a live thread of the document. */
@@ -413,9 +414,10 @@ export async function replyToComment(
   });
   await tryCommentNotices(notices);
   const followed = notices?.mentioned.length ? null : await agentToFollow(orgId, userId, thread, id, text);
+  let cannotOpen: string[] = [];
   if (notices?.mentioned.length || followed) {
     const anchorMeta = extractDocumentCommentAnchorMetadata(thread.block_id, thread.anchor);
-    await tryDispatchMentionedAgentsOnDocumentComment({
+    cannotOpen = await tryDispatchMentionedAgentsOnDocumentComment({
       orgId,
       documentId,
       commentId,
@@ -429,7 +431,7 @@ export async function replyToComment(
       followed: followed !== null,
     });
   }
-  return { id, ...(await accessNoticeFor(orgId, userId, notices)) };
+  return { id, ...(await accessNoticeFor(orgId, userId, notices, cannotOpen)) };
 }
 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
@@ -901,9 +903,11 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
   }
 }
 
-/** For the writer alone: the agents their comment mentions that they may not use. */
-async function accessNoticeFor(orgId: string, writerId: string, notices: CommentNoticeJob | null): Promise<{ agent_access_notice?: string }> {
-  const notice = await agentAccessNotice(orgId, writerId, notices?.mentioned ?? []);
+/** For the writer alone: the agents their comment mentions that they may not use, and those asked that cannot open the document. */
+async function accessNoticeFor(
+  orgId: string, writerId: string, notices: CommentNoticeJob | null, cannotOpen: readonly string[],
+): Promise<{ agent_access_notice?: string }> {
+  const notice = await agentAccessNotice(orgId, writerId, notices?.mentioned ?? [], cannotOpen);
   return notice ? { agent_access_notice: notice } : {};
 }
 
@@ -928,14 +932,19 @@ async function agentToFollow(
   }
 }
 
-/** After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Never throws. */
+/**
+ * After the commit: dispatch Agent Channel events for any active agents mentioned in a human comment/reply. Says which
+ * of them (user ids) were not told because they cannot open the document. Never throws.
+ */
 async function tryDispatchMentionedAgentsOnDocumentComment(
   params: DispatchMentionedAgentsOnDocumentCommentParams,
-): Promise<void> {
+): Promise<string[]> {
   try {
-    await dispatchMentionedAgentsOnDocumentComment(params);
+    const { skipped } = await dispatchMentionedAgentsOnDocumentComment(params);
+    return skipped.filter((agent) => agent.reason === 'no_document_access').map((agent) => agent.userId);
   } catch {
     console.error('[document-comments] failed to dispatch mentioned agent channel events');
+    return [];
   }
 }
 

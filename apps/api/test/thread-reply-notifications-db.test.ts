@@ -11,6 +11,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -37,6 +38,7 @@ async function post(actor: string, space: string, content: string, parentId?: st
   });
   const text = await response.text();
   assert.equal(response.status, 201, text);
+  await settleMessageAlerts(orgId);
   return JSON.parse(text).id as string;
 }
 

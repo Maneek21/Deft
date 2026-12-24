@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { usePathname } from 'next/navigation';
-import { DEFAULT_HIGHLIGHT, type Highlight, type ThemeMode } from '@deft/shared';
+import { DEFAULT_HIGHLIGHT, type Highlight, type ThemeMode } from '@deft/shared/appearance';
 import { saveAppearance } from '@/lib/appearance-sync';
 import { DEFAULT_MODE, type Theme } from '@/lib/theme-first-paint';
 import { enterPage, followBrowser, holdDefaultHighlight, shownHighlight, shownMode, shownTheme, subscribe } from '@/lib/theme-store';

@@ -16,7 +16,8 @@ import { api } from '@/lib/api';
 import { MenuSelect } from '../controls/menu-select';
 import { drivesKey, fetchScoped, type SessionScope } from './keys';
 import { LinkedDocuments, useLinkedDocuments, type LinkedDrive as LinkedDriveRow } from './linked-docs';
-import { errorText, LinkedDrive, SkeletonRows, useEditorNames } from './space-docs-tab';
+import { SkeletonRows } from './skeleton-rows';
+import { errorText, LinkedDrive, useEditorNames } from './space-docs-tab';
 
 type ListedDrive = { id: string; name: string; role: string | null; frozen: boolean };
 

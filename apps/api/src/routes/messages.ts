@@ -1,39 +1,32 @@
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
-import { logId } from '../lib/log-metadata.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { Hono } from 'hono';
 import { threadRootId } from '../lib/thread-root.js';
-import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace } from '../lib/app-private-defty-message-guard.js';
+import { hasReservedPrivateDeftyMetadata, isPrivateDeftySpace, privateDeftySpaceSql } from '../lib/app-private-defty-message-guard.js';
 import { deftyConversationAudience, peopleVisibleToAudience, roomReadableByAudience } from '../lib/defty-audience.js';
 import { createNativeChatForward, nativeChatForwardBroadcast, NativeChatForwardError } from '../lib/native-chat-forward.js';
 import { z } from 'zod';
 import { eq, and, or, desc, lt, lte, gt, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { avatarColumn, avatarFor, avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
-import { emitVisibleNotification, emitVisibleNotifications } from '../lib/notification-delivery.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
-import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
-import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
+import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
-import { createNotificationIfAllowed, createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
-import { storedMessagePreview } from '../lib/preview-cut.js';
 import { plainMentionMarkers, refreshMessageNoticeText } from '../lib/message-notice-edit.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
-import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
-import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
-import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
-import { notifyKeywordWatchers } from '../lib/keyword-alerts.js';
-import { INBOX_THROUGH_DO_NOT_DISTURB } from '../lib/do-not-disturb.js';
+import { announcingMessage, enqueueMessageAlerts } from '../lib/message-alerts.js';
+import { announceChatMessage, getReplyStats } from '../lib/announce-chat-message.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -47,6 +40,8 @@ import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
+
+export { storeLinkPreviews } from '../lib/announce-chat-message.js';
 
 export const messageRoutes = new Hono();
 
@@ -125,9 +120,10 @@ async function getReactionsForMessages(messageIds: string[]) {
 /**
  * Loads a message for a caller who is a member of its space. With
  * `access: 'read'` the caller may instead be reading a public space before
- * joining it (never a guest); every write keeps the default.
+ * joining it (never a guest); every write keeps the default. `photo` is the
+ * sender's photo to select, the stored one unless given.
  */
-async function getVisibleMessage(messageId: string, orgId: string, userId: string, access: 'member' | 'read' = 'member') {
+async function getVisibleMessage(messageId: string, orgId: string, userId: string, access: 'member' | 'read' = 'member', photo: ReturnType<typeof avatarInRows> = users.avatar_url) {
   const [msg] = await db.select({
     id: messages.id,
     org_id: messages.org_id,
@@ -140,7 +136,7 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
     created_at: messages.created_at,
     edited_at: messages.edited_at,
     user_name: users.name,
-    user_avatar: users.avatar_url,
+    user_avatar: photo,
     user_timezone: users.timezone,
     user_kind: users.kind,
   })
@@ -163,62 +159,6 @@ async function getVisibleMessage(messageId: string, orgId: string, userId: strin
 
   // Raw metadata: a caller that returns it must project it with projectMessagesForViewer.
   return msg ?? null;
-}
-
-/**
- * Stores fetched link previews on a message and tells the space. The previews
- * are fetched after the response, so the message may have been deleted in the
- * meantime: then nothing is written and nothing is sent. Returns whether the
- * previews were stored.
- */
-export async function storeLinkPreviews(
-  io: { to(room: string): { emit(event: string, payload: unknown): unknown } },
-  spaceId: string,
-  messageId: string,
-  previews: LinkPreview[],
-): Promise<boolean> {
-  // Merged into the metadata already there, in this one statement, so what
-  // the message carries (its documents, F13) is kept.
-  const stored = await db.update(messages)
-    .set({ metadata: sql`(CASE WHEN jsonb_typeof(${messages.metadata}) = 'object' THEN ${messages.metadata} ELSE '{}'::jsonb END)
-      || jsonb_build_object('link_previews', ${JSON.stringify(previews)}::jsonb)` })
-    .where(and(eq(messages.id, messageId), eq(messages.is_deleted, false)))
-    .returning({ id: messages.id });
-  if (stored.length === 0) return false;
-  io.to(`space:${spaceId}`).emit('message:link_previews', { message_id: messageId, previews });
-  return true;
-}
-
-// Helper: get reply counts and latest_reply_at for a set of message IDs
-async function getReplyStats(messageIds: string[]) {
-  if (messageIds.length === 0) return new Map();
-
-  const rows = await db.select({
-    parent_id: messages.parent_id,
-    count: sql<number>`count(*)::int`,
-    latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
-  })
-    .from(messages)
-    .where(
-      and(
-        inArray(messages.parent_id, messageIds),
-        eq(messages.is_deleted, false),
-        isConversationMessageSql(messages.metadata),
-      )
-    )
-    .groupBy(messages.parent_id);
-
-  const result = new Map<string, { reply_count: number; latest_reply_at: string | null }>();
-  for (const row of rows) {
-    if (row.parent_id) {
-      result.set(row.parent_id, {
-        reply_count: row.count,
-        latest_reply_at: row.latest,
-      });
-    }
-  }
-
-  return result;
 }
 
 /**
@@ -330,7 +270,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarInRows(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -340,7 +280,7 @@ messageRoutes.get('/:spaceId', async (c) => {
           id: messages.id, content: messages.content, space_id: messages.space_id,
           user_id: messages.user_id, parent_id: messages.parent_id, is_pinned: messages.is_pinned,
           is_deleted: messages.is_deleted, edited_at: messages.edited_at, metadata: messages.metadata,
-          created_at: messages.created_at, user_name: users.name, user_avatar: users.avatar_url,
+          created_at: messages.created_at, user_name: users.name, user_avatar: avatarInRows(c),
           user_timezone: users.timezone,
           user_kind: users.kind,
         }).from(messages).innerJoin(users, eq(messages.user_id, users.id))
@@ -357,7 +297,7 @@ messageRoutes.get('/:spaceId', async (c) => {
         getReplyStats(messageIds),
         getMessageAttachments(messageIds, user.org_id),
       ]);
-      const projected = await projectMessagesForViewer(user, unique);
+      const projected = await withAvatars(c, await projectMessagesForViewer(user, unique), 'user_id', 'user_avatar');
       // A deleted message stays in the list as a placeholder, without what it said.
       const result = projected.map(msg => withoutDeletedContent({
         ...msg,
@@ -404,7 +344,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarInRows(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -443,7 +383,7 @@ messageRoutes.get('/:spaceId', async (c) => {
     }
 
     // Merge reactions, reply stats, and thread unread state
-    const messagesWithExtras = (await projectMessagesForViewer(user, result)).map((msg) => {
+    const messagesWithExtras = (await withAvatars(c, await projectMessagesForViewer(user, result), 'user_id', 'user_avatar')).map((msg) => {
       const replyStats = replyStatsMap.get(msg.id);
       const replyCount = replyStats?.reply_count ?? 0;
       const latestReplyAt = replyStats?.latest_reply_at ?? null;
@@ -474,6 +414,7 @@ messageRoutes.get('/:spaceId', async (c) => {
 
 // POST /api/messages/:spaceId — send message
 messageRoutes.post('/:spaceId', async (c) => {
+  let announced: (() => void) | undefined;
   try {
     const user = c.get('user');
     const spaceId = c.req.param('spaceId');
@@ -493,12 +434,18 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (!isMember) {
       return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     }
-    // An archived space is read-only, as for Defty and MCP posts.
-    const [targetSpace] = await db.select({ is_archived: spaces.is_archived }).from(spaces)
+    // An archived space is read-only, as for Defty and MCP posts. A room sealed
+    // for private context takes no ordinary message; asked before the insert
+    // only: the database seals no room that holds a message, and refuses an
+    // ordinary message in a sealed one (app_private_defty_seal_guard).
+    const [targetSpace] = await db.select({
+      is_archived: spaces.is_archived,
+      // Names its columns itself: a select's columns are written without their table.
+      is_private_defty: privateDeftySpaceSql(sql.raw('spaces.org_id'), sql.raw('spaces.id')),
+    }).from(spaces)
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id))).limit(1);
     if (!targetSpace || targetSpace.is_archived) return c.json({ error: 'This space is archived', code: 'SPACE_ARCHIVED' }, 409);
-
-    if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
+    if (targetSpace.is_private_defty) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
 
     let reply: ReturnType<typeof directReply> = null;
     if (parsed.data.parent_id) {
@@ -569,6 +516,9 @@ messageRoutes.post('/:spaceId', async (c) => {
       parentId: parsed.data.parent_id ?? null,
     });
 
+    // Named by a native mention: the durable native publication owns their notice.
+    const nativeRecipientIds = nativeMentionRecipients(normalizedContent);
+
     let messageAttachments: MessageAttachment[] = [];
     let deftyWakeOutcome: DeftyWakeOutcome | null = null;
     const { value: message, replayed } = await nativeCreate({
@@ -597,6 +547,12 @@ messageRoutes.post('/:spaceId', async (c) => {
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
+        await enqueueMessageAlerts(tx, {
+          orgId: user.org_id, spaceId, messageId: insertedMessage.id, senderId: user.id, mentionedUserIds, nativeRecipientIds, content: normalizedContent,
+          parentId: parsed.data.parent_id ?? null,
+        });
+        announced?.();
+        announced = announcingMessage(insertedMessage.id);
         deftyWakeOutcome = await enqueueDeftyWake(tx, deftyWake, { ...deftyWakeInput, messageId: insertedMessage.id, followedByAgent: employeeWakeTargets.followed });
         await enqueueAgentEmployeeMessageJobs(employeeWakeTargets, {
           messageId: insertedMessage.id, spaceId, orgId: user.org_id,
@@ -638,7 +594,8 @@ messageRoutes.post('/:spaceId', async (c) => {
         messageAttachments = attachmentIds.map((id) => toMessageAttachment(claimedById.get(id)!));
         return insertedMessage;
     } });
-    if (replayed) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
+    // Read again with files: their pictures' sizes come with them.
+    if (replayed || messageAttachments.length > 0) messageAttachments = (await getMessageAttachments([message.id], user.org_id)).get(message.id) ?? [];
 
     // Get user info for the broadcast
     const [userData] = await db.select({
@@ -663,193 +620,16 @@ messageRoutes.post('/:spaceId', async (c) => {
     const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
     const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
     const answer = {
-      ...messageWithUser, ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
+      ...messageWithUser, user_avatar: avatarFor(c, user.id, userData?.avatar_url), ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),
     };
 
     if (replayed) return c.json(answer, 201);
 
-    // Broadcast via Socket.io
-    const io = getIO();
-    if (io) {
-      await emitCurrentMessageToSpaceViewers(io, spaceId, 'message:new', messageWithUser);
-    }
-
-    // Async link preview fetch — don't block the response
-    const urls = extractUrls(parsed.data.content);
-    if (urls.length > 0 && io) {
-      // Fire and forget — fetch previews and update message metadata
-      (async () => {
-        try {
-          const previews: LinkPreview[] = [];
-          for (const url of urls.slice(0, 3)) { // Max 3 previews per message
-            const preview = await fetchLinkPreview(url);
-            if (preview) previews.push(preview);
-          }
-          if (previews.length > 0) await storeLinkPreviews(io, spaceId, message!.id, previews);
-        } catch (err) {
-          console.error('Link preview fetch failed:');
-        }
-      })();
-    }
-
-    // Create mention notifications (mentions were parsed before the insert).
-    const nativeRecipients = new Set(nativeMentionsEnabled() ? extractNativeMentions(normalizedContent)
-      .filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id) : []);
-    // What every notice about this message shows of it.
-    const noticeText = storedMessagePreview(normalizedContent) || null;
-    const mentionNotifications: Parameters<typeof emitVisibleNotifications>[0] = [];
-    for (const mentionedUserId of mentionedUserIds) {
-      if (nativeRecipients.has(mentionedUserId)) continue; // The durable native publication owns this alert.
-      // Don't notify the sender
-      if (mentionedUserId === user.id) continue;
-
-      try {
-        const [mentionedUser] = await db.select({ id: users.id })
-          .from(users)
-          .where(eq(users.id, mentionedUserId))
-          .limit(1);
-        if (!mentionedUser) continue;
-
-        const notification = await createNotificationIfAllowed({
-          org_id: user.org_id,
-          user_id: mentionedUserId,
-          type: 'mention',
-          title: `${userData?.name ?? 'Someone'} mentioned you`,
-          body: noticeText,
-          link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}`,
-        }, { channel: 'chat', spaceId, isMention: true });
-
-        if (notification) {
-          mentionNotifications.push(notification);
-        }
-      } catch (err) {
-        console.error(`Failed to create mention notification for ${logId(mentionedUserId)}:`);
-      }
-    }
-    await emitVisibleNotifications(mentionNotifications).catch(error => console.error('Failed to deliver mention notifications:'));
-
-    // If it's a thread reply, notify the parent message author and broadcast thread:updated
-    if (await isPrivateDeftySpace(user.org_id, spaceId)) return c.json({ error: 'Use the reviewed private context turn', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
-
-    // A top-level @all / @here from a full member reaches its people as a mention
-    // (the room notice below). A keyword watcher it matches gets the keyword
-    // alert instead, which is also a mention: nobody gets two notices.
-    const promoted = parsed.data.parent_id
-      ? new Set<string>()
-      : await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent)
-        .catch(() => { console.error('Failed to read broadcast recipients:'); return new Set<string>(); });
-
-    // Keyword alerts, after the mentions: whoever a keyword matched is left out
-    // of the thread and room notices below, so each person gets one alert.
-    const keywordRecipients = await notifyKeywordWatchers({
-      orgId: user.org_id, spaceId, messageId: message!.id, parentId: parsed.data.parent_id ?? null,
-      senderId: user.id, senderName: userData?.name, content: normalizedContent,
-      excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
-    }).catch(() => { console.error('Failed to send keyword alerts:'); return new Set<string>(); });
-
-    if (parsed.data.parent_id) {
-      try {
-        const [parentMessage] = await db.select({
-          user_id: messages.user_id,
-        })
-          .from(messages)
-          .where(eq(messages.id, parsed.data.parent_id))
-          .limit(1);
-
-        if (parentMessage && parentMessage.user_id !== user.id && !mentionedUserIds.includes(parentMessage.user_id)) {
-          const notification = await createNotificationIfAllowed({
-            org_id: user.org_id,
-            user_id: parentMessage.user_id,
-            type: 'mention',
-            title: `${userData?.name ?? 'Someone'}${REPLY_NOTIFICATION_TITLE_SUFFIX}`,
-            body: noticeText,
-            link: `/chat?space=${encodeURIComponent(spaceId)}&message=${encodeURIComponent(message!.id)}&thread=${encodeURIComponent(parsed.data.parent_id)}`,
-            // The notification is hidden once the reply it names is deleted. The
-            // needs-you list keeps one entry per thread.
-            metadata: {
-              message_id: message!.id,
-              space_id: spaceId,
-              attention_dedupe_key: `mention:${parsed.data.parent_id}`,
-            },
-          }, { channel: 'chat', spaceId, isMention: true });
-
-          if (notification) {
-            await emitVisibleNotification(notification);
-          }
-        }
-
-        // Get updated reply stats for the parent
-        const replyStatsMap = await getReplyStats([parsed.data.parent_id]);
-        const stats = replyStatsMap.get(parsed.data.parent_id);
-
-        if (io) {
-          io.to(`space:${spaceId}`).emit('thread:updated', {
-            parent_id: parsed.data.parent_id,
-            reply_count: stats?.reply_count ?? 1,
-            latest_reply_at: stats?.latest_reply_at ?? message!.created_at,
-          });
-        }
-      } catch (err) {
-        console.error('Failed to handle thread reply notification:');
-      }
-      await notifyThreadRepliers({
-        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
-        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients, ...keywordRecipients],
-      }).catch(() => console.error('Failed to notify thread repliers:'));
-    }
-
-    // Create notifications for message recipients
-    try {
-      const [space] = await db.select({ type: spaces.type, name: spaces.name })
-        .from(spaces)
-        .where(eq(spaces.id, spaceId))
-        .limit(1);
-
-      if (space && !parsed.data.parent_id) {
-        // Get all space members except sender (with mute + DND status)
-        const members = await db.select({
-          user_id: spaceMembers.user_id,
-        })
-          .from(spaceMembers)
-          .where(and(
-            eq(spaceMembers.space_id, spaceId),
-            sql`${spaceMembers.user_id} != ${user.id}`,
-          ));
-
-        const isDm = space.type === 'dm' || space.type === 'group_dm';
-        const title = isDm
-          ? `${userData?.name ?? 'Someone'} sent you a message`
-          : `${userData?.name ?? 'Someone'} in #${space.name}`;
-        const link = `/chat?space=${spaceId}&message=${message!.id}`;
-        const values = members
-            .filter((member) => !mentionedUserIds.includes(member.user_id) && !keywordRecipients.has(member.user_id))
-            .map((member) => ({
-            org_id: user.org_id,
-            user_id: member.user_id,
-            // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
-            type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
-            title,
-            body: noticeText,
-            link,
-            metadata: {
-              message_id: message!.id,
-              space_id: spaceId,
-              is_direct_message: isDm,
-            },
-          }));
-        const recipientNotifications = [
-          ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
-            { channel: 'chat', spaceId, isMention: false, respectDnd: true }),
-          // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
-          // browser alert. A muted room, or one set to "nothing", still hears nothing.
-          ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
-            { channel: 'chat', spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB }),
-        ];
-        await emitVisibleNotifications(recipientNotifications);
-      }
-    } catch (err) {
-      console.error('Message notification error:');
-    }
+    await announceChatMessage({
+      spaceId, message: messageWithUser, typedContent: parsed.data.content, parentId: parsed.data.parent_id ?? null,
+    });
+    // The people to tell are told by the job queued with the message (message-alerts.ts), from now on.
+    announced?.();
 
     // Defty is the only agent that fires agent-reply. BYOA agent mentions are
     // handled separately (agent-employee-message); we must NOT fire
@@ -901,6 +681,8 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
     console.error('Failed to send message:');
     return c.json({ error: 'Failed to send message', code: 'INTERNAL_ERROR' }, 500);
+  } finally {
+    announced?.();
   }
 });
 
@@ -1103,7 +885,7 @@ messageRoutes.get('/:id/thread', async (c) => {
     const user = c.get('user');
     const messageId = c.req.param('id');
 
-    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read');
+    const parentMsg = await getVisibleMessage(messageId, user.org_id, user.id, 'read', avatarInRows(c));
     if (!parentMsg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1120,7 +902,7 @@ messageRoutes.get('/:id/thread', async (c) => {
       metadata: messages.metadata,
       created_at: messages.created_at,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarInRows(c),
       user_timezone: users.timezone,
       user_kind: users.kind,
     })
@@ -1143,7 +925,9 @@ messageRoutes.get('/:id/thread', async (c) => {
       getReactionsForMessages(attachmentMessageIds),
       getMessageAttachments(attachmentMessageIds, user.org_id),
     ]);
-    const [projectedParent, ...projectedReplies] = await projectMessagesForViewer(user, [parentMsg, ...replies]);
+    const [projectedParent, ...projectedReplies] = await withAvatars(
+      c, await projectMessagesForViewer(user, [parentMsg, ...replies]), 'user_id', 'user_avatar',
+    );
     const parentWithReactions = {
       ...projectedParent!,
       reactions: reactionsMap.get(parentMsg.id) ?? [],
@@ -1262,7 +1046,7 @@ messageRoutes.get('/:spaceId/read-receipts', async (c) => {
     const receipts = await db.select({
       user_id: spaceMembers.user_id,
       user_name: users.name,
-      user_avatar: users.avatar_url,
+      user_avatar: avatarColumn(c),
       last_read_at: spaceMembers.last_read_at,
       last_read_message_id: spaceMembers.last_read_message_id,
       show_read_receipts: users.show_read_receipts,

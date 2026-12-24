@@ -1,15 +1,25 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { fetchProtectedFile } from '@/lib/protected-file';
+import { fetchProtectedFile, fetchProtectedPicture, forgetShownPicture, rememberShownPicture } from '@/lib/protected-file';
 
 export type ProtectedFileDescriptor = {
   id: string;
   name: string;
 };
 
+/** The tallest a picture is drawn in chat, as its class says too (max-h-[300px]). */
+const PICTURE_MAX_HEIGHT = 300;
+
+/** A picture's box from its known size, so the messages around it stay put while it loads; its class still caps the width. */
+function pictureBox({ width, height }: { width?: number; height?: number }): CSSProperties | undefined {
+  if (!width || !height) return undefined;
+  return { width: Math.min(width, (PICTURE_MAX_HEIGHT * width) / height), aspectRatio: `${width} / ${height}` };
+}
+
 type ProtectedImageProps = {
-  file: ProtectedFileDescriptor;
+  /** Shown as its small preview (lib/protected-file.ts). The size, when known, keeps its place. */
+  file: ProtectedFileDescriptor & { width?: number; height?: number };
   alt?: string;
   className?: string;
   buttonClassName?: string;
@@ -29,6 +39,8 @@ export function ProtectedImage({
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const revoked = useRef(onRevoke);
   revoked.current = onRevoke;
+  const shownFile = useRef(file);
+  shownFile.current = file;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,10 +49,12 @@ export function ProtectedImage({
     setObjectUrl(null);
     setError(null);
 
-    void fetchProtectedFile(file.id, undefined, controller.signal)
-      .then((blob) => {
+    void fetchProtectedPicture(file.id, undefined, controller.signal)
+      .then(({ blob, original }) => {
         if (controller.signal.aborted) return;
         nextObjectUrl = URL.createObjectURL(blob);
+        const { id, name, width, height } = shownFile.current;
+        rememberShownPicture(nextObjectUrl, { file: { id, name }, original: original && { width, height, ...original } });
         setObjectUrl(nextObjectUrl);
       })
       .catch((cause: unknown) => {
@@ -52,6 +66,7 @@ export function ProtectedImage({
       controller.abort();
       if (nextObjectUrl) {
         revoked.current?.(nextObjectUrl);
+        forgetShownPicture(nextObjectUrl);
         URL.revokeObjectURL(nextObjectUrl);
       }
     };
@@ -69,19 +84,21 @@ export function ProtectedImage({
     );
   }
 
+  const box = pictureBox(file);
   if (!objectUrl) {
     return (
       <div
         role="status"
         aria-label={`Loading ${file.name}`}
-        className="skeleton h-24 w-40 rounded-md"
+        className={box ? `skeleton rounded-md ${className ?? ''}` : 'skeleton h-24 w-40 rounded-md'}
+        style={box}
       />
     );
   }
 
   // A picture the browser cannot decode is no use anywhere: a preview opened from it
   // before the error landed closes too.
-  const image = <img src={objectUrl} alt={alt} className={className} onError={() => {
+  const image = <img src={objectUrl} alt={alt} className={className} style={box} onError={() => {
     setError('Unable to show this picture');
     revoked.current?.(objectUrl);
   }} />;

@@ -481,3 +481,25 @@ test('Do Not Disturb from the menu shows the sign and the words beside the name 
   await signOf(page).waitFor();
   await page.locator('aside').getByText('Do Not Disturb', { exact: true }).waitFor();
 });
+
+test('the remembered task boards are dropped when the role changes, when the server cuts the connection and when a space is lost', async (t) => {
+  const { page, errors } = await open(t);
+  const keep = () => page.evaluate(() => { (window as any).__deftBoards.keepBoard('mounted-session', 'p1', [{ id: 't1' }]); });
+  const kept = () => page.evaluate(() => (window as any).__deftBoards.keptBoard('mounted-session', 'p1') !== null);
+  const say = (event: string, payload: unknown) => page.evaluate(([name, body]: any[]) => { (window as any).__deftDeliver(name, body); }, [event, payload]);
+  const changes: Array<[string, boolean, () => Promise<unknown>]> = [
+    ['a new name', true, () => page.evaluate(() => (window as any).__deftChangeUser({ name: 'Priya S' }))],
+    ['a lost network', true, () => say('disconnect', 'transport close')],
+    ['a room archived for everybody', true, () => say('space:deleted', { id: 'space-b' })],
+    ['a member made guest', false, () => page.evaluate(() => (window as any).__deftChangeUser({ role: 'guest' }))],
+    ['a connection cut by the server', false, () => say('disconnect', 'io server disconnect')],
+    ['a space lost', false, () => say('space:access_lost', { space_id: 'space-b' })],
+  ];
+  for (const [what, stays, change] of changes) {
+    await keep();
+    await change();
+    await page.waitForTimeout(100);
+    assert.equal(await kept(), stays, what);
+  }
+  assert.deepEqual(errors, []);
+});

@@ -927,7 +927,9 @@ test('a read narrows the Inbox approval rule exactly, by the kinds it read and n
     const plainItems = and(eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person),
       eq(attentionItems.source_type, 'agent_action'), inArray(attentionItems.source_id, plainActions));
     const read = await readAttentionWithSourceTypes(plainItems, async (tx, scope) => {
-      assert.deepEqual(scope, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      const { notices, ...found } = scope;
+      assert.deepEqual(found, { types: ['agent_action'], approvals: { employeeActions: false, captures: false } }, `${name}: what the read found`);
+      assert.ok(notices && !notices.wiki && !notices.work, `${name}: none came from a notice of a page, a task or a project`);
       return tx.select({ id: attentionItems.id }).from(attentionItems).where(and(plainItems, visibleAttentionCondition(person, scope)));
     });
     const plainExpected = new Set(items.filter((item) => whole.has(item.id) && plainActions.includes(item.source_id)).map((item) => item.id));
@@ -1266,6 +1268,16 @@ test('the rule shows exactly what release 170\'s reference showed, for every vie
         compared += 1;
         shownTotal += now.length;
       }
+    }
+    // One statement for everyone's items, each checked for its own owner, shows each person what the reference shows them.
+    const owners = new Map((await db.select({ id: attentionItems.id, owner: attentionItems.user_id }).from(attentionItems)
+      .where(and(eq(attentionItems.org_id, orgId), sql`${attentionItems.id} NOT LIKE 'bulk-%'`))).map((row) => [row.id, row.owner]));
+    for (const [scopeName, scope] of everyScopeShape()) {
+      const expected: string[] = [];
+      for (const person of Object.values(people)) expected.push(...(await shown(referenceVisibleAttentionCondition, person, scope)).filter((id) => owners.get(id) === person));
+      const together = await db.select({ id: attentionItems.id }).from(attentionItems).where(and(eq(attentionItems.org_id, orgId),
+        inArray(attentionItems.id, [...owners.keys()]), visibleAttentionCondition(sql`${attentionItems.user_id}`, scope)));
+      assert.deepEqual(together.map((row) => row.id).sort(), expected.sort(), `everyone at once, ${scopeName}`);
     }
     assert.ok(compared >= 60 * 8 && shownTotal > 0, `compared ${compared} viewer and scope pairs, ${shownTotal} items shown`);
     // The added items reach both outcomes for the guest, under the whole rule.

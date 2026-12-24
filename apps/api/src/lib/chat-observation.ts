@@ -95,10 +95,24 @@ export async function enqueueChatObservation(params: {
   });
 }
 
+/**
+ * How far back the frequent catch-up looks. Longer than the day between two
+ * full passes (workers/handlers/chat-observation-backfill.ts), so a message
+ * leaves this window only after a full pass had it in view.
+ */
+export const RECENT_OBSERVATION_HOURS = 48;
+
+/**
+ * Queues the messages that have no observation, oldest first, up to `limit`.
+ * `recentOnly` looks at the last RECENT_OBSERVATION_HOURS only; without it
+ * every message is looked at. `more` is true when the limit was reached, so
+ * there may be others left.
+ */
 export async function enqueueMissingChatObservations(params: {
   orgId: string;
   limit?: number;
-}): Promise<number> {
+  recentOnly?: boolean;
+}): Promise<{ queued: number; more: boolean }> {
   const limit = Math.min(Math.max(params.limit ?? 500, 1), 2000);
   const rows = await db.execute(sql<{
     id: string;
@@ -108,12 +122,13 @@ export async function enqueueMissingChatObservations(params: {
   }>`
     SELECT m.id, m.org_id, m.space_id, m.user_id
     FROM messages m
-    LEFT JOIN message_observations mo
-      ON mo.message_id = m.id
-     AND mo.observation_version = ${CHAT_OBSERVATION_VERSION}
     WHERE m.org_id = ${params.orgId}
       AND m.is_deleted = false
-      AND mo.id IS NULL
+      ${params.recentOnly ? sql`AND m.created_at > now() - make_interval(hours => ${RECENT_OBSERVATION_HOURS})` : sql``}
+      AND NOT EXISTS (
+        SELECT 1 FROM message_observations mo
+        WHERE mo.message_id = m.id AND mo.observation_version = ${CHAT_OBSERVATION_VERSION}
+      )
       -- A notice (lib/message-notice.ts) is never observed, so the backfill
       -- doesn't catch it up either (CONN-A final review M1).
       AND (m.metadata->>'notice' IS NULL
@@ -136,7 +151,7 @@ export async function enqueueMissingChatObservations(params: {
     });
     if (result.enqueued) count += 1;
   }
-  return count;
+  return { queued: count, more: resultRows.length >= limit };
 }
 
 export async function markObservationFailedFromJobData(params: {

@@ -36,6 +36,7 @@ import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../src/lib/reply-notification-text.js';
 import { storeLinkPreviews } from '../src/routes/messages.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const url = safeTestDatabaseUrl();
 const orgId = randomUUID();
@@ -84,6 +85,7 @@ async function places(actor: string): Promise<Record<string, string>> {
 async function post(actor: string, space: string, content: string, parentId?: string): Promise<string> {
   const response = await call(actor, 'POST', `/api/messages/${space}`, parentId ? { content, parent_id: parentId } : { content });
   assert.equal(response.status, 201, response.text);
+  await settleMessageAlerts(orgId);
   return response.json.id as string;
 }
 
@@ -597,17 +599,28 @@ test('legacy notification fan-out uses one current-authority read for all recipi
   const io = setupSocket(createServer());
   const emitted: string[] = [];
   const stub = mock.method(io, 'to', () => ({ emit: (_event: string, row: unknown) => { emitted.push(JSON.stringify(row)); } }) as any);
-  const select = db.select.bind(db);
-  const reads = mock.method(db, 'select', select);
+  // The check reads what the notices name and then the notices, on one snapshot: two statements, however many recipients.
+  const statements: string[] = [];
+  const transaction = db.transaction.bind(db), select = db.select.bind(db);
+  const outside = mock.method(db, 'select', select);
+  const reads = mock.method(db, 'transaction', ((run: any, config: any) => transaction(async (tx) => {
+    for (const name of ['select', 'selectDistinct'] as const) {
+      const read = (tx[name] as any).bind(tx);
+      (tx as any)[name] = (...args: any[]) => { statements.push(name); return read(...args); };
+    }
+    return run(tx);
+  }, config)) as typeof db.transaction);
   try {
     const emitBatch = (notificationDelivery as any).emitVisibleNotifications;
     assert.equal(typeof emitBatch, 'function', 'fanout needs a shared batched visibility check');
     assert.equal(await emitBatch(notices), 1);
     assert.equal(reads.mock.callCount(), 1, 'authorization round trips must not grow with recipient count');
+    assert.deepEqual(statements, ['selectDistinct', 'select'], 'authorization round trips must not grow with recipient count');
+    assert.equal(outside.mock.callCount(), 0, 'nothing is read outside the snapshot');
     assert.ok(emitted[0]?.includes(ids.alice));
     assert.ok(!emitted.join('\n').includes(ids.carol), 'a batch must authorize each recipient separately');
   } finally {
-    reads.mock.restore(); stub.mock.restore();
+    reads.mock.restore(); outside.mock.restore(); stub.mock.restore();
     await new Promise<void>(resolve => io.close(() => resolve()));
   }
 });

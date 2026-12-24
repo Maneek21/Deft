@@ -23,7 +23,7 @@
 import { sql, eq, and } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
-import { wikiPages, agentActions, agentEmployees } from '@deft/db/schema';
+import { wikiPages, wikiPageVersions, wikiOpsLog, agentActions, agentEmployees } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import {
@@ -131,6 +131,7 @@ export async function executeMemoryUpdate(
           user_id: wikiPages.user_id,
           title: wikiPages.title,
           content: wikiPages.content,
+          summary: wikiPages.summary,
           scope: wikiPages.scope,
           space_id: wikiPages.space_id,
           version: wikiPages.version,
@@ -199,6 +200,8 @@ export async function executeMemoryUpdate(
         setFragments.push(sql`origin_space_id = COALESCE(origin_space_id, space_id)`);
         setFragments.push(sql`space_id = NULL`);
         setFragments.push(sql`agent_employee_id = NULL`);
+        // Its new readers get the page as it is now, not the text before.
+        setFragments.push(sql`previous_content = NULL`);
       }
       setFragments.push(sql`updated_at = now()`);
       setFragments.push(sql`version = version + 1`);
@@ -209,6 +212,28 @@ export async function executeMemoryUpdate(
         UPDATE wiki_pages SET ${setClause}
         WHERE id = ${page.id}
       `);
+      // A page everyone reads keeps the version before. A private or room page does not: made
+      // workspace-wide later, it would bring its earlier text with it.
+      if (page.scope === 'org') {
+        await tx.insert(wikiPageVersions).values({
+          page_id: page.id,
+          version: page.version,
+          title: page.title,
+          content: page.content,
+          summary: page.summary,
+          edited_by: shadowUserId,
+        }).onConflictDoNothing();
+      }
+      // The history starts here for a page with new readers (firstReadableWikiVersionSql).
+      if (isPromotion) {
+        await tx.insert(wikiOpsLog).values({
+          org_id: ctx.org_id,
+          operation: 'update',
+          page_id: page.id,
+          details: { changed_fields: ['scope', 'space_id'], previous_version: page.version, version: page.version + 1 },
+          performed_by: shadowUserId,
+        });
+      }
 
       // Refresh search_vector so memory_recall sees the edit.
       await tx.execute(sql`

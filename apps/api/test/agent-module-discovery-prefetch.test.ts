@@ -95,6 +95,23 @@ test('discovery failure is explicit and cannot look like a successful empty cata
   assert.doesNotMatch(content, /"status":"ready"/);
 });
 
+test('the model is told to call module_schema_get only when it is offered', async () => {
+  const schemaTool = AGENT_TOOLS.find((tool) => tool.name === 'module_schema_get')!;
+  for (const [tools, offered] of [[[moduleListTool, schemaTool], true], [[], false]] as const) {
+    for (const fails of [false, true]) {
+      const messages = await prepareAgentCurrentTurnMessages({
+        messages: baseMessages, tools: [...tools], hasModuleDiscovery: true, orgId: 'org-1', userId: 'user-1', untrustedContextSections: [],
+        executeTool: async () => { if (fails) throw new Error('down'); return { result: { modules: [] }, citations: [] }; },
+      });
+      const content = String(messages[0]?.content);
+      assert.match(content, /Fresh authorized Module discovery/);
+      assert.match(content, fails ? /"status":"unavailable"/ : /"modules":\[\]/);
+      assert.equal(content.includes('module_schema_get'), offered);
+      assert.equal(content.includes('module_list'), offered && fails);
+    }
+  }
+});
+
 test('prefetched catalog is deterministically bounded and advertises more results', async () => {
   const messages = await prepareAgentCurrentTurnMessages({
     messages: baseMessages,

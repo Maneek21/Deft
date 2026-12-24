@@ -34,6 +34,7 @@ import { errorResult, textResult } from './types.js';
 import {
   orgPageEveryReaderSeesCondition,
   retrieveContext,
+  startContextEmbedding,
   roomPageEveryReaderSeesCondition,
   type ContextResult,
 } from '../retrieve-context.js';
@@ -696,6 +697,8 @@ export async function platformContext(
     let wikiSnippets: WikiSnippet[] = [];
     try {
       if (queryText.trim().length > 0) {
+        // Both searches below use the same query: its embedding is asked for once.
+        const embedding = startContextEmbedding({ query: queryText, org_id: ctx.org_id, types: ['wiki'] });
         const results = await retrieveContext({
           query: queryText,
           org_id: ctx.org_id,
@@ -706,6 +709,7 @@ export async function platformContext(
           org_readers: roomAudience,
           types: ['wiki'],
           limit: 5,
+          embedding,
         });
         wikiSnippets = results
           .map(snippetFromContextResult)
@@ -804,6 +808,7 @@ export async function platformContext(
             org_readers: roomAudience,
             types: ['wiki'],
             limit: 2,
+            embedding,
           });
           wikiSnippets = mergeWikiSnippets(
             wikiSnippets,

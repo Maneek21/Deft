@@ -657,6 +657,59 @@ export type InterruptedApprovalSweepResult = {
 /** The sweep never queues behind long-running work for a connection. */
 const SWEEP_ACQUIRE_TIMEOUT_MS = 250;
 
+/** An approval that recorded no outcome for this long is looked at by the sweep. */
+const APPROVAL_SWEEP_MINIMUM_AGE_MS = 2 * 60_000;
+
+const resumableActionNames = (isResolverAction: (action: string) => boolean): string[] =>
+  [...RESOLVER_RESUMABLE_ACTIONS].filter((name) => isResolverAction(name));
+
+/** Approvals claimed a while ago with no outcome recorded. */
+function interruptedApprovalSql(isResolverAction: (action: string) => boolean, minimumAgeMs: number) {
+  // Releases recorded elsewhere, and module mutations the resolver resumes on
+  // the next approve, are never swept.
+  const skipped = [...RELEASE_RECORDED_ELSEWHERE, ...resumableActionNames(isResolverAction)];
+  return and(
+    eq(agentActions.approval_status, 'approved'),
+    isNull(agentActions.executed_at),
+    isNull(agentActions.app_run_id),
+    sql`${agentActions.action} NOT IN (${sql.join(skipped.map((name) => sql`${name}`), sql`, `)})`,
+    sql`(${agentActions.approved_by_user_id} IS NOT NULL OR ${agentActions.result}->>'lifecycle_state' = 'executing')`,
+    sql`${agentActions.approved_at} < now() - (${minimumAgeMs} * interval '1 millisecond')`,
+  )!;
+}
+
+/**
+ * Approved module mutations with no outcome recorded.
+ * DFX3: a resume whose requester lost a room is refused; such rows cannot
+ * run, and must not fill the batch ahead of rows that can.
+ */
+function resumableApprovalSql(resumableNames: readonly string[], minimumAgeMs: number) {
+  return and(
+    eq(agentActions.approval_status, 'approved'),
+    sql`${agentActions.approved_by_user_id} IS NOT NULL`,
+    isNull(agentActions.executed_at),
+    isNull(agentActions.app_run_id),
+    sql`${agentActions.action} IN (${sql.join(resumableNames.map((name) => sql`${name}`), sql`, `)})`,
+    sql`${agentActions.approved_at} < now() - (${minimumAgeMs} * interval '1 millisecond')`,
+    requesterKeepsSourceRoomsSql(),
+  )!;
+}
+
+/** Whether recoverInterruptedApprovals has any approval to look at. */
+export function approvalSweepDueSql(options: {
+  isResolverAction: (action: string) => boolean;
+  resolverActionNames: readonly string[];
+}): SQL {
+  const age = APPROVAL_SWEEP_MINIMUM_AGE_MS;
+  const resumable = resumableActionNames(options.isResolverAction);
+  const waiting = [
+    interruptedApprovalSql(options.isResolverAction, age),
+    ...(resumable.length > 0 ? [resumableApprovalSql(resumable, age)] : []),
+    unfinishedApprovalSql(options.resolverActionNames, age)!,
+  ];
+  return sql`(${sql.join(waiting.map((where) => sql`EXISTS (SELECT 1 FROM ${agentActions} WHERE ${where})`), sql` OR `)})`;
+}
+
 /**
  * Maintenance sweep. Selects approvals that recorded no outcome for a while
  * and recovers only those whose lease is free. Bounded per run; each row is
@@ -675,24 +728,11 @@ export async function recoverInterruptedApprovals(options: {
   minimumAgeMs?: number;
 }): Promise<InterruptedApprovalSweepResult> {
   const batchSize = Math.max(1, Math.min(options.batchSize ?? 20, 100));
-  const minimumAgeMs = Math.max(0, options.minimumAgeMs ?? 2 * 60_000);
-  // Releases recorded elsewhere, and module mutations the resolver resumes on
-  // the next approve, are never swept.
-  const skipped = [
-    ...RELEASE_RECORDED_ELSEWHERE,
-    ...[...RESOLVER_RESUMABLE_ACTIONS].filter((name) => options.isResolverAction(name)),
-  ];
+  const minimumAgeMs = Math.max(0, options.minimumAgeMs ?? APPROVAL_SWEEP_MINIMUM_AGE_MS);
   const candidates = await db
     .select({ id: agentActions.id, org_id: agentActions.org_id })
     .from(agentActions)
-    .where(and(
-      eq(agentActions.approval_status, 'approved'),
-      isNull(agentActions.executed_at),
-      isNull(agentActions.app_run_id),
-      sql`${agentActions.action} NOT IN (${sql.join(skipped.map((name) => sql`${name}`), sql`, `)})`,
-      sql`(${agentActions.approved_by_user_id} IS NOT NULL OR ${agentActions.result}->>'lifecycle_state' = 'executing')`,
-      sql`${agentActions.approved_at} < now() - (${minimumAgeMs} * interval '1 millisecond')`,
-    ))
+    .where(interruptedApprovalSql(options.isResolverAction, minimumAgeMs))
     .orderBy(agentActions.approved_at)
     .limit(batchSize);
 
@@ -735,7 +775,7 @@ export async function recoverInterruptedApprovals(options: {
     const resumption = await resumeApprovedModuleActions({
       resume: options.resumeResolverModuleAction,
       hooks: options.hooks ?? {},
-      resumableNames: [...RESOLVER_RESUMABLE_ACTIONS].filter((name) => options.isResolverAction(name)),
+      resumableNames: resumableActionNames(options.isResolverAction),
       batchSize,
       minimumAgeMs,
     });
@@ -769,7 +809,7 @@ export async function recoverInterruptedApprovals(options: {
  * Automatic executions (no stored approver), App Runs, record-mirror
  * nominations and unsettled rows never match.
  */
-function unfinishedApprovalSql(resolverActionNames: readonly string[]) {
+function unfinishedApprovalSql(resolverActionNames: readonly string[], minimumAgeMs: number) {
   const resolverNames = resolverActionNames.length > 0
     ? sql.join(resolverActionNames.map((name) => sql`${name}`), sql`, `)
     : sql`NULL`;
@@ -801,6 +841,7 @@ function unfinishedApprovalSql(resolverActionNames: readonly string[]) {
           AND ${attentionItems.state} IN ('open_unseen', 'open_seen', 'acknowledged', 'snoozed')
       )
     )`,
+    sql`${agentActions.executed_at} < now() - (${minimumAgeMs} * interval '1 millisecond')`,
   );
 }
 
@@ -814,10 +855,7 @@ async function finaliseUnfinishedApprovals(options: {
   const candidates = await db
     .select({ id: agentActions.id, org_id: agentActions.org_id })
     .from(agentActions)
-    .where(and(
-      unfinishedApprovalSql(options.resolverActionNames),
-      sql`${agentActions.executed_at} < now() - (${options.minimumAgeMs} * interval '1 millisecond')`,
-    ))
+    .where(unfinishedApprovalSql(options.resolverActionNames, options.minimumAgeMs))
     .orderBy(agentActions.executed_at)
     .limit(options.batchSize);
   let finalised = 0;
@@ -864,17 +902,7 @@ async function resumeApprovedModuleActions(options: {
   const candidates = await db
     .select({ id: agentActions.id, org_id: agentActions.org_id })
     .from(agentActions)
-    .where(and(
-      eq(agentActions.approval_status, 'approved'),
-      sql`${agentActions.approved_by_user_id} IS NOT NULL`,
-      isNull(agentActions.executed_at),
-      isNull(agentActions.app_run_id),
-      sql`${agentActions.action} IN (${sql.join(options.resumableNames.map((name) => sql`${name}`), sql`, `)})`,
-      sql`${agentActions.approved_at} < now() - (${options.minimumAgeMs} * interval '1 millisecond')`,
-      // DFX3: a resume whose requester lost a room is refused; such rows
-      // cannot run, and must not fill the batch ahead of rows that can.
-      requesterKeepsSourceRoomsSql(),
-    ))
+    .where(resumableApprovalSql(options.resumableNames, options.minimumAgeMs))
     .orderBy(agentActions.approved_at)
     .limit(options.batchSize);
   let resumed = 0;

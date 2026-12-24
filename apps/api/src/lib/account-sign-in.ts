@@ -1,4 +1,4 @@
-import { and, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { users, webSessions } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
@@ -16,6 +16,21 @@ export function canSignIn(kind: string | null | undefined): boolean {
 /** Defty's email, in any letter case, can't be used to sign up or be invited. */
 export function isReservedAccountEmail(email: string): boolean {
   return email.trim().toLowerCase() === DEFTY_EMAIL.toLowerCase();
+}
+
+/**
+ * The account an email belongs to, whatever its letter case. The address as
+ * typed wins. Otherwise it is the one account whose address differs only in
+ * case; with two of those the answer is nobody, never a guess, and `ambiguous`
+ * says so to a caller that would otherwise make an account.
+ */
+export async function findAccountByEmail(executor: Pick<typeof db, 'select'>, email: string) {
+  const [first, second] = await executor.select().from(users)
+    .where(sql`lower(${users.email}) = lower(${email})`)
+    .orderBy(sql`${users.email} = ${email} DESC`)
+    .limit(2);
+  const account = first && (first.email === email || !second) ? first : null;
+  return { account, ambiguous: !!first && !account };
 }
 
 /**

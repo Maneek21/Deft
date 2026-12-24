@@ -331,6 +331,29 @@ describe('Loop 3 teams API', () => {
     assert.ok(detailBody.members.some((row) => row.user_id === TARGET_ID && row.role === 'lead'));
   });
 
+  test('a change to one team setting leaves the other settings alone', async () => {
+    const created = await authed('/api/teams', ADMIN_ID, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Settings Team', handle: `settings-${RUN_ID.slice(0, 8)}`, type: 'squad', visibility: 'private' }),
+    });
+    assert.equal(created.status, 201);
+    const { id } = await created.json() as { id: string };
+
+    for (const change of [{ name: 'Renamed Team' }, { is_archived: true }, { is_archived: false }]) {
+      const res = await authed(`/api/teams/${id}`, ADMIN_ID, { method: 'PATCH', body: JSON.stringify(change) });
+      assert.equal(res.status, 200);
+      const team = await res.json() as { type: string; visibility: string };
+      assert.deepEqual({ type: team.type, visibility: team.visibility }, { type: 'squad', visibility: 'private' }, JSON.stringify(change));
+    }
+
+    const both = await authed(`/api/teams/${id}`, ADMIN_ID, {
+      method: 'PATCH',
+      body: JSON.stringify({ type: 'functional', visibility: 'org' }),
+    });
+    const team = await both.json() as { name: string; type: string; visibility: string };
+    assert.deepEqual([team.name, team.type, team.visibility], ['Renamed Team', 'functional', 'org']);
+  });
+
   test('resource links are org-scoped and idempotent', async () => {
     const crossOrg = await authed(`/api/teams/${TEAM_ID}/resources`, LEAD_ID, {
       method: 'POST',

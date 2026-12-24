@@ -29,7 +29,9 @@ import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-
 import { localDeliveryTime } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
-import { RichComposer } from './rich-composer';
+import { RichComposer, type SendTurn } from './rich-composer';
+import { useRoomOutbox } from '@/hooks/use-room-outbox';
+import { MESSAGE_POST_TIMEOUT_MS, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -77,6 +79,9 @@ type FileAttachment = {
   name: string;
   type: string;
   size: number;
+  /** A picture's size, once known (ProtectedImage keeps its place). */
+  width?: number;
+  height?: number;
 };
 
 type Message = {
@@ -337,7 +342,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
   const listEnd = useKeepAtEnd(listRef, listContentRef);
   const isMobile = usePanelFillsScreen();
-  const [pendingFiles, setPendingFiles] = useState<{ id: string; url: string; name: string; type: string; size: number }[]>([]);
+  // The person's replies on their way, and the files in the reply box (lib/room-outbox.ts).
+  const outbox = useRoomOutbox<OutboxRow>(sessionCacheScope, `thread:${messageId}`);
+  const { files: pendingFiles } = outbox.read();
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -439,7 +446,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setLoadError(false);
     setCatchUpError(false);
     setReplies([]);
-    setPendingFiles([]);
     let cancelled = false;
     threadReadsRef.current.dispose();
     const reads = new ConversationReads<MessageEvent<Message>>(() => {
@@ -530,6 +536,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const eventSpaceId = spaceIdRef.current;
     setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
   }, []);
+
+  // The server accepted a reply to this thread, also one sent before the thread was closed and opened again.
+  useEffect(() => outbox.listen(() => {}, (created) => applyLive({ type: 'new', message: created as Message })), [outbox, applyLive]);
 
   // Socket listeners
   useEffect(() => {
@@ -663,30 +672,42 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Escape closes the thread; a menu, a dialog or a picture open above it closes first.
   useOverlayDismiss({ open: true, onClose: closeThread, refs: [panelRef], closeOnOutside: false, closeOnEscape: !lightboxSrc });
 
-  const handleRichSend = async (html: string, text: string) => {
+  const handleRichSend = async (html: string, text: string, turn: SendTurn) => {
+    if (!user) throw new Error('Failed to send reply');
     const requestMessageId = messageId;
-    const pendingFilesToSend = [...pendingFiles];
+    const { files } = outbox.read();
+    // Send pressed twice before the box was drawn again: the first press took everything.
+    if (!text.trim() && files.length === 0) return;
     const body = {
       content: html || '(attached files)',
       parent_id: requestMessageId,
-      file_ids: pendingFilesToSend.map((file) => file.id),
+      file_ids: files.map((file) => file.id),
     };
     const scope = `message:${spaceId}:thread:${requestMessageId}`;
     if (replyIntentRef.current?.scope !== scope) replyIntentRef.current = { scope, intent: createNativeCreateIntent(scope) };
     const intent = replyIntentRef.current.intent;
-    const intentKey = await intent.keyFor(body);
-    const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!response.ok) {
-      throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
+    const sentAs = `sending:${turn.at}`;
+    const row = { id: sentAs, user_id: user.id, created_at: new Date().toISOString(), content: body.content };
+    let intentKey = outbox.begin(row, JSON.stringify(body), { quote: null, files, documents: [] }, [], turn.at);
+    let createdReply: Message;
+    try {
+      await turn.come();
+      intentKey = await outbox.leave(sentAs, [], intentKey, () => intent.keyFor(body));
+      const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
+      if (!response.ok) {
+        throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
+      }
+      createdReply = await response.json() as Message;
+    } catch (error) {
+      outbox.fail(sentAs, intentKey);
+      throw error;
     }
-    const createdReply = await response.json() as Message;
+    outbox.accept(sentAs, createdReply);
     intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
     void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
     if (activeMessageIdRef.current !== requestMessageId) return;
-    const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
-    setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
     setReplies((prev) => (
       prev.some((reply) => reply.id === createdReply.id) ? prev : [...prev, createdReply]
     ));
@@ -702,13 +723,13 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     }
     if (files.length === 0) return;
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     const results = await uploadFiles(files);
-    if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
+    if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1085,7 +1106,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           placeholder="Reply..."
           onSend={handleRichSend}
           pendingFiles={pendingFiles}
-          onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
+          onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}
           onPaste={handlePaste}
           uploading={uploading}

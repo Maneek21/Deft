@@ -57,8 +57,9 @@ export async function canAccessAttachmentTask(
   taskId: string,
   orgId: string,
   userId: string,
+  reader: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
-  const [row] = await db.select({ id: tasks.id })
+  const [row] = await reader.select({ id: tasks.id })
     .from(tasks)
     .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, orgId)))
     .where(and(
@@ -170,8 +171,8 @@ export async function getVisibleAttachment(fileId: string, orgId: string, userId
   // In a drive: its drive decides, and nothing else (canReadDriveFileAttachment).
   // Only the drive routes (routes/drive-files.ts, `driveFiles`) read one:
   // they stream it, log the download and answer it under the drive file's
-  // name. Every other caller (GET /api/files/:id, which buffers a whole
-  // file, native resources, previews) is answered null.
+  // name. Every other caller (GET /api/files/:id, native resources,
+  // previews) is answered null.
   const driveLink = await driveFileOfAttachment(fileId, orgId);
   if (driveLink) return options.driveFiles && await canReadDriveFileAttachment(file, driveLink, orgId, userId) ? file : null;
 

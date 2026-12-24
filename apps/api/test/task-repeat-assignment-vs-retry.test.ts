@@ -1777,9 +1777,9 @@ describe('repeat task assignment vs job retry', () => {
       const counts = {
         statusWrites: 0,
         recurrences: 0,
-        workflows: 0,
-        linkedMessages: 0,
-        agentEvents: 0,
+        effectJobs: 0,
+        lines: 0,
+        releasedJobs: 0,
         activities: 0,
       };
       let onBeforeLock: (() => Promise<void> | void) | null = null;
@@ -1798,9 +1798,6 @@ describe('repeat task assignment vs job retry', () => {
           let table: unknown;
           const rows = () => {
             if (table === schema.tasks) return liveRow.is_deleted ? [] : [structuredClone(liveRow)];
-            if (table === schema.projects) return [{ prefix: 'DE', name: 'Design' }];
-            if (table === schema.workflowRules) return [{ id: 'wf-done', trigger_config: { to_status: 'done' } }];
-            if (table === schema.projectSpaces) return [{ space_id: 'space-linked-1' }];
             if (table === schema.users) return [{ name: 'Ana' }];
             return [];
           };
@@ -1837,10 +1834,6 @@ describe('repeat task assignment vs job retry', () => {
               counts.activities += items.length;
               return { returning: async () => items.map((it: any, idx: number) => ({ id: `act-${idx}`, action: it.action, field: it.field })) };
             }
-            if (table === schema.messages) {
-              counts.linkedMessages += 1;
-              return { returning: async () => [{ id: `msg-${counts.linkedMessages}`, ...vals }] };
-            }
             return { returning: async () => [] };
           },
         }),
@@ -1853,6 +1846,7 @@ describe('repeat task assignment vs job retry', () => {
         db: mockDb,
         taskRoutes: { patch: (_p: string, h: any) => { patchHandler = h; } },
         updateTaskSchema: { safeParse: (d: unknown) => ({ success: true, data: d }) },
+        getVisibleTaskWithProject: async () => (liveRow.is_deleted ? null : { task: structuredClone(liveRow), project: { prefix: 'DE', name: 'Design' } }),
         getVisibleTaskForOrg: async () => (liveRow.is_deleted ? null : structuredClone(liveRow)),
         getProjectResolvedConfig: async () => resolvedConfig,
         isValidTransition,
@@ -1864,21 +1858,25 @@ describe('repeat task assignment vs job retry', () => {
           if (p.nextStatus === 'done' || p.nextStatus === 'cancelled') counts.recurrences += 1;
           return { created: Boolean(p.nextStatus), nextTaskId: 'next-1' };
         },
-        getIO: () => null,
         emitOrgTaskEvent: () => {},
         emitToUser: () => {},
-        emitCurrentMessageToSpaceViewers: async () => {},
         createNotificationIfAllowed: async () => null,
         noticeSenderName: async () => 'Ana',
         taskDispatchNotice: async () => null,
         withoutHiddenParent: async (r: unknown) => r,
         taskAudienceChanged: () => false,
-        publishTaskChannelEventForAssignee: async () => { counts.agentEvents += 1; },
-        dispatchAgentEmployeeTask: async () => ({ queued: true }),
-        QUEUE_NAMES: { AGENT_JOBS: 'agent-jobs' },
-        enqueue: async (_q: string, name: string) => {
-          if (name === 'workflow-execute') counts.workflows += 1;
+        enqueueTaskStatusEffects: async (_tx: unknown, effects: { new_status: string }, options: { hold: boolean }) => {
+          assert.deepEqual([effects.new_status, options.hold], ['done', true]);
+          counts.effectJobs += 1;
+          return 'effects-1';
         },
+        writeTaskStatusLines: async (_tx: unknown, change: { task_key: string; new_status: string }) => {
+          assert.deepEqual([change.task_key, change.new_status], ['DE-7', 'done']);
+          counts.lines += 1;
+          return [];
+        },
+        releaseTaskStatusEffects: async () => { counts.releasedJobs += 1; },
+        dispatchAgentEmployeeTask: async () => ({ queued: true }),
       };
 
       new Function(...Object.keys(scope), compiledPatch)(...Object.values(scope));
@@ -1895,8 +1893,8 @@ describe('repeat task assignment vs job retry', () => {
       };
     }
 
-    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 workflow, 1 linked message, 1 agent event,
-    //    and delayed request returns live status 'done' (never stale 'in_progress').
+    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 line in linked spaces, 1 job for the workflow and
+    //    agent event (test/task-status-effects-db.test.ts runs it), and delayed request returns live status 'done' (never stale 'in_progress').
     {
       const h = await buildHarness(new Date('2026-05-01T10:00:00.000Z'));
       h.setBeforeLock(async () => {
@@ -1910,9 +1908,9 @@ describe('repeat task assignment vs job retry', () => {
       assert.deepEqual(h.counts, {
         statusWrites: 1,
         recurrences: 1,
-        workflows: 1,
-        linkedMessages: 1,
-        agentEvents: 1,
+        effectJobs: 1,
+        lines: 1,
+        releasedJobs: 1,
         activities: 1,
       });
     }
@@ -1928,9 +1926,9 @@ describe('repeat task assignment vs job retry', () => {
       assert.deepEqual(h.counts, {
         statusWrites: 0,
         recurrences: 0,
-        workflows: 0,
-        linkedMessages: 0,
-        agentEvents: 0,
+        effectJobs: 0,
+        lines: 0,
+        releasedJobs: 0,
         activities: 0,
       });
     }
@@ -1946,7 +1944,7 @@ describe('repeat task assignment vs job retry', () => {
       assert.equal(res.status, 409);
       assert.equal(res.body.code, 'TASK_STALE');
       assert.equal(h.counts.statusWrites, 0);
-      assert.equal(h.counts.workflows, 0);
+      assert.equal(h.counts.effectJobs, 0);
     }
   });
 

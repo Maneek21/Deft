@@ -18,6 +18,7 @@ import {
 import { dueDayOffset } from '@/lib/due-date';
 import { taskDue } from '@/lib/task-due';
 import { Checkbox } from '@/components/controls/checkbox';
+import { DateField } from '@/components/controls/date-field';
 import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { RecordKey } from '@/components/record-key';
@@ -28,7 +29,7 @@ type Task = {
   id: string;
   number: number;
   title: string;
-  description: string | null;
+  description?: string | null;
   // Resolved-config driven; wide string (e.g. 'lead' / 'qualified' for Sales).
   status: string;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
@@ -427,12 +428,11 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 <label className="col-span-2 min-w-0 space-y-1">
                   <span className="deft-label block">Due date</span>
                   <span className="flex items-center gap-1">
-                    <input
-                      type="date"
+                    <DateField
                       aria-label={`Due date for ${task.title}`}
                       value={dateInputValue(task.due_date)}
                       disabled={savingCells.has(`${task.id}:due_date`)}
-                      onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
+                      onCommit={(date) => void save(task.id, 'due_date', { due_date: date })}
                       className="deft-input task-table-select min-h-11 flex-1 px-2 text-[13px]"
                     />
                     {cellState(task.id, 'due_date')}
@@ -681,12 +681,11 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                 {/* Start Date */}
                 <td data-column-id="start_date" hidden={!columnVisible('start_date')} className={`${CELL} ${rowPadding}`} onClick={(event) => event.stopPropagation()}>
                   <div className="flex items-center gap-1.5">
-                  <input
-                    type="date"
+                  <DateField
                     aria-label={`Start date for ${task.title}`}
                     value={dateInputValue(task.start_date)}
                     disabled={savingCells.has(`${task.id}:start_date`)}
-                    onChange={(event) => void save(task.id, 'start_date', { start_date: event.target.value || null })}
+                    onCommit={(date) => void save(task.id, 'start_date', { start_date: date })}
                     className={`${FIELD} deft-num w-[116px]`}
                     style={{ color: task.start_date ? 'var(--on-surface-variant)' : 'var(--outline)' }}
                   />
@@ -702,12 +701,11 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                   onClick={(event) => event.stopPropagation()}
                 >
                   <div className="flex items-center gap-1.5">
-                  <input
-                    type="date"
+                  <DateField
                     aria-label={`Due date for ${task.title}`}
                     value={dateInputValue(task.due_date)}
                     disabled={savingCells.has(`${task.id}:due_date`)}
-                    onChange={(event) => void save(task.id, 'due_date', { due_date: event.target.value || null })}
+                    onCommit={(date) => void save(task.id, 'due_date', { due_date: date })}
                     title={due?.badge ?? due?.text}
                     className={`${FIELD} deft-num w-[116px]`}
                     style={{ color: due ? (due.badge ? due.color : 'var(--on-surface-variant)') : 'var(--outline)' }}

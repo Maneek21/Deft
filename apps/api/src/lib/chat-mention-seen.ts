@@ -50,7 +50,7 @@ async function markSeen(orgId: string, userId: string, which: SQL): Promise<numb
 
 async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<{ picked: number; changed: number }> {
   try {
-    const result = await db.execute(sql`SELECT ai.id FROM attention_items ai
+    const readMentions = sql`FROM attention_items ai
       JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
       JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id AND nr.source_kind = 'message'
       JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id AND m.is_deleted = false
@@ -61,7 +61,11 @@ async function markSeenPage(orgId: string, userId: string, which: SQL): Promise<
           THEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = m.space_id
             AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)
           ELSE EXISTS (SELECT 1 FROM thread_reads tr WHERE tr.parent_message_id = m.parent_id
-            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END
+            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END`;
+    // Most reads find no such item, and the access rule below takes long to plan: it is asked only when there is one.
+    const waiting = await db.execute(sql`SELECT 1 ${readMentions} LIMIT 1`);
+    if (waiting.rows.length === 0) return { picked: 0, changed: 0 };
+    const result = await db.execute(sql`SELECT ai.id ${readMentions}
         AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
       ORDER BY ai.last_event_at DESC
       LIMIT ${PAGE}`);

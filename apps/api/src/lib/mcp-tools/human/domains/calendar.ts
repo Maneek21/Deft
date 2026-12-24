@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { events, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { deleteOwnNativeEvent } from '../../../native-event-delete.js';
 import { type HumanToolContext, requireScope, userCanSeeEvent, requireAnyScope, type HumanToolDescriptor } from '../shared.js';
 import { withIdempotency } from '../idempotency.js';
@@ -12,11 +12,14 @@ export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolC
   const scopeError = requireAnyScope(ctx, ['read:calendar', 'read:workspace']);
   if (scopeError) return scopeError;
   const rows = await db.execute(sql`
-    SELECT events.id, events.event_type, events.source, events.title, events.body, events.url, events.actor, events.timestamp, events.metadata, events.created_at
-    FROM events
-    WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
-    ORDER BY events.timestamp DESC NULLS LAST, events.created_at DESC
-    LIMIT ${Math.min(Math.max(1, args.limit ?? 50), 200)}
+    SELECT * FROM (
+      SELECT events.id, events.event_type, events.source, events.title, events.body, events.url, events.actor, events.timestamp, events.metadata, events.created_at
+      FROM events
+      WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
+      ORDER BY ${eventDistanceSql}, events.created_at DESC
+      LIMIT ${Math.min(Math.max(1, args.limit ?? 50), 200)}
+    ) nearest
+    ORDER BY nearest.timestamp DESC NULLS LAST, nearest.created_at DESC
   `);
   return textResult((rows as any).rows ?? []);
 }

@@ -4755,17 +4755,6 @@
     "path": "apps/api/src/lib/ics.ts",
     "rule": "mail-provider",
     "token": "Outlook",
-    "digest": "402c3d87228078b57d44463ed8f408cb221f83d012e35c8cea93c62b41704539",
-    "occurrences": 1,
-    "reason": "Generic ICS interoperability names Outlook as a calendar client/feed source; no mailbox access or provider mail behavior.",
-    "owner": "@Maneek21",
-    "issue": "https://github.com/Maneek21/Deft/issues/382",
-    "milestone": "P2: permanent of docs/superpowers/plans/2026-11-06-email-host-kit-shrink.md"
-  },
-  {
-    "path": "apps/api/src/lib/ics.ts",
-    "rule": "mail-provider",
-    "token": "Outlook",
     "digest": "d46d2eb3e4dc5d79320727e2ec4ea04127741652852d3304b44497e86b3d9623",
     "occurrences": 1,
     "reason": "Generic ICS interoperability names Outlook as a calendar client/feed source; no mailbox access or provider mail behavior.",

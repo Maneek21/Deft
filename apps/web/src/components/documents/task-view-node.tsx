@@ -38,7 +38,7 @@ import {
   TaskViewConfigV1Schema,
   type TaskViewConfigV1 as DocumentTaskViewConfig,
   type TaskViewRow,
-} from '@deft/shared';
+} from '@deft/shared/task-view-config';
 import { api } from '@/lib/api';
 import { askForAccess } from '@/lib/agent-access';
 import { useAuth } from '@/lib/auth-context';
@@ -48,6 +48,7 @@ import {
   TASK_VIEW_REFRESH_EVENTS, TASK_VIEW_REFRESH_MS, createSingleFlightRefetch, rowsForScope, taskViewAssigneeLabel, taskViewRefreshesOn,
   type ScopedRows,
 } from '@/lib/task-view-refresh';
+import { taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { statusLabel } from '@/lib/task-status-labels';
 import { priorityVisual } from '@/lib/task-visuals';
 import { RecordKey } from '@/components/record-key';
@@ -305,7 +306,8 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     return () => { editor.off('update', update); editor.off('transaction', update); };
   }, [editor]);
 
-  // Any task event may change which tasks belong here: one coalesced, single-flight refresh, whatever task it names.
+  // Any task event but a move on the board may change which tasks belong here: one coalesced, single-flight refresh,
+  // whatever task it names.
   useEffect(() => {
     if (!scope) return;
     const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
@@ -313,7 +315,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     const socket = getSocket(token);
     const refetch = createSingleFlightRefetch(() => revalidate());
     const handlers = TASK_VIEW_REFRESH_EVENTS.map((event) => {
-      const handler = () => { if (taskViewRefreshesOn(event)) refetch.schedule(); };
+      const handler = (payload?: TaskEventPayload) => { if (taskViewRefreshesOn(event) && !taskOnlyMoved(payload)) refetch.schedule(); };
       socket.on(event, handler);
       return [event, handler] as const;
     });

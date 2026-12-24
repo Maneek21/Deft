@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
+import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext, type OrgMember } from '@/lib/chat-context';
@@ -17,6 +18,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { forgetBoards } from '@/lib/task-board-memory';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
 import {
@@ -32,6 +34,7 @@ import {
   mustLeaveLostSpace,
   onSpaceAccessLost,
 } from '@/lib/space-access';
+import { forgetRoomHistory, forgetUnlistedRooms } from '@/lib/room-history-cache';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
@@ -50,7 +53,7 @@ import {
 } from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
-import { HuddleOverlay } from '@/components/huddle-overlay';
+import { callParts } from '@/lib/call-parts';
 import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toast';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
@@ -128,6 +131,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Read by the realtime handlers below without re-subscribing on every change.
   const spacesRef = useRef<Space[]>([]);
   spacesRef.current = spaces;
+  const liveUnread = useLiveUnread({
+    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
+  });
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
   const pathnameRef = useRef(pathname);
@@ -227,7 +233,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [user]);
 
   // Resolves to the spaces it loaded (and stored), or null when it did not.
-  const loadSpaces = useCallback(async (): Promise<Space[] | null> => {
+  const loadSpaces = useCallback(() => liveUnread.track(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
     const acceptLevels = notificationLevels.beginRead();
@@ -241,6 +247,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
     acceptLevels();
+    forgetUnlistedRooms(loadedSpaceIds);
     setSpaces(loadedSpaces);
     setActiveSpaceId((prev) => {
       if (prev && loadedSpaceIds.has(prev)) return prev;
@@ -265,7 +272,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         for (const space of loadedSpaces) {
           const versionAtStart = unreadVersionsAtStart.get(space.id) ?? 0;
           const currentVersion = unreadMutationVersions.current.get(space.id) ?? 0;
-          if (versionAtStart !== currentVersion || pendingReadsAtStart.has(space.id)) {
+          if (versionAtStart !== currentVersion || pendingReadsAtStart.has(space.id) || roomListShown(space.id)) {
             const currentUnread = previous.get(space.id) ?? 0;
             if (currentUnread > 0) next.set(space.id, currentUnread);
             continue;
@@ -280,7 +287,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setUnreadCountsLoaded(true);
     }
     return loadedSpaces;
-  }, [user, notificationLevels]);
+  }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
     loadSpaces();
@@ -347,7 +354,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setPresence((prev) => applyPresenceUpdate(prev, data));
     };
 
-    const handleNewMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; has_mention?: boolean }) => {
+    const handleNewMessage = (data: ArrivedMessage) => {
       if (!data.space_id) return;
       if (data.user_id === user?.id) {
         rememberRecent(ownMessageIds.current, data.id);
@@ -360,27 +367,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // counted in between is cleared when its room opens.
       const inChat = window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat');
 
-      setActiveSpaceId((currentActive) => {
-        if (data.space_id !== currentActive || !inChat) {
-          unreadMutationVersions.current.set(
-            data.space_id!,
-            (unreadMutationVersions.current.get(data.space_id!) ?? 0) + 1,
-          );
-          setUnreadCounts((prev) => {
-            const next = new Map(prev);
-            next.set(data.space_id!, (prev.get(data.space_id!) || 0) + 1);
-            return next;
-          });
-          if (data.has_mention) {
-            setMentionCounts((prev) => {
-              const next = new Map(prev);
-              next.set(data.space_id!, (prev.get(data.space_id!) || 0) + 1);
-              return next;
-            });
-          }
-        }
-        return currentActive;
-      });
+      liveUnread.arrived(data, data.space_id === activeSpaceIdRef.current && inChat);
     };
 
     socket.on('presence:init', handlePresenceInit);
@@ -407,6 +394,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
     socket.on('notification:new', handleNotification);
     socket.on('message:new', handleNewMessage);
+    const stopSignals = liveUnread.listen(socket, handleNewMessage);
 
     // Update org members when someone changes their status
     const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
@@ -448,13 +436,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       socket.off('presence:update', handlePresence);
       socket.off('notification:new', handleNotification);
       socket.off('message:new', handleNewMessage);
+      stopSignals();
       socket.off('user:status_changed', handleStatusChanged);
       clearTimeout(idleTimer);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers]);
+  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -532,6 +521,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // was archived). Drop it from every list and cache at once; when it is open,
   // leave it with a plain notice instead of its old messages and composer.
   const userRole = (user as { role?: string } | null)?.role;
+  // Another role sees other tasks. The server cuts the connection when it changes one, before this page hears which.
+  const boardsRole = useRef(userRole);
+  useEffect(() => {
+    if (userRole && boardsRole.current && userRole !== boardsRole.current) forgetBoards();
+    boardsRole.current = userRole ?? boardsRole.current;
+  }, [userRole]);
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    const socket = getSocket(token);
+    const onCut = (why: unknown) => { if (why === 'io server disconnect') forgetBoards(); };
+    socket.on('disconnect', onCut);
+    return () => { socket.off('disconnect', onCut); };
+  }, [user?.id]);
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
@@ -541,6 +544,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const wasActive = open || activeSpaceIdRef.current === spaceId;
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
+      forgetRoomHistory(spaceId);
+      // A guest sees a project through its space.
+      if (reason === 'removed') forgetBoards();
       if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
       // An archive is announced to the whole workspace; most people never had
       // the room, and the record above is all they need. An access-lost event
@@ -774,6 +780,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (!user) return null;
 
+  // Fetched before a call is joined, so it is there whenever a call is active.
+  const HuddleOverlay = callParts()?.Screen;
+
   return (
     <ChatContext.Provider
       value={{
@@ -829,7 +838,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
-          {HUDDLES_ENABLED && huddleState.active && huddleState.huddleId && huddleState.spaceId && (
+          {HUDDLES_ENABLED && huddleState.active && huddleState.huddleId && huddleState.spaceId && HuddleOverlay && (
             <HuddleOverlay
               huddleId={huddleState.huddleId}
               spaceId={huddleState.spaceId}

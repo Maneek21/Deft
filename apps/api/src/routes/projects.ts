@@ -6,6 +6,7 @@ import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
+import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { orgMembers, projects, tasks, taskLabels, labels, users, taskActivity } from '@deft/db/schema';
 import { emitToUser, emitOrgTaskEvent } from '../socket.js';
@@ -20,6 +21,7 @@ import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/proje
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
+import { parseTaskListQuery, taskListIdsSql } from '../lib/task-list-query.js';
 import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
@@ -584,10 +586,13 @@ async function validateAssignableAssigneeId(assigneeId: unknown, orgId: string, 
 }
 
 // GET /api/projects/:id/tasks — list all tasks for a project
+// (?without=description, ?ids=a,b: lib/task-list-query.ts)
 async function listProjectTasks(c: any) {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
+    const query = parseTaskListQuery(c.req.query());
+    if (!query) return c.json({ error: 'Invalid task ids', code: 'VALIDATION_ERROR' }, 400);
 
     // Verify project belongs to user's org
     const [project] = await db.select({
@@ -615,7 +620,7 @@ async function listProjectTasks(c: any) {
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
-      description: tasks.description,
+      ...(query.descriptions ? { description: tasks.description } : {}),
       status: tasks.status,
       priority: tasks.priority,
       assignee_id: tasks.assignee_id,
@@ -631,7 +636,7 @@ async function listProjectTasks(c: any) {
       created_at: tasks.created_at,
       updated_at: tasks.updated_at,
       assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
+      assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
       creator_name: creator.name,
     })
@@ -646,6 +651,7 @@ async function listProjectTasks(c: any) {
           eq(tasks.is_template, false),
           isNull(tasks.parent_task_id),
           visibleTaskCondition(user.id),
+          taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
       .orderBy(tasks.sort_order);
@@ -676,7 +682,7 @@ async function listProjectTasks(c: any) {
       subtaskCounts.map((s) => [s.parent_task_id, { total: s.total, done: s.done }])
     );
 
-    const tasksWithExtras = result.map((t) => ({
+    const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
       labels: labelsMap.get(t.id) ?? [],
       project_prefix: project.prefix,

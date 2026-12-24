@@ -31,6 +31,7 @@ import {
   burnoutAlerts,
   wikiPages,
   wikiLinks,
+  wikiPageVersions,
   wikiCitations,
   wikiOpsLog,
   agentEmployees,
@@ -42,13 +43,14 @@ import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibi
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
+import { deftyReader } from './document-agent-reads.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
-import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
+import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
 import { messageSearchMatch } from './message-search-match.js';
@@ -183,7 +185,10 @@ export async function executeToolCall(
   }
   // Compare both reads at the same instant so a minute boundary cannot look like a withheld message.
   const searchTime = new Date();
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime);
+  // Both reads search with the same query: its embedding is asked for once, by the first that needs it.
+  let embedding: ContextEmbedding | null = null;
+  const embeddingOnce: typeof startContextEmbedding = (search) => (embedding ??= startContextEmbedding(search));
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held, searchTime, embeddingOnce);
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
@@ -195,7 +200,7 @@ export async function executeToolCall(
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience, searchTime, embeddingOnce);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
@@ -228,6 +233,7 @@ async function executeToolCallFor(
    */
   documentAudience: DeftyAudience | null,
   searchTime = new Date(),
+  embeddingFor = startContextEmbedding,
 ): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
@@ -627,6 +633,7 @@ async function executeToolCallFor(
             agent_employee_id: agentEmployeeId,
             types: ['tasks'],
             limit: 10,
+            embedding: embeddingFor({ query: params.query, org_id: orgId, types: ['tasks'] }),
           });
           for (const row of ctx) {
             if (row.source_type === 'task') semanticIds.push(row.source_id);
@@ -2376,7 +2383,7 @@ async function executeToolCallFor(
     case 'wiki_search': {
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
         agentEmployeeId, conversationId, audience });
-      const pages = reader ? await searchNativeWiki(reader, params) : [];
+      const pages = reader ? await searchNativeWiki(reader, params, undefined, embeddingFor) : [];
       const citations: Citation[] = pages.map((p) => ({
         type: 'wiki',
         id: p.id,
@@ -2450,20 +2457,24 @@ async function executeToolCallFor(
         if (title) updates.title = title;
         if (summary) updates.summary = summary;
         if (pageType) updates.type = pageType;
-        if (content && content !== existing.content) {
-          updates.content = content;
-          updates.previous_content = existing.content;
-          updates.version = existing.version + 1;
-        }
 
         const outcome = await db.transaction(async (tx) => {
           const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
           if ('notFoundSlug' in linked) return linked;
-          if (isKnowledgePageTooLong(updates.content)) {
-            // Another save may have made an over-limit page shorter in the meantime.
-            const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
-              .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId))).for('no key update');
-            if (isKnowledgePageTooLong(updates.content, current?.content)) return { tooLong: true as const };
+          // Another save may have landed since the first read: compare with the locked row, and keep it in the history.
+          const [current] = await tx.select({
+            title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, version: wikiPages.version,
+          }).from(wikiPages)
+            .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false))).for('no key update');
+          if (!current) return { notFoundSlug: existingSlug as string };
+          if (content && content !== current.content) {
+            if (isKnowledgePageTooLong(content, current.content)) return { tooLong: true as const };
+            updates.content = content;
+            updates.previous_content = current.content;
+          }
+          if (updates.content || (title && title !== current.title)) {
+            updates.version = current.version + 1;
+            await tx.insert(wikiPageVersions).values({ page_id: existing.id, ...current, edited_by: reader.subjectUserId }).onConflictDoNothing();
           }
           if (Object.keys(updates).length > 0) await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
           if (relatedSlugs.length > 0) {
@@ -2820,7 +2831,7 @@ async function executeToolCallFor(
     case 'search_documents':
     case 'read_document':
     case 'list_drive':
-      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId));
+      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId, undefined, deftyReader(_userId, conversationId)));
 
     case 'read_sheet_range':
       return holdDocuments(await readSheetRangeForAgent(orgId, _userId, params));

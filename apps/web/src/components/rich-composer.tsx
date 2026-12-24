@@ -1,11 +1,10 @@
 'use client';
 
-import { useRef, useEffect, useCallback, useId, useState, type CSSProperties } from 'react';
+import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { Plugin } from '@tiptap/pm/state';
-import { readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
+import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -108,9 +107,15 @@ type PendingFile = { id: string; url: string; name: string; type: string; size: 
 
 type Props = {
   placeholder: string;
-  onSend: (html: string, text: string) => Promise<void>;
-  onScheduleSend?: (isoTime: string, html: string, text: string) => Promise<void>;
-  pendingFiles: PendingFile[];
+  /**
+   * Called when Send is pressed: takes what goes with the message out of the box then, and puts it back if this fails.
+   * Posts once `turn.come()` resolves: messages sent there earlier may still be on their way. It is refused when the
+   * message does not go any more.
+   */
+  onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** `at`: as in `SendTurn`. */
+  onScheduleSend?: (isoTime: string, html: string, text: string, at: number) => Promise<void>;
+  pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
   /** "Attach document" in the + menu (F13): opens the chat's document picker. */
@@ -136,6 +141,39 @@ type Props = {
   /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
   draftKey?: string | null;
 };
+
+/** `at` grows with each Send. */
+export type SendTurn = { at: number; come: () => Promise<void> };
+
+/** A message taken out of the box: on its way, or waiting for the one before it. */
+type Outgoing = {
+  key: string | null;
+  doc: JSONContent;
+  /** It acts on the page, so it does not run after its box is closed. */
+  command: boolean;
+  /** People tagged in it who won't be told: their note comes back with the text. */
+  untold: string[];
+  /** A scheduled message is in no line: what is sent after it from its own box waits for `done`. */
+  scheduled: boolean;
+  place: Place;
+  /** A command that still ran when its box closed: nothing waits for it any more. */
+  alone?: boolean;
+  /** Nothing holds it any more: until then it is part of the kept draft. */
+  left: boolean;
+  /** Resolves once it was answered, or came back. */
+  done: Promise<void>;
+};
+
+/** "/command args…" or a bare "/mute" that this box runs instead of posting it. */
+function commandIn(text: string, only?: readonly string[]): { name: string; args: string } | null {
+  const withArgs = text.trim().match(/^\/(\w+)\s+(.+)$/s);
+  if (withArgs && interceptsWithArgs(withArgs[1]!.toLowerCase(), only)) return { name: withArgs[1]!.toLowerCase(), args: withArgs[2]!.trim() };
+  const bare = text.trim().match(/^\/(\w+)$/);
+  return bare && interceptsBare(bare[1]!.toLowerCase(), only) ? { name: bare[1]!.toLowerCase(), args: '' } : null;
+}
+
+/** A room left sooner than this after a message failed says why when it is opened again. */
+const REASON_SEEN_MS = 300;
 
 /** Why scheduling is off while documents are attached: scheduled messages don't carry them yet. */
 export const SCHEDULE_WITH_DOCUMENTS = 'Scheduling doesn’t support attached documents yet';
@@ -177,19 +215,24 @@ export function RichComposer({
   const isMac = useIsMac();
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
   // (switching channel or thread), pagehide and a send that clears the box.
-  // Each pending save carries the key it was typed under; chat-drafts refuses it
-  // once that person is signed out or someone else's session is confirmed.
+  // Each pending save carries the key it was typed under; composer-text refuses it
+  // once the session this box was opened in has ended.
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
+  const draftOfRef = useRef(draftSession());
   const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sendInFlightRef = useRef(false);
+  // What this box sent that is not answered yet, in order. One is on its way at a time; the others wait.
+  const lineRef = useRef<Outgoing[]>([]);
+  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left), []);
+  // Where the text at the start of the box ends that came back, and is older than what is on its way.
+  const olderEndRef = useRef(0);
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = null;
     const pending = pendingDraftRef.current;
     pendingDraftRef.current = null;
-    if (pending) writeChatDraft(pending.key, pending.doc);
+    if (pending) keepDraft(pending.key, pending.doc, draftOfRef.current);
   }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -315,12 +358,6 @@ export function RichComposer({
       }),
       MentionNode,
       CodeBlock,
-      // While a send is in flight nothing changes the box (emoji, mentions,
-      // format toggles), so what is cleared or kept is exactly what was sent.
-      Extension.create({
-        name: 'chatSendLock',
-        addProseMirrorPlugins: () => [new Plugin({ filterTransaction: (tr) => !(tr.docChanged && sendInFlightRef.current) })],
-      }),
     ],
     editorProps: {
       attributes: {
@@ -356,6 +393,8 @@ export function RichComposer({
           const text = view.state.doc.textContent;
           if (!text.trim() && onEditLastMessageRef.current) {
             event.preventDefault();
+            // The last message is still on its way: the one shown last is an older one.
+            if (lineRef.current.length > 0) return true;
             onEditLastMessageRef.current();
             return true;
           }
@@ -394,11 +433,11 @@ export function RichComposer({
     },
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
+    onTransaction: ({ transaction }) => { olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping); },
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
-      // In flight: nothing is saved (locking the box for the send fires an update too).
-      if (draftKeyRef.current && !sendInFlightRef.current) {
-        pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON() };
+      if (draftKeyRef.current) {
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...unsent().map((m) => m.doc), editor.getJSON()]) };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
       }
@@ -443,13 +482,16 @@ export function RichComposer({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(!disabled && !sending);
-  }, [disabled, editor, sending]);
+    // Not while sending: a box that is turned off loses the focus, and a phone closes its keyboard.
+    editor.setEditable(!disabled);
+  }, [disabled, editor]);
 
   // Restore only the draft kept under exactly this key, then save on the way out.
-  useEffect(() => {
+  // In the layout phase, as below: a box taken off the screen lets go of its draft in the same moment.
+  useLayoutEffect(() => {
     if (!editor || !draftKey) return;
-    const kept = readChatDraft(draftKey);
+    draftOfRef.current = draftSession();
+    const kept = keptDraft(draftKey);
     if (editor.isEmpty) {
       if (kept) {
         editor.commands.setContent(kept, { emitUpdate: false });
@@ -468,125 +510,161 @@ export function RichComposer({
     };
   }, [draftKey, editor, flushDraft]);
 
-  // A send takes the kept draft out of storage while it is in flight, so a
-  // switch back or a reload never offers it to send twice. Accepted: the box is
-  // cleared. Failed: the text is kept again, unless newer text is kept by then.
+  // Sending takes the text out of the box and out of the kept draft at once, so a switch back or a reload never offers
+  // it to send twice, and the box is free for the next message. Refused: the text comes back before anything newer.
   const mountedRef = useRef(true);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  const takeDraftForSend = useCallback((sent: { key: string | null }) => {
-    sendInFlightRef.current = true;
-    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-    pendingDraftRef.current = null;
-    writeChatDraft(sent.key, null);
-  }, []);
-  const settleSend = useCallback((html: string, sent: { key: string | null; doc: JSONContent }, accepted: boolean) => {
-    sendInFlightRef.current = false;
+  /** Why a message was not sent, until that was on the screen long enough to be seen. */
+  const unsaidRef = useRef<{ why: string } | null>(null);
+  /** Keeps what has not left yet: the messages that wait, then the box. */
+  const keepUnsent = useCallback((waiting: Outgoing[] = unsent()) => {
+    if (!editor || !draftKeyRef.current) return;
+    pendingDraftRef.current = { key: draftKeyRef.current, doc: joinTexts([...waiting.map((m) => m.doc), editor.getJSON()]) };
+    flushDraft();
+  }, [editor, flushDraft, unsent]);
+  const receive = useCallback((doc: JSONContent | null, why: string, at: number) => {
+    if (editor && doc) {
+      const end = addAtStart(editor, doc, olderEndRef.current);
+      if (!olderOnItsWay(draftKeyRef.current, at)) olderEndRef.current = end;
+    }
+    keepUnsent();
+    if (!why) return;
+    const unsaid = { why };
+    unsaidRef.current = unsaid;
+    setTimeout(() => { if (unsaidRef.current === unsaid) unsaidRef.current = null; }, REASON_SEEN_MS);
+    setSendError(why);
+  }, [editor, keepUnsent]);
+  /** It does not go, nor do those sent after it from this box: they were written to follow it. Their texts come back, in order. */
+  const takeBack = useCallback((message: Outgoing, why = '') => {
+    const { key, place } = message;
+    const back = lineRef.current.splice(lineRef.current.indexOf(message), message.alone ? 1 : Infinity);
+    const docs = back.map((one) => one.doc);
+    if (place.over) { /* What a session left running puts nothing in the box of the next. */ }
+    else if (!mountedRef.current) giveBack(key, docs, why, place.at);
+    else {
+      receive(joinTexts(docs), why, place.at);
+      for (const id of back.flatMap((one) => one.untold)) personTaggedRef.current(id);
+    }
+    // Only now, so that what is sent after it comes back after it.
+    for (const one of back) one.place.leave();
+  }, [receive]);
+
+  const latestRef = useRef({ disabled, onSend, onScheduleSend, onSlashCommand });
+  latestRef.current = { disabled, onSend, onScheduleSend, onSlashCommand };
+  const send = (isoTime?: string) => {
     if (!editor) return;
-    const here = mountedRef.current && !editor.isDestroyed;
-    if (accepted && here && editor.getHTML() === html) {
-      editor.commands.clearContent();
-      flushDraft();
-    } else if (!accepted && here && sent.key) {
-      pendingDraftRef.current = { key: sent.key, doc: editor.isEmpty ? null : editor.getJSON() };
-      flushDraft();
-    } else if (!accepted && !readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
-  }, [editor, flushDraft]);
-
-  const handleSend = useCallback(async () => {
-    if (!editor || sending || disabled) return;
+    const line = lineRef.current;
     const html = editor.getHTML();
     const text = editor.getText();
-    if (!text.trim() && pendingFiles.length === 0 && pendingDocumentCount === 0) return;
-    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
-
-    // Intercept slash commands with args: "/command args..."
-    const cmdMatch = text.trim().match(/^\/(\w+)\s+(.+)$/s);
-    if (cmdMatch && onSlashCommand) {
-      const cmdName = cmdMatch[1]!.toLowerCase();
-      const args = cmdMatch[2]!.trim();
-      const known = interceptsWithArgs(cmdName, slashCommandsOnly);
-      if (known) {
-        setSending(true);
-        setSendError('');
-        takeDraftForSend(sent);
-        try {
-          await onSlashCommand(cmdName, args);
-          settleSend(html, sent, true);
-        } catch (error) {
-          settleSend(html, sent, false);
-          setSendError(error instanceof Error ? error.message : 'Failed to run command');
-        } finally {
-          setSending(false);
-        }
-        return;
-      }
-    }
-
-    // Also catch no-arg slash commands typed manually: "/mute", "/dnd"
-    const bareCmd = text.trim().match(/^\/(\w+)$/);
-    if (bareCmd && onSlashCommand) {
-      const cmdName = bareCmd[1]!.toLowerCase();
-      const noArg = interceptsBare(cmdName, slashCommandsOnly);
-      if (noArg) {
-        setSending(true);
-        setSendError('');
-        takeDraftForSend(sent);
-        try {
-          await onSlashCommand(cmdName, '');
-          settleSend(html, sent, true);
-        } catch (error) {
-          settleSend(html, sent, false);
-          setSendError(error instanceof Error ? error.message : 'Failed to run command');
-        } finally {
-          setSending(false);
-        }
-        return;
-      }
-    }
-
+    const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
+    const last = line.at(-1);
+    // In the room's line it is behind the last one already, and need not wait for that one's answer itself.
+    const inLine = Boolean(draftKey) && last?.key === draftKey && !last.scheduled;
+    const place = takePlace(isoTime ? null : draftKey, inLine ? undefined : last?.done);
+    const message: Outgoing = {
+      key: draftKey, command: Boolean(command), scheduled: Boolean(isoTime), place, left: place.first, done: Promise.resolve(),
+      untold: mentionReachState.notes.map((note) => note.id), doc: takeText(editor),
+    };
+    line.push(message);
+    keepUnsent();
     setSending(true);
     setSendError('');
-    takeDraftForSend(sent);
-    try {
-      await onSend(html, text);
-      settleSend(html, sent, true);
-    } catch (error) {
-      settleSend(html, sent, false);
-      setSendError(error instanceof Error ? error.message : 'Failed to send message');
-    } finally {
-      setSending(false);
-    }
-  }, [disabled, editor, onSend, onSlashCommand, slashCommandsOnly, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
-
-  const handleScheduleSend = useCallback(async (isoTime: string) => {
-    if (!editor || !onScheduleSend || sending || disabled) return;
-    if (pendingDocumentCount > 0) {
-      setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
-      return;
-    }
-    const html = editor.getHTML();
-    const text = editor.getText();
-    if (!text.trim() && pendingFiles.length === 0) return;
-    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
-
-    setSending(true);
-    setSendError('');
-    takeDraftForSend(sent);
-    try {
-      await onScheduleSend(isoTime, html, text);
-      settleSend(html, sent, true);
+    unsaidRef.current = null;
+    const come = async () => {
+      await place.turn;
+      if (message.left) return;
+      if (latestRef.current.disabled) {
+        takeBack(message);
+        throw new Error('Failed to send message');
+      }
+      message.left = true;
+      if (mountedRef.current) keepUnsent();
+    };
+    const deliver = async () => {
+      const page = latestRef.current;
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, place.at);
+      if (!command) return page.onSend(html, text, { at: place.at, come });
+      await come();
+      return latestRef.current.onSlashCommand?.(command.name, command.args);
+    };
+    const finish = (failure: string | null) => {
+      const index = line.indexOf(message);
+      // Not there: it came back already.
+      if (index >= 0 && failure === null) line.splice(index, 1);
+      else if (index >= 0) takeBack(message, failure!);
+      place.leave();
+      setSending(line.length > 0);
+      if (failure !== null || !isoTime || !mountedRef.current) return;
       setCustomScheduleTime('');
       setScheduleOpen(false);
       // Back to the text, unless the person has gone on to something else meanwhile.
       const at = document.activeElement;
       if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor.commands.focus();
-    } catch (error) {
-      settleSend(html, sent, false);
-      setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
-    } finally {
-      setSending(false);
+    };
+    message.done = deliver().then(() => finish(null), (error: unknown) => finish(
+      error instanceof Error && error.name === 'TimeoutError' ? 'The server did not answer.'
+        : error instanceof Error ? error.message
+          : isoTime ? 'Failed to schedule message' : command ? 'Failed to run command' : 'Failed to send message',
+    ));
+  };
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      // The messages that wait still go to their room. A command does not, nor what was written to follow it.
+      const command = unsent().find((message) => message.command);
+      if (command) takeBack(command);
+      // One that runs already may never be answered: the room's next messages do not wait for it.
+      for (const running of lineRef.current) {
+        if (!running.command) continue;
+        running.alone = true;
+        running.place.leave();
+      }
+      mountedRef.current = false;
+      if (unsent().length === 0) return;
+      keepUnsent([]);
+      // The page closes before they could go: kept.
+      window.addEventListener('pagehide', () => {
+        const [first] = unsent();
+        if (first) takeBack(first);
+      }, { once: true });
+    };
+  }, [keepUnsent, takeBack, unsent]);
+
+  // This room's box was closed with a message on its way that then failed, and is open again.
+  useLayoutEffect(() => {
+    if (!editor || !draftKey) return;
+    const stop = onGivenBack(draftKey, receive);
+    // It failed while no box was open here: its text is in the kept draft, shown above.
+    const back = takeCameBack(draftKey);
+    if (back) {
+      const { doc } = editor.state;
+      olderEndRef.current = 0;
+      for (let block = 0; block < Math.min(back.blocks, doc.childCount); block += 1) olderEndRef.current += doc.child(block).nodeSize;
+      if (back.message) setSendError(back.message);
     }
-  }, [disabled, editor, onScheduleSend, pendingDocumentCount, pendingFiles.length, sending, settleSend, takeDraftForSend]);
+    return () => {
+      stop();
+      let blocks = 0;
+      editor.state.doc.forEach((node, from) => { if (from + node.nodeSize <= olderEndRef.current) blocks += 1; });
+      leaveCameBack(draftKey, { message: unsaidRef.current?.why ?? '', blocks }, draftOfRef.current);
+    };
+  }, [draftKey, editor, receive]);
+
+  const attached = pendingFiles.length + pendingDocumentCount;
+  const handleSend = () => {
+    if (!editor || disabled || (!editor.getText().trim() && attached === 0)) return;
+    send();
+  };
+
+  const handleScheduleSend = (isoTime: string) => {
+    if (!editor || !onScheduleSend || lineRef.current.length > 0 || disabled) return;
+    if (pendingDocumentCount > 0) {
+      setSendError(`${SCHEDULE_WITH_DOCUMENTS}.`);
+      return;
+    }
+    if (!editor.getText().trim() && pendingFiles.length === 0) return;
+    send(isoTime);
+  };
 
   // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
   // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
@@ -655,7 +733,9 @@ export function RichComposer({
 
   if (linkDialogOpen) linkReturnRef.current = editor.view.dom;
 
-  const hasContent = editor.getText().trim().length > 0 || pendingFiles.length > 0 || pendingDocumentCount > 0;
+  const hasText = editor.getText().trim().length > 0;
+  const hasContent = hasText || attached > 0;
+  const canSend = !disabled && hasContent;
   const runSheetAction = (action: () => void | Promise<void>) => {
     setFormatSheetOpen(false);
     void Promise.resolve().then(action).catch((error) => {
@@ -1223,7 +1303,7 @@ export function RichComposer({
           </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {onScheduleSend && hasContent && (
+            {onScheduleSend && (hasContent || scheduleOpen) && (
               <div className="relative hidden md:block">
                 <button ref={scheduleBtnRef} type="button" onClick={() => { if (!sending) setScheduleOpen(!scheduleOpen); }} aria-disabled={sending || undefined} disabled={disabled || pendingDocumentCount > 0}
                   aria-expanded={scheduleOpen} className="deft-icon-button"
@@ -1331,18 +1411,26 @@ export function RichComposer({
                 )}
               </div>
             )}
+            {/* Pressing Send leaves the focus where it is: in the box, or nowhere on a phone with its keyboard closed.
+                The grey button too, as the second press of a double one lands on it: the browser reports only pointerdown there. */}
+            <span className="inline-flex" onMouseDown={(event) => event.preventDefault()} onPointerDown={(event) => { if (!canSend) event.preventDefault(); }}>
             {[{ label: 'Send message', at: 'md:hidden' }, { label: 'Send message from composer toolbar', at: 'hidden md:inline-flex' }].map(({ label, at }) => (
               <button
                 key={label}
                 type="button"
-                onClick={handleSend}
-                disabled={!hasContent || sending || disabled}
+                onClick={(event) => {
+                  handleSend();
+                  // Pressed with the keyboard, the button had the focus, and is grey from here on.
+                  if (event.detail === 0 && document.activeElement === event.currentTarget) editor.commands.focus();
+                }}
+                disabled={!canSend}
                 aria-label={label}
                 className={`deft-btn deft-btn-primary h-8 w-8 !p-0 ${at}`}
               >
                 <Send size={16} strokeWidth={1.9} aria-hidden />
               </button>
             ))}
+            </span>
           </div>
         </div>
       </div>

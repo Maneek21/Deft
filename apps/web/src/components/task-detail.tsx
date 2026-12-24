@@ -33,7 +33,8 @@ import { taskDescriptionExtensions } from '@/lib/editor/task-description';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
 import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
-import { PriorityTag, TaskReactionBar } from './task-card-unified';
+import { PriorityTag } from './priority-tag';
+import { TaskReactionBar } from './task-card-unified';
 import { TaskFieldMenu } from './task-field-menu';
 import ConfirmDialog from './confirm-dialog';
 import { EmptyState } from './empty-state';
@@ -84,6 +85,7 @@ import { deletedProjectText } from '@/lib/deleted-project';
 import { runtimeLabel } from '@/lib/agent-runtime-catalog';
 import { dueDateKey, formatDueDate } from '@/lib/due-date';
 import { StatusMark } from '@/components/status-mark';
+import { DateField } from '@/components/controls/date-field';
 import { taskDue } from '@/lib/task-due';
 import { priorityVisual } from '@/lib/task-visuals';
 import { createTaskUploads, sendTaskUpload, type TaskAttachment } from '@/lib/task-uploads';
@@ -532,10 +534,9 @@ function CustomFieldRow({
       break;
     case 'date':
       inputCell = (
-        <input
-          type="date"
+        <DateField
           value={value ? String(value).slice(0, 10) : ''}
-          onChange={(e) => onChange(e.target.value || null)}
+          onCommit={onChange}
           {...input}
         />
       );
@@ -1050,6 +1051,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   // Attachments state
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const attachFileRef = useRef<HTMLInputElement>(null);
+  /** Only the newest read of the files counts; `arrived` are the uploads that ended since it began. */
+  const attachmentRead = useRef({ arrived: new Set<string>() });
+  /** Files the server has removed: an answer from before that does not bring them back. */
+  const removedFiles = useRef(new Set<string>());
+  const [fileToRemove, setFileToRemove] = useState<{ taskId: string; file: TaskAttachment } | null>(null);
+  const [removingFile, setRemovingFile] = useState<string | null>(null);
   /** A part that failed to load says so; it is never shown as empty. */
   const [sections, setSections] = useState<Record<TaskSection, 'loading' | 'ready' | 'error'>>({ attachments: 'loading', dependencies: 'loading', references: 'loading', activity: 'loading' });
 
@@ -1092,7 +1099,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
     send: sendTaskUpload,
     largeFileBytes: LARGE_FILE_BYTES,
     onUploaded: (id, file) => {
-      if (activeTaskId.current === id) setAttachments((current) => [...current.filter((known) => known.id !== file.id), file]);
+      if (activeTaskId.current !== id) return;
+      attachmentRead.current.arrived.add(file.id);
+      setAttachments((current) => [...current.filter((known) => known.id !== file.id), file]);
     },
     onFailed: (id, file) => {
       if (activeTaskId.current !== id) toastRef.current({ message: `"${file.name}" did not upload. Open its task to try again.`, tone: 'error' });
@@ -1308,14 +1317,57 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback(() => readSection('attachments', (rows: TaskAttachment[]) => {
-    // A file that arrived while the list was read is not lost from it.
-    setAttachments((current) => [...rows, ...current.filter((file) => !rows.some((row) => row.id === file.id))]);
-  }), [readSection]);
+  const loadAttachments = useCallback(() => {
+    const read = { arrived: new Set<string>() };
+    attachmentRead.current = read;
+    return readSection('attachments', (rows: TaskAttachment[]) => {
+      if (attachmentRead.current !== read) return;
+      const left = rows.filter((row) => !removedFiles.current.has(row.id));
+      // A file that arrived while the list was read is not lost from it.
+      setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
+    });
+  }, [readSection]);
 
   useEffect(() => {
     void loadAttachments();
   }, [loadAttachments]);
+
+  // Someone removed a file from this task on another screen.
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
+    if (!token) return;
+    const socket = getSocket(token);
+    const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
+      if (payload.id === taskId && payload.changed_fields?.includes('attachments') && !access.current.refused) void loadAttachments();
+    };
+    socket.on('task:updated', onUpdated);
+    return () => { socket.off('task:updated', onUpdated); };
+  }, [taskId, loadAttachments]);
+
+  /** The file leaves the list only once the server has removed it. */
+  const removeFile = async ({ taskId: from, file }: { taskId: string; file: TaskAttachment }) => {
+    setFileToRemove(null);
+    if (removingFile) return;
+    setRemovingFile(file.id);
+    try {
+      const res = await api.delete(`/api/tasks/${from}/attachments/${file.id}`);
+      if (res.ok) {
+        removedFiles.current.add(file.id);
+        setAttachments((current) => current.filter((known) => known.id !== file.id));
+        return;
+      }
+      toast({ message: await deletedProjectText(res) ?? `"${file.filename}" could not be removed. ${res.status === 404 ? 'It may be gone already, or you may no longer be allowed to remove it.' : 'Try again.'}`, tone: 'error' });
+      // The file or the task may be gone, or no longer theirs to change: show what is there now.
+      if (res.status === 404 && activeTaskId.current === from) {
+        void loadTaskRef.current(true);
+        void loadAttachments();
+      }
+    } catch {
+      toast({ message: `"${file.filename}" could not be removed. Check your connection and try again.`, tone: 'error' });
+    } finally {
+      setRemovingFile(null);
+    }
+  };
 
   // Load dependencies
   const loadDependencies = useCallback(() => readSection('dependencies', setDependencies), [readSection]);
@@ -2305,12 +2357,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
                     <span className="deft-num flex-shrink-0 text-[12px] text-[var(--outline)]">
                       {file.size_bytes < 1024 ? `${file.size_bytes} B` : file.size_bytes < 1048576 ? `${(file.size_bytes / 1024).toFixed(1)} KB` : `${(file.size_bytes / 1048576).toFixed(1)} MB`}
                     </span>
-                    <button type="button" aria-label={`Remove ${file.filename}`} onClick={async () => {
-                      await api.delete(`/api/files/${file.id}`);
-                      setAttachments(prev => prev.filter(f => f.id !== file.id));
-                    }} className="deft-icon-button">
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
+                    {file.can_remove && (
+                      <button type="button" aria-label={`Remove ${file.filename}`} aria-busy={removingFile === file.id}
+                        aria-disabled={removingFile !== null} className="deft-icon-button"
+                        onClick={() => { if (removingFile === null) setFileToRemove({ taskId, file }); }}>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -2794,6 +2847,16 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
           confirmLabel="Upload"
           onConfirm={() => uploads.confirmLarge(taskId)}
           onCancel={() => uploads.cancelLarge(taskId)}
+        />
+      )}
+      {fileToRemove?.taskId === taskId && (
+        <ConfirmDialog
+          title="Remove this file?"
+          message={`"${fileToRemove.file.filename}" will be removed from this task. This can't be undone.`}
+          confirmLabel="Remove"
+          danger
+          onConfirm={() => void removeFile(fileToRemove)}
+          onCancel={() => setFileToRemove(null)}
         />
       )}
     </>

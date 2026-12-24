@@ -4,7 +4,8 @@ import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewPro
 import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/suggestion';
 import { PluginKey } from '@tiptap/pm/state';
 import tippy, { type Instance } from 'tippy.js';
-import { NativeMentionKindSchema, ResourceOpaqueIdSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared';
+import { NativeMentionKindSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared/native-mentions';
+import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';

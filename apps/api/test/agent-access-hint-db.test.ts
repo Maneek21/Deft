@@ -265,6 +265,35 @@ test('a task comment and a document comment say the same line', options, async (
   assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /won’t respond/);
 });
 
+test('an agent asked in a comment on a document it cannot open: the writer is told how to help it, and it hears the next one once it can', options, async () => {
+  // Open to everyone in the workspace, which is its people.
+  const document = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Launch', json: {
+    type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'hint-b' }, content: [{ type: 'text', text: 'One.' }] }],
+  } });
+  const body = (...agents: string[]) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Make this friendlier ' },
+    ...agents.map((id) => ({ type: 'nativeMention', attrs: { kind: 'person', id } }))] }] });
+  const EMBER = 'Ember can’t open this yet. Share it with Ember, then ask again.';
+  const before = await events();
+  const thread = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-b', body_json: body(open) });
+  assert.equal(thread.status, 201, JSON.stringify(thread.json));
+  assert.equal(thread.json.agent_access_notice, EMBER);
+  const replies = `/api/documents/${document}/comments/${thread.json.id}/replies`;
+  assert.equal((await call(omar, 'POST', replies, { body_json: body(open) })).json.agent_access_notice, EMBER);
+  assert.equal((await call(omar, 'POST', replies, { body_json: body() })).json.agent_access_notice, EMBER, 'a reply that names nobody goes on with Ember, which still cannot read it');
+  assert.deepEqual((await call(omar, 'POST', replies, { body_json: body(open, robin) })).json.agent_access_notice.split(/(?<=\.) (?=Ember|Robin)/).sort(), [EMBER, ROBIN],
+    'an agent they may not use: whom to ask, not to share it');
+  const plain = await call(omar, 'POST', `/api/documents/${document}/comments`, { block_id: 'hint-b', body_json: body() });
+  assert.equal(plain.status, 201, JSON.stringify(plain.json));
+  assert.equal('agent_access_notice' in plain.json, false, 'nobody was asked');
+  assert.equal(await events(), before, 'neither was told');
+  assert.doesNotMatch(JSON.stringify((await call(dana, 'GET', `/api/documents/${document}/comments`)).json), /can’t open/, 'nobody else reads the line');
+
+  await fx.share(document, { user: open }, 'edit');
+  const heard = await call(omar, 'POST', replies, { body_json: body(open) });
+  assert.equal('agent_access_notice' in heard.json, false, JSON.stringify(heard.json));
+  assert.equal(await events(), before + 1);
+});
+
 test('task delivery notices name only agents the person can see', options, async () => {
   const { taskDispatchNotice } = await import('../src/lib/agent-access-hint.js');
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [fx.spaces.team, robin]);

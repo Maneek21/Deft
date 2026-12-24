@@ -28,6 +28,7 @@
     "@tailwindcss/postcss": "^4.3.3",
     "@tanstack/react-virtual": "3.14.28",
     "@tiptap/core": "^3.32.0",
+    "@tiptap/extension-code-block": "^3.32.0",
     "@tiptap/extension-code-block-lowlight": "^3.32.0",
     "@tiptap/extension-collaboration": "3.32.0",
     "@tiptap/extension-collaboration-caret": "3.32.0",

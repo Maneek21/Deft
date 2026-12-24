@@ -40,6 +40,12 @@ type ProviderAgentResult = Omit<AgentMessageResult, 'model'>;
 export type CreateAgentMessageParams = {
   resolved: ResolvedReasonProvider;
   system: string;
+  /**
+   * The start of `system` that stays the same between turns. The Anthropic
+   * cache marker goes at its end, so what follows (the current time) does not
+   * keep it from being reused. Without it the marker covers all of `system`.
+   */
+  stableSystem?: string;
   messages: Anthropic.MessageParam[];
   tools: Anthropic.Tool[];
   maxTokens: number;
@@ -147,10 +153,13 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
   });
 
-  // Two cache breakpoints: end of system, end of tools list — both stable
-  // across iterations within a turn, so re-reads cost 10%.
+  // Two cache breakpoints: end of the stable part of system, end of tools list
+  // — both stable across iterations within a turn, so re-reads cost 10%.
+  const stable = p.stableSystem && p.system.startsWith(p.stableSystem) ? p.stableSystem : p.system;
+  const changing = p.system.slice(stable.length);
   const cachedSystem: Anthropic.TextBlockParam[] = [
-    { type: 'text', text: p.system, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: stable, cache_control: { type: 'ephemeral' } },
+    ...(changing ? [{ type: 'text' as const, text: changing }] : []),
   ];
   const cachedTools: Anthropic.Tool[] =
     p.tools.length > 0

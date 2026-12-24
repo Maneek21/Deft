@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, STILL_RUNNING_MS } from './agent-personal-program.js';
+import { channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -61,7 +61,7 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
 export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.171';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
-export const DEFT_SCHEMA_HEAD = '0.3.0-preview.170.1';
+export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
@@ -343,23 +343,60 @@ const verifiedKeys = new Map<string, { digest: Buffer; until: number }>();
 const MAX_VERIFIED_KEYS = 512;
 const VERIFIED_KEY_MS = 60_000;
 
-async function matchesChannelKey(bearer: string, row: { token_id: string; token_hash: string }) {
+/** Rows, by id and hash, that the key of one request does not match. Never kept for another request. */
+export type RefusedKeyRows = Map<string, string>;
+
+async function matchesChannelKey(
+  bearer: string, row: { token_id: string; token_hash: string }, refused?: RefusedKeyRows,
+): Promise<false | 'remembered' | 'compared'> {
+  if (refused?.get(row.token_id) === row.token_hash) return false;
   const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
   const recent = verifiedKeys.get(row.token_id);
-  if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return true;
-  if (!await bcrypt.compare(bearer, row.token_hash)) return false;
+  if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return 'remembered';
+  if (!await bcrypt.compare(bearer, row.token_hash)) {
+    refused?.set(row.token_id, row.token_hash);
+    return false;
+  }
   verifiedKeys.delete(row.token_id);
   if (verifiedKeys.size >= MAX_VERIFIED_KEYS) {
     const oldest = verifiedKeys.keys().next().value;
     if (oldest !== undefined) verifiedKeys.delete(oldest);
   }
   verifiedKeys.set(row.token_id, { digest, until: performance.now() + VERIFIED_KEY_MS });
-  return true;
+  return 'compared';
+}
+
+async function recordKeyUse(row: { org_id: string; token_id: string }) {
+  await db.update(agentChannelTokens)
+    .set({ last_used_at: sql`clock_timestamp()` })
+    .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
+}
+
+type IdlePoll = Omit<Awaited<ReturnType<typeof readIdlePolls>>[number], 'token_id' | 'token_hash' | 'trust_level'>
+  & Pick<AgentChannelPrincipal, 'trust_level'> & { channel_token_id: string };
+
+/** The queue behind a key that may poll. Undefined for any other key: the ordinary path says why. */
+export async function findIdlePoll(
+  bearer: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode, refused: RefusedKeyRows,
+): Promise<IdlePoll | undefined> {
+  if (!bearer.startsWith('deft_ch_') || bearer.length < 18) return undefined;
+  for (const row of await readIdlePolls(bearer.slice(0, 18), workerId, personal, mode)) {
+    // eslint-disable-next-line no-await-in-loop
+    const match = await matchesChannelKey(bearer, row, refused);
+    if (!match) continue;
+    // A comparison takes a while, and the row was read before it. The key is remembered now, so this reads once more.
+    if (match === 'compared') return findIdlePoll(bearer, workerId, personal, mode, refused);
+    if (row.record_use) await recordKeyUse(row);
+    const { token_id, token_hash: _, trust_level, ...rest } = row;
+    return { ...rest, channel_token_id: token_id, trust_level: trust_level as AgentChannelPrincipal['trust_level'] };
+  }
+  return undefined;
 }
 
 export async function resolveAgentChannelBearer(
   bearer: string,
   onUnhealthy?: (agent: Pick<AgentChannelPrincipal, 'org_id' | 'employee_id' | 'employee_slug'>) => Promise<void>,
+  refused: RefusedKeyRows = new Map(),
 ): Promise<AgentChannelPrincipal> {
   if (!bearer?.startsWith('deft_ch_') || bearer.length < 18) {
     throw new McpAuthError(401, 'unauthorized', 'Missing or malformed channel bearer token');
@@ -368,7 +405,7 @@ export async function resolveAgentChannelBearer(
   const candidates = await db
     .select({
       token_id: agentChannelTokens.id,
-      record_use: sql<boolean>`${agentChannelTokens.last_used_at} IS NULL OR ${agentChannelTokens.last_used_at} < clock_timestamp() - interval '15 seconds'`,
+      record_use: channelKeyUseDueSql,
       token_hash: agentChannelTokens.token_hash,
       employee_id: agentEmployees.id,
       employee_user_id: agentEmployees.user_id,
@@ -394,7 +431,7 @@ export async function resolveAgentChannelBearer(
 
   for (const row of candidates) {
     // eslint-disable-next-line no-await-in-loop
-    const ok = await matchesChannelKey(bearer, row);
+    const ok = await matchesChannelKey(bearer, row, refused);
     if (!ok) continue;
     if (row.is_deleted) throw agentRemovedError();
     if (row.unhealthy) {
@@ -405,9 +442,7 @@ export async function resolveAgentChannelBearer(
     }
     if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     if (row.record_use) {
-      await db.update(agentChannelTokens)
-        .set({ last_used_at: sql`clock_timestamp()` })
-        .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
+      await recordKeyUse(row);
     }
     return {
       org_id: row.org_id,
@@ -422,7 +457,7 @@ export async function resolveAgentChannelBearer(
 
   // Removing an agent ends its keys. Only someone who held one is told so.
   const ended = await db
-    .select({ token_hash: agentChannelTokens.token_hash })
+    .select({ token_id: agentChannelTokens.id, token_hash: agentChannelTokens.token_hash })
     .from(agentChannelTokens)
     .innerJoin(agentEmployees, eq(agentChannelTokens.agent_employee_id, agentEmployees.id))
     .where(and(
@@ -430,6 +465,7 @@ export async function resolveAgentChannelBearer(
       eq(agentEmployees.is_deleted, true),
     ));
   for (const row of ended) {
+    if (refused.get(row.token_id) === row.token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
     if (await bcrypt.compare(bearer, row.token_hash)) throw agentRemovedError();
   }

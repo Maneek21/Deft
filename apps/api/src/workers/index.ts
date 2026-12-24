@@ -8,6 +8,7 @@ import {
   ensureCronJob,
   cleanupStaleJobs,
   pruneFinishedJobs,
+  queuesWithDueJobs,
   renewJobLease,
   RetryLaterJobError,
   QUEUE_NAMES,
@@ -15,14 +16,17 @@ import {
   type QueueName,
 } from '../lib/queues.js';
 import { sweepExpiredStagedAttachments } from '../lib/attachment-retention.js';
-import { APP_AUTOMATIONS_ENABLED, APP_RUNS_ENABLED, isAppAttachmentBrokerEnabled } from '../lib/env.js';
-import { APP_RESOURCE_SYNC_SCAN_JOB, ensureAppResourceSyncScan } from '../lib/app-resource-sync-scanner.js';
-import { APP_AUTOMATION_SCAN_CRON, ensureAppAutomationScan } from '../lib/app-automation-scan-progress.js';
+import { APP_AUTOMATIONS_ENABLED, APP_RUNS_ENABLED, isAppAttachmentBrokerEnabled, isAppResourceSyncSchedulerEnabled } from '../lib/env.js';
+import { APP_RESOURCE_SYNC_SCAN_CRON, APP_RESOURCE_SYNC_SCAN_JOB, ensureAppResourceSyncScan } from '../lib/app-resource-sync-scanner.js';
+import { APP_AUTOMATION_SCAN_CRON, APP_AUTOMATION_SCAN_INTERVAL_MS, APP_AUTOMATION_SCAN_JOB, ensureAppAutomationScan } from '../lib/app-automation-scan-progress.js';
 import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from './handlers/github-sync-schedule.js';
+import { cronTriggerDue } from './handlers/trigger-dispatch.js';
+import { appAutomationScanGoesOn, checkUpkeep, SCAN_CRON_KEYS, type RecurringKeys, type UpkeepDue } from './upkeep-check.js';
 import type { JobHandler } from './types.js';
 import { isPausedStart } from '../lib/paused-start.js';
+import { PICTURE_PREVIEW_JOB } from '../lib/picture-preview.js';
 import { captureJobError } from '../lib/telemetry/error-reporter.js';
-import { QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
+import { QueueFallbackLook, QueuePollDispatcher, QueueWaker, resolveQueueWakeConfig } from '../lib/queue-wake.js';
 import { and, inArray } from 'drizzle-orm';
 import { jobQueue } from '@deft/db/schema';
 import { connectQueueWakeListener, db } from '../lib/db.js';
@@ -43,20 +47,10 @@ const CRON_DELAYS: Record<string, number> = {
   // `last_heartbeat_at + heartbeat_interval_min`, so this is _scan_ cadence
   // not _fire_ cadence.
   'heartbeat-native': 5 * 60_000,
-  // Task 8.7 — trigger dispatcher scan. 60s cadence so cron triggers
-  // fire close to their scheduled time.
-  'trigger-dispatch': 60_000,
-  // ICS calendar sync scan. The handler re-derives the per-subscription
-  // due set from `last_synced_at + sync_interval_min`, so this is _scan_
-  // cadence not _fire_ cadence.
-  'ics-sync': 60_000,
   'chat-observation-backfill': 5 * 60_000,
   'chat-knowledge-batch': 30 * 60_000,
-  'app-integration-knowledge-repair': 60_000,
   'attention-maintenance': 15 * 60_000,
   'app-automation-scan': 60_000,
-  // Scheduled GitHub sync scan; off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
-  ...(githubSyncIntervalMs() > 0 ? { [GITHUB_SYNC_SCAN_JOB]: GITHUB_SYNC_SCAN_MS } : {}),
   // Not here: the daily 'document-suggestion-expiry' and
   // 'document-history-retention' passes key each day's run on its date
   // (`<job>:<yyyy-mm-dd>`, rule C1), so they schedule themselves
@@ -75,15 +69,54 @@ const CRON_KEYS: Record<string, string> = {
   'wiki-lint': 'cron:wiki-lint',
   'agent-heartbeat': 'agent-heartbeat',
   'heartbeat-native': 'cron:heartbeat-native',
-  'trigger-dispatch': 'cron:trigger-dispatch',
-  'ics-sync': 'cron:ics-sync',
   'chat-observation-backfill': 'cron:chat-observation-backfill',
   'chat-knowledge-batch': 'cron:chat-knowledge-batch',
-  'app-integration-knowledge-repair': 'cron:app-integration-knowledge-repair',
   'attention-maintenance': 'cron:attention-maintenance',
   'app-automation-scan': 'cron:app-automation-scan',
-  ...(githubSyncIntervalMs() > 0 ? { [GITHUB_SYNC_SCAN_JOB]: 'cron:github-sync-scan' } : {}),
 };
+
+const RECURRING_CRON_JOBS = Object.entries(CRON_KEYS)
+  .filter(([jobName]) => jobName !== 'agent-heartbeat' && jobName !== 'app-automation-scan');
+
+/**
+ * Scans that run only while they have something to do. The upkeep tick (at
+ * most every 60 s) asks the database, or the clock, and queues the scan when
+ * its answer is yes, no sooner than `everyMs` after the last one ended: due
+ * work is found within the minute, and an idle server queues nothing. The
+ * cron key keeps one occurrence active, as for the recurring jobs above.
+ */
+const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(upkeep: UpkeepDue | null): boolean }> = {
+  // Cron triggers (Task 8.7), once a kind's hour has come.
+  'trigger-dispatch': { cronKey: SCAN_CRON_KEYS.cronTriggers, everyMs: 60_000, due: (upkeep) => upkeep?.cronTriggers ?? cronTriggerDue() },
+  'ics-sync': { cronKey: SCAN_CRON_KEYS.calendarFeeds, everyMs: 60_000, due: (upkeep) => upkeep?.calendarFeeds ?? true },
+  'app-integration-knowledge-repair': {
+    cronKey: SCAN_CRON_KEYS.appKnowledge, everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
+  },
+  // Off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
+  [GITHUB_SYNC_SCAN_JOB]: {
+    cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
+    due: (upkeep) => githubSyncIntervalMs() > 0 && (upkeep?.githubConnections ?? true),
+  },
+};
+/** When each on-demand scan last ended (performance.now()). */
+const scanEndedAt = new Map<string, number>();
+
+/** How long until this scan may run again. */
+function scanWaitMs(jobName: string, everyMs: number): number {
+  const endedAt = scanEndedAt.get(jobName);
+  return endedAt === undefined ? 0 : Math.ceil(Math.max(0, endedAt + everyMs - performance.now()));
+}
+
+async function queueDueScans(upkeep: UpkeepDue | null): Promise<void> {
+  for (const [jobName, scan] of Object.entries(ON_DEMAND_SCANS)) {
+    if (!scan.due(upkeep)) continue;
+    await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, jobName, scan.cronKey, {}, scanWaitMs(jobName, scan.everyMs));
+  }
+  // Its row carries the traversal's progress, so it has its own insert.
+  if (!upkeep || upkeep.automations) {
+    await ensureAppAutomationScan({ mode: 'startup', delay_ms: scanWaitMs(APP_AUTOMATION_SCAN_JOB, APP_AUTOMATION_SCAN_INTERVAL_MS) });
+  }
+}
 
 const DEFAULT_JOB_TIMEOUT_MS = 120_000;
 const JOB_TIMEOUT_MS = Number.parseInt(process.env.DEFT_JOB_TIMEOUT_MS ?? String(DEFAULT_JOB_TIMEOUT_MS), 10);
@@ -93,11 +126,14 @@ const WORKER_POLL_INTERVAL_MS = Number.parseInt(process.env.DEFT_WORKER_POLL_INT
 // fixed WORKER_POLL_INTERVAL_MS loop above.
 const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
+// Telling others about status changes leaves the database to people's requests.
+const TASK_EFFECTS_BATCH_SIZE = 2;
 const JOB_LEASE_MS = Math.max(
   10_000,
   Number.parseInt(process.env.DEFT_JOB_LEASE_MS ?? '60000', 10),
 );
 const LEASE_RENEW_INTERVAL_MS = Math.max(1_000, Math.floor(JOB_LEASE_MS / 3));
+/** The upkeep tick: at most half a lease, so a lost lease is found as soon. */
 const STALE_CLEANUP_INTERVAL_MS = Math.max(5_000, Math.min(60_000, Math.floor(JOB_LEASE_MS / 2)));
 const RETENTION_SWEEP_INTERVAL_MS = Math.max(
   60_000,
@@ -264,6 +300,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
     case 'document-attachments-reconcile': {
       const mod = await import('./handlers/document-attachments-reconcile.js');
       return mod.handleDocumentAttachmentsReconcile;
+    }
+    case 'picture-preview': {
+      const mod = await import('./handlers/picture-preview.js');
+      return mod.handlePicturePreview;
     }
     case 'memory-extract': {
       const mod = await import('./handlers/memory-extract.js');
@@ -481,6 +521,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/attention-delivery.js');
       return mod.handleAttentionDelivery;
     }
+    case 'message-alerts': {
+      const mod = await import('./handlers/message-alerts.js');
+      return mod.handleMessageAlerts;
+    }
     case 'notification-attention-sync': {
       const mod = await import('./handlers/notification-attention-sync.js');
       return mod.handleNotificationAttentionSync;
@@ -501,6 +545,9 @@ export async function _getAgentJobHandlerForTest(jobName: string): Promise<JobHa
 async function getHandler(queueName: string, jobName: string): Promise<JobHandler | null> {
   if (queueName === QUEUE_NAMES.AGENT_JOBS) return getAgentJobHandler(jobName);
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return getScheduledJobHandler(jobName);
+  if (queueName === QUEUE_NAMES.TASK_EFFECTS && jobName === 'task-status-effects') {
+    return (await import('./handlers/task-status-effects.js')).handleTaskStatusEffects;
+  }
   return null;
 }
 
@@ -570,7 +617,13 @@ async function processDequeuedJob(
   } finally {
     if (job.name === 'app-automation-scan' && job.cronKey === APP_AUTOMATION_SCAN_CRON) {
       if (settledOwned) {
-        try { await ensureAppAutomationScan({ mode: succeeded ? 'success' : 'failure', completed_job_id: job.id }); }
+        scanEndedAt.set(job.name, performance.now());
+        // With nothing left to scan and its pass finished the chain ends; the upkeep tick starts it again (queueDueScans).
+        try {
+          if (!succeeded || await appAutomationScanGoesOn(job.id)) {
+            await ensureAppAutomationScan({ mode: succeeded ? 'success' : 'failure', completed_job_id: job.id });
+          }
+        }
         catch { console.warn('[worker] Could not schedule next automation scan'); }
       }
     }
@@ -581,6 +634,7 @@ async function processDequeuedJob(
     // A terminally failed occurrence must not stop its recurring chain. If the
     // failure is retryable, the active-cron constraint leaves the retry as the
     // sole occurrence and this insert becomes a no-op.
+    if (job.cronKey && ON_DEMAND_SCANS[job.name]) scanEndedAt.set(job.name, performance.now());
     const recurrence = job.name === 'app-automation-scan' && (!APP_AUTOMATIONS_ENABLED || job.cronKey === APP_AUTOMATION_SCAN_CRON)
       ? null
       : overrides?.recurrence !== undefined
@@ -662,6 +716,18 @@ async function processAttentionProjectionGroup(
 }
 
 const reservedQueueSlots = new Map<QueueName, number>();
+/** Picture previews are made one at a time (lib/picture-preview.ts): one runs and
+ * the next waits beside it, so they follow each other at once. Any more stay
+ * unclaimed in the queue. A preview is also never claimed for the last free
+ * slot (see pollQueueBatch), so previews beside one workspace's replies
+ * (lib/agent-reply-limit.ts) leave that slot for other work. A preview that
+ * already runs when the replies come may finish: it is short. */
+const MAX_PREVIEW_SLOTS = Math.max(1, Math.min(2, WORKER_BATCH_SIZE - 1));
+let previewSlots = 0;
+/** A last-slot claim that left previews out found nothing while none ran: the
+ * agent-jobs queue's next claim that may take a preview asks for one first, so
+ * the replies of one busy workspace cannot keep a waiting preview out forever. */
+let previewTurn = false;
 const processingInFlight = new Set<Promise<void>>();
 
 function releaseQueueSlots(queueName: QueueName, count: number): void {
@@ -682,6 +748,7 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
   // retained until BOTH queue settlement and all underlying work settle.
   const lifecycle = processing.then(async () => { await Promise.all(executions); }).finally(() => {
     releaseQueueSlots(queueName, jobs.length);
+    if (jobs[0]!.name === PICTURE_PREVIEW_JOB) previewSlots -= 1;
     processingInFlight.delete(lifecycle);
     lastPollAt = new Date();
     // With the wake listener, a freed slot polls only when the queue's last
@@ -693,15 +760,18 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
   return processing;
 }
 
-/** Resolves true when the poll stopped at capacity (work may be waiting). */
+function queueBatchSize(queueName: QueueName): number {
+  if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return ATTENTION_PROJECTION_BATCH_SIZE;
+  return queueName === QUEUE_NAMES.TASK_EFFECTS ? Math.min(TASK_EFFECTS_BATCH_SIZE, WORKER_BATCH_SIZE) : WORKER_BATCH_SIZE;
+}
+
+/** Resolves true when the poll stopped at capacity (work may be waiting), or left previews out (over their limit, or only the last slot free). */
 async function pollQueueBatch(
   queueName: QueueName,
   opts?: { claimWhenStopped?: boolean; processOverrides?: WorkerProcessOverrides; backgroundDispatch?: boolean },
 ): Promise<boolean> {
   const jobs: DequeuedJob[] = [];
-  const batchSize = queueName === QUEUE_NAMES.SCHEDULED_JOBS
-    ? ATTENTION_PROJECTION_BATCH_SIZE
-    : WORKER_BATCH_SIZE;
+  const batchSize = queueBatchSize(queueName);
   const free = batchSize - (reservedQueueSlots.get(queueName) ?? 0);
   if (free <= 0) return true; // Full capacity is not a heartbeat or a dequeue.
   let claimError: unknown;
@@ -711,8 +781,26 @@ async function pollQueueBatch(
     if ((reservedQueueSlots.get(queueName) ?? 0) >= batchSize) break;
     reservedQueueSlots.set(queueName, (reservedQueueSlots.get(queueName) ?? 0) + 1);
     try {
-      const job = await dequeueJob(queueName, { leaseMs: opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS });
-      if (!job) { releaseQueueSlots(queueName, 1); full = false; break; }
+      // The slot reserved above is the last free one: not for a preview, unless it is the only slot there is.
+      const lastSlot = batchSize > 1 && (reservedQueueSlots.get(queueName) ?? 0) >= batchSize;
+      const previewsFull = previewSlots >= MAX_PREVIEW_SLOTS || lastSlot;
+      const leaseMs = opts?.processOverrides?.leaseMs ?? JOB_LEASE_MS;
+      let job: DequeuedJob | null = null;
+      if (previewTurn && !previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS) {
+        previewTurn = false;
+        job = await dequeueJob(queueName, { leaseMs, jobName: PICTURE_PREVIEW_JOB });
+      }
+      job ??= await dequeueJob(queueName, {
+        leaseMs,
+        ...(previewsFull ? { exceptJobName: PICTURE_PREVIEW_JOB } : {}),
+      });
+      if (!job) {
+        releaseQueueSlots(queueName, 1);
+        full = previewsFull && queueName === QUEUE_NAMES.AGENT_JOBS;
+        if (full && lastSlot && previewSlots === 0) previewTurn = true;
+        break;
+      }
+      if (job.name === PICTURE_PREVIEW_JOB) previewSlots += 1;
       jobs.push(job);
     } catch (error) {
       releaseQueueSlots(queueName, 1); claimError = error; break;
@@ -756,13 +844,21 @@ export async function _processDequeuedJobForTest(
 export async function _pollQueueBatchForTest(
   queueName: QueueName,
   overrides?: WorkerProcessOverrides,
-): Promise<void> {
+  opts?: { backgroundDispatch?: boolean },
+): Promise<boolean> {
+  let full = false;
   while (pollInFlight.has(queueName)) await pollInFlight.get(queueName);
-  const promise = pollQueueBatch(queueName, { claimWhenStopped: true, processOverrides: overrides })
-    .then(() => undefined)
+  const promise = pollQueueBatch(queueName, { ...opts, claimWhenStopped: true, processOverrides: overrides })
+    .then((stopped) => { full = stopped; })
     .finally(() => { if (pollInFlight.get(queueName) === promise) pollInFlight.delete(queueName); });
   pollInFlight.set(queueName, promise);
   await promise;
+  return full;
+}
+
+/** Forgets that a preview is due the next free slot, so one test does not reach into the next. */
+export function _resetPreviewTurnForTest(): void {
+  previewTurn = false;
 }
 
 // ─── Lifecycle ───
@@ -787,6 +883,16 @@ const pollDispatcher = new QueuePollDispatcher<QueueName>({
   onFailing: (queueName) => console.warn(`[workers] ${logQueueName(queueName)} poll failed; retrying until it succeeds`),
   onRecovered: (queueName) => console.log(`[workers] ${logQueueName(queueName)} poll recovered`),
 });
+/** The wake mode's fallback poll: one read for every queue, then claims only where a job is due. */
+const fallbackLook = new QueueFallbackLook<QueueName>({
+  look: queuesWithDueJobs,
+  poll: (queueName) => dispatchPoll(queueName, true),
+  busy: (queueName) => pollInFlight.has(queueName)
+    || (reservedQueueSlots.get(queueName) ?? 0) >= queueBatchSize(queueName),
+  isRunning: () => workersRunning,
+  onLooked: () => { lastPollAt = new Date(); },
+  track: (look) => { void trackBackground(look); },
+});
 const backgroundInFlight = new Set<Promise<unknown>>();
 
 function trackBackground<T>(promise: Promise<T>): Promise<T> {
@@ -795,16 +901,35 @@ function trackBackground<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
+/** Every key reconcileRecurringJobs keeps queued; with all of them present it changes nothing. */
+async function recurringKeys(): Promise<RecurringKeys> {
+  const [reset, expiry, retention] = await Promise.all([
+    import('./handlers/agent-daily-reset.js'),
+    import('./handlers/document-suggestion-expiry.js'),
+    import('./handlers/document-history-retention.js'),
+  ]);
+  const now = new Date();
+  return {
+    cron: [
+      ...RECURRING_CRON_JOBS.map(([, key]) => key),
+      ...(isAppResourceSyncSchedulerEnabled() ? [APP_RESOURCE_SYNC_SCAN_CRON] : []),
+      reset.agentDailyResetKey(now),
+    ],
+    dedupe: [
+      expiry.documentSuggestionExpiryKey(expiry.nextDocumentSuggestionExpiryRun(now)),
+      retention.documentHistoryRetentionKey(retention.nextDocumentHistoryRetentionRun(now)),
+    ],
+  };
+}
+
 async function reconcileRecurringJobs(): Promise<void> {
   await ensureAppResourceSyncScan();
-  await ensureAppAutomationScan({ mode: 'startup' });
   await import('./handlers/agent-daily-reset.js').then((mod) => mod.ensureAgentDailyReset());
   // The next day's suggestion expiry pass (its day's key: a no-op once queued).
   await import('./handlers/document-suggestion-expiry.js').then((mod) => mod.ensureDocumentSuggestionExpiry());
   // The next day's history retention pass, likewise.
   await import('./handlers/document-history-retention.js').then((mod) => mod.ensureDocumentHistoryRetention());
-  await ensureMissingCronJobs(Object.entries(CRON_KEYS)
-    .filter(([jobName]) => jobName !== 'agent-heartbeat' && jobName !== 'app-automation-scan'));
+  await ensureMissingCronJobs(RECURRING_CRON_JOBS);
 }
 
 export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<void> {
@@ -826,18 +951,47 @@ export async function ensureMissingCronJobs(jobs: [string, string][]): Promise<v
     )));
 }
 
+/**
+ * One upkeep tick: one read says which passes have something to do
+ * (upkeep-check.ts), and only those run. When that read fails or is too slow, all do.
+ */
 async function runStaleMaintenance(): Promise<void> {
+  const due = await checkUpkeep(await recurringKeys()).catch(() => null);
+  if (!workersRunning) return;
+  if (!due) console.warn('[workers] upkeep check failed; running every upkeep pass');
   await Promise.all([
     (async () => {
-      const count = await cleanupStaleJobs();
+      const count = !due || due.staleJobs ? await cleanupStaleJobs() : 0;
       if (count > 0) console.log(`[workers] Recovered ${logNumber(count)} expired job lease(s)`);
-      // Repair a recurring occurrence after its durable queue settlement.
-      await reconcileRecurringJobs();
+      // Repair a recurring occurrence after its durable queue settlement: a
+      // recovery may have just ended one for good.
+      if (!due || due.recurringJobs || count > 0) await reconcileRecurringJobs();
+      await queueDueScans(due);
     })(),
-    import('../lib/app-private-state-retention.js').then(mod => mod.purgeExpiredPrivateAppState()),
-    APP_RUNS_ENABLED ? import('../lib/app-run-maintenance.js').then(mod => mod.runAppRunMaintenance('recovery')) : Promise.resolve(),
-    import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, (err) => console.warn('[workers] interrupted approval recovery failed:')),
+    !due || due.privateState ? import('../lib/app-private-state-retention.js').then(mod => mod.purgeExpiredPrivateAppState()) : Promise.resolve(),
+    APP_RUNS_ENABLED && (!due || due.appRuns) ? import('../lib/app-run-maintenance.js').then(mod => mod.runAppRunMaintenance('recovery')) : Promise.resolve(),
+    !due || due.approvals
+      ? import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, (err) => console.warn('[workers] interrupted approval recovery failed:'))
+      : Promise.resolve(),
   ]);
+}
+
+let upkeepRunning = false;
+
+/** The next tick, unless the last one still runs. stopWorkers waits for it. */
+function upkeepTick(): Promise<void> {
+  if (upkeepRunning) return Promise.resolve();
+  upkeepRunning = true;
+  const tick = runStaleMaintenance().finally(() => { upkeepRunning = false; });
+  void trackBackground(tick.catch(() => undefined));
+  return tick;
+}
+
+/** One upkeep tick now, for tests. */
+export async function _runUpkeepForTest(): Promise<void> {
+  const wasRunning = workersRunning;
+  workersRunning = true;
+  try { await upkeepTick(); } finally { workersRunning = wasRunning; }
 }
 
 // Notes saved before note_files existed: their images are linked (and the
@@ -991,9 +1145,9 @@ async function startWorkersInternal(opts?: {
 
   staleCleanupInterval = setInterval(() => {
     if (opts?.disableWorkDispatch) return;
-    void trackBackground(runStaleMaintenance().catch((err) => {
+    void upkeepTick().catch(() => {
       console.warn('[workers] stale lease maintenance failed:');
-    }));
+    });
   }, STALE_CLEANUP_INTERVAL_MS);
   staleCleanupInterval.unref?.();
 
@@ -1010,6 +1164,7 @@ async function startWorkersInternal(opts?: {
       queues: Object.values(QUEUE_NAMES),
       connect: connectQueueWakeListener,
       poll: (queueName) => dispatchPoll(queueName as QueueName, true),
+      pollTogether: (queues) => fallbackLook.run(queues as readonly QueueName[]),
       fallbackMs: QUEUE_WAKE.fallbackMs,
       disconnectedPollMs: QUEUE_WAKE.disconnectedPollMs,
     });

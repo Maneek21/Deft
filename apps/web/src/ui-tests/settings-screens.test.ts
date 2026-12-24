@@ -627,6 +627,22 @@ for (const [what, file, list, rows, again, stays] of AGAIN) {
   }
 }
 
+test('the action log lists an action whose title is kept as its size only', async () => {
+  const action = (id: string, params: object) => ({ id, action: 'create_document', params, approval_status: 'approved', created_at: '2026-12-01T00:00:00Z', user_id: 'u-me' });
+  const page = await show('app/(app)/settings/agent/page.tsx', {
+    api: (_method, at) => at === '/api/agent/actions' ? { body: [
+      action('a1', { title: { document_id: 'd1', content_omitted: true, content_bytes: 14 } }),
+      action('a2', { title: 'Tea notes' }),
+      action('a3', { title: { content_omitted: true, content_bytes: 14 }, space_name: 'design' }),
+    ] } : undefined,
+  });
+  await page.until('the log', () => page.text().includes('Tea notes'));
+  assert.match(page.text(), /Action Log/);
+  assert.match(page.text(), /design/);
+  assert.equal(page.all('span').filter((element) => element.textContent === 'approved').length, 3, 'each action has its row');
+  assert.doesNotMatch(page.text(), /\[object|content_/);
+});
+
 test('a receipt opened from an agent’s drawer holds the keyboard, takes Escape first and gives the focus back', async () => {
   const turn = { id: 'n1', trigger_kind: 'mention', space_id: null, input_messages_json: [], tool_calls_json: [], raw_reply_text: 'Done', latency_ms: 12, model_name: null, tokens_in: 1, tokens_out: 1, result: 'success', error: null, created_at: '2026-12-01T00:00:00Z' };
   const page = await show('app/(app)/settings/agent/page.tsx', {

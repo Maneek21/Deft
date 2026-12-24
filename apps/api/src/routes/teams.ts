@@ -21,6 +21,7 @@ import {
   wikiPages,
 } from '@deft/db/schema';
 import { db } from '../lib/db.js';
+import { avatarColumn } from '../lib/avatar-address.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
@@ -56,6 +57,7 @@ const RESOURCE_TYPES = [
 ] as const;
 
 const teamRoleSchema = z.enum(TEAM_ROLES);
+const teamTypeSchema = z.string().trim().min(1).max(64);
 const teamVisibilitySchema = z.enum(TEAM_VISIBILITIES);
 const resourceTypeSchema = z.enum(RESOURCE_TYPES);
 
@@ -63,7 +65,7 @@ const createTeamSchema = z.object({
   name: z.string().trim().min(1).max(120),
   handle: z.string().trim().min(1).max(64).optional(),
   description: z.string().trim().max(2000).nullable().optional(),
-  type: z.string().trim().min(1).max(64).default('functional'),
+  type: teamTypeSchema.default('functional'),
   visibility: teamVisibilitySchema.default('org'),
   avatar_url: z.string().trim().max(2048).nullable().optional(),
   color: z.string().trim().max(64).nullable().optional(),
@@ -72,7 +74,11 @@ const createTeamSchema = z.object({
   member_ids: z.array(z.string().trim().min(1)).max(100).optional(),
 });
 
+// `.partial()` keeps the defaults of a new team, so the fields that have one are
+// named again without it: a change writes only the settings it names.
 const updateTeamSchema = createTeamSchema.omit({ member_ids: true }).partial().extend({
+  type: teamTypeSchema.optional(),
+  visibility: teamVisibilitySchema.optional(),
   is_archived: z.boolean().optional(),
 }).strict();
 
@@ -769,7 +775,7 @@ teamRoutes.get('/:id', async (c) => {
   const viewer = await peopleViewer(user.org_id, user.id);
   const visiblePeople = await visiblePersonIds(viewer);
   const [leadRow] = visible.team.lead_user_id && canSeePerson(visiblePeople, visible.team.lead_user_id)
-    ? await db.select({ id: users.id, name: users.name, email: users.email, avatar_url: users.avatar_url }).from(users).where(eq(users.id, visible.team.lead_user_id)).limit(1)
+    ? await db.select({ id: users.id, name: users.name, email: users.email, avatar_url: avatarColumn(c) }).from(users).where(eq(users.id, visible.team.lead_user_id)).limit(1)
     : [null];
   const lead = leadRow ? { ...leadRow, email: emailFor(viewer, leadRow.id, leadRow.email) } : null;
 
@@ -781,7 +787,7 @@ teamRoutes.get('/:id', async (c) => {
       joined_at: teamMembers.joined_at,
       name: users.name,
       email: users.email,
-      avatar_url: users.avatar_url,
+      avatar_url: avatarColumn(c),
       kind: users.kind,
       agent_employee_id: agentEmployees.id,
       title: users.title,

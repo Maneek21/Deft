@@ -197,6 +197,16 @@ export type HistoryRead<T> = {
   nextCursor: string | null;
 };
 
+/** A history read the server answered with a refusal. */
+export class HistoryReadError extends Error {
+  constructor(readonly status: number) { super(`History read failed (${status})`); }
+}
+
+/** Whether a history read's answer means the person may not read the conversation, or it is gone. */
+export function historyRefused(status: unknown): boolean {
+  return status === 403 || status === 404;
+}
+
 export type HistoryPage<T> = {
   /** Oldest first. */
   messages: T[];
@@ -235,7 +245,7 @@ export async function readHistoryPage<T extends HistoryMessage>(get: Get, basePa
   const query = new URLSearchParams({ limit: String(HISTORY_PAGE_SIZE) });
   if (before) query.set('cursor', before);
   const res = await get(`${basePath}?${query.toString()}`);
-  if (!res.ok) throw new Error(`History read failed (${res.status})`);
+  if (!res.ok) throw new HistoryReadError(res.status);
   const data = await res.json() as { messages?: T[]; next_cursor?: unknown } | T[] | null;
   const list = Array.isArray(data) ? data : data?.messages;
   const nextCursor = serverNextCursor(data);

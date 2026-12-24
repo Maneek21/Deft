@@ -181,6 +181,7 @@ test('a member who can open the document gets its card; a member who can\'t gets
   }
 
   // The thread's author is told of the reply, and the notice carries no title either.
+  await (await import('./fixtures/message-alerts.js')).settleMessageAlerts(fx.orgId);
   const { rows: notices } = await fx.client.query(`SELECT title, body, metadata FROM notifications
     WHERE org_id = $1 AND user_id = $2 AND metadata->>'message_id' = $3`, [fx.orgId, author, reply.id]);
   assert.equal(notices.length, 1, 'the author was notified of the reply');

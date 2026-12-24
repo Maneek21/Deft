@@ -1,7 +1,8 @@
 'use client';
 import { api } from './api';
 import { useEffect, useState } from 'react';
-import { type NativeMentionRef, nativeMentionKey } from '@deft/shared';
+import { type NativeMentionRef, nativeMentionKey } from '@deft/shared/native-mentions';
+import { refreshWhileVisible } from './visible-refresh';
 
 export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
@@ -81,4 +82,54 @@ export function resolveNativeReference(ref: NativeMentionRef): Promise<NativePro
         : { ref: item.ref, state: 'unavailable' });
     });
   });
+}
+
+/** An answer and the session that asked for it. */
+export type NativeReferenceAnswer = { key: string; item: NativeProjection };
+type Watched = {
+  ref: NativeMentionRef; readers: Set<(answer: NativeReferenceAnswer) => void>; last: NativeReferenceAnswer | null;
+  /** The session last asked for, and the number of the newest question and of the newest answer. */
+  askedFor: string | null; asked: number; answered: number;
+};
+/** Every reference shown on the page, by its key: one question and one answer however many chips show it. */
+const watched = new Map<string, Watched>();
+/** How long a shown title may stand before the server is asked again whether this person may see it. */
+const REFERENCES_REFRESH_MS = 30_000;
+let references: ReturnType<typeof refreshWhileVisible> | null = null;
+
+function askFor(entry: Watched) {
+  const key = nativeMentionSessionKey();
+  const turn = ++entry.asked;
+  entry.askedFor = key;
+  void resolveNativeReference(entry.ref).then(item => {
+    // A slow older answer never replaces a newer one.
+    if (turn < entry.answered) return;
+    entry.answered = turn;
+    entry.last = { key, item };
+    for (const reader of [...entry.readers]) reader(entry.last);
+  });
+}
+
+/**
+ * Tells `reader` what `ref` is, now and after each refresh. All the page's references are refreshed together. One that
+ * appears while the tab is hidden asks nothing: the refresh on return asks for it with the others.
+ */
+export function watchNativeReference(ref: NativeMentionRef, reader: (answer: NativeReferenceAnswer) => void): () => void {
+  const id = nativeMentionKey(ref);
+  let entry = watched.get(id);
+  if (!entry) {
+    entry = { ref, readers: new Set(), last: null, askedFor: null, asked: 0, answered: 0 };
+    watched.set(id, entry);
+  }
+  const held = entry;
+  held.readers.add(reader);
+  references ??= refreshWhileVisible(() => { for (const each of watched.values()) askFor(each); }, REFERENCES_REFRESH_MS);
+  const session = nativeMentionSessionKey();
+  if (held.last?.key === session) reader(held.last);
+  else if (held.askedFor !== session && !document.hidden) askFor(held);
+  return () => {
+    held.readers.delete(reader);
+    if (held.readers.size === 0 && watched.get(id) === held) watched.delete(id);
+    if (watched.size === 0) { references?.stop(); references = null; }
+  };
 }

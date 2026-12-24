@@ -4,7 +4,7 @@
 // handles wins. A save that failed goes again only while the account has not changed since.
 
 import { useSyncExternalStore } from 'react';
-import { isHighlight, isThemeMode, type Appearance, type Highlight } from '@deft/shared';
+import { isHighlight, isThemeMode, type Appearance, type Highlight } from '@deft/shared/appearance';
 import { api, isSameWebSession } from './api';
 import { lookRefused, onSessionEnd, readLook, sessionHeldBy, writeLook } from './session-local-data';
 import { storedHighlight, storedMode } from './theme-first-paint';

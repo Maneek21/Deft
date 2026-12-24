@@ -803,7 +803,7 @@ export async function executeWikiUpdate(
       return wikiTargetUnavailableResult();
     }
 
-    const { page, changedFields, notices } = await db.transaction(async (tx) => {
+    const { page, sourceSpaceId, changedFields, notices } = await db.transaction(async (tx) => {
       const existingPage = await findWikiUpdateTarget(tx, ctx.org_id, frozen ?? args, true);
       // A capture action changes only a page its source message author can see.
       if (!existingPage || !(await employeeCanWriteWikiPage(tx, existingPage, ctx, shadowUserId, true))
@@ -932,6 +932,8 @@ export async function executeWikiUpdate(
       if (changedFields.length === 0) {
         refuse('wiki_update: no valid changed fields in patch');
       }
+      // New readers get the page as it is now. The log entry below starts its history here (firstReadableWikiVersionSql).
+      if (changedFields.includes('scope') || changedFields.includes('space_id')) update.previous_content = null;
 
       let sourceMessageExcerpt: string | null = null;
       let sourceSpaceId = wikiUpdateSourceSpaceId(args, existingPage);
@@ -1034,8 +1036,11 @@ export async function executeWikiUpdate(
       const notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
         kind: 'wiki_page', id: updatedPage.id, previous: existingPage.content, content: updatedPage.content,
       }]);
-      return { page: updatedPage, changedFields, notices };
+      return { page: updatedPage, sourceSpaceId, changedFields, notices };
     });
+
+    // As for a new page: the chat of the message it cites, or the page's own room, hears which page changed.
+    void emitKnowledgeChange('knowledge:updated', sourceSpaceId, page, args.source_message_id);
 
     try {
       await enqueue(QUEUE_NAMES.AGENT_JOBS, 'embed-content', {

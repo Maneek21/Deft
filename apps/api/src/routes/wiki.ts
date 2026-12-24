@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, gt, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
+import { eq, and, desc, gt, gte, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
+import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
   guardedOriginMessageIdSql,
@@ -62,6 +63,9 @@ async function notifyWikiChange(orgId: string, actorId: string, title: string, b
 }
 
 export const wikiRoutes = new Hono();
+
+/** A whole page for an answer, without the text before the last save: that one is in the history, for those who may read it. */
+const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
 
 // Helper: generate slug from title
 function slugify(title: string): string {
@@ -122,6 +126,12 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
     primaryVisible,
     refPageVisible('page_a'),
     refPageVisible('page_b'),
+    sinceWikiReadersChangedSql(
+      orgId,
+      wikiOpsLog.created_at,
+      [wikiOpsLog.page_id, detailsPageIdExpr('page_a'), detailsPageIdExpr('page_b')],
+      [detailsPageSlugExpr('page_a'), detailsPageSlugExpr('page_b')],
+    ),
   );
 }
 
@@ -717,7 +727,7 @@ wikiRoutes.get('/export', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const pages = await db.select({
-      ...getTableColumns(wikiPages),
+      ...pageColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
@@ -1043,7 +1053,7 @@ wikiRoutes.get('/:slug', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const [page] = await db.select({
-      ...getTableColumns(wikiPages),
+      ...pageColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
@@ -1289,6 +1299,8 @@ const updatePageSchema = z.object({
   tags: z.array(z.string()).optional(),
   metadata: z.record(z.string(), z.unknown()).nullable().optional(),
   related_slugs: z.array(z.string().regex(/^[a-z0-9-]+$/)).optional(),
+  /** The version the editor opened. Without it the save is not compared with what others saved. */
+  base_version: z.number().int().positive().optional(),
 });
 
 wikiRoutes.patch('/:slug', async (c) => {
@@ -1323,36 +1335,47 @@ wikiRoutes.patch('/:slug', async (c) => {
     if (parsed.data.type !== undefined) updates.type = parsed.data.type;
     if (parsed.data.confidence !== undefined) updates.confidence = parsed.data.confidence;
     if (parsed.data.metadata !== undefined) updates.metadata = parsed.data.metadata ?? null;
-
-    if (parsed.data.content !== undefined && parsed.data.content !== existing.content) {
-      updates.content = parsed.data.content;
-      updates.previous_content = existing.content;
-      updates.version = existing.version + 1;
-    }
     if (parsed.data.tags !== undefined) updates.tags = parsed.data.tags;
 
-    if (Object.keys(updates).length === 0 && !parsed.data.related_slugs) {
-      return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
-    }
-
     const relatedSlugs = parsed.data.related_slugs;
-    let tooLong = false;
-    await db.transaction(async (tx) => {
-      // The page row lock covers the field update and the link replacement.
-      let previousContent = existing.content;
-      if (typeof updates.content === 'string') {
-        // Another editor may have added the same tag since the initial read.
-        // Compare with the text this save actually replaces, under the same lock as link edits.
-        const [current] = await tx.select({ content: wikiPages.content }).from(wikiPages)
-          .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, user.org_id)))
-          .limit(1).for('no key update');
-        if (!current) return;
+    const baseVersion = parsed.data.base_version;
+    const refusal = await db.transaction(async (tx) => {
+      // The page row lock covers the comparison, the field update and the link replacement
+      // (the same lock as lockWikiPageForLinkWrite). Another save may have landed since the
+      // first read, so everything below looks at the locked row.
+      const [current] = await tx.select({
+        title: wikiPages.title, content: wikiPages.content, summary: wikiPages.summary, version: wikiPages.version,
+      }).from(wikiPages)
+        .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false)))
+        .limit(1).for('no key update');
+      if (!current) return { status: 404, body: { error: 'Page not found', code: 'NOT_FOUND' } } as const;
+
+      if (baseVersion !== undefined && baseVersion !== current.version) {
+        // A new version may differ only in tags, confidence and the like. That is no conflict.
+        const [opened] = await tx.select({ title: wikiPageVersions.title, content: wikiPageVersions.content })
+          .from(wikiPageVersions)
+          .where(and(eq(wikiPageVersions.page_id, existing.id), eq(wikiPageVersions.version, baseVersion)))
+          .limit(1);
+        if (!opened || opened.title !== current.title || opened.content !== current.content) {
+          return { status: 409, body: {
+            error: 'This page was changed since you opened it', code: 'PAGE_CHANGED', current_version: current.version,
+          } } as const;
+        }
+      }
+
+      if (parsed.data.content !== undefined && parsed.data.content !== current.content) {
         // Another save may have made an over-limit page shorter in the meantime.
-        tooLong = isKnowledgePageTooLong(updates.content, current.content);
-        if (tooLong) return;
-        previousContent = current.content;
-      } else if (relatedSlugs) {
-        await lockWikiPageForLinkWrite(tx, user.org_id, existing.id);
+        if (isKnowledgePageTooLong(parsed.data.content, current.content)) {
+          return { status: 400, body: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' } } as const;
+        }
+        updates.content = parsed.data.content;
+        updates.previous_content = current.content;
+      }
+      if (updates.content !== undefined || (updates.title !== undefined && updates.title !== current.title)) {
+        updates.version = current.version + 1;
+      }
+      if (Object.keys(updates).length === 0 && !relatedSlugs) {
+        return { status: 400, body: { error: 'No fields to update', code: 'EMPTY_UPDATE' } } as const;
       }
 
       if (Object.keys(updates).length > 0) {
@@ -1362,16 +1385,16 @@ wikiRoutes.patch('/:slug', async (c) => {
       // The page row is locked by now: always the page first, then its history.
       await tx.insert(wikiPageVersions).values({
         page_id: existing.id,
-        version: existing.version,
-        title: existing.title,
-        content: existing.content,
-        summary: existing.summary,
+        version: current.version,
+        title: current.title,
+        content: current.content,
+        summary: current.summary,
         edited_by: user.id,
       }).onConflictDoNothing();
       // A person tagged in the saved page is told without a separate action.
       if (typeof updates.content === 'string') {
         await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version), previous: previousContent });
+          { kind: 'wiki_page', id: existing.id }, updates.content, { revision: String(updates.version), previous: current.content });
       }
 
       // Update links if provided
@@ -1397,8 +1420,9 @@ wikiRoutes.patch('/:slug', async (c) => {
           }).onConflictDoNothing();
         }
       }
+      return null;
     });
-    if (tooLong) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
+    if (refusal) return c.json(refusal.body, refusal.status);
 
     // Log operation
     await db.insert(wikiOpsLog).values({
@@ -1436,7 +1460,9 @@ wikiRoutes.delete('/:slug', async (c) => {
       return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
-    await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id));
+    const [deleted] = await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id)).returning();
+    // The chat it came from takes the page's mark off its message at once (lib/knowledge-events.ts).
+    if (deleted) void emitKnowledgeChange('knowledge:deleted', deleted.space_id ?? deleted.origin_space_id, deleted);
 
     await db.insert(wikiOpsLog).values({
       org_id: user.org_id,
@@ -1469,7 +1495,7 @@ wikiRoutes.get('/:slug/history', async (c) => {
 
     const versions = await db.select()
       .from(wikiPageVersions)
-      .where(eq(wikiPageVersions.page_id, page.id))
+      .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id))))
       .orderBy(desc(wikiPageVersions.version));
 
     return c.json({ versions });
@@ -1497,7 +1523,11 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
 
     const [version] = await db.select()
       .from(wikiPageVersions)
-      .where(and(eq(wikiPageVersions.page_id, page.id), eq(wikiPageVersions.version, versionNum)))
+      .where(and(
+        eq(wikiPageVersions.page_id, page.id),
+        eq(wikiPageVersions.version, versionNum),
+        gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id)),
+      ))
       .limit(1);
 
     if (!version) {

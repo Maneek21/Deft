@@ -86,6 +86,36 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
   );
 }
 
+/** The entry (`wiki_ops_log audience`) of a page that got other readers: its scope or its room changed. */
+const readersChanged = sql`(audience.details->'changed_fields' @> '["scope"]'::jsonb OR audience.details->'changed_fields' @> '["space_id"]'::jsonb)`;
+
+/**
+ * The first version of a page that its present readers may see in the history.
+ * A page that got other readers is logged with its new version; the versions
+ * before stay out of the history.
+ */
+export function firstReadableWikiVersionSql(pageId: string | SQLWrapper): SQL<number> {
+  return sql<number>`COALESCE((
+    SELECT max((audience.details->>'version')::int) FROM wiki_ops_log audience
+    WHERE audience.page_id = ${pageId} AND ${readersChanged}
+  ), 0)`;
+}
+
+/**
+ * An activity entry written at `writtenAt` that names these pages, by id or by
+ * slug, is from the time of their present readers. Entries repeat titles and
+ * texts, so those from before a page got other readers stay out, as in the history.
+ */
+export function sinceWikiReadersChangedSql(orgId: string, writtenAt: SQLWrapper, pageIds: SQLWrapper[], slugs: SQLWrapper[]): SQL {
+  const named = [...pageIds.map((id) => sql`moved.id = ${id}`), ...slugs.map((slug) => sql`moved.slug = ${slug}`)];
+  // One question per named page: with all of them in one, every entry is compared with every change of readers.
+  return sql`(${sql.join(named.map((name) => sql`NOT EXISTS (
+    SELECT 1 FROM wiki_ops_log audience JOIN wiki_pages moved ON moved.id = audience.page_id
+    WHERE audience.org_id = ${orgId} AND moved.org_id = ${orgId} AND ${readersChanged}
+      AND audience.created_at > ${writtenAt} AND ${name}
+  )`), sql` AND `)})`;
+}
+
 /** A space page is changed or linked only by a current member of its space, its author included; one with no space stays with its author. */
 export function currentSpaceMemberCondition(userId: string | SQLWrapper, orgId: string) {
   return or(ne(wikiPages.scope, 'space'), isNull(wikiPages.space_id), sql`exists (select 1 from ${spaces}

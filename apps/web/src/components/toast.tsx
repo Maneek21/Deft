@@ -9,6 +9,10 @@ export type ToastInput = {
   tone?: 'info' | 'error';
   /** One thing to do about it. When it fails, the toast says so and stays, to try again. */
   action?: { label: string; run: () => Promise<void> };
+  /** Another way out, beside `action`. */
+  second?: { label: string; run: () => void };
+  /** Takes the place of a toast already on screen with the same name, so that pressing a button again does not stack them. */
+  once?: string;
 };
 type Toast = ToastInput & { id: number; /** The keyboard is or was on it, or its action is running, or failed and can be tried again. */ kept?: boolean; /** The pointer is on it. */ pointed?: boolean };
 
@@ -33,9 +37,10 @@ const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.ma
 function show(person: string | undefined, toast: ToastInput) {
   // Something that ends after its person has signed out is nobody else's business.
   if (!person || person !== reader) return;
+  const others = toasts.filter((one) => !(toast.once && one.once === toast.once));
   // Over three, the oldest that only said something makes room. Errors and the like all stay: the column scrolls.
-  const old = toasts.length < TOAST_MAX ? undefined : toasts.find((one) => one.tone !== 'error' && !one.kept && !one.pointed);
-  set([...toasts.filter((one) => one !== old), { ...toast, id: nextId++ }]);
+  const old = others.length < TOAST_MAX ? undefined : others.find((one) => one.tone !== 'error' && !one.kept && !one.pointed);
+  set([...others.filter((one) => one !== old), { ...toast, id: nextId++ }]);
 }
 
 /** Says something in passing to the person signed in, in the shell's bottom notice column: "Post undone", or an error with "Try again". */
@@ -74,7 +79,7 @@ export function Toasts() {
 }
 
 function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElement | null> }) {
-  const { id, message, tone = 'info', action } = toast;
+  const { id, message, tone = 'info', action, second } = toast;
   const card = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<'ready' | 'running' | 'failed'>('ready');
   const [reason, setReason] = useState('');
@@ -115,6 +120,19 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
   };
 
   const wrong = tone === 'error' || state === 'failed';
+  const actionButton = action && (
+    <button
+      type="button"
+      onClick={(event) => { void run(event.detail === 0); }}
+      // Not disabled: that would lose the keyboard's place.
+      aria-disabled={state === 'running'}
+      aria-busy={state === 'running'}
+      className="deft-control deft-control-sm flex-shrink-0 rounded-lg px-2.5 text-[13px] font-medium aria-disabled:cursor-wait aria-disabled:opacity-60"
+      style={{ color: 'var(--primary)' }}
+    >
+      {state === 'failed' ? 'Try again' : action.label}
+    </button>
+  );
   return (
     <div
       ref={card}
@@ -140,20 +158,17 @@ function ToastCard({ toast, before }: { toast: Toast; before: RefObject<HTMLElem
             {`“${action.label}” did not work. ${reason}`.trim()}
           </p>
         )}
+        {/* Two of them do not fit beside the words. */}
+        {second && (
+          <div className="-ml-2.5 flex flex-wrap gap-1">
+            {actionButton}
+            <button type="button" onClick={second.run} className="deft-control deft-control-sm rounded-lg px-2.5 text-[13px] font-medium" style={{ color: 'var(--primary)' }}>
+              {second.label}
+            </button>
+          </div>
+        )}
       </div>
-      {action && (
-        <button
-          type="button"
-          onClick={(event) => { void run(event.detail === 0); }}
-          // Not disabled: that would lose the keyboard's place.
-          aria-disabled={state === 'running'}
-          aria-busy={state === 'running'}
-          className="deft-control deft-control-sm flex-shrink-0 rounded-lg px-2.5 text-[13px] font-medium aria-disabled:cursor-wait aria-disabled:opacity-60"
-          style={{ color: 'var(--primary)' }}
-        >
-          {state === 'failed' ? 'Try again' : action.label}
-        </button>
-      )}
+      {!second && actionButton}
       <button
         type="button"
         data-toast-close

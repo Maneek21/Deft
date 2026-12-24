@@ -14,7 +14,8 @@ import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Plus, X } from 'l
 import { EmptyState } from './empty-state';
 import { AppDialog } from './overlay-primitives';
 import { RecordKey } from './record-key';
-import { PriorityTag, TaskCardUnified } from './task-card-unified';
+import { PriorityTag } from './priority-tag';
+import { TaskCardUnified } from './task-card-unified';
 import { DAY_MIN_HEIGHT, buildMonthCells, isInCursorMonth, parseLocalISO, startOfLocalMonth, tasksShownOnDay, toLocalISO } from './task-calendar-helpers';
 import { StatusMark } from '@/components/status-mark';
 

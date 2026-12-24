@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { orgs, users, orgMembers, spaces, spaceMembers, projects, messages, tasks, events, taskActivity, files, messageAttachments, jobQueue, notifications, nativeCreateRequests } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
+import { settleMessageAlerts } from './fixtures/message-alerts.js';
 
 const orgId = randomUUID(), otherOrg = randomUUID(), userId = randomUUID(), sameOrgUser = randomUUID(), otherUser = randomUUID();
 const spaceId = randomUUID(), projectId = randomUUID();
@@ -51,6 +52,7 @@ test('native creates retain one identity under concurrent explicit replay withou
     const replies = await Promise.all(Array.from({ length: 8 }, () => create(route, body, key)));
     for (const reply of replies) { assert.equal(reply.status, 201); assert.equal(reply.body.id, first.body.id); }
     if ('content' in body) {
+      await settleMessageAlerts(orgId);
       const delivered = await db.select().from(notifications).where(and(
         eq(notifications.org_id, orgId), eq(notifications.user_id, sameOrgUser),
         sql`${notifications.metadata}->>'message_id' = ${first.body.id}`,

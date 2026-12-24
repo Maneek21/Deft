@@ -3,7 +3,11 @@
  * progress, its failure with Retry, the question about a large file and an
  * answer that comes late never reach another task opened in the meantime.
  */
-export type TaskAttachment = { id: string; filename: string; mime_type: string; size_bytes: number; storage_key: string; created_at: string };
+export type TaskAttachment = {
+  id: string; filename: string; mime_type: string; size_bytes: number; storage_key: string; created_at: string;
+  /** Whether this person may remove it from the task, as the server says. */
+  can_remove?: boolean;
+};
 export type UploadedFile = { id: string; name?: string; type?: string; size?: number; url?: string };
 export type TaskUpload = { file: File; status: 'uploading' | 'error'; progress: number; error?: string };
 export type TaskUploadState = { upload: TaskUpload | null; largeFile: File | null };
@@ -54,6 +58,7 @@ export function createTaskUploads({ send, onUploaded, onFailed, largeFileBytes }
           size_bytes: uploaded.size || file.size,
           storage_key: uploaded.url || uploaded.id,
           created_at: new Date().toISOString(),
+          can_remove: true, // their own file
         });
       },
       failed: (reason) => {

@@ -379,6 +379,15 @@ export const accessRequestLimiter = withAuditBypass(rateLimiter({
   }, 429),
 }));
 
+// Profile photos (routes/avatars.ts): as many a minute as other reads, counted on their own.
+export const avatarLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: DEFAULT_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: userOrIpKey,
+  handler: (c) => c.json({ error: 'Too many requests.', code: 'RATE_LIMITED' }, 429),
+}));
+
 // Default — covers everything else. Per-user for authed, per-IP for public.
 export const defaultLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,

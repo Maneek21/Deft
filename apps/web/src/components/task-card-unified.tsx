@@ -36,11 +36,11 @@ import { Checkbox } from '@/components/controls/checkbox';
 import { FocusFirst } from '@/components/focus-first';
 import { AnchoredOverlay, AppMenu } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
+import { PriorityTag } from '@/components/priority-tag';
 import { RecordKey } from '@/components/record-key';
 import { StatusMark } from '@/components/status-mark';
 import { TaskLabelChip } from '@/components/task-label-chip';
 import { TaskPeople } from '@/components/task-people';
-import { priorityVisual } from '@/lib/task-visuals';
 
 // Canonical engineering statuses; kept as a named export so older callers
 // still get auto-complete, but skill-driven configs (Sales pipeline etc.)
@@ -176,16 +176,6 @@ export type TaskCardUnifiedProps =
 
 const OPEN_CARD = { background: 'var(--surface-container)', borderColor: 'var(--ghost-border)' };
 const CHOSEN_CARD = { background: 'var(--bg-active)', borderColor: 'var(--primary-container)' };
-
-/** P0 to P3: the label always shows beside its colour. */
-export function PriorityTag({ priority }: { priority: string }) {
-  const visual = priorityVisual(priority);
-  return (
-    <span className="inline-flex h-[18px] flex-shrink-0 items-center rounded-[var(--radius-sm)] px-1.5 text-[11px] font-semibold leading-none" style={{ background: visual.bg, color: visual.fg }}>
-      {visual.label}
-    </span>
-  );
-}
 
 function DueText({ due }: { due: TaskDue }) {
   return (
