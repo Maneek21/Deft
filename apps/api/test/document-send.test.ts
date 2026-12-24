@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, open } from 'node:fs/promises';
 import pg from 'pg';
 import { Hono } from 'hono';
 import {
@@ -506,4 +507,46 @@ test('rejecting a document scrubs draft content, creates no file, and posts one 
   assert.equal(afterState.rejection_result_metadata?.hidden, true);
   assert.match(JSON.stringify(afterState.rejection_result_metadata ?? {}), /The user rejected the document send action\./i);
   assert.doesNotMatch(JSON.stringify(afterState.rejection_result_metadata ?? {}), /This draft must be discarded\.|rejected\.txt/i);
+});
+
+test('a document send is confirmed only once its file and folder are synced, also on a retry', { skip: process.platform === 'win32' }, async (t) => {
+  const content = 'Synced before the answer.\n';
+  const { action_id: actionId } = payload(await documentSend({
+    caller_employee_slug: context().employee_slug,
+    source_message_id: sourceMessageId,
+    filename: 'synced.txt',
+    mime_type: 'text/plain',
+    content,
+    idempotency_key: `synced-${suffix}`,
+  }, context()));
+  const sql = <T extends pg.QueryResultRow>(text: string) => withClient(async (client) => (await client.query<T>(text, [actionId])).rows);
+  const [action] = await sql<{ params: Record<string, unknown> }>('SELECT params FROM agent_actions WHERE id = $1');
+  const send = () => executeDocumentSend({ actionId, actionParams: action!.params, orgId, actorUserId: agentUserId, employeeId });
+
+  await mkdir(localFileStore.rootDir, { recursive: true });
+  const folder = await open(localFileStore.rootDir, 'r');
+  const handles = Object.getPrototypeOf(folder);
+  await folder.close();
+  const failFolderSync = () => t.mock.method(handles, 'sync', async function (this: typeof folder) {
+    if ((await this.stat()).isDirectory()) throw Object.assign(new Error('folder sync failed'), { code: 'EIO' });
+  });
+
+  let failing = failFolderSync();
+  await assert.rejects(send(), { code: 'EIO' });
+  assert.deepEqual(await sql(`SELECT id FROM messages WHERE metadata->>'agent_action_id' = $1`), []);
+  failing.mock.restore();
+  const sent = await send();
+  assert.equal(sent.replayed, false);
+  const key = `${sent.file_id}-synced.txt`;
+  storageKeys.add(key);
+
+  // A sent document whose file is gone: a replay puts it back.
+  await localFileStore.delete(key);
+  failing = failFolderSync();
+  await assert.rejects(send(), { code: 'EIO' });
+  assert.ok(await localFileStore.stat(key), 'the file is there, its folder not synced');
+  await assert.rejects(send(), { code: 'EIO' });
+  failing.mock.restore();
+  assert.equal((await send()).replayed, true);
+  assert.equal((await localFileStore.get(key)).toString('utf8'), content);
 });

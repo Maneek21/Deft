@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
+import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 /** Where part files live: a folder of the uploads volume no key can name (a key is one plain file name starting with a UUID). */
@@ -136,10 +137,12 @@ export async function writeDriveFileStream(
   if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
+  await makeDirectory(localFileStore.rootDir);
   await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
   const release = await reserveStorage(localFileStore.rootDir, expectedBytes);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
+  let linked = false;
   const reader = body.getReader();
   const deadline = Date.now() + MAX_UPLOAD_MS;
   try {
@@ -173,12 +176,15 @@ export async function writeDriveFileStream(
     handle = null;
     // link, not rename: it refuses to replace an existing key.
     await link(partPath, finalPath);
+    linked = true;
+    await syncDirectory(localFileStore.rootDir);
     await unlink(partPath).catch(() => undefined);
     created = false;
     return { size, contentSha256: `sha256:${hash.digest('hex')}`, head: Buffer.concat(headChunks, headBytes) };
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     if (handle) await handle.close().catch(() => undefined);
+    if (linked) await unlink(finalPath).catch(() => undefined);
     if (created) await unlink(partPath).catch(() => undefined);
     if (isDiskFullError(error) && storageLimitApplies()) {
       console.warn('[workspace-limit] the disk refused a file write (ENOSPC)');
