@@ -145,6 +145,7 @@ jobs:
       - name: Start an emulator
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-35;google_apis;x86_64'
           (yes || true) | sdkmanager --install "$image" emulator platform-tools > sdk.log 2>&1 || { tail -5 sdk.log; exit 1; }
           echo no | avdmanager create avd --force --name phone --package "$image" --device pixel_7 > /dev/null
