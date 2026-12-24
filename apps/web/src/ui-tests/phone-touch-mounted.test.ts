@@ -170,3 +170,23 @@ test('Profile: a password manager is told which password is the old one and whic
   await page.getByRole('tab', { name: 'Security' }).click();
   assert.deepEqual(await Promise.all(['Current password', 'New password'].map((name) => page.getByPlaceholder(name).getAttribute('autocomplete'))), ['current-password', 'new-password']);
 });
+
+test('fields have 16 px text on a phone held upright or sideways, so that an iPhone does not zoom in; nowhere else', async (t) => {
+  const touch = { isMobile: true, hasTouch: true };
+  for (const [screen, size] of [
+    [PHONE, '16px'], [{ ...touch, viewport: { width: 844, height: 390 } }, '16px'], [{ ...touch, viewport: { width: 932, height: 430 } }, '16px'],
+    [{ ...touch, viewport: { width: 1280, height: 400 } }, '14px'], [LAPTOP, '14px'], [{ viewport: { width: 844, height: 390 } }, '14px'],
+  ] as const) {
+    const page = await open(t, 'rules', RULES, screen);
+    await page.getByRole('button', { name: 'New task rule' }).click();
+    for (const field of [page.getByLabel('Name', { exact: true }), page.getByLabel('Project')]) {
+      assert.equal(await field.evaluate((el: Element) => getComputedStyle(el).fontSize), size, JSON.stringify(screen));
+    }
+  }
+});
+
+test('the title of a document stays a title on a phone turned sideways', async (t) => {
+  const page = await open(t, 'rules', RULES, { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
+  await page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<textarea class="deft-doc-title" aria-label="Title"></textarea>'); });
+  assert.equal(await page.getByLabel('Title').evaluate((el: Element) => getComputedStyle(el).fontSize), '32px');
+});
