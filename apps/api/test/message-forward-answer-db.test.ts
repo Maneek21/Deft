@@ -85,6 +85,30 @@ test('a reply of a connected agent is no answer of Defty', async () => {
   assert.deepEqual((await forward(await say(agent, MARKDOWN, { is_agent_reply: true }))).metadata, { forwarded: true });
 });
 
+test('where a message came from is looked up only for someone who can read its room', async () => {
+  const closed = randomUUID(), source = await say(defty, MARKDOWN);
+  await db.insert(spaces).values({ id: closed, org_id: orgId, name: `fwd-${closed}`, type: 'private', created_by: agent });
+  const [hidden] = await db.insert(messages).values({ org_id: orgId, space_id: closed, user_id: agent, content: HTML, metadata: { forwarded_from: { message_id: source } } }).returning();
+  const { default: pg } = await import('pg');
+  const query = pg.Client.prototype.query;
+  let lookups = 0;
+  pg.Client.prototype.query = function (this: object, ...args: unknown[]) {
+    const values = (args[1] ?? (args[0] as { values?: unknown[] })?.values) as unknown;
+    if (Array.isArray(values) && values.includes(source)) lookups += 1;
+    return (query as (...all: unknown[]) => unknown).apply(this, args);
+  } as never;
+  try {
+    assert.equal((await call('POST', '/messages/forward', { message_id: hidden!.id, target_space_id: other })).status, 404);
+    assert.equal(lookups, 0);
+    await db.insert(spaceMembers).values({ space_id: closed, user_id: maya });
+    assert.deepEqual((await forward(hidden!.id)).metadata, MARKED);
+    assert.ok(lookups > 0);
+  } finally {
+    pg.Client.prototype.query = query;
+    await db.delete(spaceMembers).where(eq(spaceMembers.space_id, closed));
+  }
+});
+
 test('a second forward keeps the mark', async () => {
   const first = await forward(await say(defty, MARKDOWN));
   const second = await forward(first.id);
