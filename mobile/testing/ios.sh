@@ -65,16 +65,17 @@ case "$STEP" in
     ;;
   ui)
     id=$(simulator); start_simulator "$id"
-    SIMULATOR="$id" DELIVER=ios mobile/testing/stack.sh start
+    mkdir -p "$OUT/results/screens"
+    SIMULATOR="$id" PICTURES="$OUT/results/screens" DELIVER=ios mobile/testing/stack.sh start
     xcrun simctl io "$id" recordVideo --codec h264 --force "$OUT/results/ios.mp4" > /dev/null 2>&1 &
     recorder=$!
     status=0
     # Which test runs and how far it is, while it runs; and an end before the job's own, so there are always results.
     touch "$OUT/results/ui.log"
     tail -f "$OUT/results/ui.log" | grep --line-buffered -E "^Test Case|error: |    t = .*(Tap|Type|Wait|Open|Activate|Launch|Terminate|idle|Swipe|Press)" | cut -c1-220 &
-    (sleep 1140; pkill -INT xcodebuild) &
+    (sleep 1260; pkill -INT xcodebuild) &
     build ui test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
-      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 180 -resultBundlePath "$OUT/ui.xcresult" || status=1
+      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$OUT/ui.xcresult" || status=1
     pkill -f "tail -f $OUT/results/ui.log" || true
     kill -INT "$recorder"; wait "$recorder" 2>/dev/null || true
     xcrun xcresulttool export attachments --path "$OUT/ui.xcresult" --output-path "$OUT/attachments" > /dev/null || true

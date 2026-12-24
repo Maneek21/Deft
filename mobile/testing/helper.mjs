@@ -78,6 +78,10 @@ async function testRoute(request, response, pathname) {
   if (pathname === '/__test/frame') { seen.frame = JSON.parse(await readBody(request)); return json(response, 200, {}); }
   if (pathname === '/__test/subscription') { seen.subscriptions.push(JSON.parse(await readBody(request))); return json(response, 201, {}); }
   if (pathname === '/__test/offline') { offline = JSON.parse(await readBody(request)).offline === true; return json(response, 200, { offline }); }
+  if (pathname === '/__test/picture') {
+    const name = String(JSON.parse(await readBody(request)).name).replace(/[^\w-]/g, '');
+    return json(response, 200, await run('xcrun', ['simctl', 'io', process.env.SIMULATOR || 'booted', 'screenshot', `${process.env.PICTURES}/${name}.png`]));
+  }
   if (pathname === '/__test/dark') {
     const { dark } = JSON.parse(await readBody(request));
     return json(response, 200, await run('xcrun', ['simctl', 'ui', process.env.SIMULATOR || 'booted', 'appearance', dark ? 'dark' : 'light']));

@@ -135,7 +135,9 @@ final class JourneyTests: XCTestCase {
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
         Thread.sleep(forTimeInterval: 3)
-        picture("12-another-site")
+        // XCUITest's own picture sometimes times out while the browser starts for the first time; the Mac's does not.
+        let taken = helper("/__test/picture", ["name": "12-another-site"])
+        XCTAssertEqual(taken["ok"] as? Bool, true, "\(taken)")
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
     }
