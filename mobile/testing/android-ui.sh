@@ -56,6 +56,7 @@ echo "What the phone says about the app:"
 grep -E "ANR in|FATAL EXCEPTION|Displayed ing.deft.app|Process ing.deft.app.*(died|killed)|isn.t responding" "$OUT/logcat.txt" | cut -c1-200 | head -20
 for part in $(adb shell 'ls /sdcard/part-*.mp4' | tr -d '\r'); do adb pull "$part" "$OUT/" >/dev/null; done
 (cd "$OUT" && ls part-*.mp4 2>/dev/null | sed "s/.*/file '&'/" > parts.txt && ffmpeg -v error -y -f concat -safe 0 -i parts.txt -c copy android.mp4 && rm -f part-*.mp4 parts.txt stop) || true
+echo "The video: $(ffprobe -v error -show_entries format=duration,size -of csv=p=0 "$OUT/android.mp4" 2>&1) (seconds, bytes)"
 cp -r "${LOGS:-/tmp/deft-phone-logs}" "$OUT/server-logs" 2>/dev/null || true
 # Small copies of the pictures in the log, for whoever can read the log but not the artifact: grep PICTURE, base64 -d.
 echo "::group::Pictures"

@@ -73,6 +73,7 @@ class JourneyTest {
         device.pressEnter()
         waitForPage("dashboard") { it.getString("path").startsWith("/dashboard") }
         hideKeyboard()
+        content("Nothing needs you")
         picture("04-signed-in")
         assertEquals("""{"version":1,"platform":"android"}""", JSONObject(page().getJSONObject("bridge").toString()).toString())
     }
