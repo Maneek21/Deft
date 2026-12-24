@@ -339,6 +339,8 @@ export class ReplacedBlocks {
   private authorCount = 0;
   /** Text of a joined block that its page, which didn't know, has in a block of its own. */
   private joined: Array<{ id: Id; len: number }> = [];
+  /** Children of containers whose text may be back in the block before them (Work.returned). */
+  private cutOff = new Set<string>();
   /** Who sent what Yjs holds back, by Yjs client; '' when it was more than one person. */
   private readonly heldBack = new Map<number, string>();
   private frames = 0;
@@ -351,7 +353,7 @@ export class ReplacedBlocks {
 
   /** An estimate of the memory this takes. */
   get bytes(): number {
-    return this.rootBytes + this.deletedBytes + (this.authorCount + this.joined.length) * AUTHOR_BYTES;
+    return this.rootBytes + this.deletedBytes + (this.authorCount + this.joined.length + this.cutOff.size) * AUTHOR_BYTES;
   }
 
   // -------------------------------------------------------------------------
@@ -544,7 +546,7 @@ export class ReplacedBlocks {
     this.roots = new Map();
     this.rootBytes = 0;
     this.deleted = new RunIndex();
-    [this.deletedRuns, this.deletedBytes, this.joined] = [[], 0, []];
+    [this.deletedRuns, this.deletedBytes, this.joined, this.cutOff] = [[], 0, [], new Set()];
   }
 
   /** The client id is chosen when something is first written, and again when anybody else has used it. */
@@ -636,7 +638,14 @@ export class ReplacedBlocks {
     if (frame.joining && gone.length === 1 && work.settled.size === 0) this.join(work, gone[0]!, frame.joining);
     const kept = new Set(gone.filter((root) => [...blocksOf(root)].some((block) => work.settled.has(block))));
     this.forget(gone.filter((root) => !kept.has(root)));
-    for (const root of kept) this.keepChildren(work, root);
+    for (const root of kept) {
+      this.keepChildren(work, root);
+      // What was cut off it is behind it, now or when the rest of the list changes too.
+      if (![...blocksOf(root)].some((block) => work.returned.has(block))) continue;
+      let behind = this.itemAt(root.id)?.right;
+      while (behind?.deleted) behind = behind.right;
+      if (behind && this.cutOff.size < 1_000) this.cutOff.add(keyOf(behind.id));
+    }
     this.placeArrived(work);
     this.evict();
     return true;
@@ -1269,7 +1278,7 @@ export class ReplacedBlocks {
         if (!run.live || !run.block) continue;
         const isUnknown = !holds(deletes, run);
         if (!isUnknown) isBack = [...blocksOf(run.block)].some((block) => work.returned.has(block));
-        if (isUnknown && isBack) continue;
+        if (isUnknown && (isBack || this.cutOff.has(keyOf(run)))) continue;
         const isOthers = undone !== null && run.author !== null && !isSame(run.author, undone.by) && ![...blocksOf(run.block)].some((block) => work.settled.has(block));
         if (isUnknown || isOthers) this.planChild(work, run);
       }
