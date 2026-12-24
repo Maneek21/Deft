@@ -1,3 +1,4 @@
+import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -190,12 +191,6 @@ function withoutForwardLabels(original: { content: string; metadata: unknown }):
   return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
 }
 
-/** Whether a message's text is an answer of Defty, also one that was forwarded before. A forward of it is drawn as one. */
-function isAnswer(original: { by_defty: unknown; metadata: unknown }): boolean {
-  const metadata = original.metadata as { is_agent_reply?: unknown; forwarded_answer?: unknown } | null;
-  return original.by_defty === true || metadata?.is_agent_reply === true || metadata?.forwarded_answer === true;
-}
-
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -206,7 +201,7 @@ messageRoutes.post('/forward', async (c) => {
       return c.json({ error: 'message_id and target_space_id required', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const [original] = await db.select({
+    const [original] = await withForwardedAnswers(user.org_id, await db.select({
       content: messages.content,
       user_id: messages.user_id,
       space_id: messages.space_id,
@@ -215,7 +210,7 @@ messageRoutes.post('/forward', async (c) => {
     }).from(messages)
       .innerJoin(users, eq(users.id, messages.user_id))
       .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
-      .limit(1);
+      .limit(1));
 
     // A source the caller cannot read answers exactly like a missing one, so
     // the response never confirms that a foreign or private message id exists.

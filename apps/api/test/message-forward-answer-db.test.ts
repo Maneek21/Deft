@@ -114,3 +114,21 @@ test('a client cannot remove the mark with an edit', async () => {
   const edited = await call('PATCH', `/messages/${id}`, { content: '<p>Changed</p>', metadata: {}, forwarded_answer: false });
   assert.deepEqual([edited.status, edited.body.metadata], [200, MARKED]);
 });
+
+test('a forward from before the mark is one too when its stored source was an answer of Defty', async () => {
+  const old = (message_id: string) => say(maya, `<blockquote>${MARKDOWN}</blockquote><p><em>Forwarded from #room by Defty</em></p>`,
+    { forwarded_from: { message_id, space_id: room, space_name: 'room' } });
+  const marked = async (id: string) => (await call('GET', `/messages/${room}`)).body.messages.find((message: any) => message.id === id).metadata.forwarded_answer;
+  const fromAnswer = await old(await say(defty, MARKDOWN, { is_agent_reply: true }));
+  const again = await old(fromAnswer);
+  for (const id of [fromAnswer, again]) {
+    assert.equal(await marked(id), true);
+    assert.equal((await call('GET', `/messages/${id}/thread`)).body.parent.metadata.forwarded_answer, true);
+    assert.deepEqual((await forward(id)).metadata, MARKED);
+  }
+  // A person's message, one that is gone, and a row that does not say where it came from.
+  for (const id of [await old(await say(maya, MARKDOWN)), await old('gone'), await say(maya, MARKDOWN, { forwarded: true })]) {
+    assert.equal(await marked(id), undefined);
+    assert.deepEqual((await forward(id)).metadata, { forwarded: true });
+  }
+});
