@@ -7,6 +7,7 @@ import { splitStepsNote, stepsLeftOut, stepsNote, withStepsNote, type ProposedSt
 const priority = (key = 'BCN-17'): ProposedStep => ({ action: 'set_priority', params: { task_identifier: key, priority: 'p1' } });
 const status = (key = 'BCN-17'): ProposedStep => ({ action: 'update_task_status', params: { task_identifier: key, new_status: 'todo' } });
 const post: ProposedStep = { action: 'post_message', params: { space_name: 'random', content: 'Test C is up next.' } };
+const room = (space_name: string): ProposedStep => ({ action: 'post_message', params: { space_name, content: 'x' } });
 const create = (extra = {}): ProposedStep => ({ action: 'create_task', params: { title: 'Book the crane', ...extra } });
 const THREE = 'Set the priority of Test C to p1, move it to To do, then post a summary in #random';
 const testC = [{ identifier: 'BCN-17', title: 'Test C' }];
@@ -25,6 +26,10 @@ const mail: ProposedStep = { action: 'mcp__Harbormail__send', params: { to: 'ada
 const tracker = (issue: string): ProposedStep => ({ action: 'mcp__Tracker__move', params: { issue, state: 'done' } });
 const link = (from: string, to: string): ProposedStep => ({ action: 'add_dependency', params: { source_task_identifier: from, target_task_identifier: to, type: 'blocks' } });
 const decided = (...keys: string[]): ProposedStep => ({ action: 'link_decision_to_tasks', params: { decision_id: 'd', task_ids: keys } });
+const act = (action: string, params: Record<string, unknown> = {}): ProposedStep => ({ action, params });
+const onDoc = act('comment_on_document', { document_id: 'd' });
+const assign = (key = 'BCN-17') => act('assign_task', { task_identifier: key, assignee_name: 'Mia' });
+const patch = (values: Record<string, unknown>, key = 'BCN-17') => act('task_update', { task_id: key, patch: values });
 const canvas: ProposedStep = { action: 'write_canvas', params: { space_name: 'random' } };
 const sheet: ProposedStep = { action: 'write_sheet_cells', params: { document_id: 's' } };
 const note: ProposedStep = { action: 'create_note', params: { title: 'Badges' } };
@@ -66,14 +71,14 @@ const REQUESTS: Array<[request: string, cards: ProposedStep[], named: string[], 
   [THREE, [post], ['Set the priority of Test C to p1', 'move it to To do']],
   [THREE, [priority(), status()], ['post a summary in #random']],
   [THREE, [status(), post], ['Set the priority of Test C to p1']],
-  ['Duplicate BCN-17 and move it to To do', [status()], ['Duplicate BCN-17']],
+  ['Duplicate BCN-17 and move it to To do', [status()], []],
   ['Move it to To do and move BCN-17 to Done', [status()], ['Move it to To do']],
   ['Move BCN-17 to To do and BCN-18 to Done', [status()], ['Move BCN-18 to Done']],
   ['Update BCN-17 to p1 and To do', [priority()], ['Update BCN-17 to p1 and To do (only the status)']],
   ['Clear the due date of BCN-17 and post the news in #random', [post], ['Clear the due date of BCN-17']],
   ['Set BCN-17 to p1 and reply in #random with the news', [priority()], ['reply in #random with the news']],
   ['Set BCN-17 to p1 and post it in #random. Thanks!', [priority()], ['post it in #random']],
-  ['Set BCN-17 to p1, assign it to Mia and label it urgent', [priority()], ['assign it to Mia', 'label it urgent']],
+  ['Set BCN-17 to p1, assign it to Mia and label it urgent', [priority()], ['assign it to Mia']],
   ['Move BCN-17, BCN-18 and BCN-19 to To do', [status('BCN-17'), status('BCN-19')], ['Move BCN-17, BCN-18 and BCN-19 to To do (only BCN-18)']],
   ['Set BCN-17 to p1, due Friday', [priority()], ['Set BCN-17 to p1, due Friday (only the due date)']],
   ['Set the priority of Test C to p1 and set the priority of Test D to p1', [priority('BCN-18')], ['Set the priority of Test C to p1'], testD],
@@ -85,17 +90,17 @@ const REQUESTS: Array<[request: string, cards: ProposedStep[], named: string[], 
   ['Set BCN-17 to p1 and post the address ops+@deft.io in #random', [priority()], ['post the address ops+@deft.io in #random']],
   ['Move BCN-17 to Done, BCN-18 and BCN-19 to To do', [status()], ['Move BCN-18 and BCN-19 to To do']],
   ['Set BCN-17 to p1 and mark Test D done', [priority()], ['mark Test D done'], testD],
-  // One card, one step.
-  ['Update the Acme deal and archive the Beta deal', [record], ['archive the Beta deal']],
-  ['Update the Acme deal and post the news in #random', [record], ['post the news in #random']],
+  // A card of another kind answers for one step of any kind.
+  ['Update the Acme deal and archive the Beta deal', [record], []],
+  ['Update the Acme deal and post the news in #random', [record], []],
   ['Move BCN-17 to Done and post the news in #random', [mail], ['Move BCN-17 to Done']],
   ['Move LIN-17 to Done and set BCN-17 to p1', [tracker('LIN-17'), priority()], []],
   // A card that joins tasks answers for each task it names.
   ['Set BCN-17 to p1 and link BCN-17 and BCN-18', [priority(), link('BCN-17', 'BCN-18')], []],
-  ['Set BCN-17 to p1 and link BCN-17 and BCN-18', [priority()], ['link BCN-17 and BCN-18']],
+  ['Set BCN-17 to p1 and link BCN-17 and BCN-18', [priority()], []],
   ['Unlink BCN-17 and BCN-18 and set BCN-17 to p1', [priority(), { ...link('BCN-18', 'BCN-17'), action: 'remove_dependency' }], []],
   ['Link BCN-17, BCN-18 and BCN-19', [link('BCN-17', 'BCN-18'), link('BCN-18', 'BCN-19')], []],
-  ['Link BCN-17 to BCN-18 and link BCN-17 to BCN-19', [link('BCN-17', 'BCN-19')], ['Link BCN-17 to BCN-18']],
+  ['Link BCN-17 to BCN-18 and link BCN-17 to BCN-19', [link('BCN-17', 'BCN-19')], []],
   ['Link the decision to BCN-17 and link the decision to BCN-18', [decided('BCN-17', 'BCN-18')], []],
   ['Set BCN-17 to p1 and link BCN-17 and BCN-18', [priority(), link('BCN-17', '986c32e8-6818-4c7a-90e3-20a616df5f3d')], []],
   // The words of a label are no priority, date or status.
@@ -105,28 +110,36 @@ const REQUESTS: Array<[request: string, cards: ProposedStep[], named: string[], 
   ['Add a due-soon label to BCN-17', [label], []],
   ['Add the wiki label to BCN-17', [label], []],
   ['Set the label of BCN-17 to due-soon', [label], []],
-  ['Add label p1 to BCN-17 and move it to To do', [status()], ['Add label p1 to BCN-17']],
+  ['Add label p1 to BCN-17 and move it to To do', [status()], []],
   // A new task is no answer for a step on another one.
-  ["Rename BCN-17 to 'Ship v2' and create a task to notify support", [create()], ["Rename BCN-17 to 'Ship v2'"]],
+  ["Rename BCN-17 to 'Ship v2' and create a task to notify support", [create()], []],
   ["Create a task called 'Fix login' and assign it to Mia", [create({ assignee_name: 'Mia' })], []],
   ['Set LIN-4 to p1 and create a task to notify support', [create({ priority: 'p1' })], ['Set LIN-4 to p1']],
   ['Duplicate BCN-17', [create()], []],
-  // A card for one text is no answer for another text.
-  ['Update the canvas of #random and add this to the wiki', [canvas], ['add this to the wiki']],
-  ['Update the canvas of #random and add this to the wiki', [page], ['Update the canvas of #random']],
-  ['Update the launch doc and add this to the wiki', [edit], ['add this to the wiki']],
-  ['Update the launch doc and create a note about badges', [edit], ['create a note about badges']],
-  ['Update the launch doc and create a note about badges', [note], ['Update the launch doc']],
-  ['Update the budget sheet and update the launch doc', [sheet], ['update the launch doc']],
-  ['Update the canvas of #random and update the wiki page about badges', [edit], ['update the wiki page about badges']],
+  // Orders on a text are not read.
+  ['Update the canvas of #random and add this to the wiki', [canvas], []],
+  ['Update the canvas of #random and add this to the wiki', [page], []],
+  ['Update the launch doc and add this to the wiki', [edit], []],
+  ['Update the launch doc and create a note about badges', [edit], []],
+  ['Update the launch doc and create a note about badges', [note], []],
+  ['Update the budget sheet and update the launch doc', [sheet], []],
+  ['Update the canvas of #random and update the wiki page about badges', [edit], []],
   ['Update the launch doc and add a page to the doc', [edit], []],
   ['Update the canvas of #random and change the canvas again', [canvas], []],
   ['Update the budget sheet and change the page again', [sheet], []],
-  ['Update the budget sheet and update the canvas of #random', [sheet], ['update the canvas of #random']],
+  ['Update the budget sheet and update the canvas of #random', [sheet], []],
+  // A kind that is not read is never named, whatever its card is.
+  ['Remove the dependency between BCN-17 and BCN-18', [{ ...link('BCN-17', 'BCN-18'), action: 'remove_dependency' }], []],
+  ['Remove Mia from BCN-17', [assign()], []],
+  ['Remove BCN-17 from the backlog', [status()], []],
+  ['Add this to the wiki and create a note for the team', [act('create_document', { title: 'x' })], []],
+  ['Set BCN-17 to p1, comment on the launch doc, and comment on BCN-17', [priority(), onDoc, comment], []],
+  ['Set BCN-17 to p1, comment on the launch doc, and comment on BCN-17', [priority(), onDoc], ['comment on BCN-17']],
+  ["Create a task called 'Ship v2' and add a subtask called 'Write tests'", [create({ subtasks: [{ title: 'Write tests' }] })], []],
   // Bullet lists.
   ['<p>Please do this:</p><ol><li><p>Set BCN-17 to p1</p></li><li><p>Delete BCN-18</p></li><li><p>Comment on BCN-17 that it is next</p></li></ol>', [priority()], ['Delete BCN-18', 'Comment on BCN-17 that it is next']],
   ['- Create a task to call Ada and send the list\n- Post the news in #random', [create()], ['Post the news in #random']],
-  ['1. set BCN-17 to p1\n2) rename BCN-18 to Test E', [priority()], ['rename BCN-18 to Test E']],
+  ['1. set BCN-17 to p1\n2) rename BCN-18 to Test E', [priority()], []],
   ['The list so far:\n- post the photos in #random\n- close BCN-18', [priority()], []],
   // The words of a reminder, a task, a comment, a message, a title or a description are no steps.
   ['Remind me to post the announcement in #random tomorrow', [remind], []],
@@ -143,8 +156,8 @@ const REQUESTS: Array<[request: string, cards: ProposedStep[], named: string[], 
   ['Post this in #random:\n- update BCN-17 to p1\n- close BCN-18', [post], []],
   ['Post "Test C is next, move BCN-18 to Done and close BCN-19" in #random', [post], []],
   ['Rename BCN-17 to Update billing and send receipts', [rename], []],
-  ['Rename BCN-17 to Update billing and post receipts in #random', [status()], ['Rename BCN-17 to Update billing…']],
-  ['Change the description of BCN-17 to include the deadline and set due date to Friday', [due], ['Change the description of BCN-17 to include the deadline…']],
+  ['Rename BCN-17 to Update billing and post receipts in #random', [status()], []],
+  ['Change the description of BCN-17 to include the deadline and set due date to Friday', [due], []],
   ['Create a plan for this task: launch the newsletter, and set BCN-18 to p1', [priority()], []],
   ['Post in the team channel the doors open at ten, and close BCN-18', [post], []],
   ['Post a message in the team channel the doors open at ten, bring the list and close BCN-18', [post], []],
@@ -177,6 +190,85 @@ const REQUESTS: Array<[request: string, cards: ProposedStep[], named: string[], 
   ['Cambia la prioridad de BCN-17 a p1, mueve BCN-18 a Done y publica un resumen en #random', [priority()], []],
 ];
 
+// What people type in a chat, with the cards of a good answer: never a note.
+const EVERYDAY: Array<[request: string, cards: ProposedStep[]]> = [
+  ['hey can u move bcn-17 to done and bump bcn-18 to p1 pls', [status(), priority('BCN-18')]],
+  ['pls assign bcn-17 to mia and set it due friday', [assign(), due]],
+  ['set BCN-17 to p1 and add mia as assignee', [priority(), assign()]],
+  ['mark order the badges as done and tell leo in #general', [status(), room('general')]],
+  ['move bcn-17 and bcn-18 to in review', [status(), status('BCN-18')]],
+  ['move bcn-17 and bcn-18 to in review, assign both to mia', [status(), status('BCN-18'), assign(), assign('BCN-18')]],
+  ['make bcn-17 p0 and drop a line in #general that the badges are late', [priority(), room('general')]],
+  ['create a task for leo to book the van, due monday, p2', [create({ assignee_name: 'Leo', due_date: 'x', priority: 'p2' })]],
+  ['add a task: call the printer. assign it to mia', [create({ assignee_name: 'Mia' })]],
+  ['create a task to book the van and another to call the printer', [create(), create()]],
+  ['create a task to book the van and create a task to call the printer, set the first one to p1', [create({ priority: 'p1' }), create()]],
+  ['make a ticket for the login bug and set it to p1 and put it in progress', [create({ priority: 'p1', status: 'in_progress' })]],
+  ['comment on bcn-17 that the badges ship on monday and close bcn-18', [comment, status('BCN-18')]],
+  ['add a comment to bcn-17 saying looks good, then mark it done', [comment, status()]],
+  ['comment on the launch doc that the date is wrong and fix the date', [onDoc, edit]],
+  ['open the launch doc and comment on it that the intro is long', [onDoc]],
+  ['comment on it that the intro is too long', [onDoc]],
+  ['update the launch doc: set the deadline to friday and mark it as final', [edit]],
+  ['update the launch doc, set the deadline to friday, change the status to final', [edit]],
+  ['change the deadline in the launch doc to friday', [edit]],
+  ['create a doc for the kickoff and add a task list to it', [act('create_document', { title: 'x' })]],
+  ['create a doc called kickoff and share it in #general', [act('create_document', { title: 'x' }), room('general')]],
+  ['write a note about the call with ines and post a summary in #general', [note, room('general')]],
+  ['summarize #general from today and post it to #random', [room('random')]],
+  ['remind me on friday to post the numbers in #general and close bcn-17', [remind]],
+  ['send ines the address and close bcn-17', [act('send_message', { user_id: 'i' }), status()]],
+  ['dm mia about bcn-17 and move it to in progress', [act('send_message', { user_id: 'm' }), status()]],
+  ['delete bcn-17 and bcn-18', [act('delete_task', { id: 'BCN-17' }), act('delete_task', { id: 'BCN-18' })]],
+  ['delete bcn-17, its a duplicate of bcn-18', [act('delete_task', { id: 'BCN-17' })]],
+  ['remove the due date from bcn-17 and set it to p3', [due, priority()]],
+  ['remove the urgent label from bcn-17 and set the priority to p2', [act('remove_label'), priority()]],
+  ['remove bcn-17 from the sprint and move it to backlog', [status()]],
+  ['1. bcn-17 to p1\n2. bcn-18 to done\n3. tell #general', [priority(), status('BCN-18'), room('general')]],
+  ['hi defty,\n- set bcn-17 to p1\n- set bcn-18 to p1\n- post an update in #general\nthanks', [bulk(['BCN-17', 'BCN-18'], { priority: 'p1' }), room('general')]],
+  ['- close bcn-17\n- rename bcn-18 to print the big posters\n- add mia to bcn-19', [status(), patch({ title: 'x' }, 'BCN-18'), assign('BCN-19')]],
+  ['move all p1 tasks to in progress and assign them to leo', [bulk(['BCN-17', 'BCN-18'], { status: 'in_progress', assignee_name: 'Leo' })]],
+  ['move the high priority tasks to done', [bulk(['BCN-17', 'BCN-18'], { status: 'done' })]],
+  ['move the tasks due friday to monday', [due, act('set_due_date', { task_identifier: 'BCN-18' })]],
+  ['set the due date of bcn-17 to the same as bcn-18', [due]],
+  ['set the deadline for bcn-17 to jan 8 and let mia know in #general', [due, room('general')]],
+  ['reassign bcn-17 from leo to mia and comment on it that she knows the vendor', [assign(), comment]],
+  ['assign mia to bcn-17 and leo to bcn-18', [assign(), assign('BCN-18')]],
+  ['assign bcn-17 to mia, bcn-18 to leo and bcn-19 to ines', [assign(), assign('BCN-18'), assign('BCN-19')]],
+  ['duplicate bcn-17, assign the copy to leo and set it to p2', [create(), assign('BCN-20'), priority('BCN-20')]],
+  ['convert bcn-17 to a subtask of bcn-18 and mark it done', [patch({ parent_task_id: 'x' }), status()]],
+  ['bcn-17 blocks bcn-18, link them and set both to p1', [act('add_dependency'), priority(), priority('BCN-18')]],
+  ['link bcn-17 to bcn-18 and move bcn-18 to backlog', [act('add_dependency'), status('BCN-18')]],
+  ['update the acme deal to won and post in #general', [record, room('general')]],
+  ['update the acme deal, set the stage to won and the due date to friday', [record]],
+  ['add this decision to the wiki and link it to bcn-17', [page, act('link_decision_to_tasks')]],
+  ['turn this thread into a task and assign it to me', [create({ assignee_id: 'me' })]],
+  ['set fix login page to p1 and move it to in progress, then share the link in #general', [priority('BCN-19'), status('BCN-19'), room('general')]],
+  ['set BCN-17 to p1 and done', [patch({ priority: 'p1', status: 'done' })]],
+  ['set bcn-17 to done and bcn-18 to p1 and due tomorrow', [status(), priority('BCN-18'), act('set_due_date', { task_identifier: 'BCN-18' })]],
+  ['mark bcn-17 done, was due yesterday', [status()]],
+  ['cancel the meeting with ines and close bcn-17', [act('mcp__cal__cancel'), status()]],
+  ['schedule a call with ines on friday and create a task to prepare the slides', [act('create_calendar_event'), create()]],
+  ['update the priority list in the wiki and set bcn-17 to p1', [page, priority()]],
+  ['please set the status to in review and assign to mia', [status(), assign()]],
+  ['clear the assignee on bcn-17 and reopen it', [assign(), status()]],
+  ['set the priority of bcn-17 to p1 and also of bcn-18', [priority(), priority('BCN-18')]],
+  ['post "doors open at 10" in #general and #random', [room('general'), room('random')]],
+  ['post the agenda in #general, and in #random too', [room('general'), room('random')]],
+  ['reply in this thread that we are on it and move bcn-17 to in progress', [act('post_thread_reply', { parent_message_id: 'x' }), status()]],
+  ['add a subtask to bcn-17 to call the printer and set it to p1', [create({ parent_task_identifier: 'BCN-17', priority: 'p1' })]],
+  ['create a project called spring fair and add a task to it to book the hall', [act('create_project'), create()]],
+  ['create a channel #spring-fair and post a welcome message in #spring-fair', [act('create_space'), room('spring-fair')]],
+  ['change bcn-17s title to order badges and set due date to friday', [patch({ title: 'x', due_date: 'x' })]],
+  ['set the description of bcn-17 to "call Ada, then close it"', [patch({ description: 'x' })]],
+  ['draft a reply to ines and post it in #general, then close bcn-17', [room('general'), status()]],
+];
+
+test('requests as they are typed in a chat give no note when each step has its card', () => {
+  const titled = [{ identifier: 'BCN-17', title: 'Order the badges' }, { identifier: 'BCN-18', title: 'Print the posters' }, { identifier: 'BCN-19', title: 'Fix login page' }];
+  assert.deepEqual(EVERYDAY.flatMap(([request, cards]) => [titled, []].flatMap((tasks) => left(request, cards, tasks).map((named) => ({ request, named })))), []);
+});
+
 test('ordinary requests: the note names the steps that seem to have no card, and nothing else', () => {
   const wrong = REQUESTS.flatMap(([request, cards, named, tasks = testC]) => {
     const note = stepsNote(stepsLeftOut(request, cards, tasks));
@@ -187,33 +279,58 @@ test('ordinary requests: the note names the steps that seem to have no card, and
   assert.ok(REQUESTS.length >= 40);
 });
 
-test('what is asked for by its kind is named too, and a change of a document does not answer for a task', () => {
-  for (const step of ['add this to the wiki', 'create an urgent follow-up task for Ada', 'create a project called Harbor', 'make it p1']) {
+test('a plain step is named beside any other step, and an order of another kind never is', () => {
+  for (const step of ['create an urgent follow-up task for Ada', 'make it p1', 'delete BCN-18', 'comment on BCN-18 that it is next', 'assign BCN-18 to Mia']) {
     assert.deepEqual(left(`Post the news in #random and ${step}`, [post]), [step], step);
   }
-  assert.deepEqual(left('Schedule a meeting with Mia tomorrow and create a task to prepare it', [create({ due_date: '2026-12-30' })]), ['Schedule a meeting with Mia tomorrow']);
-  assert.deepEqual(left('Update the launch doc, set the priority to p1 and delete BCN-17', [edit]), ['set the priority to p1', 'delete BCN-17']);
+  for (const step of ['add this to the wiki', 'create a project called Harbor', 'remove BCN-18', 'remove BCN-18 from the backlog', 'remove Mia from BCN-18', 'comment on the launch doc', 'rename BCN-18 to "Test E"', 'add a subtask to BCN-18', 'remind me tomorrow']) {
+    assert.deepEqual(left(`Post the news in #random and ${step}`, [post]), [], step);
+  }
   assert.deepEqual(left('Delete BCN-17 and delete BCN-18', [{ action: 'delete_task', params: { id: 'BCN-18' } }]), ['Delete BCN-17']);
 });
 
-// Twelve plain steps, each with the card that belongs to it.
+test('a card that is not clearly about something else answers for one step, and a new task for all without a key', () => {
+  assert.deepEqual(left('Delete BCN-17 and delete BCN-18', [edit]), ['delete BCN-18'], 'one step');
+  assert.deepEqual(left('Set BCN-17 to p1 and set BCN-18 to p1', [{ action: 'update_task_status', params: { task_id: 'unknown' } }]), ['set BCN-18 to p1'], 'its task is not clear');
+  assert.deepEqual(left('Set BCN-17 to p1 and set BCN-18 to p1', [priority(), status('BCN-19')]), ['set BCN-18 to p1'], 'its task is clear');
+  assert.deepEqual(left('Set BCN-17 to p1 and comment on BCN-17', [onDoc]), ['comment on BCN-17'], 'a comment on a document');
+  assert.deepEqual(left('Create a task called "A", create a task called "B", assign it to Mia and set BCN-17 to p1', [create()]), ['set BCN-17 to p1']);
+  assert.deepEqual(left('Post "a" in #random and post "b" in #sales', [post]), ['post "b" in #sales'], 'another room');
+});
+
+// Plain steps, each with the card that belongs to it: first of kinds that are read, then of others.
 const PLAIN: Array<[step: string, card: ProposedStep]> = [
   ['set BCN-1 to p1', priority('BCN-1')],
   ['move BCN-2 to Done', status('BCN-2')],
-  ['assign BCN-3 to Mia', { action: 'assign_task', params: { task_identifier: 'BCN-3', assignee_name: 'Mia' } }],
-  ['set the due date of BCN-4 to Friday', { action: 'set_due_date', params: { task_identifier: 'BCN-4', due_date: '2026-12-25' } }],
-  ['add label p2 to BCN-5', { action: 'add_label', params: { task_identifier: 'BCN-5', label_name: 'p2' } }],
-  ['comment on BCN-6 "it is next"', { action: 'comment_on_task', params: { task_identifier: 'BCN-6', content: 'It is next' } }],
-  ['rename BCN-7 to "Ship v2"', { action: 'task_update', params: { task_id: 'BCN-7', patch: { title: 'Ship v2' } } }],
+  ['assign BCN-3 to Mia', assign('BCN-3')],
+  ['set the due date of BCN-4 to Friday', act('set_due_date', { task_identifier: 'BCN-4', due_date: '2026-12-25' })],
+  ['comment on BCN-6 "it is next"', act('comment_on_task', { task_identifier: 'BCN-6', content: 'It is next' })],
   ['create a task called "Fix login"', create({ title: 'Fix login', status: 'todo', priority: 'p2', assignee_name: 'Mia' })],
   ['post "the doors open" in #random', post],
+];
+const OTHERS: Array<[step: string, card: ProposedStep]> = [
+  ['add label p2 to BCN-5', act('add_label', { task_identifier: 'BCN-5', label_name: 'p2' })],
+  ['rename BCN-7 to "Ship v2"', patch({ title: 'Ship v2' }, 'BCN-7')],
   ['link BCN-8 and BCN-9', link('BCN-8', 'BCN-9')],
   ['update the launch doc', edit],
   ['add this to the wiki', page],
+  ['remove the dependency between BCN-10 and BCN-11', { ...link('BCN-10', 'BCN-11'), action: 'remove_dependency' }],
+  ['remove BCN-12 from the backlog', status('BCN-12')],
+  ['remove Mia from BCN-13', assign('BCN-13')],
+  ['change the description of BCN-14 to "Two doors"', patch({ description: 'Two doors' }, 'BCN-14')],
+  ['comment on the launch doc', onDoc],
+  ['create a note called "Badges"', note],
+  ['update the budget sheet', sheet],
+  ['update the canvas of #random', edit],
+  ['update the Acme deal', record],
+  ['remind me on Friday to call Ada', remind],
+  ['duplicate BCN-15', act('create_task', { title: 'Copy' })],
+  ['convert BCN-16 to a subtask of BCN-1', patch({ parent_task_id: 'BCN-1' }, 'BCN-16')],
 ];
 
 test('two or three plain steps, joined in any way: with every card no note, without one card only its step', () => {
   const wrong: unknown[] = [];
+  const read = new Set(PLAIN.map(([step]) => step)), every = [...PLAIN, ...OTHERS];
   let requests = 0, noted = 0;
   const check = (chosen: typeof PLAIN) => {
     const words = chosen.map(([step]) => step);
@@ -221,20 +338,22 @@ test('two or three plain steps, joined in any way: with every card no note, with
       requests++;
       const all = left(request, chosen.map(([, card]) => card));
       if (all.length) wrong.push({ request, all });
-      for (const [step, card] of chosen) {
-        const named = left(request, chosen.filter((one) => one[1] !== card).map((one) => one[1]));
+      for (const [step] of chosen) {
+        const named = left(request, chosen.filter((one) => one[0] !== step).map(([, card]) => card));
         noted += named.length;
-        if (named.some((one) => one !== step)) wrong.push({ request, without: step, named });
+        // Among steps that are read, with none that makes a task, the one without a card is always named.
+        const sure = words.every((one) => read.has(one)) && !words.some((one) => one.startsWith('create')) ? named.length === 1 : true;
+        if (!sure || named.some((one) => one !== step || !read.has(one))) wrong.push({ request, without: step, named });
       }
     }
   };
-  for (const a of PLAIN) for (const b of PLAIN) if (a !== b) {
+  for (const a of every) for (const b of every) if (a !== b) {
     check([a, b]);
-    for (const c of PLAIN) if (c !== a && c !== b) check([a, b, c]);
+    for (const c of every) if (c !== a && c !== b) check([a, b, c]);
   }
   assert.deepEqual(wrong.slice(0, 20), [], `${wrong.length} wrong`);
-  assert.equal(requests, 4 * (12 * 11 + 12 * 11 * 10));
-  assert.ok(noted > requests, `${noted} steps named`);
+  assert.equal(requests, 4 * (24 * 23 + 24 * 23 * 22));
+  assert.ok(noted > 5_000, `${noted} steps named`);
 });
 
 test('a text of 6,000 characters is read in under 50 ms', () => {
@@ -263,6 +382,9 @@ test('the steps of a plan count, and a refused write is said as sure: in the wor
   for (const request of [`${random} and ${nowhere}`, `${nowhere} and ${random}`]) {
     assert.deepEqual(stepsLeftOut(request, [post], [], ['post_message']), { refused: [nowhere], missed: [] }, request);
   }
+  assert.deepEqual(stepsLeftOut('Set BCN-17 to p1, post "a" in #sales and post "b" in #random', [priority()], testC, ['post_message']),
+    { refused: ['post message'], missed: ['post "a" in #sales', 'post "b" in #random'] }, 'which of the two is not known');
+  assert.deepEqual(stepsLeftOut('Update the launch doc and post "a" in #sales', [edit], [], ['post_message']), { refused: ['post "a" in #sales'], missed: [] }, 'another card does not answer for a refused step');
   assert.deepEqual(stepsLeftOut('Set BCN-17 to p1', [priority()], testC, ['set_priority']), { refused: [], missed: [] }, 'refused, then proposed');
   assert.deepEqual(stepsLeftOut('Move BCN-17 to To do', [bulk(['BCN-17'], { status: 'todo' })], testC, ['update_task_status']), { refused: [], missed: [] }, 'refused, then proposed in another way');
 });

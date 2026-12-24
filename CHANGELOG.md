@@ -11,7 +11,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [Unreleased]
 
 - An approval card names each task by its key and title, for example `BCN-17 "Test C"`, in chat and in Notifications.
-- When you ask Defty for several steps, its answer names the ones that it could not put on a card or may have missed, and how to go on.
+- When you ask Defty for several steps, its answer names those that it could not put on a card, and plain changes to a task or posts in a channel that it may have missed, and how to go on.
 
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
