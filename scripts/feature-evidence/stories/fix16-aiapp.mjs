@@ -3,6 +3,8 @@ import { API } from '../lib.mjs';
 
 export const title = 'Connect an AI app and book a time with it';
 export const hosted = false;
+// The sign-in changes under an open page, and once the page cannot load again: both on purpose.
+export const expected = [/409 \(Conflict\).*\/api\/oauth\/authorize$/, '409 POST /api/oauth/authorize', /503 \(Service Unavailable\).*\/api\/oauth\/authorize\/preview$/, '503 GET /api/oauth/authorize/preview'];
 
 const ZONE = 'Asia/Kolkata';
 const CALLBACK = 'https://helper.example/callback';
@@ -17,7 +19,7 @@ const appPage = (lines, link) => `<!doctype html><html lang="en"><meta charset="
   <main>${lines.map(([who, said]) => `<p><b>${text(who)}</b>${text(said)}</p>`).join('')}${link ? `<a href="${text(link[1])}">${text(link[0])}</a>` : ''}</main></html>`;
 
 /** The AI app's side: it registers, asks for access, takes the code and calls a tool, over HTTP as any app does. */
-async function aiApp() {
+async function aiApp({ name = APP, scopes = SCOPES } = {}) {
   const post = async (path, body, token) => {
     const response = await fetch(`${API}${path}`, { method: 'POST', body: JSON.stringify(body),
       headers: { 'content-type': 'application/json', accept: 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) } });
@@ -25,9 +27,9 @@ async function aiApp() {
     if (!response.ok) throw new Error(`${path} answered ${response.status} ${json.error ?? ''}`);
     return json;
   };
-  const { client_id } = await post('/oauth/register', { client_name: APP, redirect_uris: [CALLBACK], scope: SCOPES.join(' ') });
+  const { client_id } = await post('/oauth/register', { client_name: name, redirect_uris: [CALLBACK], scope: scopes.join(' ') });
   const verifier = randomBytes(32).toString('base64url');
-  const query = new URLSearchParams({ response_type: 'code', client_id, redirect_uri: CALLBACK, scope: SCOPES.join(' '),
+  const query = new URLSearchParams({ response_type: 'code', client_id, redirect_uri: CALLBACK, scope: scopes.join(' '),
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
   let token;
   return {
@@ -125,4 +127,38 @@ export async function run({ open, photo, video, step, check, seen, web }) {
     await check(`Only someone with two workspaces reads how to choose another, ${name}`, () => several === (person === 'member2' ? 1 : 0));
     await photo(consent, name, { whole: !screen.phone });
   }
+
+  // Another window signs in as Hana, a guest, while Priya's page is open. The next press finds that out.
+  const hana = await open('guest');
+  await hana.goto(web);
+  const signIn = await hana.evaluate(() => ['deft-access-token', 'deft-refresh-token'].map((key) => [key, localStorage.getItem(key)]));
+  for (const [screen, fails] of [[{}, false], [{ phone: true }, false], [{ theme: 'dark' }, true]]) {
+    const consent = await open('member', screen);
+    await consent.goto((await aiApp()).address);
+    await seen(consent, 'Signed in as Priya Anand');
+    await consent.evaluate((items) => { for (const [key, value] of items) localStorage.setItem(key, value); }, signIn);
+    if (fails) await consent.route('**/api/oauth/authorize/preview**', (route) => route.fulfill({ status: 503, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ error: 'Deft cannot answer now. Try again in a moment.' }) }));
+    await consent.getByRole('button', { name: 'Allow access' }).click();
+    const where = fails ? 'the page could not load again' : screen.phone ? 'on a phone' : 'on a desktop';
+    await check(`The page says that the sign-in changed, ${where}`, () => seen(consent, 'You are now signed in to another workspace or account.'));
+    if (fails) {
+      await seen(consent, 'Deft cannot answer now.');
+      await check('Nothing of Priya is left, and nothing can be allowed', async () => await consent.getByText(/Priya|Fernhill/).count() === 0 && await consent.getByRole('button', { name: 'Allow access' }).count() === 0);
+      await photo(consent, 'The sign-in changed and the page could not load again');
+    } else {
+      await check(`Everything is about Hana, ${where}`, async () => { await seen(consent, `This connects ${APP} to Fernhill Studio as Hana Mori.`); return await consent.getByText(/Priya/).count() === 0; });
+      await photo(consent, 'The sign-in changed while the page was open', { whole: !screen.phone });
+    }
+  }
+
+  for (const screen of [{}, { phone: true }]) {
+    const consent = await open('member', screen);
+    await consent.goto((await aiApp({ name: 'עוזר השולחן (2)', scopes: ['write:tasks'] })).address);
+    await check(`An app that asks to read nothing says so${screen.phone ? ', on a phone' : ''}`, () => seen(consent, 'This app requested no read permissions.'));
+    await photo(consent, 'A Hebrew app name, and nothing to read', { whole: true });
+  }
+  const long = await open('member', { phone: true });
+  await long.goto((await aiApp({ name: 'Desk Helper for calendars, posters, printers and everything else in the studio '.repeat(2).trim() })).address);
+  await check('A long name stays on the page', async () => { await seen(long, 'Signed in as Priya Anand'); return long.evaluate(() => document.documentElement.scrollWidth <= innerWidth); });
+  await photo(long, 'A long app name');
 }
