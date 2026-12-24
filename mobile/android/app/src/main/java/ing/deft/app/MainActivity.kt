@@ -4,7 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -12,11 +14,17 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.print.PrintJob
+import android.print.PrintJobInfo
+import android.print.PrintManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -33,10 +41,12 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -45,7 +55,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewFeature
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 
 /** The whole app: the address screen, the web app of the saved server, and the offline screen. */
@@ -63,16 +75,55 @@ class MainActivity : ComponentActivity() {
     private lateinit var addressError: TextView
     private lateinit var continueButton: Button
 
+    private enum class Screen { ADDRESS, PAGE, OFFLINE }
+
+    private var screen = Screen.ADDRESS
+    private var addressProblem: String? = null
+
+    /** What the button of the address screen says while nothing can be entered, or null. */
+    private var waiting: Int? = null
+    private var insecure = false
+
     private var web: WebView? = null
+    private var bridge: Bridge? = null
     private var failed = false
     private var retryUrl: String? = null
     private var keyboardShown = false
+    private var edges = 0
+    private var started = false
+    private lateinit var look: Configuration
 
     // ---- Start and screens
 
     override fun onCreate(state: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(state)
+        look = Configuration(resources.configuration)
+        inflateScreens()
+        onBackPressedDispatcher.addCallback(this) {
+            val view = web
+            if (view != null && view.canGoBack() && !failed) view.goBack() else moveTaskToBack(true)
+        }
+        push.onChanged = { tellPageAboutToken() }
+
+        photo = state?.getString("photo")?.let(::File)
+        toSave.addAll(state?.getStringArrayList("to_save").orEmpty().map(::File))
+        askingWhere = state?.getBoolean("asking_where") == true
+
+        val origin = store.origin
+        when {
+            store.clearing -> clearLastServer("")
+            origin == null -> {
+                addressProblem = state?.getString("problem")
+                show(Screen.ADDRESS)
+            }
+            else -> openServer(origin, state?.getString("page"))
+        }
+        if (intent.action == CHANGE_ADDRESS && state == null) askToChangeAddress()
+    }
+
+    /** Also for a new look: dark or light and the size of text are read when a screen is made. The page itself stays. */
+    private fun inflateScreens() {
         setContentView(R.layout.main)
         root = findViewById(R.id.root)
         addressScreen = findViewById(R.id.address_screen)
@@ -99,15 +150,26 @@ class MainActivity : ComponentActivity() {
             showSignInBar()
             WindowInsetsCompat.CONSUMED
         }
-        onBackPressedDispatcher.addCallback(this) {
-            val view = web
-            if (view != null && view.canGoBack() && !failed) view.goBack() else moveTaskToBack(true)
-        }
-        push.onChanged = { tellPageAboutToken() }
+    }
 
-        val origin = store.origin
-        if (origin == null) showAddressScreen("") else openServer(origin)
-        if (intent.action == CHANGE_ADDRESS && state == null) askToChangeAddress()
+    override fun onStart() {
+        super.onStart()
+        started = true
+        askWhereToSave()
+    }
+
+    override fun onStop() {
+        started = false
+        super.onStop()
+    }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putString("page", if (failed) retryUrl else web?.url ?: retryUrl)
+        state.putString("problem", addressProblem)
+        state.putString("photo", photo?.path)
+        state.putStringArrayList("to_save", ArrayList(toSave.map { it.path }))
+        state.putBoolean("asking_where", askingWhere)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -124,17 +186,27 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun showAddressScreen(typed: String) {
-        addressField.setText(typed)
-        addressError.isVisible = false
-        addressScreen.isVisible = true
-        webHolder.isVisible = false
-        offlineScreen.isVisible = false
+    /** Shows [next], or what changed on the screen that is there. */
+    private fun show(next: Screen = screen) {
+        screen = next
+        addressScreen.isVisible = next == Screen.ADDRESS
+        webHolder.isVisible = next == Screen.PAGE
+        offlineScreen.isVisible = next == Screen.OFFLINE
+        addressError.text = addressProblem
+        addressError.isVisible = addressProblem != null
+        addressField.isEnabled = waiting != R.string.clearing
+        continueButton.isEnabled = waiting == null
+        continueButton.setText(waiting ?: R.string.continue_label)
+        val name = store.origin?.label.orEmpty()
+        findViewById<TextView>(R.id.server_name).text = name
+        findViewById<TextView>(R.id.offline_title).setText(if (insecure) R.string.insecure_title else R.string.offline_title)
+        findViewById<TextView>(R.id.offline_text).text = if (insecure) getString(R.string.insecure_text, name) else getString(R.string.offline_text)
         showSignInBar()
-        colourEdges(getColor(R.color.surface))
+        if (next != Screen.PAGE) colourEdges(getColor(R.color.surface))
     }
 
     private fun connect() {
+        if (waiting != null) return
         val origin = try {
             Origin.typed(addressField.text.toString(), BuildConfig.DEBUG)
         } catch (error: AddressError) {
@@ -146,15 +218,15 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
-        addressError.isVisible = false
-        continueButton.isEnabled = false
-        continueButton.setText(R.string.checking)
+        addressProblem = null
+        waiting = R.string.checking
+        show()
         background.execute {
             val answer = ServerCheck.ask(origin)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                continueButton.isEnabled = true
-                continueButton.setText(R.string.continue_label)
+                waiting = null
+                show()
                 when (answer) {
                     ServerAnswer.Deft -> {
                         store.origin = origin
@@ -171,8 +243,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showAddressError(text: Int, vararg names: String) {
-        addressError.text = getString(text, *names)
-        addressError.isVisible = true
+        addressProblem = getString(text, *names)
+        show()
     }
 
     private fun askToChangeAddress() {
@@ -190,25 +262,59 @@ class MainActivity : ComponentActivity() {
         // First the page: while it runs it could write its session back.
         closeWeb()
         push.disable()
+        deft.pendingPage = null
+        chosenFiles = null
+        photo = null
+        toSave.clear()
+        store.clearing = true
         store.origin = null
-        CookieManager.getInstance().run { removeAllCookies(null); flush() }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-            WebStorageCompat.deleteBrowsingData(WebStorage.getInstance()) {}
-        } else {
-            WebStorage.getInstance().deleteAllData()
+        clearLastServer(origin.label)
+    }
+
+    /** Another address can be entered only when nothing of the last server is left. */
+    private fun clearLastServer(typed: String) {
+        addressField.setText(typed)
+        addressProblem = null
+        waiting = R.string.clearing
+        show(Screen.ADDRESS)
+        deft.fileWork.execute {
+            listOf(PHOTOS, FILES).forEach { File(cacheDir, it).deleteRecursively() }
+            runOnUiThread {
+                if (!isDestroyed) deleteSiteData {
+                    store.clearing = false
+                    waiting = null
+                    if (!isDestroyed) show()
+                }
+            }
         }
-        showAddressScreen(origin.label)
+    }
+
+    private fun deleteSiteData(done: () -> Unit) {
+        WebView(this).run {
+            clearCache(true)
+            destroy()
+        }
+        val cookies = CookieManager.getInstance()
+        cookies.removeAllCookies {
+            cookies.flush()
+            val storage = WebStorage.getInstance()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+                WebStorageCompat.deleteBrowsingData(storage) { done() }
+            } else {
+                // An older web view does not say when it is done, but it answers this question after it.
+                storage.deleteAllData()
+                storage.getOrigins { done() }
+            }
+        }
     }
 
     // ---- The web app
 
-    private fun openServer(origin: Origin) {
-        addressScreen.isVisible = false
-        offlineScreen.isVisible = false
-        webHolder.isVisible = true
-        findViewById<TextView>(R.id.server_name).text = origin.label
+    private fun openServer(origin: Origin, lastPage: String? = null) {
+        insecure = false
+        show(Screen.PAGE)
         createWeb(origin)
-        load(takePendingPage(origin) ?: "$origin/")
+        load(takePendingPage(origin) ?: lastPage?.takeIf { destinationOf(it, origin) == Destination.INSIDE } ?: "$origin/")
     }
 
     /** The page of a tapped notification, when it is one of the saved server's own. */
@@ -219,9 +325,14 @@ class MainActivity : ComponentActivity() {
         return notificationPage(pending.url, origin) ?: "$origin$DEFAULT_PAGE"
     }
 
+    /** The page that is open or on its way, as the web view writes it. Also set off the main thread. */
+    @Volatile private var pageUrl: String? = null
+
     private fun load(url: String) {
         failed = false
+        insecure = false
         retryUrl = url
+        pageUrl = url
         web?.loadUrl(url)
     }
 
@@ -230,14 +341,12 @@ class MainActivity : ComponentActivity() {
         load(retryUrl?.takeIf { destinationOf(it, origin) == Destination.INSIDE } ?: "$origin/")
     }
 
-    private fun showOffline(url: String?) {
+    private fun showOffline(url: String?, certificate: Boolean = false) {
         if (web == null) return
         failed = true
+        if (certificate) insecure = true
         if (url != null) retryUrl = url
-        offlineScreen.isVisible = true
-        webHolder.isVisible = false
-        showSignInBar()
-        colourEdges(getColor(R.color.surface))
+        show(Screen.OFFLINE)
     }
 
     private fun closeWeb() {
@@ -247,6 +356,8 @@ class MainActivity : ComponentActivity() {
             it.destroy()
         }
         web = null
+        bridge?.forgetFiles()
+        bridge = null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -261,15 +372,19 @@ class MainActivity : ComponentActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = false // The other side of a call must be heard without a tap.
             setGeolocationEnabled(false)
+            textZoom = textSize()
         }
         view.setBackgroundColor(getColor(R.color.surface))
         view.webViewClient = Pages(origin)
         view.webChromeClient = Requests(origin)
         view.setDownloadListener { url, _, _, _, _ -> openOutside(url) }
-        Bridge(origin, store, push, permission).attach(view)
-        webHolder.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bridge = Bridge(origin, store, push, permission, requests, PageFiles(File(cacheDir, FILES)), deft.fileWork).also { it.attach(view) }
+        addPage(view)
         web = view
     }
+
+    private fun addPage(view: WebView) =
+        webHolder.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
     private inner class Pages(private val origin: Origin) : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -279,14 +394,26 @@ class MainActivity : ComponentActivity() {
                 return request.url.scheme?.lowercase() !in setOf("https", "http", "about", "blob", "data")
             }
             return when (destinationOf(url, origin)) {
-                Destination.INSIDE -> false
+                Destination.INSIDE -> false.also { pageUrl = url }
                 Destination.BROWSER -> true.also { openOutside(url) }
                 Destination.BLOCKED -> true
             }
         }
 
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (!request.isForMainFrame) return null
+            val url = request.url.toString()
+            if (destinationOf(url, origin) == Destination.INSIDE) {
+                pageUrl = url
+                return null
+            }
+            // A form does not pass through the check above. "No content" keeps the page, and nothing leaves the phone.
+            return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-            // A form sent to another site does not pass through the check above.
+            bridge?.forgetFiles()
+            // Whatever way led to another site, it is not shown here.
             if (url != "about:blank" && destinationOf(url, origin) != Destination.INSIDE) {
                 view.stopLoading()
                 view.loadUrl("$origin/")
@@ -295,8 +422,8 @@ class MainActivity : ComponentActivity() {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (failed) return
-            offlineScreen.isVisible = false
-            webHolder.isVisible = true
+            insecure = false
+            if (screen != Screen.PAGE) show(Screen.PAGE)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -311,7 +438,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) showOffline(request.url.toString())
+            if (request.isForMainFrame) showOffline(request.url.toString(), error.errorCode == ERROR_FAILED_SSL_HANDSHAKE)
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
@@ -321,7 +448,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
-            if (error.url == view.url || error.url == retryUrl) showOffline(error.url)
+            if (isPageOf(origin, error.url, pageUrl)) showOffline(error.url, certificate = true)
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -339,7 +466,7 @@ class MainActivity : ComponentActivity() {
         // A download from the server itself is handed over too; anything that is not a web, mail or phone address is not.
         if (destinationOf(url, origin) == Destination.BLOCKED) return
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
             // No app on this phone opens it.
         }
@@ -354,19 +481,20 @@ class MainActivity : ComponentActivity() {
 
     private fun showSignInBar() {
         val path = web?.url?.let(Uri::parse)?.path
-        signInBar.isVisible = path == "/login" && webHolder.isVisible && !failed && !keyboardShown
+        signInBar.isVisible = path == "/login" && screen == Screen.PAGE && !failed && !keyboardShown
     }
 
     /** The strips behind the clock and the navigation bar take the page's own colour, light or dark. */
     private fun readColours() {
-        web?.evaluateJavascript("document.body ? getComputedStyle(document.body).backgroundColor : ''") { text ->
-            val rgb = Regex("""^"rgb\((\d+), (\d+), (\d+)\)"$""").find(text ?: "") ?: return@evaluateJavascript
-            val (red, green, blue) = rgb.destructured
-            if (webHolder.isVisible) colourEdges(Color.rgb(red.toInt(), green.toInt(), blue.toInt()))
+        val script = "[document.body, document.documentElement].map((element) => element ? getComputedStyle(element).backgroundColor : '').join('|')"
+        web?.evaluateJavascript(script) { text ->
+            val colour = opaqueColour(*(text ?: "").trim('"').split('|').toTypedArray()) ?: return@evaluateJavascript
+            if (screen == Screen.PAGE) colourEdges(colour)
         }
     }
 
     private fun colourEdges(colour: Int) {
+        edges = colour
         root.setBackgroundColor(colour)
         val light = Color.luminance(colour) > 0.4
         WindowCompat.getInsetsController(window, root).run {
@@ -377,26 +505,60 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // The page stays, with what was typed in it; it redraws itself for dark or light.
-        if (webHolder.isVisible) web?.postDelayed({ readColours() }, 300) else recreate()
+        val changed = look.diff(newConfig)
+        look = Configuration(newConfig)
+        if (changed and NEW_LOOK != 0) {
+            val page = web
+            val typed = addressField.text
+            val typing = addressField.hasFocus()
+            webHolder.removeAllViews()
+            theme.applyStyle(R.style.Deft, true)
+            inflateScreens()
+            addressField.setText(typed)
+            if (page != null) {
+                page.settings.textZoom = textSize()
+                addPage(page)
+            }
+            show()
+            if (screen == Screen.PAGE) colourEdges(edges)
+            if (typing) addressField.requestFocus()
+        }
+        // The page redraws itself for dark or light.
+        web?.postDelayed({ readColours() }, 300)
     }
+
+    private fun textSize() = (resources.configuration.fontScale * 100).toInt()
 
     // ---- Permissions and files
 
     private var permissionAnswer: (() -> Unit)? = null
     private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permissionAnswer?.invoke()
+        val answer = permissionAnswer
         permissionAnswer = null
+        answer?.invoke()
+        askNextPermission()
     }
+    private val permissionQuestions = ArrayDeque<Pair<List<String>, () -> Unit>>()
 
     private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     /** Asks for what is missing, then goes on; what was refused shows in [has]. One question at a time. */
     private fun withPermissions(wanted: List<String>, then: () -> Unit) {
-        val missing = wanted.filterNot(::has)
-        if (missing.isEmpty() || permissionAnswer != null) return then()
-        permissionAnswer = then
-        permissionRequest.launch(missing.toTypedArray())
+        permissionQuestions.addLast(wanted to then)
+        askNextPermission()
+    }
+
+    private fun askNextPermission() {
+        while (permissionAnswer == null) {
+            val (wanted, then) = permissionQuestions.removeFirstOrNull() ?: return
+            val missing = wanted.filterNot(::has)
+            if (missing.isEmpty()) {
+                then()
+            } else {
+                permissionAnswer = then
+                permissionRequest.launch(missing.toTypedArray())
+            }
+        }
     }
 
     private val permission = object : NotificationPermission {
@@ -420,20 +582,40 @@ class MainActivity : ComponentActivity() {
     private fun isAnotherAppsFile(file: Uri) = file.scheme == "content" && file.authority?.substringAfterLast('@')?.startsWith(packageName) == false
 
     private var chosenFiles: ValueCallback<Array<Uri>>? = null
-    private var photo: Uri? = null
     private val fileRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         val several = data?.clipData
         val files = when {
             result.resultCode != RESULT_OK -> null
-            several != null -> (0 until several.itemCount).mapNotNull { several.getItemAt(it).uri }.filter(::isAnotherAppsFile).toTypedArray()
-            data?.data != null -> listOfNotNull(data.data).filter(::isAnotherAppsFile).toTypedArray()
-            else -> photo?.let { arrayOf(it) }
+            several != null -> (0 until several.itemCount).mapNotNull { several.getItemAt(it).uri }
+            else -> listOfNotNull(data?.data)
         }
-        chosenFiles?.onReceiveValue(files)
-        chosenFiles = null
-        photo = null
+        answerFiles(files?.filter(::isAnotherAppsFile))
     }
+
+    private fun answerFiles(files: List<Uri>?) {
+        chosenFiles?.onReceiveValue(files?.toTypedArray())
+        chosenFiles = null
+    }
+
+    /** Where the camera puts its picture. Kept when the system ends the app behind the camera. */
+    private var photo: File? = null
+    private val photoRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val made = photo?.takeIf { result.resultCode == RESULT_OK && it.length() > 0 }
+        // The page that asked went with the app; the next question for a picture offers this one.
+        if (made != null && chosenFiles == null) return@registerForActivityResult
+        photo = null
+        answerFiles(
+            when {
+                // Some cameras also name our own file in their answer, so what they name counts only when ours is empty.
+                made != null -> listOf(shared(made))
+                result.resultCode == RESULT_OK -> listOfNotNull(result.data?.data).filter(::isAnotherAppsFile)
+                else -> null
+            },
+        )
+    }
+
+    private fun shared(file: File): Uri = FileProvider.getUriForFile(this, "$packageName.photos", file)
 
     private inner class Requests(private val origin: Origin) : WebChromeClient() {
         override fun onPermissionRequest(request: PermissionRequest) {
@@ -454,39 +636,158 @@ class MainActivity : ComponentActivity() {
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             chosenFiles?.onReceiveValue(null)
             chosenFiles = callback
-            val types = params.acceptTypes.filter { it.isNotBlank() }
-            val photos = types.isEmpty() || types.any { it.startsWith("image/") || it == "*/*" }
-            if (photos) withPermissions(listOf(Manifest.permission.CAMERA)) { chooseFiles(params, has(Manifest.permission.CAMERA)) }
-            else chooseFiles(params, false)
+            val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(packageManager) != null
+            if (!camera || !acceptsPictures(params.acceptTypes)) {
+                chooseFiles(params)
+                return true
+            }
+            val kept = photo?.takeIf { it.length() > 0 }
+            val answers = listOfNotNull<Pair<Int, () -> Unit>>(
+                kept?.let { R.string.use_last_photo to { photo = null; answerFiles(listOf(shared(it))) } },
+                R.string.take_photo to { withPermissions(listOf(Manifest.permission.CAMERA), ::takePhoto) },
+                R.string.choose_file to { chooseFiles(params) },
+            )
+            AlertDialog.Builder(this@MainActivity)
+                .setItems(answers.map { getString(it.first) }.toTypedArray()) { _, at -> answers[at].second() }
+                .setOnCancelListener { answerFiles(null) }
+                .show()
             return true
         }
     }
 
-    private fun chooseFiles(params: WebChromeClient.FileChooserParams, withCamera: Boolean) {
+    private fun takePhoto() {
+        if (!has(Manifest.permission.CAMERA)) {
+            say(R.string.camera_refused)
+            return answerFiles(null)
+        }
+        val folder = File(cacheDir, PHOTOS).apply { mkdirs() }
+        deleteOld(folder)
+        val file = File(folder, "photo-${System.currentTimeMillis()}.jpg").also { photo = it }
+        val uri = shared(file)
+        val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // The permission to write there follows the clip, also through a choice between camera apps.
+        camera.clipData = ClipData.newRawUri("", uri)
+        try {
+            photoRequest.launch(camera)
+        } catch (_: ActivityNotFoundException) {
+            photo = null
+            answerFiles(null)
+        }
+    }
+
+    /** Yesterday's files were uploaded, looked at or given up long ago. */
+    private fun deleteOld(folder: File) {
+        folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun chooseFiles(params: WebChromeClient.FileChooserParams) {
         val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         // Only real types: a page may also give endings such as `.csv`, which Android does not understand.
         val types = params.acceptTypes.flatMap { it.split(',') }.map { it.trim() }.filter { it.contains('/') }
         if (types.isNotEmpty() && types.size == params.acceptTypes.count { it.isNotBlank() }) pick.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
         if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        val chooser = Intent.createChooser(pick, null)
-        if (withCamera) {
-            val folder = File(cacheDir, "photos").apply { mkdirs() }
-            // Yesterday's photos were uploaded or given up long ago.
-            folder.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.delete() }
-            photo = FileProvider.getUriForFile(this, "$packageName.photos", File(folder, "photo-${System.currentTimeMillis()}.jpg"))
-            val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, photo)
-                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera))
-        }
         try {
-            fileRequest.launch(chooser)
+            fileRequest.launch(Intent.createChooser(pick, null))
         } catch (_: ActivityNotFoundException) {
-            chosenFiles?.onReceiveValue(null)
-            chosenFiles = null
+            answerFiles(null)
         }
     }
 
+    // ---- What the page made: files and print
+
+    private fun say(text: Int, vararg values: Any) = Toast.makeText(this, getString(text, *values), Toast.LENGTH_LONG).show()
+
+    private val requests = object : PageRequests {
+        private var printing: PrintJob? = null
+
+        override fun print() {
+            val view = web ?: return
+            if (!started || printing?.info?.state == PrintJobInfo.STATE_CREATED) return
+            val name = cleanFileName(view.title, getString(R.string.app_name))
+            val printer = getSystemService(PrintManager::class.java) ?: return say(R.string.print_failed)
+            printing = printer.print(name, view.createPrintDocumentAdapter(name), null)
+        }
+
+        override fun received(file: PageFile) {
+            deft.fileWork.execute { deleteOld(File(cacheDir, FILES)) }
+            if (file.show) return showElsewhere(file)
+            toSave.addLast(file.file)
+            askWhereToSave()
+        }
+
+        override fun refused(tooLarge: Boolean) = if (tooLarge) say(R.string.file_too_large, PageFiles.LIMIT_MB) else say(R.string.file_failed)
+    }
+
+    private fun showElsewhere(page: PageFile) {
+        val look = Intent(Intent.ACTION_VIEW).setDataAndType(shared(page.file), page.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(look)
+        } catch (_: ActivityNotFoundException) {
+            say(R.string.file_no_app)
+            deleteReceived(page.file)
+        }
+    }
+
+    /** Whole files that wait for a place, the first of them on the screen when [askingWhere]. */
+    private val toSave = ArrayDeque<File>()
+    private var askingWhere = false
+    private val saveRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        askingWhere = false
+        val file = toSave.removeFirstOrNull()
+        val place = result.data?.data?.takeIf { result.resultCode == RESULT_OK && isAnotherAppsFile(it) }
+        if (file != null) if (place != null) save(file, place) else deleteReceived(file)
+        askWhereToSave()
+    }
+
+    private fun askWhereToSave() {
+        // Android starts nothing for an app that is not in front; then it waits until it is.
+        if (askingWhere || !started) return
+        val file = toSave.firstOrNull() ?: return
+        // The type goes by the ending: with any other, Android would add a second ending to the name.
+        val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+        val question = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, file.name)
+        try {
+            askingWhere = true
+            saveRequest.launch(question)
+        } catch (_: ActivityNotFoundException) {
+            askingWhere = false
+            toSave.removeFirst()
+            deleteReceived(file)
+            say(R.string.file_failed)
+        }
+    }
+
+    private fun save(file: File, place: Uri) {
+        val app = deft
+        app.fileWork.execute {
+            val saved = try {
+                val out = app.contentResolver.openOutputStream(place, "wt") ?: throw IOException("no way to write")
+                out.use { to -> file.inputStream().use { it.copyTo(to) } }
+                true
+            } catch (error: Exception) {
+                Log.w("Deft", "A file could not be saved: ${error.javaClass.simpleName}")
+                // Half a file is worse than none.
+                runCatching { DocumentsContract.deleteDocument(app.contentResolver, place) }
+                false
+            }
+            file.parentFile?.deleteRecursively()
+            ContextCompat.getMainExecutor(app).execute {
+                Toast.makeText(app, if (saved) R.string.file_saved else R.string.file_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun deleteReceived(file: File) = deft.fileWork.execute { file.parentFile?.deleteRecursively() }
+
     private companion object {
         const val CHANGE_ADDRESS = "ing.deft.app.CHANGE_ADDRESS"
+
+        /** Folders in the cache; res/xml/photos.xml names them too. */
+        const val PHOTOS = "photos"
+        const val FILES = "files"
+
+        const val NEW_LOOK = ActivityInfo.CONFIG_UI_MODE or ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY or
+            ActivityInfo.CONFIG_LOCALE or ActivityInfo.CONFIG_LAYOUT_DIRECTION
     }
 }

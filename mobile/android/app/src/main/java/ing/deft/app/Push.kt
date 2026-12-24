@@ -38,6 +38,7 @@ object DeviceToken {
 class Push(private val context: Context, private val store: Store) {
     private val work = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val attempts = Attempts()
 
     /** Called on the main thread when the page has to subscribe again. */
     var onChanged: (() -> Unit)? = null
@@ -49,11 +50,14 @@ class Push(private val context: Context, private val store: Store) {
 
     fun subscription(): JSONObject? = store.record()?.subscription()
 
+    /** To be called before the permission question; [enable] then knows whether [disable] came in between. */
+    fun startEnabling() = attempts.start()
+
     /** The caller has asked for permission already. Answers on the main thread. */
-    fun enable(origin: Origin, applicationServerKey: String, done: (JSONObject?, BridgeError?) -> Unit) {
+    fun enable(attempt: Int, origin: Origin, applicationServerKey: String, done: (JSONObject?, BridgeError?) -> Unit) {
         work.execute {
             val answer = try {
-                Result.success(subscribe(origin, applicationServerKey))
+                Result.success(subscribe(attempt, origin, applicationServerKey))
             } catch (error: BridgeError) {
                 Result.failure(error)
             } catch (error: Exception) {
@@ -64,20 +68,24 @@ class Push(private val context: Context, private val store: Store) {
         }
     }
 
-    private fun subscribe(origin: Origin, applicationServerKey: String): JSONObject {
+    private fun subscribe(attempt: Int, origin: Origin, applicationServerKey: String): JSONObject {
         val relay = relay
         if (relay == null || !DeviceToken.available) throw unavailable()
-        val token = DeviceToken.get()
-        store.record()?.let {
-            if (it.token == token && it.applicationServerKey == applicationServerKey) return it.subscription()
-        }
-        val keys = WebPush.newKeys()
-        val record = PushRecord(origin.toString(), register(relay, token, applicationServerKey), token, applicationServerKey, keys)
-        // The person may have chosen another server while the relay answered.
-        if (store.origin != origin) throw unavailable()
-        store.saveRecord(record)
-        store.pushChanged = false
-        return record.subscription()
+        return attempts.subscribe(
+            attempt,
+            token = DeviceToken::get,
+            known = { token -> store.record()?.takeIf { it.token == token && it.applicationServerKey == applicationServerKey } },
+            register = { token ->
+                val endpoint = register(relay, token, applicationServerKey)
+                PushRecord(origin.toString(), endpoint, token, applicationServerKey, WebPush.newKeys())
+            },
+            save = { record ->
+                // The person may have chosen another server while the relay answered.
+                if (store.origin != origin) throw unavailable()
+                store.saveRecord(record)
+                store.pushChanged = false
+            },
+        ).subscription()
     }
 
     private fun register(relay: Origin, token: String, applicationServerKey: String): String {
@@ -109,12 +117,12 @@ class Push(private val context: Context, private val store: Store) {
 
     /** Forgets everything on this phone at once; Google is told in the background. */
     fun disable() {
-        store.clearRecord()
-        store.pushChanged = false
+        attempts.endAll {
+            store.clearRecord()
+            store.pushChanged = false
+        }
         Notifications.removeAll(context)
         work.execute {
-            // Again, in order: a subscription that was still being made must not outlive this.
-            store.clearRecord()
             try { DeviceToken.forget() } catch (error: Exception) { Log.w("Deft", "The device token stays: ${error.javaClass.simpleName}") }
         }
     }
@@ -124,16 +132,22 @@ class Push(private val context: Context, private val store: Store) {
         if (!available) return
         work.execute {
             if (store.record() == null) return@execute
-            try { tokenChanged(DeviceToken.get()) } catch (_: Exception) { /* offline: asked again at the next start */ }
+            try { compareToken(DeviceToken.get()) } catch (_: Exception) { /* offline: asked again at the next start */ }
         }
     }
 
-    fun tokenChanged(token: String) {
-        val record = store.record() ?: return
-        if (record.token == token) return
-        store.clearRecord()
-        store.pushChanged = true
-        main.post { onChanged?.invoke() }
+    fun tokenChanged(token: String) = work.execute { compareToken(token) }
+
+    private fun compareToken(token: String) {
+        val changed = attempts.alone {
+            val record = store.record()
+            (record != null && record.token != token).also {
+                if (!it) return@also
+                store.clearRecord()
+                store.pushChanged = true
+            }
+        }
+        if (changed) main.post { onChanged?.invoke() }
     }
 
     /** The app's one way in for a message, however it arrived. */

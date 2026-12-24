@@ -31,7 +31,8 @@
     { "input": "https://acm\u0435.deft.ing", "error": "invalid" },
     { "input": "javascript:alert(1)", "error": "invalid" },
     { "input": "file:///etc/hosts", "error": "invalid" },
-    { "input": "ftp://acme.deft.ing", "error": "invalid" }
+    { "input": "ftp://acme.deft.ing", "error": "invalid" },
+    { "input": "http\u017f://acme.deft.ing", "error": "invalid" }
   ],
   "navigation": {
     "saved": "https://acme.deft.ing",
@@ -62,6 +63,14 @@
       { "url": "blob:https://acme.deft.ing/1", "goes": "blocked" },
       { "url": "intent://acme.deft.ing/#Intent;scheme=https;end", "goes": "blocked" },
       { "url": "about:blank", "goes": "blocked" },
+      { "url": "http\u017f://acme.deft.ing/", "goes": "blocked" },
+      { "url": "MAILTO:robin@example.org", "goes": "browser" },
+      { "url": "Tel:+15550100", "goes": "browser" },
+      { "url": "mailto:robin\\@example.org", "goes": "blocked" },
+      { "url": "mailto:robin@example.org\u007f", "goes": "blocked" },
+      { "url": "mailto:robin@example.org?subject=a b", "goes": "blocked" },
+      { "url": "tel:+1555\n0100", "goes": "blocked" },
+      { "url": "tel:+1555\\0100", "goes": "blocked" },
       { "url": "", "goes": "blocked" }
     ]
   },

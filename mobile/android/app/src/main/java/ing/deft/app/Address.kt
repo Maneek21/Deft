@@ -19,10 +19,10 @@ data class Origin(val scheme: String, val host: String, val port: Int?) {
 
         /** The origin of an absolute http(s) address, or null when it is anything else or is written oddly. */
         fun of(url: String?): Origin? {
-            if (url == null || url.any { it <= ' ' || it == '\\' || it == '\u007f' }) return null
-            val scheme = listOf("https", "http").firstOrNull { url.startsWith("$it://", ignoreCase = true) } ?: return null
+            if (url == null || !isPlain(url)) return null
+            val scheme = listOf("https", "http").firstOrNull { startsWithAscii(url, "$it://") } ?: return null
             val authority = url.substring(scheme.length + 3).takeWhile { it != '/' && it != '?' && it != '#' }
-            val host = authority.substringBefore(':').lowercase()
+            val host = asciiLowercase(authority.substringBefore(':'))
             if (host.length > 253 || !host.split('.').all { HOST_LABEL.matches(it) }) return null
             if (!authority.contains(':')) return Origin(scheme, host, null)
             val digits = authority.substringAfter(':')
@@ -47,6 +47,13 @@ data class Origin(val scheme: String, val host: String, val port: Int?) {
     }
 }
 
+/** No space, control character or backslash: those are where parsers disagree. */
+private fun isPlain(url: String) = url.none { it <= ' ' || it == '\\' || it == '\u007f' }
+
+/** Only A to Z change. Kotlin's own functions also take the Kelvin sign for a k and the long s for an s. */
+private fun asciiLowercase(text: String) = String(CharArray(text.length) { if (text[it] in 'A'..'Z') text[it] + 32 else text[it] })
+private fun startsWithAscii(url: String, start: String) = asciiLowercase(url.take(start.length)) == start
+
 enum class Destination { INSIDE, BROWSER, BLOCKED }
 
 /** Where an address the page wants to go to opens: in the app, in the phone's own apps, or nowhere. */
@@ -55,15 +62,14 @@ fun destinationOf(url: String?, saved: Origin): Destination {
     return when {
         origin == saved -> Destination.INSIDE
         origin != null -> Destination.BROWSER
-        url != null && url.none { it <= ' ' } &&
-            (url.startsWith("mailto:", true) || url.startsWith("tel:", true)) -> Destination.BROWSER
+        url != null && isPlain(url) && (startsWithAscii(url, "mailto:") || startsWithAscii(url, "tel:")) -> Destination.BROWSER
         else -> Destination.BLOCKED
     }
 }
 
 /** The page a notification opens, or null when its address would leave the saved server. */
 fun notificationPage(url: String?, saved: Origin): String? {
-    if (url == null || url.any { it <= ' ' || it == '\\' || it == '\u007f' }) return null
+    if (url == null || !isPlain(url)) return null
     val page = if (url.startsWith("/") && !url.startsWith("//")) "$saved$url" else url
     return page.takeIf { Origin.of(it) == saved }
 }
@@ -74,3 +80,7 @@ const val DEFAULT_PAGE = "/inbox?lane=needs_you"
 /** Whether a call may use the bridge: the page itself, never a frame in it, on exactly the saved server. */
 fun mayUseBridge(saved: Origin?, source: String?, isMainFrame: Boolean) =
     saved != null && isMainFrame && Origin.of(source) == saved
+
+/** Whether a certificate the web view refused belongs to the page itself. The web view reports pictures and scripts too. */
+fun isPageOf(saved: Origin, failedUrl: String?, page: String?) =
+    failedUrl != null && page != null && Origin.of(failedUrl) == saved && failedUrl.substringBefore('#') == page.substringBefore('#')

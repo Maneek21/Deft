@@ -38,6 +38,11 @@ class Store(context: Context) {
         get() = Origin.of(settings.getString("origin", null))
         set(value) = settings.edit().putString("origin", value?.toString()).apply()
 
+    /** The last server's data is still being removed. If the app ended in the middle, it goes on at the next start. */
+    var clearing: Boolean
+        get() = settings.getBoolean("clearing", false)
+        set(value) = settings.edit().putBoolean("clearing", value).apply()
+
     var askedForNotifications: Boolean
         get() = settings.getBoolean("asked", false)
         set(value) = settings.edit().putBoolean("asked", value).apply()
