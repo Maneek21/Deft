@@ -369,7 +369,8 @@ test('Ask: a picture from another site in the answer is a link, asked for once i
   assert.equal(await page.locator('img[src*="evil.test"]').count(), 0);
   const link = page.getByRole('link', { name: '[Image] a queue' });
   assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')], ['https://evil.test/1.png', '_blank', 'noopener noreferrer']);
-  assert.equal(await page.getByRole('link', { name: 'the page' }).getAttribute('target'), null, 'any other link is as before');
+  assert.equal(await page.getByRole('link', { name: 'the page' }).getAttribute('target'), null, 'any other link stays in the tab');
+  assert.equal(await link.evaluate((element: Element) => getComputedStyle(element).textDecorationLine), 'underline', 'it looks like a link');
   await link.hover();
   await link.focus();
   assert.equal(outside.length, 0, 'no other site is asked');

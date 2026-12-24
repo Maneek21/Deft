@@ -1916,7 +1916,7 @@ export default function KnowledgePage() {
                   <X size={14} aria-hidden="true" />
                 </button>
               </div>
-              <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
+              <div className="text-[14px] leading-relaxed [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2" style={{ color: 'var(--on-surface)' }}>
                 <NativeMentionMarkdown content={askResult.answer} ownPicturesOnly />
               </div>
               {askResult.sources.length > 0 && (

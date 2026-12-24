@@ -147,6 +147,7 @@ test('the standup: a picture from another site is a link, asked for once it is p
   assert.equal(await panel.locator('img').count(), 0);
   const link = panel.getByRole('link', { name: '[Image] the lights' });
   assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')], ['https://evil.test/1.png', '_blank', 'noopener noreferrer']);
+  assert.equal(await link.evaluate((element: Element) => getComputedStyle(element).textDecorationLine), 'underline', 'it looks like a link');
   await link.hover();
   await link.focus();
   assert.equal(outside.length, 0, 'no other site is asked');
