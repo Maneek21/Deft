@@ -68,7 +68,8 @@ test('an OpenRouter workspace still uses its usual chat completions route', asyn
   await classifyMessage(content, 'other-provider');
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, 'https://openrouter.ai/api/v1/chat/completions');
-  assert.equal(calls[0]!.body.model, 'openai/gpt-4o-mini');
+  assert.equal(calls[0]!.body.model, 'openai/gpt-6-luna');
+  assert.deepEqual(calls[0]!.body.reasoning, { effort: 'none' });
   assert.equal(calls[0]!.body.max_tokens, 512);
 });
 
