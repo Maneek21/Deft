@@ -387,16 +387,16 @@ type SpaceEmitter = {
 };
 
 /** The same message with the sender's photo as its short address; null when it has no uploaded photo. */
-function withAvatarAddress<T extends DetailMessage & Record<string, unknown>>(message: T): T | null {
+function withAvatarAddress<T extends DetailMessage & Record<string, unknown>>(orgId: string, message: T): T | null {
   const stored = message.user_avatar;
   if (typeof stored !== 'string') return null;
-  const address = avatarAddress(message.user_id, stored);
+  const address = avatarAddress(orgId, message.user_id, stored);
   return address === stored ? null : { ...message, user_avatar: address };
 }
 
 /** One room broadcast: the short photo address to the sockets that asked for it, the stored photo to the others. */
-function emitToRoom(io: SpaceEmitter, room: string, event: string, message: DetailMessage & Record<string, unknown>): void {
-  const short = withAvatarAddress(message);
+function emitToRoom(io: SpaceEmitter, orgId: string, room: string, event: string, message: DetailMessage & Record<string, unknown>): void {
+  const short = withAvatarAddress(orgId, message);
   const stored = io.to(room);
   if (!short || !stored.except) {
     stored.emit(event, message);
@@ -444,12 +444,12 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
   const room = `space:${input.spaceId}`;
   const full = { ...input.message, metadata: projectAgentMessageMetadata(input.message.metadata, true) };
   if (!hasAgentRunDetails(full.metadata)) {
-    emitToRoom(io, room, input.event, full);
+    emitToRoom(io, input.orgId, room, input.event, full);
     return;
   }
   const redacted = { ...input.message, metadata: projectAgentMessageMetadata(input.message.metadata, false) };
   if (!io.in) {
-    emitToRoom(io, room, input.event, redacted);
+    emitToRoom(io, input.orgId, room, input.event, redacted);
     return;
   }
   // Access changes (space removal, org removal, role change) bump the realtime
@@ -482,19 +482,19 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
     // Resolution failed before any socket was sent to: the space still gets
     // the message, without details, and the caller's later emits still run.
     console.warn('[agent-message-run-details] per-viewer delivery unavailable; sending without details');
-    if (await unchanged()) emitToRoom(io, room, input.event, redacted);
+    if (await unchanged()) emitToRoom(io, input.orgId, room, input.event, redacted);
     return;
   }
   const { allowed, current } = resolved;
   if (!(await unchanged())) return;
   if (!isRealtimeAccessGenerationCurrent(generation)) {
-    emitToRoom(io, room, input.event, redacted);
+    emitToRoom(io, input.orgId, room, input.event, redacted);
     return;
   }
   // Every copy below has the same sender, so the photo's address is worked out once.
   const stored = input.message.user_avatar;
   const address = typeof stored === 'string' && current.some((socket) => socket.rooms.has(AVATAR_ADDRESS_SOCKETS))
-    ? avatarAddress(input.message.user_id, stored) : stored;
+    ? avatarAddress(input.orgId, input.message.user_id, stored) : stored;
   for (const socket of current) {
     const userId = socketUser(socket.rooms, input.orgId);
     const message = (userId && allowed.get(userId)) || redacted;

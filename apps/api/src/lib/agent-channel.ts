@@ -346,11 +346,13 @@ const VERIFIED_KEY_MS = 60_000;
 /** Rows, by id and hash, that the key of one request does not match. Never kept for another request. */
 export type RefusedKeyRows = Map<string, string>;
 
-async function matchesChannelKey(bearer: string, row: { token_id: string; token_hash: string }, refused?: RefusedKeyRows) {
+async function matchesChannelKey(
+  bearer: string, row: { token_id: string; token_hash: string }, refused?: RefusedKeyRows,
+): Promise<false | 'remembered' | 'compared'> {
   if (refused?.get(row.token_id) === row.token_hash) return false;
   const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
   const recent = verifiedKeys.get(row.token_id);
-  if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return true;
+  if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return 'remembered';
   if (!await bcrypt.compare(bearer, row.token_hash)) {
     refused?.set(row.token_id, row.token_hash);
     return false;
@@ -361,7 +363,7 @@ async function matchesChannelKey(bearer: string, row: { token_id: string; token_
     if (oldest !== undefined) verifiedKeys.delete(oldest);
   }
   verifiedKeys.set(row.token_id, { digest, until: performance.now() + VERIFIED_KEY_MS });
-  return true;
+  return 'compared';
 }
 
 async function recordKeyUse(row: { org_id: string; token_id: string }) {
@@ -370,14 +372,20 @@ async function recordKeyUse(row: { org_id: string; token_id: string }) {
     .where(and(eq(agentChannelTokens.org_id, row.org_id), eq(agentChannelTokens.id, row.token_id)));
 }
 
+type IdlePoll = Omit<Awaited<ReturnType<typeof readIdlePolls>>[number], 'token_id' | 'token_hash' | 'trust_level'>
+  & Pick<AgentChannelPrincipal, 'trust_level'> & { channel_token_id: string };
+
 /** The queue behind a key that may poll. Undefined for any other key: the ordinary path says why. */
 export async function findIdlePoll(
   bearer: string, workerId: string, personal: boolean, mode: AgentChannelAdapterMode, refused: RefusedKeyRows,
-) {
+): Promise<IdlePoll | undefined> {
   if (!bearer.startsWith('deft_ch_') || bearer.length < 18) return undefined;
   for (const row of await readIdlePolls(bearer.slice(0, 18), workerId, personal, mode)) {
     // eslint-disable-next-line no-await-in-loop
-    if (!await matchesChannelKey(bearer, row, refused)) continue;
+    const match = await matchesChannelKey(bearer, row, refused);
+    if (!match) continue;
+    // A comparison takes a while, and the row was read before it. The key is remembered now, so this reads once more.
+    if (match === 'compared') return findIdlePoll(bearer, workerId, personal, mode, refused);
     if (row.record_use) await recordKeyUse(row);
     const { token_id, token_hash: _, trust_level, ...rest } = row;
     return { ...rest, channel_token_id: token_id, trust_level: trust_level as AgentChannelPrincipal['trust_level'] };

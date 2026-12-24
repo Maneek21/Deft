@@ -1778,6 +1778,7 @@ describe('repeat task assignment vs job retry', () => {
         statusWrites: 0,
         recurrences: 0,
         effectJobs: 0,
+        lines: 0,
         releasedJobs: 0,
         activities: 0,
       };
@@ -1869,6 +1870,11 @@ describe('repeat task assignment vs job retry', () => {
           counts.effectJobs += 1;
           return 'effects-1';
         },
+        writeTaskStatusLines: async (_tx: unknown, change: { task_key: string; new_status: string }) => {
+          assert.deepEqual([change.task_key, change.new_status], ['DE-7', 'done']);
+          counts.lines += 1;
+          return [];
+        },
         releaseTaskStatusEffects: async () => { counts.releasedJobs += 1; },
         dispatchAgentEmployeeTask: async () => ({ queued: true }),
       };
@@ -1887,7 +1893,7 @@ describe('repeat task assignment vs job retry', () => {
       };
     }
 
-    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 job for the workflow, linked message and
+    // 1. Overlapping "Done" completions: 1 write, 1 recurrence, 1 line in linked spaces, 1 job for the workflow and
     //    agent event (test/task-status-effects-db.test.ts runs it), and delayed request returns live status 'done' (never stale 'in_progress').
     {
       const h = await buildHarness(new Date('2026-05-01T10:00:00.000Z'));
@@ -1903,6 +1909,7 @@ describe('repeat task assignment vs job retry', () => {
         statusWrites: 1,
         recurrences: 1,
         effectJobs: 1,
+        lines: 1,
         releasedJobs: 1,
         activities: 1,
       });
@@ -1920,6 +1927,7 @@ describe('repeat task assignment vs job retry', () => {
         statusWrites: 0,
         recurrences: 0,
         effectJobs: 0,
+        lines: 0,
         releasedJobs: 0,
         activities: 0,
       });

@@ -277,6 +277,21 @@ test('@here reaches who was online when it was posted, past "Mentions only"', as
   assert.deepEqual(await toldAs(all), ['Ben:mention', 'Cara:mention', 'Dev:mention', 'Eli:mention']);
 });
 
+test('an @all counts only from someone who was a full member when it was posted, and still is', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await q("UPDATE space_members SET notification_level='mentions' WHERE space_id=$1", [room]);
+  const role = (now: string) => q('UPDATE org_members SET role=$3 WHERE org_id=$1 AND user_id=$2', [org, P.Ada, now]);
+  try {
+    for (const [then, since] of [['guest', 'member'], ['member', 'guest']] as const) {
+      await role(then);
+      const id = await post(P.Ada, '@all the truck is early');
+      await role(since);
+      await settleMessageAlerts(org);
+      assert.deepEqual(await toldAs(id), [], `${then}, then ${since}`);
+    }
+  } finally { await role('member'); }
+});
+
 test('two replies handled at once leave the later one in the Inbox entry of the thread', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const parent = await post(P.Ada, 'Who can take Friday?');
