@@ -164,3 +164,9 @@ for (const [what, view, data, words] of FOLDS) {
     }
   });
 }
+
+test('Profile: a password manager is told which password is the old one and which the new one', async (t) => {
+  const page = await open(t, 'profile', { '/api/auth/sign-ins': { sign_ins: [] } });
+  await page.getByRole('tab', { name: 'Security' }).click();
+  assert.deepEqual(await Promise.all(['Current password', 'New password'].map((name) => page.getByPlaceholder(name).getAttribute('autocomplete'))), ['current-password', 'new-password']);
+});
