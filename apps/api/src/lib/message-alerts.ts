@@ -4,7 +4,7 @@ import { messages, messageVersions, notifications, orgMembers, spaceMembers, spa
 import { db } from './db.js';
 import { getOnlineUserIds, getUserStatus } from '../socket.js';
 import { syncNotificationsToAttention } from './attention.js';
-import { broadcastMentionRecipients } from './chat-broadcast.js';
+import { broadcastMentionRecipients, mayBroadcast } from './chat-broadcast.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { resolveMentionedUserIds } from './defty-wake.js';
 import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
@@ -32,9 +32,11 @@ export type MessageAlertsJob = {
   mentionedUserIds: string[];
   /** Those told by the native mention publication instead (native-mentions.ts). */
   nativeRecipientIds: string[];
-  /** @all, @here and @channel in it are plain text. */
+  /** @all, @here and @channel in it are plain text: such a job never has `broadcast`. */
   plainBroadcasts?: true;
-  /** For an @here at the top level (a reply tells its thread only): who was online when it was posted. */
+  /** An @all or @here at the top level (a reply tells its thread only) from someone who could broadcast when it was posted. */
+  broadcast?: boolean;
+  /** For an @here at the top level: who was online when it was posted. */
   onlineUserIds?: string[];
 };
 
@@ -42,12 +44,14 @@ export type MessageAlertsJob = {
  * Queues the notices of a new chat message in the message's own transaction,
  * so a saved message always has them. Sent by sendMessageAlerts.
  */
-export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'onlineUserIds'> & { content: string; parentId: string | null }): Promise<void> {
-  const { content, parentId, ...data } = input;
+export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'broadcast' | 'onlineUserIds'> & { senderId: string; content: string; parentId: string | null }): Promise<void> {
+  const { senderId, content, parentId, ...data } = input;
   const { here, all } = data.plainBroadcasts ? { here: false, all: false } : parseBroadcast(content);
-  const job: MessageAlertsJob = here && !all && !parentId
-    ? { ...data, onlineUserIds: getOnlineUserIds(input.orgId).filter((id) => getUserStatus(input.orgId, id) === 'online') }
-    : data;
+  const job: MessageAlertsJob = {
+    ...data,
+    ...((here || all) && !parentId ? { broadcast: await mayBroadcast(input.orgId, senderId, tx) } : {}),
+    ...(here && !all && !parentId ? { onlineUserIds: getOnlineUserIds(input.orgId).filter((id) => getUserStatus(input.orgId, id) === 'online') } : {}),
+  };
   await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, MESSAGE_ALERTS_JOB, job, {
     executor: tx, orgId: input.orgId, dedupeKey: `${MESSAGE_ALERTS_JOB}:${input.messageId}`, maxAttempts: 8,
   });
@@ -169,11 +173,11 @@ async function alertPeople(job: MessageAlertsJob, retry: boolean): Promise<void>
   }
   await emitVisibleNotifications(mentionNotices).catch(() => console.error('[message-alerts] mention notices could not be shown live'));
 
-  // A top-level @all / @here from a full member reaches its people as a mention
+  // A top-level @all / @here from a full member, then and now, reaches its people as a mention
   // (the room notice below). A keyword watcher it matches gets the keyword
   // alert instead, which is also a mention: nobody gets two notices. Null: not known in this attempt.
   const online = new Set(job.onlineUserIds);
-  const promoted = parentId || job.plainBroadcasts ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
+  const promoted = parentId || !job.broadcast ? new Set<string>() : await broadcastMentionRecipients(orgId, spaceId, senderId, posted,
     (_org, userId) => online.has(userId) ? 'online' : 'offline')
     .catch(() => { failed = true; console.error('[message-alerts] the people of a broadcast could not be read'); return null; });
 

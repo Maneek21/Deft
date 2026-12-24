@@ -8,7 +8,7 @@
  * agents off for the workspace (lib/personal-agent-rule.ts).
  */
 import { and, asc, eq, getTableColumns, ne, sql } from 'drizzle-orm';
-import { agentEmployees, agentEmployeeSkills, orgMembers, orgs, skills, spaceMembers, spaces, users } from '@deft/db/schema';
+import { agentEmployees, agentEmployeeSkills, auditLog, orgMembers, orgs, skills, spaceMembers, spaces, users } from '@deft/db/schema';
 import { mergeAccessPolicyIntoHeartbeatOverrides } from './agent-access-policy.js';
 import { logAuditEvent } from './audit.js';
 import { issueAgentChannelToken } from './agent-channel.js';
@@ -18,13 +18,13 @@ import { manageAgent, refuseAgentManagement, type AgentManagementResult, type Ag
 import { baseSlugForName, workspaceAgentNames } from './agent-names.js';
 import { employeeOwnerSql } from './agent-owner-rule.js';
 import { resetPersonalProgram, takeOverFromEarlierProgram } from './agent-personal-program.js';
-import { cancelPersonalAgentWork, STOPPED_AGENT_WORK_SWEEP_JOB } from './agent-stopped-work.js';
+import { cancelPersonalAgentWork, lockPersonalAgentWork, personalAgentWorkWaits, STOPPED_AGENT_WORK_SWEEP_JOB, waitForLocksUntil } from './agent-stopped-work.js';
 import { prepareAgentChannelToken, prepareEmployeeApiKey } from './agent-token-material.js';
 import { db } from './db.js';
 import { issueScopedEmployeeMcpToken } from './mcp-token.js';
 import {
   PERSONAL_AGENT_MARK, PERSONAL_AGENTS_OFF_MESSAGE, PERSONAL_AGENTS_SETTING, PERSONAL_PROGRAM_LABEL, PERSONAL_PROGRAM_RUNTIME,
-  personalAgentProgram, personalAgentRowSql, personalAgentsOfSql, personalAgentsOnFor, type PersonalProgram,
+  personalAgentProgram, personalAgentRowSql, personalAgentsOfSql, personalAgentsOn, personalAgentsOnFor, type PersonalProgram,
 } from './personal-agent-rule.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 
@@ -148,33 +148,97 @@ export async function renewPersonalAgentKeys(orgId: string, ownerId: string, id:
 }
 
 /**
- * Turns personal agents on or off for the workspace. The switch commits by
- * itself: every way in reads it live, so from then on nothing of theirs gets
- * in. Off then cancels all their waiting work in batches; the sweep queued
- * with the switch does it if this is interrupted. Keys and pauses stay as
- * they are, so on again needs no new setup and resumes nothing an admin paused.
+ * What came of pressing the switch. `unfinished`: they are still off, because old work could not all be cancelled.
+ * `switched_off`: they are off, because somebody turned them off after this request to turn them on began.
  */
-export async function setPersonalAgentsOn(orgId: string, actorId: string, on: boolean): Promise<boolean> {
-  if (!(await switchPersonalAgents(orgId, actorId, on))) return false;
-  if (!on) {
-    // The switch is made. What this leaves over, the sweep cancels.
-    try { await cancelPersonalAgentWork(orgId); } catch { console.error('[personal-agents] could not cancel all waiting work; the sweep goes on'); }
-  }
-  return true;
+export type SwitchResult = 'done' | 'not_allowed' | 'unfinished' | 'switched_off';
+/** Turning on gives up after this long, and a pause between tries. */
+const FINISH_WITHIN_MS = 20_000;
+const FINISH_AGAIN_MS = 200;
+const SWITCH_AUDIT_ACTION = 'org.personal_agents';
+
+/**
+ * Turns personal agents on or off for the workspace. Off commits by itself:
+ * every way in reads it live, so from then on nothing of theirs gets in. It
+ * then cancels all their waiting work in batches; the sweep queued with the
+ * switch does it if this is interrupted. On first cancels what is left of
+ * that, while they are still off, and only then switches, unless somebody
+ * turned them off since it began: the last press wins. Keys and pauses stay
+ * as they are, so on again needs no new setup and resumes nothing an admin paused.
+ */
+export async function setPersonalAgentsOn(orgId: string, actorId: string, on: boolean): Promise<SwitchResult> {
+  if (on) return turnPersonalAgentsOn(orgId, actorId);
+  if (!(await switchPersonalAgentsOff(orgId, actorId))) return 'not_allowed';
+  // The switch is made. What this leaves over, the sweep cancels.
+  try { await cancelPersonalAgentWork(orgId); } catch { console.error('[personal-agents] could not cancel all waiting work; the sweep goes on'); }
+  return 'done';
 }
 
-/** The switch alone, in one short transaction. False for anyone but an owner or admin. */
-export async function switchPersonalAgents(orgId: string, actorId: string, on: boolean): Promise<boolean> {
+async function turnPersonalAgentsOn(orgId: string, actorId: string): Promise<SwitchResult> {
+  const until = Date.now() + FINISH_WITHIN_MS;
+  const offBefore = await timesTurnedOff(db, orgId);
+  for (;;) {
+    // Alone with the work of these agents: whatever still waits is seen here, and no batch goes on after this commits.
+    const result = await db.transaction(async (tx) => {
+      await waitForLocksUntil(tx, until);
+      await lockPersonalAgentWork(tx, orgId, 'switch');
+      if (!(await mayChangeSwitch(tx, orgId, actorId))) return 'not_allowed' as const;
+      const [org] = await tx.select({ config: orgs.ai_config }).from(orgs).where(eq(orgs.id, orgId)).for('no key update');
+      if (org && personalAgentsOn(org.config)) return 'done' as const;
+      if (await timesTurnedOff(tx, orgId) !== offBefore) return 'switched_off' as const;
+      if (await personalAgentWorkWaits(tx, orgId)) return 'unfinished' as const;
+      await writeSwitch(tx, orgId, actorId, true);
+      return 'done' as const;
+    }).catch((error: unknown) => {
+      if (isLockTimeout(error)) return 'unfinished' as const;
+      throw error;
+    });
+    if (result !== 'unfinished' || Date.now() >= until) return result;
+    try {
+      await cancelPersonalAgentWork(orgId, until);
+    } catch {
+      console.error('[personal-agents] could not cancel all waiting work; personal agents stay off');
+      return 'unfinished';
+    }
+    if (await personalAgentWorkWaits(db, orgId)) await new Promise((again) => { setTimeout(again, FINISH_AGAIN_MS); });
+  }
+}
+
+/** Each press writes its audit entry with the switch, under the workspace row's lock. Counted, because an entry has the time its transaction began. */
+async function timesTurnedOff(reader: Pick<typeof db, '$count'>, orgId: string): Promise<number> {
+  return reader.$count(auditLog, and(
+    eq(auditLog.entity_type, 'org'), eq(auditLog.entity_id, orgId), eq(auditLog.org_id, orgId), eq(auditLog.action, SWITCH_AUDIT_ACTION),
+    sql`${auditLog.after_state} -> 'personal_agents' = 'false'::jsonb`,
+  ));
+}
+
+function isLockTimeout(error: unknown): boolean {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if ((current as { code?: unknown }).code === '55P03') return true;
+  }
+  return false;
+}
+
+async function mayChangeSwitch(tx: AgentManagementTx, orgId: string, actorId: string): Promise<boolean> {
+  const [manager] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, actorId), eq(orgMembers.is_active, true))).for('share');
+  return manager?.role === 'owner' || manager?.role === 'admin';
+}
+
+async function writeSwitch(tx: AgentManagementTx, orgId: string, actorId: string, on: boolean): Promise<void> {
+  await tx.update(orgs).set({
+    ai_config: sql`(case when jsonb_typeof(${orgs.ai_config}) = 'object' then ${orgs.ai_config} else '{}'::jsonb end)
+      || ${JSON.stringify({ [PERSONAL_AGENTS_SETTING]: on })}::jsonb`,
+  }).where(eq(orgs.id, orgId));
+  await logAuditEvent({ orgId, actorType: 'user', actorId, action: SWITCH_AUDIT_ACTION, entityType: 'org', entityId: orgId, afterState: { personal_agents: on } }, tx);
+}
+
+/** Off, and nothing else, in one short transaction. False for anyone but an owner or admin. */
+export async function switchPersonalAgentsOff(orgId: string, actorId: string): Promise<boolean> {
   return db.transaction(async (tx) => {
-    const [manager] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, actorId), eq(orgMembers.is_active, true))).for('share');
-    if (manager?.role !== 'owner' && manager?.role !== 'admin') return false;
-    await tx.update(orgs).set({
-      ai_config: sql`(case when jsonb_typeof(${orgs.ai_config}) = 'object' then ${orgs.ai_config} else '{}'::jsonb end)
-        || ${JSON.stringify({ [PERSONAL_AGENTS_SETTING]: on })}::jsonb`,
-    }).where(eq(orgs.id, orgId));
-    await logAuditEvent({ orgId, actorType: 'user', actorId, action: 'org.personal_agents', entityType: 'org', entityId: orgId, afterState: { personal_agents: on } }, tx);
-    if (!on) await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, STOPPED_AGENT_WORK_SWEEP_JOB, { orgId }, { orgId, delay: 60_000, executor: tx });
+    if (!(await mayChangeSwitch(tx, orgId, actorId))) return false;
+    await writeSwitch(tx, orgId, actorId, false);
+    await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, STOPPED_AGENT_WORK_SWEEP_JOB, { orgId }, { orgId, delay: 60_000, executor: tx });
     return true;
   });
 }

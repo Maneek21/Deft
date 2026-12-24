@@ -23,6 +23,10 @@ export const PAUSED_WRITE_MESSAGE = 'Nothing was changed: this workspace is paus
 /** Shown when a read is refused (a few reads would change shared state). */
 export const PAUSED_READ_MESSAGE = 'This is not available while the workspace is paused. See the notice at the top of the page.';
 
+/** On the password pages, where nobody is signed in: no reason. */
+export const PAUSED_PASSWORD_MESSAGE =
+  'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
+
 /** Fired on window whenever the API or realtime refuses something as paused. */
 export const PAUSED_REFUSED_EVENT = 'deft:paused-refused';
 
@@ -46,15 +50,20 @@ export function reportPausedRefusal(): void {
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+/** Whether the API refused this because the workspace is paused. The response can still be read. */
+export async function isPausedRefusal(response: Response): Promise<boolean> {
+  if (response.status !== 503) return false;
+  const body: unknown = await response.clone().json().catch(() => null);
+  return Boolean(body) && typeof body === 'object' && (body as { code?: unknown }).code === 'PAUSED';
+}
+
 /**
  * When the API refused a request because the workspace is paused, report it
  * (the session is rechecked if needed) and hand callers a calm message in place of the
  * server's operator wording. Any other response passes through untouched.
  */
 export async function calmPausedRefusal(response: Response, method: string): Promise<Response> {
-  if (response.status !== 503) return response;
-  const body: unknown = await response.clone().json().catch(() => null);
-  if (!body || typeof body !== 'object' || (body as { code?: unknown }).code !== 'PAUSED') return response;
+  if (!(await isPausedRefusal(response))) return response;
   const write = !READ_METHODS.has(method.toUpperCase());
   reportPausedRefusal();
   return new Response(JSON.stringify({ error: write ? PAUSED_WRITE_MESSAGE : PAUSED_READ_MESSAGE, code: 'PAUSED' }), {

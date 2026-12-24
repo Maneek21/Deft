@@ -5,16 +5,23 @@ import { resolveTaskIdentifier } from '../agent-actions.js';
 import { documentsVisibleToAudience, roomReadableByAudience, wikiPageVisibleToAudienceSql } from '../defty-audience.js';
 import { openDrivesForAgent } from '../agent-document-tools.js';
 import { drivesVisibleToAll } from '../document-audience.js';
+import { ownerCommentRefusal } from '../document-comments.js';
+import { createPlaceRefusal } from '../documents.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
 import { agentNoteVisibleSql } from '../retrieve-context.js';
 import { canReadMessage, canReadTask } from './attachments.js';
 import { employeeMentionWriteError } from './native-mention-write-guard.js';
-import { personalWriteRefusal } from './personal-access.js';
+import { personalWriteRefusal, type PersonalAgent } from './personal-access.js';
 import { roomLookupRefusal, WRITE_TOOL_PLACES } from './room-reads.js';
 import type { ToolContext } from './types.js';
 
 const id = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const fields = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
+
+/** A member's own agent makes a document only where its owner may make one. */
+const ownerCreateRefusal = async (agent: PersonalAgent, orgId: string, args: Record<string, unknown>) => (agent.ownerId ? createPlaceRefusal(db, {
+  orgId, userId: agent.ownerId, driveId: id(args.drive_id), folderId: id(args.folder_id), parentDocumentId: id(args.parent_document_id),
+}) : 'Drive not found');
 
 // An approval is another way to propose the same action. Use the canonical
 // action and normalized parameters here before examining a target or queueing.
@@ -73,13 +80,23 @@ export async function roomWriteRefusal(tool: string, args: Record<string, unknow
     if (tool === 'document_create') {
       const drive = id(args.drive_id);
       if (room.lookups !== 'all' && !drive && !id(args.parent_document_id)) {
-        const choices = (await openDrivesForAgent(audience.askerId, ctx.org_id, audience))
-          .filter(row => row.kind !== 'personal' && (row.role === 'edit' || row.role === 'full'));
+        const choices = [];
+        for (const row of await openDrivesForAgent(audience.askerId, ctx.org_id, audience)) {
+          if (row.kind === 'personal' || (row.role !== 'edit' && row.role !== 'full')) continue;
+          // eslint-disable-next-line no-await-in-loop
+          if (!room.personal || !(await ownerCreateRefusal(room.personal, ctx.org_id, { drive_id: row.id }))) choices.push(row);
+        }
         if (choices.length === 0) return 'Give me edit access to a shared drive everyone in this conversation can open.';
         if (choices.length !== 1) return `Choose a shared drive from ${choices.map(row => row.name).join(', ')}.`;
         args.drive_id = choices[0]!.id;
       }
       if (drive && !(await drivesVisibleToAll(ctx.org_id, [drive], [...audience.readerIds])).has(drive)) return 'Drive not found';
+      const refusal = room.personal && await ownerCreateRefusal(room.personal, ctx.org_id, args);
+      if (refusal) return refusal;
+    }
+    if (tool === 'document_comment' && room.personal) {
+      const refusal = await ownerCommentRefusal(room.personal.userId, ctx.org_id, id(args.document_id));
+      if (refusal) return refusal.message;
     }
   }
 

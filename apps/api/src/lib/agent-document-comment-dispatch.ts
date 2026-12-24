@@ -19,6 +19,7 @@ import {
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
 import { canActorInvokeEmployee } from './agent-access-policy.js';
+import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 
 export const DOCUMENT_COMMENT_EVENT_KIND = 'document.commented' as const;
 export const DOCUMENT_COMMENT_SOURCE_KIND = 'document_comment' as const;
@@ -168,6 +169,7 @@ export type VerifyDocumentCommentReplyAnchorResult =
     };
 
 export type VerifyDocumentCommentReplyAnchorDeps = {
+  getPersonalOwner?: typeof ownerOfPersonalAccount;
   getDocumentRole?: (
     userId: string,
     orgId: string,
@@ -481,6 +483,14 @@ export async function verifyDocumentCommentReplyAnchor(
   const loadLiveState = deps.loadLiveDocumentState ?? liveDocumentState;
 
   const requiredRole = params.requiredRole ?? 'view';
+  // A member's own agent writes only where its owner may. Asked first, so a document its owner cannot open is not found whatever its own right is.
+  const ownerId = await (deps.getPersonalOwner ?? ownerOfPersonalAccount)(params.executor ?? db, params.orgId, params.employeeUserId);
+  if (ownerId !== undefined) {
+    const ownerRole = ownerId && await getRole(ownerId, params.orgId, params.documentId, params.executor);
+    if (!ownerRole || !roleAtLeast(ownerRole, requiredRole)) {
+      return { ok: false, reason: 'access_revoked', detail: ownerRole ? 'You can only view this document' : 'Document not found' };
+    }
+  }
   const role = await getRole(params.employeeUserId, params.orgId, params.documentId, params.executor);
   if (!role || !roleAtLeast(role, requiredRole)) {
     return {

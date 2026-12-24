@@ -4,7 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -198,6 +200,127 @@ test('Reset password: the link of an email sets the password', async (t) => {
   await tab.getByRole('button', { name: 'Reset password' }).click();
   await tab.getByText('Password has been reset successfully.').waitFor();
   assert.deepEqual(seen, [{ method: 'POST', path: '/api/auth/reset-password', body: { token: TOKEN, password: 'Another-password-2026!' } }]);
+});
+
+const READ_ONLY = 'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
+const paused: Reply = { status: 503, body: { error: 'This Deft install started paused: it is read-only until it is restarted without DEFT_PAUSED_START', code: 'PAUSED' } };
+const knows = (reply: () => Reply) => (path: string): Reply => (path.endsWith('has-workspace') ? { body: { hasWorkspace: true, password_email: true } } : reply());
+const askForLink = async (tab: any) => {
+  await tab.getByLabel('Email').fill('ada@example.test');
+  await tab.getByRole('button', { name: 'Email me a link' }).click();
+};
+const setPassword = async (tab: any) => {
+  await tab.getByLabel('New password').fill('Another-password-2026!');
+  await tab.getByLabel('Confirm password').fill('Another-password-2026!');
+  await tab.getByRole('button', { name: 'Reset password' }).click();
+};
+
+test('Forgot password and Set new password: a paused workspace says that it is read-only, and why is not named', async (t) => {
+  for (const [address, press, button] of [['/forgot-password', askForLink, 'Email me a link'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password']] as const) {
+    let reply: Reply = paused;
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => reply) });
+    await press(tab);
+    await tab.getByRole('alert').waitFor();
+    assert.equal(await tab.getByRole('alert').innerText(), READ_ONLY);
+    reply = { status: 503, body: { error: 'Busy', code: 'OTHER' } };
+    await tab.getByRole('button', { name: button }).click();
+    await tab.getByRole('alert').filter({ hasText: address === '/forgot-password' ? 'That did not work. Try again in a moment.' : 'Busy' }).waitFor();
+  }
+});
+
+test('Forgot password and Set new password: a server that does not answer, or cannot be reached, says so and the button works again', async (t) => {
+  for (const [address, press, button, done] of [
+    ['/forgot-password', askForLink, 'Email me a link', 'If this address is confirmed'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password', 'Password has been reset'],
+  ] as const) {
+    let hang = false;
+    let reply: Reply = 'refuse';
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => reply), wait: () => (hang ? new Promise<void>(() => {}) : Promise.resolve()) });
+    await tab.getByRole('button', { name: button }).waitFor();
+    hang = true;
+    const started = Date.now();
+    await press(tab);
+    const alert = tab.getByRole('alert').filter({ hasText: 'Could not reach the server. Try again in a moment.' });
+    await alert.waitFor({ timeout: 12_000 });
+    assert.ok(Date.now() - started >= 7_000, 'it waits as long as the page does elsewhere');
+    hang = false;
+    await tab.getByRole('button', { name: button }).click();
+    await alert.waitFor();
+    assert.equal(await tab.getByRole('button', { name: button }).isEnabled(), true);
+    reply = { body: { success: true } };
+    await tab.getByRole('button', { name: button }).click();
+    await tab.getByRole('status').filter({ hasText: done }).waitFor();
+  }
+});
+
+test('Forgot password and Set new password: an answer that stops half way is no answer', async (t) => {
+  // It sends the headers and the beginning of the body, and never ends it.
+  const server = createServer((request, response) => {
+    response.writeHead(Number(request.url!.slice(1)), { 'content-type': 'application/json' });
+    response.write('{"error":"Not this');
+  });
+  await new Promise<void>((ready) => { server.listen(0, '127.0.0.1', ready); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address() as AddressInfo;
+  await Promise.all([503, 500, 400].flatMap((status) => ([['/forgot-password', askForLink, 'Email me a link'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password']] as const).map(async ([address, press, button]) => {
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => ({})) });
+    await tab.context().grantPermissions(['local-network-access']);
+    await tab.route(/\/api\/auth\/(forgot|reset)-password$/, (route: any) => route.continue({ url: `http://127.0.0.1:${port}/${status}` }));
+    const begun = tab.waitForResponse((response: any) => response.status() === status);
+    await press(tab);
+    await begun;
+    await tab.getByRole('alert').waitFor({ timeout: 14_000 });
+    assert.equal(await tab.getByRole('alert').innerText(), 'Could not reach the server. Try again in a moment.', `${address} ${status}`);
+    assert.equal(await tab.getByRole('button', { name: button }).isEnabled(), true);
+  })));
+});
+
+test('Set new password: after no answer it advises to sign in with the new password first, also beside a later refusal', async (t) => {
+  const refusal: Reply = { status: 400, body: { error: 'Invalid or expired reset token', code: 'INVALID_TOKEN' } };
+  let reply: Reply = refusal;
+  const { tab } = await open(t, `/reset-password#mail=${MAILED}`, { signedIn: false, answer: () => reply });
+  const advice = tab.getByRole('status').filter({ hasText: 'Your new password may already be saved. Try to sign in with it first.' });
+  const press = () => tab.getByRole('button', { name: 'Reset password' }).click();
+  await setPassword(tab);
+  await tab.getByRole('alert').filter({ hasText: 'Invalid or expired reset token' }).waitFor();
+  assert.equal(await tab.getByRole('status').count(), 0, 'a plain refusal says only that');
+
+  reply = 'refuse';
+  await press();
+  await tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+  await advice.waitFor();
+  assert.equal(await advice.getByRole('link', { name: 'Go to sign in' }).getAttribute('href'), '/login');
+  assert.equal(await tab.getByLabel('New password').inputValue(), 'Another-password-2026!', 'the form stays');
+
+  for (const [later, words] of [[refusal, 'Invalid or expired reset token'], [paused, READ_ONLY]] as const) {
+    reply = later;
+    await press();
+    await tab.getByRole('alert').filter({ hasText: words }).waitFor();
+    assert.equal(await advice.count(), 1);
+  }
+  await tab.getByLabel('Confirm password').fill('something else');
+  await press();
+  await tab.getByRole('alert').filter({ hasText: 'Passwords do not match' }).waitFor();
+  assert.equal(await advice.count(), 1);
+
+  reply = {};
+  await setPassword(tab);
+  await tab.getByRole('status').filter({ hasText: 'Password has been reset successfully.' }).waitFor();
+  assert.equal(await advice.count(), 0);
+
+  const forgot = await open(t, '/forgot-password', { signedIn: false, answer: knows(() => 'refuse') });
+  await askForLink(forgot.tab);
+  await forgot.tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+  assert.equal(await forgot.tab.getByRole('status').count(), 0, 'Forgot password keeps its words');
+});
+
+test('Set new password: afterwards it says that connected programs stay connected, for every link', async (t) => {
+  for (const address of [`/reset-password#mail=${MAILED}`, `/reset-password#token=${TOKEN}`]) {
+    const { tab } = await open(t, address, { signedIn: false });
+    await tab.getByRole('button', { name: 'Reset password' }).waitFor();
+    assert.equal(await tab.getByText('stay connected', { exact: false }).count(), 0);
+    await setPassword(tab);
+    await tab.getByText('Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.').waitFor();
+  }
 });
 
 test('Profile: confirm your email, then Confirmed once the link was opened in another tab', async (t) => {

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import test, { after, before, beforeEach, mock } from 'node:test';
+import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
@@ -30,6 +31,8 @@ const q = (text: string, values: unknown[] = []) => client.query(text, values);
 let room = '';
 /** Reads of lib/message-alerts.ts made to fail, by name. */
 const broken = new Set<'broadcast' | 'keywords'>();
+/** The jobs as the worker's schema handed them on, by message. */
+const handled = new Map<string, unknown>();
 
 async function request(actor: string, method: string, path: string, body?: unknown) {
   const app = new Hono();
@@ -101,6 +104,12 @@ before(async () => {
       if (broken.has('keywords')) throw new Error('not now');
       return keywords.notifyKeywordWatchers(...args);
     } } });
+  const alerts = { ...await import('../src/lib/message-alerts.js') };
+  mock.module(new URL('../src/lib/message-alerts.ts', import.meta.url).href, { namedExports: { ...alerts,
+    sendMessageAlerts: async (...args: Parameters<typeof alerts.sendMessageAlerts>) => {
+      handled.set(args[0].messageId, args[0]);
+      return alerts.sendMessageAlerts(...args);
+    } } });
   route = (await import('../src/routes/messages.js')).messageRoutes as unknown as Hono;
   io = (await import('../src/socket.js')).setupSocket(createServer()) as never;
   const to = io.to.bind(io);
@@ -124,6 +133,7 @@ beforeEach(async () => {
   await q("DELETE FROM job_queue WHERE org_id=$1", [org]);
   emitted.length = 0;
   broken.clear();
+  handled.clear();
 });
 
 after(async () => {
@@ -275,6 +285,52 @@ test('@here reaches who was online when it was posted, past "Mentions only"', as
   assert.equal('onlineUserIds' in (await jobOf(all))[0].data, false);
   await settleMessageAlerts(org);
   assert.deepEqual(await toldAs(all), ['Ben:mention', 'Cara:mention', 'Dev:mention', 'Eli:mention']);
+});
+
+test('an @all counts only from someone who was a full member when it was posted, and still is', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await q("UPDATE space_members SET notification_level='mentions' WHERE space_id=$1", [room]);
+  const role = (now: string) => q('UPDATE org_members SET role=$3 WHERE org_id=$1 AND user_id=$2', [org, P.Ada, now]);
+  try {
+    for (const [then, since] of [['guest', 'member'], ['member', 'guest']] as const) {
+      await role(then);
+      const id = await post(P.Ada, '@all the truck is early');
+      await role(since);
+      await settleMessageAlerts(org);
+      assert.deepEqual(await toldAs(id), [], `${then}, then ${since}`);
+    }
+  } finally { await role('member'); }
+});
+
+test('the worker reads whether an @all or @here counts or is plain text from the queued job', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await q("UPDATE space_members SET notification_level='mentions' WHERE space_id=$1", [room]);
+  const { db } = await import('../src/lib/db.js');
+  const { enqueueMessageAlerts } = await import('../src/lib/message-alerts.js');
+  /** As a schedule posts its prompt: from the same person, with @all, @here and @channel as plain text. */
+  const prompt = async (content: string) => {
+    const id = randomUUID();
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES(${id},${org},${room},${P.Ada},${content})`);
+      await enqueueMessageAlerts(tx, {
+        orgId: org, spaceId: room, messageId: id, senderId: P.Ada, mentionedUserIds: [P.Eli], nativeRecipientIds: [], content, parentId: null, plainBroadcasts: true,
+      });
+    });
+    return id;
+  };
+  const all = await post(P.Ada, '@all the truck is early');
+  const here = await post(P.Ada, '@here the truck is early');
+  await q("UPDATE job_queue SET data=jsonb_set(data, '{onlineUserIds}', $2::jsonb) WHERE id=$1", [(await jobOf(here))[0].id, JSON.stringify([P.Ben])]);
+  const plain = [await prompt('Tell @all and @channel what is late'), await prompt('Tell @here what is late')];
+  const queued = new Map<string, any>();
+  for (const id of [all, here, ...plain]) queued.set(id, (await jobOf(id))[0].data);
+  assert.deepEqual([...queued.values()].map((data) => [data.broadcast, data.plainBroadcasts]),
+    [[true, undefined], [true, undefined], [undefined, true], [undefined, true]]);
+  assert.equal(await settleMessageAlerts(org), 4);
+  for (const [id, data] of queued) assert.deepEqual(handled.get(id), data);
+  assert.deepEqual(await toldAs(all), ['Ben:mention', 'Cara:mention', 'Dev:mention', 'Eli:mention']);
+  assert.deepEqual(await toldAs(here), ['Ben:mention']);
+  for (const id of plain) assert.deepEqual(await toldAs(id), ['Eli:mention']);
 });
 
 test('two replies handled at once leave the later one in the Inbox entry of the thread', async (t) => {

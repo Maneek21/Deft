@@ -135,6 +135,29 @@ test('the switch asks before off, not before on', async () => {
   assert.deepEqual(server.calls, [['PUT', '/api/personal-agents/setting', { enabled: false }], ['PUT', '/api/personal-agents/setting', { enabled: true }]]);
 });
 
+test('when old requests could not all be cancelled the switch stays off and says to try again', async () => {
+  const words = 'Personal agents are still off: their old requests could not all be cancelled. Try again.';
+  const server: Server = { view: { enabled: false }, calls: [], answer: (method) => (method === 'PUT' ? { status: 503, body: { error: words, code: 'TRY_AGAIN' } } : undefined) };
+  const tab = await mount(server, 'switch');
+  const control = tab.getByRole('switch', { name: 'Personal agents' });
+  await control.click();
+  await tab.getByRole('alert').filter({ hasText: words }).waitFor();
+  assert.equal(await control.getAttribute('aria-checked'), 'false');
+  server.answer = undefined;
+  await control.click();
+  await tab.waitForFunction(() => document.querySelector('[role=switch]')?.getAttribute('aria-checked') === 'true');
+  assert.equal(await tab.getByRole('alert').count(), 0);
+});
+
+test('when somebody switched them off meanwhile the switch shows off and says so', async () => {
+  const words = 'Personal agents were switched off meanwhile, so they stay off.';
+  const tab = await mount({ view: { enabled: false }, calls: [], answer: (method) => (method === 'PUT' ? { status: 409, body: { error: words, code: 'SWITCHED_OFF' } } : undefined) }, 'switch');
+  const control = tab.getByRole('switch', { name: 'Personal agents' });
+  await control.click();
+  await tab.getByRole('alert').filter({ hasText: words }).waitFor();
+  assert.deepEqual([await control.getAttribute('aria-checked'), await control.isEnabled()], ['false', true]);
+});
+
 test('a long name without a space wraps inside the card on a phone', async () => {
   const name = `Claude (${'W'.repeat(60)})`;
   const tab = await mount({ view: view({ agents: [claude({ name, status: { ...ready, title: `${name} is connected` } })] }), calls: [] });
