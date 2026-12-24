@@ -73,8 +73,6 @@ const CASES: Record<string, Buffer> = {
   'no last line end': form(part(named('a'), 'x')).subarray(0, -2),
   'no entries': form(),
   'empty body': Buffer.alloc(0),
-  'words before the form': Buffer.concat([Buffer.from('words\r\n'), form(part(named('a'), 'x'))]),
-  'words after the form': Buffer.concat([form(part(named('a'), 'x')), Buffer.from('words')]),
   'no headers': form(Buffer.from(`--${B}\r\n\r\nx\r\n`)),
   'no name': form(part('Content-Type: text/plain', 'x')),
   'ended early': form(part(named('a'), 'some content')).subarray(0, -20),
@@ -85,6 +83,16 @@ for (const [name, body] of Object.entries(CASES)) {
   test(`a form in pieces reads as it does whole: ${name}`, async () => {
     const expected = await whole(body);
     for (const size of [1, 2, 3, 7, 64, 1 << 20]) assert.deepEqual(await streamed(body, () => size), expected, `pieces of ${size}`);
+  });
+}
+
+// Node's own reader refuses these in version 22 and reads them in 24; no browser sends them.
+for (const [name, body] of Object.entries({
+  'words before the form': Buffer.concat([Buffer.from('words\r\n'), form(part(named('a'), 'x'))]),
+  'words after the form': Buffer.concat([form(part(named('a'), 'x')), Buffer.from('words')]),
+})) {
+  test(`${name} are refused`, async () => {
+    for (const size of [1, 7, 1 << 20]) assert.equal(await streamed(body, () => size), 'unreadable');
   });
 }
 
