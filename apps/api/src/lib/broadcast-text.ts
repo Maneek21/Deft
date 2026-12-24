@@ -233,7 +233,7 @@ const isAlnum = (c: number) => isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 &&
 /** A hex (or decimal) digit's value. */
 const hexValue = (code: number) => (code <= 57 ? code - 48 : (code | 32) - 87);
 
-export function decodeHtml(raw: string, attribute: boolean): string {
+function decodeHtml(raw: string, attribute: boolean): string {
   let i = raw.indexOf('&');
   if (i < 0) return raw;
   let out = '';
@@ -314,10 +314,10 @@ function markdownReference(text: string, at: number): number {
   return j + 1;
 }
 
-export const isAsciiPunctuation = (c: number) => (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
+const isAsciiPunctuation = (c: number) => (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
 
 /** Markdown text as it shows: escapes and references decoded. */
-export function decodeMarkdown(raw: string): string {
+function decodeMarkdown(raw: string): string {
   if (!raw.includes('&') && !raw.includes('\\')) return raw;
   let out = '';
   for (let i = 0; i < raw.length;) {
@@ -353,7 +353,7 @@ const TAG_NAME = /[A-Za-z0-9:-]*/y;
  * read that reaches one stops there: unfinished tags are never read twice.
  * Comments: in markdown (`dead` given) as micromark reads them; otherwise as a browser does.
  */
-export function readTag(text: string, start: number, dead?: TagMemory): Tag | null {
+function readTag(text: string, start: number, dead?: TagMemory): Tag | null {
   if (text.startsWith('<!--', start)) {
     const end = dead ? dead.commentEnd(start) : browserCommentEnd(text, start);
     return { end: end < 0 ? text.length : end, name: '', closing: false, comment: true, complete: end >= 0, attributes: '' };
@@ -421,7 +421,7 @@ function endAfter(memory: TagMemory, needle: string, from: number): number {
  * "<", so a failed read stops before the next "<"; the open-ended searches go through `memory`, so the reads of a
  * paragraph stay linear.
  */
-export function markdownTagEnd(s: string, i: number, memory: TagMemory): number {
+function markdownTagEnd(s: string, i: number, memory: TagMemory): number {
   const next = s.charCodeAt(i + 1);
   if (next === 33) { // !
     if (s.startsWith('<!--', i)) return memory.commentEnd(i);
@@ -475,7 +475,7 @@ export function markdownTagEnd(s: string, i: number, memory: TagMemory): number 
 }
 
 /** Reading states (position, quote) known to run to the end of the text without closing a tag. */
-export class TagMemory {
+class TagMemory {
   private dead: Uint8Array | null = null;
   private noCommentEnd = Infinity;
   // Per needle: where the last search started and what it found (-1: nothing from there on).
@@ -854,10 +854,9 @@ function htmlBlockStart(line: string, at: number, interrupting: boolean): HtmlBl
  * and HTML. Paragraph and heading text is kept for the inline reader; link
  * definitions are collected, outside code only.
  */
-export class MarkdownBlocks {
+class MarkdownBlocks {
   readonly chunks: string[] = [];
-  /** Each definition's label, and its destination as written. */
-  readonly definitions = new Map<string, string>();
+  readonly definitions = new Set<string>();
   // -1 is a quote; any other value is a list item's content indent.
   private containers: number[] = [];
   private quotes: number[] = []; // where the quotes are in `containers`
@@ -1139,7 +1138,7 @@ export class MarkdownBlocks {
   private hasParagraphText(): boolean {
     if (!this.paragraphText) {
       const lines = this.lines;
-      this.paragraphText = takeDefinitions(lines.length === 1 ? lines[0]! : lines.join('\n'), new Map()) !== '';
+      this.paragraphText = takeDefinitions(lines.length === 1 ? lines[0]! : lines.join('\n'), new Set()) !== '';
     }
     return this.paragraphText;
   }
@@ -1251,10 +1250,10 @@ function setextUnderline(line: string, p: number, lastText: number): boolean {
 
 // Link definitions at the start of a paragraph.
 
-export const normalizeLabel = (label: string) => label.replace(/[\t\n\r ]+/g, ' ').replace(/^ | $/g, '').toLowerCase().toUpperCase();
+const normalizeLabel = (label: string) => label.replace(/[\t\n\r ]+/g, ' ').replace(/^ | $/g, '').toLowerCase().toUpperCase();
 
-/** The paragraph without the link definitions it starts with; each definition is collected, the first of a label. */
-function takeDefinitions(body: string, definitions: Map<string, string>): string {
+/** The paragraph without the link definitions it starts with; each definition's label is collected. */
+function takeDefinitions(body: string, definitions: Set<string>): string {
   let at = 0;
   while (body.charCodeAt(at) === 91) {
     const end = definitionEnd(body, at, definitions);
@@ -1264,28 +1263,26 @@ function takeDefinitions(body: string, definitions: Map<string, string>): string
   return at ? body.slice(at) : body;
 }
 
-function definitionEnd(s: string, at: number, definitions: Map<string, string>): number {
+function definitionEnd(s: string, at: number, definitions: Set<string>): number {
   const labelEnd = labelEndAt(s, at);
   if (labelEnd < 0 || labelEnd - at <= 2 || s.charCodeAt(labelEnd) !== 58) return -1;
   const label = s.slice(at + 1, labelEnd - 1);
-  const start = skipSpacesAndOneLineEnding(s, labelEnd + 1);
-  const destination = destinationEnd(s, start, Infinity);
+  const destination = destinationEnd(s, skipSpacesAndOneLineEnding(s, labelEnd + 1), Infinity);
   if (destination < 0) return -1;
-  const define = () => { const key = normalizeLabel(label); if (!definitions.has(key)) definitions.set(key, s.slice(start, destination)); };
   const titleStart = skipSpacesAndOneLineEnding(s, destination);
   if (titleStart > destination && isTitleOpener(s.charCodeAt(titleStart))) {
     const title = titleEndAt(s, titleStart);
     const end = title < 0 ? -1 : lineEndAfterSpaces(s, title);
-    if (end >= 0) { define(); return end; }
+    if (end >= 0) { definitions.add(normalizeLabel(label)); return end; }
   }
   const end = lineEndAfterSpaces(s, destination);
   if (end < 0) return -1;
-  define();
+  definitions.add(normalizeLabel(label));
   return end;
 }
 
 /** After "[label]" at `at` (up to 999 characters, no unescaped brackets, not blank), or -1. */
-export function labelEndAt(s: string, at: number): number {
+function labelEndAt(s: string, at: number): number {
   let blank = true;
   for (let i = at + 1; i < s.length && i - at <= 1000; i++) {
     const c = s.charCodeAt(i);
@@ -1309,7 +1306,7 @@ function skipSpacesAndOneLineEnding(s: string, at: number): number {
   return i;
 }
 
-export function skipWhitespace(s: string, at: number): number {
+function skipWhitespace(s: string, at: number): number {
   let i = at;
   for (let c = s.charCodeAt(i); c === 32 || c === 9 || c === 10; c = s.charCodeAt(++i));
   return i;
@@ -1328,7 +1325,7 @@ function lineEndAfterSpaces(s: string, at: number): number {
  * with balanced parentheses, nested at most `depth` deep (32 in a link, as
  * micromark reads it; unlimited in a definition).
  */
-export function destinationEnd(s: string, at: number, depth: number): number {
+function destinationEnd(s: string, at: number, depth: number): number {
   if (s.charCodeAt(at) === 60) {
     for (let k = at + 1; k < s.length; k++) {
       const c = s.charCodeAt(k);
@@ -1403,7 +1400,7 @@ function titleEndAt(s: string, at: number): number {
 }
 
 /** After a link's "(destination title)" opened at `at`, or -1. */
-export function inlineLinkEnd(s: string, at: number): number {
+function inlineLinkEnd(s: string, at: number): number {
   let k = skipWhitespace(s, at + 1);
   if (s.charCodeAt(k) === 41) return k + 1;
   const destination = destinationEnd(s, k, 32);
@@ -1430,7 +1427,7 @@ for (const char of 'hHwW') SPECIAL[char.charCodeAt(0)] = 4;
 
 // GFM keeps references and formatting marks inside bare web addresses literal.
 // A URL can start after a non-letter, but www. has fewer allowed predecessors.
-export const BARE_ADDRESS_START = /(?<![a-z])https?:\/\/[^\p{P}\p{S}\p{Cc}\s]|(?<![^\s(*_[\]~])www\./iuy;
+const BARE_ADDRESS_START = /(?<![a-z])https?:\/\/[^\p{P}\p{S}\p{Cc}\s]|(?<![^\s(*_[\]~])www\./iuy;
 const BARE_HOST = /[\p{L}\p{M}\p{N}._-]+/uy;
 const ANGLE_HTTP = /<https?:\/\/[^\s<>]*>/iy;
 
@@ -1536,7 +1533,7 @@ class Inline {
   // For processEmphasis: the lowest opener worth searching for each kind of closer.
   private floors = new Int32Array(24);
 
-  constructor(private readonly definitions: ReadonlyMap<string, string>, private readonly shown: Shown) {}
+  constructor(private readonly definitions: Set<string>, private readonly shown: Shown) {}
 
   read(s: string) {
     // A paragraph is read on its own, between line breaks: one that cannot show a broadcast changes nothing.
@@ -2058,7 +2055,7 @@ const isSpanBlank = (c: number) => c === 32 || c === 10;
  * Backtick runs: a run opens a code span only if a later run of the same
  * length closes it. A run whose first backtick is escaped opens with the rest.
  */
-export class BacktickRuns {
+class BacktickRuns {
   private starts: Int32Array;
   private ends: Int32Array;
   // For each run, the next run of the same length, and of one less: where a code span it opens would close.
