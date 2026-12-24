@@ -1,16 +1,30 @@
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: wiki-lint — daily health check for wiki pages
 // Notes orphaned pages, stale content, low-confidence entries, and contradictions in
-// wiki_ops_log for review. It never changes or removes a page.
+// wiki_ops_log for review. It never changes or removes a page; it brings back
+// the pages that earlier versions of it removed.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog } from '@deft/db/schema';
-import { eq, and, sql, lt, desc } from 'drizzle-orm';
+import { eq, and, sql, lt, desc, type SQL } from 'drizzle-orm';
 import { llm } from '../../lib/llm.js';
 import { getOrgAIConfig } from '../../lib/org-ai-config.js';
 
 export async function handleWikiLint(job: JobData): Promise<void> {
   console.log('[wiki-lint] Starting daily wiki health check');
+
+  // First bring back what earlier versions of this check removed, also in an org with no page left
+  let totalRestored = 0;
+  const orgsWithDeletedPages = await db.selectDistinct({ org_id: wikiPages.org_id })
+    .from(wikiPages)
+    .where(eq(wikiPages.is_deleted, true));
+  for (const { org_id } of orgsWithDeletedPages) {
+    try {
+      totalRestored += await restoreRemovedPages(org_id);
+    } catch (err) {
+      console.error(`[wiki-lint] Error restoring pages of org ${logId(org_id)}:`);
+    }
+  }
 
   // Run lint for each org that has wiki pages
   const orgIds = await db.selectDistinct({ org_id: wikiPages.org_id })
@@ -34,7 +48,62 @@ export async function handleWikiLint(job: JobData): Promise<void> {
     }
   }
 
-  console.log(`[wiki-lint] Complete — orphaned: ${logNumber(totalOrphaned)}, stale: ${logNumber(totalStale)}, low-confidence: ${logNumber(totalLowConfidence)}, contradictions: ${logNumber(totalContradictions)}`);
+  console.log(`[wiki-lint] Complete — restored: ${logNumber(totalRestored)}, orphaned: ${logNumber(totalOrphaned)}, stale: ${logNumber(totalStale)}, low-confidence: ${logNumber(totalLowConfidence)}, contradictions: ${logNumber(totalContradictions)}`);
+}
+
+/** The most pages that come back in one org in one run; the others follow in the next runs. */
+const RESTORE_LIMIT = 500;
+
+/**
+ * Earlier versions of this check deleted pages with a low confidence and noted it as 'decayed'.
+ * A deleted page whose latest entry is that note comes back as it was, once: the entry
+ * written here is then its latest one, so a page somebody deletes afterwards stays deleted.
+ *
+ * Two deletes write no entry: taking over an agent (agent-ownership.ts) and the room's
+ * knowledge panel (routes/knowledge.ts). Both also move updated_at, on a page that is
+ * already deleted too, so a page changed after its note stays deleted. The removal set
+ * updated_at just before its note; the 5 seconds allow for the clocks of app and database.
+ * updated_at was written in UTC, the note's created_at in the time zone of the session.
+ */
+async function restoreRemovedPages(orgId: string): Promise<number> {
+  return db.transaction(async (tx) => {
+    // A second worker waits here, and then reads what this one wrote.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`wiki-lint-restore:${orgId}`}, 0))`);
+    const untouchedSince = (removedAt: SQL) => sql`page.updated_at AT TIME ZONE 'UTC' <= ${removedAt} + INTERVAL '5 seconds'`;
+    const restored = await tx.execute(sql`
+      WITH latest AS (
+        SELECT DISTINCT ON (entry.page_id) entry.page_id, entry.removal,
+          entry.created_at AT TIME ZONE current_setting('TimeZone') AS removed_at
+        FROM (
+          SELECT log.page_id, log.created_at,
+            (log.operation = 'lint' AND log.performed_by = 'system' AND log.details->>'issue' = 'decayed') IS TRUE AS removal
+          FROM wiki_ops_log log
+          WHERE log.org_id = ${orgId}
+            AND log.page_id IN (SELECT id FROM wiki_pages WHERE org_id = ${orgId} AND is_deleted = true)
+        ) entry
+        ORDER BY entry.page_id, entry.created_at DESC, entry.removal
+      ), removed AS (
+        SELECT latest.page_id, latest.removed_at
+        FROM latest JOIN wiki_pages page ON page.id = latest.page_id AND page.org_id = ${orgId}
+        WHERE latest.removal AND ${untouchedSince(sql`latest.removed_at`)}
+        ORDER BY latest.removed_at, latest.page_id
+        LIMIT ${RESTORE_LIMIT}
+      ), restored AS (
+        UPDATE wiki_pages page SET is_deleted = false
+        FROM removed
+        WHERE page.id = removed.page_id AND page.org_id = ${orgId}
+          AND page.is_deleted = true AND ${untouchedSince(sql`removed.removed_at`)}
+        RETURNING page.id, page.title
+      )
+      INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by)
+      SELECT gen_random_uuid()::text, ${orgId}, 'lint', restored.id,
+        jsonb_build_object('issue', 'restored', 'message', 'Page "' || restored.title || '" is back. The daily check had removed it for its low confidence.'),
+        'system'
+      FROM restored
+      RETURNING id
+    `);
+    return restored.rows.length;
+  });
 }
 
 async function lintOrg(orgId: string): Promise<{
