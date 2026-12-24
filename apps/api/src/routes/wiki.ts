@@ -215,6 +215,7 @@ wikiRoutes.get('/', async (c) => {
       summary: wikiPages.summary,
       metadata: wikiPages.metadata,
       confidence: wikiPages.confidence,
+      tags: wikiPages.tags,
       version: wikiPages.version,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),

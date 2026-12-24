@@ -87,6 +87,8 @@ before(async () => {
     await next();
   });
   testApp.route('/api/decisions', decisionRoutes);
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  testApp.route('/api/wiki', wikiRoutes);
 });
 
 after(async () => {
@@ -222,6 +224,16 @@ test('only the tag makes a decision reversed, whatever its confidence', async ()
   assert.deepEqual(await read(), [true, 0.2]);
   await patch({ is_reversed: false });
   assert.deepEqual(await read(), [false, 0.9]);
+});
+
+test('the list of Knowledge pages gives the tags, by which its page shows a decision as reversed', async () => {
+  for (const tags of [['infra'], ['infra', 'reversed']]) {
+    await withClient((c) => c.query('UPDATE wiki_pages SET confidence = 0.2, tags = $2 WHERE id = $1', [wikiPageId, tags]));
+    for (const search of ['', '&q=monorepo']) {
+      const { pages } = await (await app().request(`/api/wiki?type=decision&limit=100${search}`)).json();
+      assert.deepEqual(pages.find((page: any) => page.id === wikiPageId)?.tags, tags);
+    }
+  }
 });
 
 test('PATCH /api/decisions/:id returns 404 for unknown id', async () => {
