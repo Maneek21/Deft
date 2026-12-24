@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
@@ -16,20 +17,33 @@ const ORIGIN = 'http://127.0.0.1';
 
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import Agents from './src/app/(app)/settings/agent-employees/page';
+import Access from './src/app/(app)/settings/agent-employees/[id]/access/page';
+import Ai from './src/app/(app)/settings/ai/page';
+import { AppsClient } from './src/app/(app)/settings/apps/apps-client';
 import Connections from './src/app/(app)/settings/mcp-access/page';
 import Profile from './src/app/(app)/settings/profile/page';
 import Rules from './src/app/(app)/settings/workflows/page';
 import Usage from './src/app/(app)/settings/usage/page';
 import { AppHeaderProvider } from './src/components/app-header-context';
+import { HoursPage } from './src/components/hours-page';
+import { ModuleWorkspace } from './src/components/modules/module-workspace';
 import { DocumentImportDialog } from './src/components/documents/document-import-dialog';
 import { PersonalAgentsCard } from './src/components/personal-agents-card';
 import { TaskImportDialog } from './src/components/task-import-dialog';
 import { TemplateEditorDialog } from './src/components/template-editor-dialog';
 const nothing = () => {};
+// As in the app: the page is as tall as the screen and scrolls inside.
+const inApp = (page) => () => createElement(AppHeaderProvider, null, createElement('main', { style: { height: '100dvh' } }, createElement(page)));
 const VIEWS = {
   agents: () => createElement(PersonalAgentsCard),
-  // As in the app: the page is as tall as the screen and scrolls inside.
-  connections: () => createElement(AppHeaderProvider, null, createElement('main', { style: { height: '100dvh' } }, createElement(Connections))),
+  access: inApp(Access),
+  ai: inApp(Ai),
+  apps: inApp(AppsClient),
+  connections: inApp(Connections),
+  employees: inApp(Agents),
+  hours: inApp(HoursPage),
+  records: inApp(ModuleWorkspace),
   documents: () => createElement(DocumentImportDialog, { open: true, defaultDriveId: 'd1', scope: 'phone', onClose: nothing, onImported: nothing }),
   profile: () => createElement(Profile),
   rules: () => createElement(Rules),
@@ -80,14 +94,14 @@ const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch:
 const LAPTOP = { viewport: { width: 1280, height: 800 } };
 /** Nothing moves, so a size is the size at rest. */
 const STILL = { reducedMotion: 'reduce' };
-async function open(t: any, view: string, data: object, screen: object = PHONE) {
+async function open(t: any, view: string, data: object, screen: object = PHONE, at = '/settings') {
   const context = await browser.newContext({ ...STILL, ...screen });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
-  await page.goto(`${ORIGIN}/settings`);
-  await page.evaluate(([name, answers]: [string, object]) => Object.assign(window, { __view: name, __data: answers }), [view, data]);
+  await page.goto(`${ORIGIN}${at}`);
+  await page.evaluate(([name, answers]: [string, object]) => Object.assign(window, { __view: name, __data: answers, __deftTestParams: { id: 'e1', slug: 'contacts', collectionKey: 'contacts' } }), [view, data]);
   await page.addScriptTag({ content: js });
   return page;
 }
@@ -223,14 +237,54 @@ test('a field that is larger on purpose keeps its size on a phone, and every oth
   }
 });
 
-test('Personal AI connections: only the page scrolls, never the app with its bar', async (t) => {
-  const token = { id: 't1', name: 'My laptop', token_prefix: 'deft_abc', scopes: ['read:workspace'], last_used_at: null, created_at: '2026-12-01T00:00:00Z', recent_actions: [] };
-  // Low, so that the search field is under the edge, as it is below an open list of setup steps.
-  for (const screen of [{ ...PHONE, viewport: { width: 390, height: 300 } }, { viewport: { width: 1280, height: 300 } }]) {
-    const page = await open(t, 'connections', { '/api/mcp-access/tokens': { is_guest: false, tokens: [token] }, '/api/oauth/readiness': { https_ready: false }, '/api/personal-agents': PERSONAL }, screen);
-    const search = page.getByRole('searchbox', { name: 'Search connections' });
-    await search.waitFor();
-    assert.ok((await search.boundingBox())!.y > 300);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight), 0);
-  }
-});
+// Text for screen readers alone is placed by the nearest positioned box around it. Below the edge of the screen, outside the
+// part that scrolls, it makes the app itself taller than the screen.
+const TOKEN = { id: 't1', name: 'My laptop', token_prefix: 'deft_abc', scopes: ['read:workspace'], last_used_at: null, created_at: '2026-12-01T00:00:00Z', recent_actions: [] };
+const PROFILE = { preset: 'private', owner_user_id: 'u-me', allowed_user_ids: [], allowed_team_ids: [], pickup_mode: 'manual_pickup', legacy_broad_project_access: false, last_verified_at: null, invoke_summary: 'Only the owner', resource_summary: '1 chat', owner_name: 'Ines Okafor' };
+const EMPLOYEE = { id: 'e1', user_id: 'u-e1', name: 'Atlas', slug: 'atlas', role: 'custom', job_title: 'Keeps the board tidy', system_prompt: '', space_ids: ['s1'], project_ids: null, disabled_tools: null, trust_level: 'conservative', max_daily_actions: 50, daily_action_count: 0,
+  heartbeat_enabled: false, heartbeat_interval_min: 30, unhealthy: true, unhealthy_reason: 'The same post again', is_active: true, is_deleted: false, is_byoa: true, runtime_kind: 'custom', wake_mode: 'manual', certification_status: 'token_issued', created_by: 'u-me', created_at: '2026-12-01T00:00:00Z',
+  personal_agent: null, management: { owner_only: false, can_manage: true }, owner_left: false, access_profile: PROFILE };
+const none = { configured: false, mask: null };
+const AI = { chat_sorting: null, api_keys: { anthropic: none, openai: none, openrouter: none, ollama: none }, ai_models: {}, ollama_url: null, env_fallback: {}, refused_keys: [], can_manage: true, has_provider: false, has_reason_provider: false,
+  reason_provider: { ready: false, provider: 'anthropic', model: 'm', source: 'none', reason: '' }, embed: { provider: 'openai', base_url: '', model: 'm', has_key: false }, transcription: { provider: 'local', effective: 'local' }, hosted: false };
+const FAIR = { id: 'p1', name: 'Fair' }, INES = { id: 'u-me', name: 'Ines Okafor' };
+const HOURS = { total_minutes: 1200, total_entries: 20, page_size: 50, by_project: { rows: [{ ...FAIR, minutes: 1200 }], rest: null }, by_person: { rows: [{ ...INES, minutes: 1200 }], rest: null }, by_task: { rows: [{ state: 'open', key: 'FAIR-1', title: 'Print', minutes: 1200 }], rest: null },
+  entries: Array.from({ length: 20 }, (_, n) => ({ id: `h${n}`, day: '2026-12-01', minutes: 60, note: null, mine: true, person: INES, project: FAIR, task: { state: 'open', key: 'FAIR-1', title: 'Print' } })) };
+const MANIFEST = readFileSync(path.join(web, '../../modules/bundled/contacts/deft.module.json'), 'utf8');
+const DIGEST = `sha256:${'a'.repeat(64)}`;
+const CONTACTS = { id: 'm1', slug: 'contacts', module_id: 'com.deft.contacts', owning_app_installation_id: null, source: 'bundled', enabled: true, agent_access: 'none', active_version_id: 'v1', manifest_digest: DIGEST, manifest: JSON.parse(MANIFEST), created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+const RECORDS = Array.from({ length: 12 }, (_, n) => ({ resource_id: `module_record:r${n}`, id: `r${n}`, installation_id: 'm1', module_id: 'com.deft.contacts', collection_key: 'contacts', manifest_digest: DIGEST, data: { name: `Contact ${n}`, status: 'active' }, relations: [], members: [], revision: 1, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', archived_at: null }));
+const PAGES: Array<[string, string, object, string, (page: any) => Promise<unknown>]> = [
+  ['Personal AI connections', 'connections', { '/api/mcp-access/tokens': { is_guest: false, tokens: [TOKEN] }, '/api/oauth/readiness': { https_ready: false }, '/api/personal-agents': PERSONAL }, '/settings/mcp-access',
+    (page) => page.getByRole('searchbox', { name: 'Search connections' }).waitFor()],
+  ['Agent employees', 'employees', { '/api/agent-employees': Array.from({ length: 6 }, (_, n) => ({ ...EMPLOYEE, id: `e${n}`, name: `Atlas ${n}` })), '/api/personal-agents': { ...PERSONAL, agents: [] } }, '/settings/agent-employees',
+    (page) => page.getByText('Atlas 5').first().waitFor()],
+  ['what an agent has access to', 'access', { '/api/agent-employees/e1': EMPLOYEE, '/api/teams': [{ id: 'team1', name: 'Print' }], '/api/spaces/browse': { spaces: [{ id: 's1', name: 'design', is_member: true }] }, '/api/members': [{ ...INES, kind: 'human', role: 'owner' }] }, '/settings/agent-employees/e1/access',
+    (page) => page.getByRole('group', { name: 'What this agent can do' }).waitFor()],
+  ['Web search', 'ai', { '/api/org/ai-config': AI, '/api/web-search': { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 } }, '/settings/ai',
+    async (page) => { await page.getByText('Web search', { exact: true }).filter({ visible: true }).first().click(); await page.getByLabel('Tavily API key').waitFor(); }],
+  ['Hours', 'hours', { '/api/time': HOURS, '/api/time/filters': { see_everyone: true, my_projects: [FAIR], projects: [FAIR], people: [INES] } }, '/tasks/hours',
+    (page) => page.getByText('FAIR-1').first().waitFor()],
+  ['the records of an app', 'records', { '/api/modules': { modules: [CONTACTS] }, '/api/modules/contacts': { module: CONTACTS }, '/api/modules/contacts/saved-views': { views: [] }, 'POST /api/modules/contacts/records/query': { records: RECORDS, next_cursor: null } }, '/modules/contacts/contacts',
+    async (page) => { await page.getByText('Contact 3').filter({ visible: true }).first().waitFor(); await page.locator('summary').filter({ hasText: 'Tools & saved views' }).click(); }],
+  ['Apps, with a file to look at', 'apps', { '/api/modules': { modules: [] }, '/api/modules/bundled': { modules: [] } }, '/settings/apps', async (page) => {
+    await page.getByRole('heading', { name: 'Build your own app' }).waitFor();
+    await page.getByLabel('Choose an app file').setInputFiles({ name: 'rooms.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...JSON.parse(MANIFEST), id: 'example.rooms', slug: 'rooms', name: 'Rooms' })) });
+    await page.getByRole('heading', { name: 'Rooms' }).first().waitFor();
+  }],
+];
+for (const [what, view, data, at, ready] of PAGES) {
+  test(`${what}: only the page scrolls, never the app with its bar`, async (t) => {
+    // Low, so that the hidden text is under the edge, as it is below a longer page.
+    for (const screen of [{ ...PHONE, viewport: { width: 390, height: 250 } }, { ...PHONE, viewport: { width: 844, height: 250 } }, { viewport: { width: 1280, height: 250 } }]) {
+      const page = await open(t, view, data, screen, at);
+      await ready(page);
+      await page.evaluate(() => document.querySelectorAll('main *').forEach((el) => { el.scrollTop = 0; }));
+      const [over, below] = await page.evaluate(() => [document.documentElement.scrollHeight - innerHeight,
+        [...document.querySelectorAll('.sr-only')].filter((el) => el.getClientRects().length > 0 && el.getBoundingClientRect().top > innerHeight).length]);
+      // On a phone Hours is a list without the hidden heading.
+      if (view !== 'hours' || screen.viewport.width > 390) assert.ok(below > 0, `hidden text is under the edge at ${screen.viewport.width}`);
+      assert.equal(over, 0, `${screen.viewport.width} px wide`);
+    }
+  });
+}

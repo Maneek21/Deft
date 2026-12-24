@@ -300,7 +300,7 @@ export function AppsClient({ selectedId }: { selectedId?: string } = {}) {
 
   return <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
     <input ref={inputRef} type="file" accept="application/json,.json" onChange={(event) => void handleFile(event)} className="sr-only" aria-label="Choose an app file" tabIndex={-1} />
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-3 md:px-6">
+    <div className="relative min-h-0 flex-1 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-3 md:px-6">
       <div className="mx-auto max-w-5xl space-y-5">
         <header className="md:pt-2"><h1 className="deft-page-title" style={{ color: 'var(--on-surface)' }}>Apps</h1><p className="mt-1 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Add apps that come with Deft, or build your own.</p></header>
         <div role="status" aria-live="polite" aria-atomic="true" className={message ? undefined : 'sr-only'}>{message && <div ref={messageRef} tabIndex={-1} className="flex items-start gap-3 rounded-lg px-3 py-2.5 text-[0.8125rem]" style={{ outline: 'none', background: message.tone === 'error' ? 'var(--danger-subtle)' : 'var(--status-done-bg)', color: message.tone === 'error' ? 'var(--on-surface)' : 'var(--status-done-fg)' }}>
