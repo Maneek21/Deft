@@ -117,6 +117,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=out
           pactl set-default-sink out
+          node scripts/feature-evidence/camera-probe.mjs "$RUNNER_TEMP/feature-evidence-work/app" || true
           export DEFT_EVIDENCE_HEADED=1
           xvfb-run -a -s "-screen 0 12000x4400x24" bash scripts/feature-evidence/side-by-side.sh bash scripts/feature-evidence/run.sh --commit "$COMMIT" --out "$RUNNER_TEMP/pack" "${names[@]}"
       - if: always()

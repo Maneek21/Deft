@@ -29,8 +29,8 @@ export function groups(names, size = GROUP_SIZE) {
 
 if (process.argv[2] === 'commit') console.log(commitUnderTest());
 else {
-  // The two that need a screen and a sound output.
-  const names = storyNames().filter((name) => ['media', 'screen-share'].includes(name));
+  // The call only, while its small pictures are looked into.
+  const names = storyNames().filter((name) => name === 'screen-share');
   if (!names.length) throw new Error('There are no stories');
   console.log(`commit=${commitUnderTest()}`);
   console.log(`zone=${execFileSync('bash', [path.join(HERE, 'zone.sh')], { encoding: 'utf8' }).trim()}`);

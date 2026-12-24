@@ -213,7 +213,13 @@ export async function run({ open, photo, video, step, check, seen, company, unti
     await photo(page, 'Somebody watches a shared screen');
     await play(page);
   }
+  const look = (page) => page.evaluate(() => [...document.querySelectorAll('video[data-huddle-video]')].map((video) => {
+    const c = document.createElement('canvas'); c.width = c.height = 4; const p = c.getContext('2d'); p.drawImage(video, 0, 0, 4, 4);
+    return `${video.dataset.huddleVideo} ${Array.from(p.getImageData(1, 1, 1, 1).data.slice(0, 3))}`;
+  }).join(' | '));
+  const looks = async (what, page, times) => { let last = 0; for (const at of times) { await sleep(at - last); last = at; console.log(`look ${what} after ${at} ms: ${await look(page)}`); } };
   await button(watchers[0], 'Turn camera on').click();
+  await looks('Leo turned the camera on', watchers[0], [500, 2000]);
   await check('A camera stands small beside the shared screen', () => seesCamera(watchers[1], 'admin'));
   await still(watchers[1]);
   await photo(watchers[1], 'A shared screen and a camera');
@@ -241,6 +247,8 @@ export async function run({ open, photo, video, step, check, seen, company, unti
   await seesPlan(leo, 600);
   await leo.evaluate(() => window.choose());
   await check('Of two who share at once, the second reads who was first', () => seen(leo, 'Priya is sharing already'));
+  await looks('Leo was refused, Leo', leo, [0, 500, 2000, 6000]);
+  await looks('Leo was refused, Tomas', watchers[1], [0]);
   await still(leo);
   await photo(leo, 'The second person reads who shares');
   for (const page of [...watchers, priya]) { await front(page); await button(page, 'Leave huddle').click(); }
