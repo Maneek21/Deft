@@ -6,12 +6,17 @@ import android.app.NotificationManager
 import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class DeftApplication : Application() {
     lateinit var store: Store
         private set
     lateinit var push: Push
         private set
+
+    /** Work on files, in order. It outlives a screen, so a file being saved is finished. */
+    val fileWork: ExecutorService = Executors.newSingleThreadExecutor()
 
     /** The page a tapped notification asked for, until the main screen takes it. */
     var pendingPage: PendingPage? = null
