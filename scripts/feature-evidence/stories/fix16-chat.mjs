@@ -31,6 +31,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   const box = (page) => page.locator('.deft-composer-editor').first();
   const command = async (page, words) => { await box(page).click(); await page.keyboard.press('ControlOrMeta+a'); await page.keyboard.type(words, { delay: 50 }); await page.keyboard.press('Enter'); };
   const HELP = 'When? Try "/remind 30m check email" or "/remind tomorrow 9am check email".';
+  const UNCLEAR = 'That time is not clear. Try "/remind 1h30m check email" or "/remind tomorrow 3pm check email".';
   const pending = () => api('member', 'GET', '/api/reminders');
 
   // 1. Struck-through words.
@@ -75,10 +76,22 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await photo(laptop, 'Remind tomorrow at 3.30 p.m.');
   await command(laptop, '/remind tomorrow 3 check mail');
   await check('A number that may be a time sets nothing, and the box says what works', async () => {
-    await laptop.getByRole('alert').getByText(HELP).waitFor();
+    await laptop.getByRole('alert').getByText(UNCLEAR).waitFor();
     return (await box(laptop).innerText()).trim() === '/remind tomorrow 3 check mail' && (await pending()).length === 2;
   });
   await photo(laptop, 'Remind with an unclear time');
+  await command(laptop, '/remind tomorrow morning call Kai');
+  await check('A part of the day sets nothing either', async () => {
+    await laptop.getByRole('alert').getByText(UNCLEAR).waitFor();
+    return (await box(laptop).innerText()).trim() === '/remind tomorrow morning call Kai' && (await pending()).length === 2;
+  });
+  await photo(laptop, 'Remind tomorrow morning');
+  await command(laptop, '/remind tomorrow noon, pack the lamps');
+  await check('Noon with a comma is noon, and the comma is not in the text', () => laptop.getByText(/^Reminder set for \w+, \w{3} \d+(, \d{4})? at 12:00 PM: "pack the lamps"$/).waitFor());
+  await photo(laptop, 'Remind tomorrow at noon');
+  await command(laptop, '/remind 30m 3 things to check');
+  await check('A number that starts the text stays in the text', () => laptop.getByText(/^Reminder set for .+ at .+: "3 things to check"$/).waitFor());
+  await photo(laptop, 'Remind with a number in the text');
   await box(laptop).click();
   await laptop.keyboard.press('ControlOrMeta+a');
   await laptop.keyboard.type('/remi', { delay: 50 });
@@ -87,6 +100,13 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await laptop.keyboard.press('Escape');
   await laptop.keyboard.press('ControlOrMeta+a');
   await laptop.keyboard.press('Backspace');
+
+  await laptop.keyboard.press('ControlOrMeta+k');
+  await laptop.getByPlaceholder('Search anything...').pressSequentially('/set reminder', { delay: 50 });
+  await laptop.getByText('Set reminder', { exact: true }).waitFor();
+  await laptop.keyboard.press('Enter');
+  await check('The palette names a duration and a day with a time', () => laptop.getByPlaceholder('e.g. 30m check email, tomorrow 9am check email').waitFor());
+  await photo(laptop, 'Set reminder in the palette');
 
   // 3. A reminder reaches the person with Calendar notices off.
   await video('A reminder comes with Calendar notices off', ['member'], async (priya) => {
@@ -104,7 +124,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
 
     await step(priya, 'She asks for a reminder and forgets to say when');
     await command(priya, '/remind order the lamps');
-    await check('Nothing is set, and the box says what works', async () => { await priya.getByRole('alert').getByText(HELP).waitFor(); return (await pending()).length === 2; });
+    await check('Nothing is set, and the box says what works', async () => { await priya.getByRole('alert').getByText(HELP).waitFor(); return (await pending()).length === 4; });
 
     await step(priya, 'She adds a time');
     await command(priya, '/remind 30m order the lamps');
@@ -140,6 +160,20 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
   }));
   await photo(laptop, 'The times under Remind me');
+  await laptop.goto(thread);
+  await openMenu(laptop, 'three lamps');
+  await menu(laptop).getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  const edited = laptop.getByRole('textbox', { name: 'Edit message' });
+  await edited.waitFor();
+  await laptop.getByRole('button', { name: 'Save message' }).focus();
+  await photo(laptop, 'Editing a reply with Save focused');
+  await laptop.keyboard.press('Escape');
+  await check('Escape on Save ends the edit, and the thread stays open', async () => {
+    await edited.waitFor({ state: 'detached' });
+    await laptop.waitForTimeout(300);
+    return await laptop.locator('[data-thread-reply]').count() === 2;
+  });
+  await photo(laptop, 'The thread after Escape on Save');
   const dark = await open('member', { theme: 'dark' });
   await dark.goto(thread);
   await openMenu(dark, 'that is plenty');
