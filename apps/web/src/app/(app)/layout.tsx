@@ -72,6 +72,7 @@ import {
   rememberRecent,
   type NotificationToast,
 } from '@/lib/notification-toast';
+import { ownRoomKey, rememberOwnRoom } from '@/lib/first-reads';
 import { ShownReceipts } from '@/lib/shown-receipts';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
@@ -257,6 +258,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
+    const ownRoom = ownRoomKey();
     const res = await api.get('/api/spaces');
     if (!res.ok || loadGeneration !== spacesLoadGeneration.current) return null;
     const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
@@ -266,11 +268,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     acceptLevels();
     forgetUnlistedRooms(loadedSpaceIds);
     setSpaces(loadedSpaces);
-    setActiveSpaceId((prev) => {
-      if (prev && loadedSpaceIds.has(prev)) return prev;
-      const defaultSpace = loadedSpaces.find((space) => space.is_default);
-      return defaultSpace?.id || loadedSpaces[0]?.id || null;
-    });
+    // The room that opens when nothing says which. The next visit reads its messages ahead (lib/first-reads.ts).
+    const opens = loadedSpaces.find((space) => space.is_default)?.id || loadedSpaces[0]?.id || null;
+    rememberOwnRoom(ownRoom, opens);
+    setActiveSpaceId((prev) => (prev && loadedSpaceIds.has(prev) ? prev : opens));
     setUnreadCounts((previous) => new Map(
       [...previous].filter(([spaceId]) => loadedSpaceIds.has(spaceId)),
     ));

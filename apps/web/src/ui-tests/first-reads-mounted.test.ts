@@ -70,8 +70,8 @@ after(() => browser?.close());
 type Answer = { status?: number; body: unknown };
 type Server = Record<string, (token: string) => Answer | Promise<Answer>>;
 
-/** Opens `at` signed in. `asked` lists every request, `server` answers the ones a test names; the rest are empty. */
-async function open(t: any, at: string, server: Server, tokens: { access: string | null; refresh: string } = { access: session('one'), refresh: session('one') }) {
+/** Opens `at` signed in. `asked` lists every request, `server` answers the ones a test names; the rest are empty. `kept` is what the browser keeps from before. */
+async function open(t: any, at: string, server: Server, tokens: { access: string | null; refresh: string } = { access: session('one'), refresh: session('one') }, kept: Record<string, string> = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   t.after(() => context.close());
   await context.addInitScript('globalThis.__name = (value) => value;');
@@ -95,10 +95,11 @@ async function open(t: any, at: string, server: Server, tokens: { access: string
     return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
   });
   await page.goto(`${ORIGIN}${at}`);
-  await page.evaluate(({ access, refresh }: { access: string | null; refresh: string }) => {
+  await page.evaluate(({ access, refresh, kept }: { access: string | null; refresh: string; kept: Record<string, string> }) => {
     if (access) localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', refresh);
-  }, tokens);
+    for (const [key, value] of Object.entries(kept)) localStorage.setItem(key, value);
+  }, { ...tokens, kept });
   await page.addScriptTag({ content: js });
   const count = (what: string) => asked.filter((one) => one === what).length;
   const until = async (done: () => boolean, what: string) => {
@@ -153,8 +154,8 @@ test('a refused check shows nothing of what was asked for with it', async (t) =>
   assert.ok(!shown.includes(SAID) && !shown.includes('harbour'));
 });
 
-test('an address that names no room waits for the check', async (t) => {
-  for (const at of ['/chat', '/dashboard?space=room-1', '/chat?space=..%2Fauth%2Fme']) {
+test('an address that names no room, or not as an id, waits for the check', async (t) => {
+  for (const at of ['/dashboard?space=room-1', '/chat?space=..%2Fauth%2Fme']) {
     const check = gate();
     const { asked, count, until } = await open(t, at, { [ME]: async () => { await check.opened; return { body: me() }; } });
     await until(() => count(ME) === 1, 'the check asked');
@@ -162,6 +163,72 @@ test('an address that names no room waits for the check', async (t) => {
     assert.deepEqual(asked, [ME], at);
     check.open();
   }
+});
+
+/** Where the browser keeps the room /chat opens by itself, for one person in one workspace. */
+const keptFor = (id = 'viewer', org = 'org') => `deft-chat-opens:${org}:${id}`;
+const other = (id: string, name: string) => ({ ...room, id, name, is_default: false });
+
+test('/chat reads the rooms with the check, and from the second visit the messages of the room it opens', async (t) => {
+  const first = await open(t, '/chat', {});
+  await first.page.getByText(SAID).waitFor();
+  assert.equal(await first.page.evaluate((key: string) => localStorage.getItem(key), keptFor()), 'room-1');
+
+  for (const [kept, asked] of [[{}, [ME, ROOMS]], [{ [keptFor()]: 'room-1' }, [ME, MESSAGES, ROOMS]]] as const) {
+    const check = gate();
+    const visit = await open(t, '/chat', { [ME]: async () => { await check.opened; return { body: me() }; } }, undefined, kept);
+    await visit.until(() => visit.count(ROOMS) === 1, 'the rooms asked');
+    await settle();
+    assert.deepEqual([...visit.asked].sort(), [...asked].sort());
+    assert.ok(!(await text(visit.page)).includes(SAID), 'nothing shows before the check has answered');
+    check.open();
+    await visit.page.getByText(SAID).waitFor();
+    assert.equal(visit.count(ROOMS), 1, 'the rooms are read once');
+    assert.deepEqual(visit.errors, []);
+  }
+});
+
+test('/chat opens the same room as without a kept one; a kept room that is gone says nothing and is replaced', async (t) => {
+  for (const status of [200, 403, 404]) {
+    const { page, count, errors } = await open(t, '/chat', {
+      [ROOMS]: () => ({ body: [other('room-2', 'jetty'), room] }),
+      '/api/messages/room-2': () => (status === 200 ? { body: { messages: [message('Said in the other room')], next_cursor: null } } : { status, body: { error: 'Not a member of this space', code: 'FORBIDDEN' } }),
+    }, undefined, { [keptFor()]: 'room-2' });
+    await page.getByText(SAID).waitFor();
+    await settle();
+    const shown = await text(page);
+    assert.ok(!shown.includes('Said in the other room') && !shown.includes('Not a member') && !shown.includes('access'), shown);
+    assert.equal(count('/api/messages/room-2'), 1);
+    assert.equal(await page.evaluate((key: string) => localStorage.getItem(key), keptFor()), 'room-1');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a kept room is asked for only by its own person in its own workspace, as an id, and not under a link to a message or thread', async (t) => {
+  for (const [at, kept] of [
+    ['/chat', { [keptFor('other')]: 'room-1', [keptFor('viewer', 'elsewhere')]: 'room-1' }],
+    ['/chat', { [keptFor()]: '../auth/me' }],
+    ['/chat?message=m-9', { [keptFor()]: 'room-1' }],
+    ['/chat?thread=m-9', { [keptFor()]: 'room-1' }],
+  ] as const) {
+    const check = gate();
+    const { asked, count, until } = await open(t, at, { [ME]: async () => { await check.opened; return { body: me() }; } }, undefined, kept as Record<string, string>);
+    await until(() => count(ROOMS) === 1, 'the rooms asked');
+    await settle();
+    assert.deepEqual([...asked].sort(), [ME, ROOMS].sort(), at);
+    check.open();
+  }
+});
+
+test('rooms read while another person signs in are kept for neither', async (t) => {
+  const rooms = gate();
+  const next = session('two', 'v1', 'other');
+  const { page, count, until } = await open(t, '/dashboard', { [ROOMS]: async (token) => { if (token !== next) await rooms.opened; return { body: token === next ? [] : [room] }; } });
+  await until(() => count(ROOMS) === 1, 'the rooms asked');
+  await page.evaluate((token: string) => { localStorage.setItem('deft-access-token', token); localStorage.setItem('deft-refresh-token', token); }, next);
+  rooms.open();
+  await settle();
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('deft-chat-opens:'))), []);
 });
 
 test('an expired session is refreshed once for all three, whichever is refused last', async (t) => {
