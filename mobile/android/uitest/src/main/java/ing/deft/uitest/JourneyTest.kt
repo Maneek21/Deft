@@ -194,9 +194,10 @@ class JourneyTest {
         device.pressHome()
         push("Robin Example", "Shown before signing out", "/", "last")
         start()
-        find(By.text("Open navigation").pkg(APP), 30).click()
-        find(By.text("More options").pkg(APP)).click()
-        find(By.text("Log out").pkg(APP)).click()
+        named("Open navigation").click()
+        Thread.sleep(1000)
+        named("More options").click()
+        named("Log out").click()
         waitForPage("sign-in page, no subscription") {
             it.getString("path").startsWith("/login") && it.optJSONObject("push")?.isNull("subscription") == true
         }
@@ -242,7 +243,16 @@ class JourneyTest {
     }
 
     // ---- Tools
-    // The web view gives the name of a page's button (its aria-label) as text, not as a description.
+    /** A button of the page. The web view gives its name as text or as a description, by what kind of button it is. */
+    private fun named(name: String): UiObject2 = try {
+        waitFor("the button $name") { device.findObject(By.text(name).pkg(APP)) ?: device.findObject(By.desc(name).pkg(APP)) }
+    } catch (error: AssertionError) {
+        throw AssertionError("on the screen: ${texts()}; ${error.message}")
+    }
+
+    private fun texts() = runCatching {
+        device.findObjects(By.pkg(APP)).mapNotNull { it.text ?: it.contentDescription }.filter { it.isNotBlank() }.joinToString("|").take(500)
+    }.getOrDefault("?")
 
     private fun shell(command: String): String = device.executeShellCommand(command)
 
