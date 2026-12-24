@@ -44,6 +44,15 @@ A session that ends without Sign out (refused by the server, or signed out in an
 
 Every `push.enable` after a `push.disable` makes new keys and a new endpoint.
 
+## Files and printing
+
+The page does these as in a browser, and calls nothing of the bridge for them. The app does the browser's part.
+
+- **A file the page made**: a click on a link to a `blob:` address with `download`, or with `target="_blank"` to look at it. The link need not be in the document, and its address may be withdrawn right after the click. A file of the server is an ordinary link to it.
+- **What the app does with it**: iPhone saves it in a temporary folder and shows it with Quick Look, from where the person shares or keeps it. Android asks where to save a download, and hands a file to look at to another app; a file of the server opens in the phone's browser, which has no session of the app. The page stays where it is.
+- **`window.print()`** opens the phone's print panel for the page, with its `@media print` styles. It returns at once, unlike in a browser. The page hears `beforeprint` once before its pages are made and `afterprint` once when the panel is closed, so what is there only for printing has to stay until `afterprint`.
+- **A frame has no `print()`** in the apps. To print something else than the page, put it into the page for the time of printing (`printInApp` in `apps/web/src/lib/app-experience-safe-document.ts`).
+
 ## Push
 
 The Deft server keeps sending ordinary Web Push (RFC 8030, VAPID RFC 8292, `aes128gcm` RFC 8291). The endpoint is on the relay instead of a browser's push service.
