@@ -10,8 +10,27 @@ import { gfm } from 'micromark-extension-gfm';
 import { answersAsDefty } from './defty-audience.js';
 import { env } from './env.js';
 
-/** A longer text is not read: some take the reader a time that grows with the square of their length. See `plainIn`. */
-export const MAX_READ_LENGTH = 4_000;
+/** The reader does not get a longer text. */
+export const MAX_READ_LENGTH = 100_000;
+/** Empty lines. No picture and no address of one goes over them. */
+const EMPTY_LINES = /((?:\r\n|\n|\r(?!\n))(?:[ \t]*(?:\r\n|\n|\r(?!\n)))+)/;
+/** What starts a list or a quote, at the start of a line. */
+const NESTING = /^\uFEFF?(?:[ \t]*(?:(?:[-+*]|\d{1,9}[.)])(?=\s|$)|>))+/gm;
+/**
+ * Whether the reader is done with a text in about a second, as with ordinary pages, also long ones. The time grows with
+ * the square of the signs in one paragraph and of the lists and quotes, so a text with thousands of those is not read: see
+ * `plainIn`.
+ */
+function isRead(text: string): boolean {
+  if (text.length > MAX_READ_LENGTH || (text.match(/\n|\r(?!\n)/g)?.length ?? 0) > 4_000) return false;
+  let lists = 0;
+  for (const [line] of text.matchAll(NESTING)) {
+    const deep = line.match(/[-+*>]|\d+[.)]/g)!.length;
+    lists += deep;
+    if (deep > 19 || lists > 1_500) return false;
+  }
+  return text.split(EMPTY_LINES).reduce((sum, part) => sum + (part.match(/[[\]*_~`<!&\\@]|www\.|:\/\//gi)?.length ?? 0) ** 2, 0) <= 1_000 ** 2;
+}
 
 type Root = ReturnType<typeof fromMarkdown>;
 type Node = Root | Root['children'][number];
@@ -47,8 +66,6 @@ function plainIn(text: string): Picture[] {
   return Array.from(text.matchAll(PLAIN), ({ 0: all, 1: alt, 2: address, index }) => (
     { start: index, end: index + all.length, address: address!, alt: alt!, linked: false }));
 }
-const isRead = (text: string) => text.length <= MAX_READ_LENGTH;
-const pictures = (text: string) => (!text.includes('![') ? [] : isRead(text) ? picturesIn(text) : plainIn(text));
 
 const ownOrigins = () => [env.NEXT_PUBLIC_APP_URL, env.DEFT_PUBLIC_URL, env.NEXT_PUBLIC_API_URL].filter((url) => URL.canParse(url)).map((url) => new URL(url).origin);
 
@@ -72,7 +89,8 @@ function destination(href: string): string {
 function linkFor(picture: Picture, href: string): string {
   const words = picture.alt.replace(/\s+/g, ' ').trim() || new URL(href).hostname.replace(/^www\.(?=.)/, '');
   const site = otherSite(href, words);
-  const said = `\\[Image\\] ${escaped(words)}${site ? ` (${site})` : ''}`;
+  // The name of a site may hold signs too, and a long one is cut: then a bracket of it stands alone.
+  const said = `\\[Image\\] ${escaped(words)}${site ? ` (${escaped(site)})` : ''}`;
   return picture.linked ? said : `[${said}](${destination(href)})`;
 }
 
@@ -80,21 +98,41 @@ function linkFor(picture: Picture, href: string): string {
 const withoutPictures = (text: string) => text.replaceAll('![', '!\\[');
 
 /**
+ * How far `text` is the page as it was, up to an empty line. What stands there reads as it did, so its pictures were on
+ * the page. Not when the rest gives an address to a name: that could be the name of a picture before it.
+ */
+function unchanged(text: string, before: string): number {
+  const parts = text.split(EMPTY_LINES), old = before.split(EMPTY_LINES);
+  let same = 0;
+  while (same < parts.length && same < old.length && parts[same]!.trimEnd() === old[same]!.trimEnd()) same += 1;
+  return [...parts.slice(same), ...old.slice(same)].some((part) => part.includes(']:')) ? 0 : parts.slice(0, same).join('').length;
+}
+
+/**
  * `text` as Defty may store it on a Knowledge page: each picture from another site is a link with the words
  * "[Image] description", or the name of the site when it has none. `before` is the page's text until now: a picture
- * whose address was one there stays a picture. In a text too long to be read that is done for the pictures written the
- * plain way, also in code, and of every other one only the signs are left.
+ * that was on it stays a picture. In a text that is not read that is done for the pictures written the plain way, also
+ * in code, and of every other one only the signs are left, both after the part that is as it was.
  */
 export function picturesAsLinks(text: string, before = ''): string {
   if (!text.includes('![')) return text;
-  const rest = isRead(text) ? (piece: string) => piece : withoutPictures;
+  const same = unchanged(text, before);
+  if (!text.includes('![', same)) return text;
+  const read = isRead(text);
+  const rest = read ? (piece: string) => piece : withoutPictures;
+  const out = [text.slice(0, same)];
+  let done = same;
   try {
-    const own = ownOrigins();
-    const kept = new Set(pictures(before).map(({ address }) => elsewhere(address, own)));
-    const out: string[] = [];
-    let done = 0;
-    for (const picture of pictures(text)) {
-      const href = elsewhere(picture.address, own);
+    const own = ownOrigins(), asked = new Map<string, string | null>();
+    const goesTo = (address: string): string | null => {
+      if (!asked.has(address)) asked.set(address, elsewhere(address, own));
+      return asked.get(address) ?? null;
+    };
+    const found = (read ? picturesIn(text) : plainIn(text)).filter(({ start }) => start >= same);
+    // Only what the reader found on the page before was a picture there: an address may also have stood in code.
+    const kept = new Set(found.some(({ address }) => goesTo(address)) && isRead(before) ? picturesIn(before).map(({ address }) => goesTo(address)) : []);
+    for (const picture of found) {
+      const href = goesTo(picture.address);
       const drawn = href === null || kept.has(href) ? text.slice(picture.start, picture.end) : linkFor(picture, href);
       const piece = rest(text.slice(done, picture.start));
       // A sign before the link would make it a picture again.
@@ -104,7 +142,7 @@ export function picturesAsLinks(text: string, before = ''): string {
     return out.join('') + rest(text.slice(done));
   } catch {
     // The reader gives up on some texts, such as one with thousands of quotes in each other.
-    return withoutPictures(text);
+    return text.slice(0, same) + withoutPictures(text.slice(same));
   }
 }
 

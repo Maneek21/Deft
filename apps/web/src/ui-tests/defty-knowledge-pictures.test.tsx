@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MAX_READ_LENGTH, picturesAsLinks } from '../../../api/src/lib/defty-pictures.js';
+import { picturesAsLinks } from '../../../api/src/lib/defty-pictures.js';
 import { NativeMentionMarkdown } from '../components/native-mention-markdown';
 
 const markup = (content: string) => renderToStaticMarkup(<NativeMentionMarkdown content={content} />);
@@ -23,12 +23,14 @@ const WAYS = [
   `<b>${P}</b>`, `<div>\n\n${P}\n\n</div>`, `\`a ${P}`, `\uFEFF${P}`, `a\r\n${P}\r\n`, `${P}${P}`,
 ];
 
-test('no way to write a picture of another site leaves one, also in a text too long to be read', () => {
+test('no way to write a picture of another site leaves one, also in a text that is not read', () => {
   assert.ok(WAYS.length >= 30);
+  // With 20 quotes in each other a text is not read.
+  const deep = `${'> '.repeat(20)}a`;
   for (const text of WAYS) {
     assert.ok(outside(text).length > 0, `drawn as written: ${text}`);
     assert.deepEqual(pictures(picturesAsLinks(text)), [], text);
-    assert.deepEqual(outside(picturesAsLinks(`${text}\n\n${'word '.repeat(MAX_READ_LENGTH / 5)}`)), [], `long: ${text}`);
+    assert.deepEqual(outside(picturesAsLinks(`${text}\n\n${deep}`)), [], `not read: ${text}`);
   }
 });
 

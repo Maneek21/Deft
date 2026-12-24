@@ -49,6 +49,16 @@ test('a description that names another site is followed by the site of the link'
   assert.equal(picturesAsLinks('[![bank.test](https://pics.test/1.png)](/y)'), '[\\[Image\\] bank.test (pics.test)](/y)');
 });
 
+test('the name of a site cannot end the link', () => {
+  // A long address is cut at its start, and a bracket was left over: it closed the sign before it.
+  const long = '![see bank.test](https://[2001:db8:1111:2222:3333:4444:5555:6666]/1.png)';
+  const words = '\\[Image\\] see bank.test (…:1111:2222:3333:4444:5555:6666\\])';
+  assert.equal(picturesAsLinks(long), `[${words}](<https://[2001:db8:1111:2222:3333:4444:5555:6666]/1.png>)`);
+  assert.equal(picturesAsLinks(`![ [ ${long} ](https://pics.test/2.png)`), `![ [ ${words} ](https://pics.test/2.png)`);
+  assert.equal(picturesAsLinks(`![ [ [${long}](/y) ](https://pics.test/2.png)`), `![ [ [${words}](/y) ](https://pics.test/2.png)`);
+  assert.equal(picturesAsLinks('![bank.test](https://a`b.pics.test/1.png)'), '[\\[Image\\] bank.test (a&#96;b.pics.test)](https://a%60b.pics.test/1.png)');
+});
+
 test('every other character stays, whatever it is', () => {
   const signs = Array.from({ length: 0xf900 - 0xe000 }, (_, i) => String.fromCharCode(0xe000 + i)).join('');
   // Two halves, and all of them: that is longer than what is read.
@@ -108,11 +118,56 @@ test('in a text that is too long to be read, only the signs are left of a pictur
   ] as const) assert.equal(picturesAsLinks(`${words}${text}`), `${words}${stored}`);
 });
 
+test('a long page is read like a short one', () => {
+  const words = 'All **quick** teams met on _Monday_; [the plan](https://pages.test/plan) has `v2`.\n'.repeat(5);
+  const parts = ['![a plan][p]\n\n[p]: https://pics.test/p.png', '![a](/api/files/a(1).png)', '![[v2] a](/api/files/1)', '```rust\n#![allow(unused)]\n```', `~~~md\n${CAT}\n~~~`,
+    '- one\n  - two\n\n1. three', '| a | b |\n| - | - |\n| c | d |'];
+  const page = Array.from({ length: 60 }, () => [words, ...parts].join('\n\n')).join('\n\n');
+  assert.ok(page.length > 20_000 && page.length < MAX_READ_LENGTH);
+  same(`First.\n\n${page}`, page);
+  assert.equal(picturesAsLinks(`${CAT}\n\n${page}\n\n![a [b]](https://pics.test/2.png)`, page), `${LINK}\n\n${page}\n\n[\\[Image\\] a \\[b\\]](https://pics.test/2.png)`);
+});
+
+test('a text that is too long to be read stays as it was up to the first change', () => {
+  const words = 'word '.repeat(MAX_READ_LENGTH / 5);
+  const parts = ['![a plan][p]\n\n[p]: https://pics.test/p.png', '![a](/api/files/a(1).png)', '![[v2] a](/api/files/1)', '![a](</api/files/a b.png>)', "![a](/api/files/1 't')",
+    '```rust\n#![allow(unused)]\n```', `~~~md\n${CAT}\n~~~`];
+  for (const line of ['\n\n', '\r\n\r\n', '\n \t\n', '\r\r', '\n\n\n']) {
+    const page = [words, ...parts].join(line);
+    for (const end of ['', '\n', line]) same(`${page}${line}More.`, page + end);
+    same(page, `${page}${line}More.`);
+    assert.equal(picturesAsLinks(`${page}${line}![new](https://pics.test/2.png)`, page), `${page}${line}[\\[Image\\] new](https://pics.test/2.png)`);
+    assert.equal(picturesAsLinks(`${words}${line}![a](https://pics.test/a(1).png)${line}New.${line}![b](/b(1).png)`, `${words}${line}![a](https://pics.test/a(1).png)${line}![b](/b(1).png)`),
+      `${words}${line}![a](https://pics.test/a(1).png)${line}New.${line}!\\[b](/b(1).png)`);
+  }
+  // One end of a line is no empty line, and neither is one inside a quote.
+  for (const line of ['\n', '\r\n', '\r', '\n>\n']) {
+    assert.equal(picturesAsLinks(`${words}\n\n![a${line}](https://pics.test/2.png)`, `${words}\n\n![a`), `${words}\n\n!\\[a${line}](https://pics.test/2.png)`);
+  }
+  // A new address for a name that had none, and a name that had another one.
+  assert.equal(picturesAsLinks(`${words}\n\n![a][b]\n\n[b]: https://pics.test/2.png`, `${words}\n\n![a][b]`), `${words}\n\n!\\[a][b]\n\n[b]: https://pics.test/2.png`);
+  assert.equal(picturesAsLinks(`${words}\n\n![a][b]\n\n[b]: https://pics.test/2.png`, `${words}\n\n![a][b]\n\n[b]: /own.png\n\n[b]: https://pics.test/2.png`), `${words}\n\n!\\[a][b]\n\n[b]: https://pics.test/2.png`);
+  // The page before was too long, and what is left of it is not.
+  same('![a](https://pics.test/a(1).png)\n\nMore.', `![a](https://pics.test/a(1).png)\n\n${words}`);
+});
+
+test('text on the page before that is no picture does not let one out', () => {
+  const words = 'word '.repeat(MAX_READ_LENGTH / 5);
+  for (const [start, end] of [['`', '`'], ['```\n\n', '\n\n```'], ['~~~\n', '\n~~~'], ['<!--\n', '\n-->'], ['<a title="', '">'], ['[a](/b "', '")'], ['    ', '']]) {
+    for (const page of ['Before.\n\n', `${words}\n\n`]) {
+      const before = `${page}${start}${CAT}${end}`;
+      same(before, before);
+      assert.equal(picturesAsLinks(`${page}${CAT}`, before), `${page}${LINK}`, before.slice(-60));
+      assert.equal(picturesAsLinks(CAT, before), LINK, before.slice(-60));
+    }
+  }
+});
+
 test('no text takes long', () => {
-  for (const part of [`${CAT}\n`, '![](/a)', '![](//a)', '![a](b', '![a](&', '![a](b "', '![', '[', '<img ', '*', '`', '> ', '- 1. ', '> - ', ']', '*a_', 'a|b\n-|-\n', '[^a]: b\n', `[${CAT}](/y)`]) {
-    for (const length of [MAX_READ_LENGTH, 500_000]) {
+  for (const part of [`${CAT}\n`, '![](/a)', '![](//a)', '![a](b', '![a](&', '![a](b "', '![', '[', '<img ', '*', '`', '> ', '- 1. ', '> - ', '- ', `${'- '.repeat(19)}a\n`, `${'> 1. '.repeat(9)}a\n`, '\n', '\n ', '![a](b\n\n', '[a]:\n\n', ']', '*a_', 'a|b\n-|-\n', '[^a]: b\n', `[${CAT}](/y)`]) {
+    for (const length of [4_000, MAX_READ_LENGTH, 500_000]) {
       const text = `${CAT}\n\n${part.repeat(length / part.length)}`.slice(0, length), started = performance.now();
-      picturesAsLinks(text, text);
+      picturesAsLinks(text, `a${text}`);
       assert.ok(performance.now() - started < 3_000, `${part} ${length}`);
     }
   }

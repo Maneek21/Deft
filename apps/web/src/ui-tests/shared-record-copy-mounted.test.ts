@@ -37,7 +37,7 @@ createRoot(document.getElementById('root')).render(createElement(SharedPrivateRe
 });
 after(async () => { await browser?.close(); });
 
-async function mount(citation: { status: number; body: unknown }) {
+async function mount(citation: { status: number; body: unknown }, older = false) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(6000);
   await tab.route('**/*', async (route: any) => {
@@ -54,8 +54,10 @@ async function mount(citation: { status: number; body: unknown }) {
   await tab.evaluate(`{
     localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'u1', org_id: 'o1', sid: 's1', exp: 4102444800 })) + '.x');
     let pressed = false;
+    // An older Firefox has no ClipboardItem and allows a copy for seconds after a press.
+    const older = ${older}; if (older) delete window.ClipboardItem;
     addEventListener('click', () => { pressed = true; setTimeout(() => { pressed = false; }, 0); }, true);
-    const allowed = () => { if (!pressed) throw new DOMException('Not allowed', 'NotAllowedError'); };
+    const allowed = () => { if (!pressed && !older) throw new DOMException('Not allowed', 'NotAllowedError'); };
     Object.defineProperty(navigator, 'clipboard', { value: {
       writeText: async (text) => { allowed(); window.__copied = text; },
       write: async ([item]) => { allowed(); window.__copied = await (await item.getType('text/plain')).text(); },
@@ -65,8 +67,8 @@ async function mount(citation: { status: number; body: unknown }) {
   return tab;
 }
 
-test('the reference is copied although the server answers after the press', async () => {
-  const tab = await mount({ status: 200, body: { schema_version: 'deft.app_resource_access_citation.v1', grant_id: GRANT, href: `/private-app-resources/shared/${GRANT}` } });
+for (const older of [false, true]) test(`the reference is copied although the server answers after the press${older ? ', also in a browser without ClipboardItem' : ''}`, async () => {
+  const tab = await mount({ status: 200, body: { schema_version: 'deft.app_resource_access_citation.v1', grant_id: GRANT, href: `/private-app-resources/shared/${GRANT}` } }, older);
   await tab.getByRole('button', { name: 'Copy generic reference' }).click();
   await tab.getByText('Generic reference copied.').waitFor();
   assert.equal(await tab.evaluate(() => (window as any).__copied), `[Shared App record](/private-app-resources/shared/${GRANT})`);
