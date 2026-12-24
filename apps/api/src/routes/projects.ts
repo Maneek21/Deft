@@ -16,7 +16,7 @@ import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/t
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { projectOrder } from '../lib/project-order.js';
-import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
@@ -62,7 +62,7 @@ projectRoutes.get('/', async (c) => {
     const conditions = [
       eq(projects.org_id, user.org_id),
       // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
-      visibleProjectSql(user.id),
+      visibleListedProjectSql(user.id, user.org_id),
       eq(projects.is_deleted, false),
     ];
     if (!includeArchived) {
@@ -79,19 +79,6 @@ projectRoutes.get('/', async (c) => {
       lead_id: projects.lead_id,
       can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
       task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
-      total_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and ${visibleTaskSql(user.id)}
-      )`.as('total_tasks'),
-      done_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and "tasks"."status" = 'done'
-          and ${visibleTaskSql(user.id)}
-      )`.as('done_tasks'),
       is_archived: projects.is_archived,
       created_at: projects.created_at,
       ...(spaceId ? { linked_to_space: sql<boolean>`EXISTS (
@@ -104,7 +91,29 @@ projectRoutes.get('/', async (c) => {
       .where(and(...conditions))
       .orderBy(...projectOrder);
 
-    return c.json(result);
+    // The tasks this person may see, counted for all listed projects in one statement.
+    const counts = result.length > 0
+      ? await db.select({
+          project_id: tasks.project_id,
+          total: sql<number>`count(*)::int`,
+          done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
+        })
+          .from(tasks)
+          .where(and(
+            eq(tasks.org_id, user.org_id),
+            sql`${tasks.project_id} = any(${sql.param(result.map((project) => project.id))}::text[])`,
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id, undefined, user.org_id),
+          ))
+          .groupBy(tasks.project_id)
+      : [];
+    const countsOf = new Map(counts.map((row) => [row.project_id, row]));
+
+    return c.json(result.map((project) => ({
+      ...project,
+      total_tasks: countsOf.get(project.id)?.total ?? 0,
+      done_tasks: countsOf.get(project.id)?.done ?? 0,
+    })));
   } catch (err) {
     console.error('Failed to fetch projects:');
     return c.json({ error: 'Failed to fetch projects', code: 'INTERNAL_ERROR' }, 500);

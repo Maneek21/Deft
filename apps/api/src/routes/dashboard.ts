@@ -18,7 +18,7 @@ import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { projectOrder } from '../lib/project-order.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -271,7 +271,7 @@ dashboardRoutes.get('/', async (c) => {
             eq(tasks.is_deleted, false),
             eq(projects.is_deleted, false),
             eq(projects.is_archived, false),
-            visibleTaskCondition(user.id),
+            visibleTaskCondition(user.id, user.org_id),
           ))
           .orderBy(desc(taskActivity.created_at))
           .limit(15);
@@ -318,23 +318,26 @@ dashboardRoutes.get('/', async (c) => {
             eq(projects.is_archived, false),
             eq(projects.is_deleted, false),
             // A guest sees only connected projects (lib/project-visibility.ts).
-            visibleProjectSql(user.id),
+            visibleListedProjectSql(user.id, user.org_id),
           ))
           .orderBy(...projectOrder);
         if (myProjects.length > 0) widen();
 
-        // One statement for all of them. Total and done count the tasks this person may see; mine counts their own.
+        // One statement for all of them, over the tasks this person may see. Their own (mine) are always among those:
+        // a task's assignee may see it (lib/task-visibility.ts).
         const counts = myProjects.length > 0
           ? await db.select({
               project_id: tasks.project_id,
-              total: sql<number>`(count(*) filter (where ${visibleTaskSql(user.id)}))::int`,
-              done: sql<number>`(count(*) filter (where ${tasks.status} = 'done' and ${visibleTaskSql(user.id)}))::int`,
+              total: sql<number>`count(*)::int`,
+              done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
               mine: sql<number>`(count(*) filter (where ${tasks.assignee_id} = ${user.id}))::int`,
             })
               .from(tasks)
               .where(and(
                 sql`${tasks.project_id} = any(${sql.param(myProjects.map((p) => p.id))}::text[])`,
+                eq(tasks.org_id, user.org_id),
                 eq(tasks.is_deleted, false),
+                visibleTaskSql(user.id, undefined, user.org_id),
               ))
               .groupBy(tasks.project_id)
           : [];

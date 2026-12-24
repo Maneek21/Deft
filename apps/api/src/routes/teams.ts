@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { and, count, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
 import {
   agentActions,
@@ -33,7 +33,7 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { listedProjectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
@@ -296,11 +296,10 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
  * is left out of resource lists and counts, as if it were not linked. True for every other resource and every
  * non-guest.
  */
-function teamResourceVisibleSql(viewerId: string, orgId: SQLWrapper | string) {
-  const org = typeof orgId === 'string' ? sql`${orgId}` : orgId;
+function teamResourceVisibleSql(viewerId: string, orgId: string) {
   return sql`(CASE ${teamResources.resource_type}
-    WHEN 'project' THEN NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
-    WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
+    WHEN 'project' THEN NOT ${listedProjectHiddenFromGuestSql(viewerId, teamResources.resource_id, orgId)}
+    WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, sql`${orgId}`)}
     ELSE true END)`;
 }
 
@@ -314,7 +313,7 @@ async function decorateResourcesForUser(
   const hiddenProjectIds = new Set(linkedProjectIds.length === 0 ? [] : (await db
     .select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleProjectSql(userId)}`)))
+    .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleListedProjectSql(userId, orgId)}`)))
     .map((project) => project.id));
   // Nor is a workspace task template, which no guest may see.
   const linkedTemplateIds = [...new Set(allResources.filter((resource) => resource.resource_type === 'task_template').map((resource) => resource.resource_id))];
@@ -512,34 +511,27 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
         // restricted task only when it names them or they lead its project,
         // and for a guest only the tasks of their projects and the tasks
         // that name them (lib/task-visibility.ts).
-        visibleTaskSql(viewer.id),
+        visibleTaskSql(viewer.id, undefined, orgId),
       )
     : null;
 
   const [
-    openTaskCount,
-    overdueTaskCount,
-    dueSoonTaskCount,
-    inReviewTaskCount,
     statusRows,
     ownerRows,
     attentionTasks,
     pendingActions,
   ] = await Promise.all([
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(openTaskPredicate)
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, overdueSql(today)))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDaySql} between ${today}::date and ${weekLastDay}::date`))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, eq(tasks.status, 'in_review')))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ status: tasks.status, count: count(tasks.id) }).from(tasks).where(openTaskPredicate).groupBy(tasks.status)
+      ? db
+          .select({
+            status: tasks.status,
+            count: count(tasks.id),
+            overdue: sql<number>`(count(*) filter (where ${overdueSql(today)}))::int`,
+            due_soon: sql<number>`(count(*) filter (where ${dueDaySql} between ${today}::date and ${weekLastDay}::date))::int`,
+          })
+          .from(tasks)
+          .where(openTaskPredicate)
+          .groupBy(tasks.status)
       : Promise.resolve([]),
     openTaskPredicate
       ? db
@@ -581,6 +573,9 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       : Promise.resolve([{ count: 0 }]),
   ]);
 
+  // Every open count is a sum over the statuses.
+  const openTasks = (of: (row: (typeof statusRows)[number]) => number) => statusRows.reduce((sum, row) => sum + of(row), 0);
+
   // A guest is not told who, among people they share no space with, owns
   // the work: those rows keep their counts without a name or id
   // (lib/people-visibility.ts).
@@ -605,16 +600,16 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
     },
     summary,
     attention: {
-      overdue_tasks: overdueTaskCount[0]?.count ?? 0,
-      due_soon_tasks: dueSoonTaskCount[0]?.count ?? 0,
-      in_review_tasks: inReviewTaskCount[0]?.count ?? 0,
+      overdue_tasks: openTasks((row) => row.overdue),
+      due_soon_tasks: openTasks((row) => row.due_soon),
+      in_review_tasks: openTasks((row) => (row.status === 'in_review' ? row.count : 0)),
       pending_agent_actions: pendingActions[0]?.count ?? 0,
       top_tasks: attentionTasks.map((task) => (shown(task.assignee_id)
         ? task
         : { ...task, assignee_id: null, assignee_name: null })),
     },
     workload: {
-      open_tasks: openTaskCount[0]?.count ?? 0,
+      open_tasks: openTasks((row) => row.count),
       by_status: Object.fromEntries(statusRows.map((row) => [row.status, row.count])),
       by_owner: ownerRows.map((row) => (shown(row.assignee_id)
         ? { user_id: row.assignee_id, name: row.assignee_name ?? 'Unassigned', count: row.count }
@@ -675,7 +670,7 @@ teamRoutes.get('/', async (c) => {
         and ${personVisibleSql(viewer, sql`team_members.user_id`)})`,
       // A linked project or template a guest may not see is not counted.
       resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
-        and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
+        and ${teamResourceVisibleSql(user.id, user.org_id)})`,
       current_user_role: sql<string | null>`(
         select role::text from team_members
         where team_members.team_id = teams.id

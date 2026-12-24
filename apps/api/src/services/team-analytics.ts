@@ -63,7 +63,7 @@ export async function velocityCalculator(
           eq(projects.is_deleted, false),
           // Only tasks the viewer may see; with no viewer (a digest sent to
           // several people) no restricted task (lib/task-visibility.ts).
-          viewerUserId ? visibleTaskCondition(viewerUserId) : unrestrictedTaskCondition(),
+          viewerUserId ? visibleTaskCondition(viewerUserId, orgId) : unrestrictedTaskCondition(),
           ...(projectId ? [eq(tasks.project_id, projectId)] : []),
           ...conditions,
         ),

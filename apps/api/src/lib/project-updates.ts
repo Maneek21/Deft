@@ -40,7 +40,7 @@ import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visible
 import { plainMentionIds } from './plain-mentions.js';
 import { toPlainText } from './plain-text.js';
 import { canManageProjectLifecycle } from './project-lifecycle.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 
 export const projectUpdateSchema = z.strictObject({ health: z.enum(PROJECT_HEALTH), note: postgresTextSchema.default('') });
 export type ProjectUpdateInput = z.infer<typeof projectUpdateSchema>;
@@ -151,7 +151,7 @@ export async function projectHealthMarks(actor: Actor) {
   return db.select({ project_id: projects.id, health: newest.health, created_at: newest.created_at }).from(projects)
     .innerJoin(orgMembers, and(eq(orgMembers.org_id, projects.org_id), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true)))
     .innerJoinLateral(newest, sql`true`)
-    .where(and(eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false), eq(projects.is_archived, false), visibleProjectSql(actor.userId)));
+    .where(and(eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false), eq(projects.is_archived, false), visibleListedProjectSql(actor.userId, actor.orgId)));
 }
 
 async function viewOf(tx: CoreDatabaseTransaction, actor: Actor, access: Access, projectId: string, id: string): Promise<ProjectUpdateView | undefined> {
@@ -284,7 +284,7 @@ export async function latestProjectUpdateTexts(viewer: Actor, projectIds: string
     project_id: projects.id, health: newest.health, note: newest.note, author_id: newest.author_id,
     created_at: newest.created_at, edited_at: newest.edited_at, author_name: users.name,
   }).from(projects).innerJoinLateral(newest, sql`true`).innerJoin(users, eq(users.id, newest.author_id))
-    .where(and(eq(projects.org_id, viewer.orgId), inArray(projects.id, projectIds), eq(projects.is_deleted, false), visibleProjectSql(viewer.userId)));
+    .where(and(eq(projects.org_id, viewer.orgId), inArray(projects.id, projectIds), eq(projects.is_deleted, false), visibleListedProjectSql(viewer.userId, viewer.orgId)));
   if (!rows.length) return new Map<string, never>();
   const visible = await visiblePersonIds(await peopleViewer(viewer.orgId, viewer.userId));
   const shown = await peopleVisibleToAudience(audience, [...new Set(rows.map((row) => row.author_id))]);
