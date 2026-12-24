@@ -35,10 +35,12 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
     extract: { provider: 'openai', model: DEFAULT_DEFTY_OPENAI_MODEL },
   },
   openrouter: {
-    classify: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
-    summarize: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
-    reason: { provider: 'openrouter', model: 'openai/gpt-4o' },
-    extract: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
+    // Effort `none`: like GPT-4o and 4o mini before them (OpenAI retires both on
+    // 14 January 2027), these answer without thinking first. See callOpenAI.
+    classify: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
+    summarize: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
+    reason: { provider: 'openrouter', model: 'openai/gpt-6.2-sol', reasoning_effort: 'none' },
+    extract: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
   },
   ollama: {
     classify: { provider: 'ollama', model: 'llama3.1' },
@@ -307,6 +309,11 @@ async function callOpenAI(
     messages: apiMessages,
     max_tokens: params.maxTokens || 1024,
   };
+  // Thinking counts against max_tokens, which callers size for the answer alone
+  // (some ask for 256): a model that thinks by default could return no text.
+  if (config.provider === 'openrouter' && config.reasoning_effort === 'none') {
+    body.reasoning = { effort: 'none' };
+  }
 
   if (params.tools && params.tools.length > 0) {
     body.tools = convertToolsToOpenAIFormat(params.tools);

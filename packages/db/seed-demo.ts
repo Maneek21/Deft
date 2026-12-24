@@ -58,7 +58,7 @@ if (SEED_OPENAI_KEY && !ENCRYPTION_KEY) throw new Error('ENCRYPTION_KEY env requ
 
 type LLMProvider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
-type ModelRoute = { provider: LLMProvider; model: string; baseUrl?: string };
+type ModelRoute = { provider: LLMProvider; model: string; baseUrl?: string; reasoning_effort?: string };
 
 const MODEL_ROUTES: Record<LLMProvider, Record<LLMTask, ModelRoute>> = {
   anthropic: {
@@ -68,16 +68,16 @@ const MODEL_ROUTES: Record<LLMProvider, Record<LLMTask, ModelRoute>> = {
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
-    classify: { provider: 'openai', model: 'gpt-4o-mini' },
-    summarize: { provider: 'openai', model: 'gpt-4o-mini' },
+    classify: { provider: 'openai', model: 'gpt-5.6-sol' },
+    summarize: { provider: 'openai', model: 'gpt-5.6-sol' },
     reason: { provider: 'openai', model: 'gpt-5.6-sol' },
-    extract: { provider: 'openai', model: 'gpt-4o-mini' },
+    extract: { provider: 'openai', model: 'gpt-5.6-sol' },
   },
   openrouter: {
-    classify: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
-    summarize: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
-    reason: { provider: 'openrouter', model: 'openai/gpt-4o' },
-    extract: { provider: 'openrouter', model: 'openai/gpt-4o-mini' },
+    classify: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
+    summarize: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
+    reason: { provider: 'openrouter', model: 'openai/gpt-6.2-sol', reasoning_effort: 'none' },
+    extract: { provider: 'openrouter', model: 'openai/gpt-6-luna', reasoning_effort: 'none' },
   },
   ollama: {
     classify: { provider: 'ollama', model: 'llama3.1', baseUrl: ENV_OLLAMA_URL },

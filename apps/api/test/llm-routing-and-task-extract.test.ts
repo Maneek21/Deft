@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getModelConfig } from '../src/lib/llm.ts';
+import { getModelConfig, llm } from '../src/lib/llm.ts';
 import { buildDeterministicTaskTitle } from '../src/workers/handlers/task-extract.ts';
 
 test('llm defaults extract to OpenAI when only an org OpenAI key is configured', () => {
@@ -58,4 +58,29 @@ test('all OpenAI stage defaults use Sol while provider precedence and explicit r
   assert.equal(getModelConfig('classify', cfg).provider, 'anthropic');
   assert.equal(getModelConfig('extract', { api_keys: { openai: 'key' } }).model, 'gpt-5.6-sol');
   assert.equal(getModelConfig('reason', { ...cfg, ai_models: { reason: { provider: 'anthropic', model: 'pinned' } } }).model, 'pinned');
+});
+
+test('OpenRouter defaults name no model OpenAI retires in January 2027, and answer without thinking first', async (t) => {
+  const sent: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  });
+  const messages = [{ role: 'user' as const, content: 'hi' }];
+  const orgConfig = { api_keys: { openrouter: 'or-key' } };
+  const tasks = ['classify', 'summarize', 'reason', 'extract'] as const;
+  for (const task of tasks) await llm({ task, messages, maxTokens: 256, orgConfig });
+  assert.deepEqual(sent.map(({ model, max_tokens, reasoning }) => [model, max_tokens, reasoning]), [
+    ['openai/gpt-6-luna', 256, { effort: 'none' }],
+    ['openai/gpt-6-luna', 256, { effort: 'none' }],
+    ['openai/gpt-6.2-sol', 256, { effort: 'none' }],
+    ['openai/gpt-6-luna', 256, { effort: 'none' }],
+  ]);
+
+  // A route the workspace saved is sent as before: its own model, and no effort added to it.
+  sent.length = 0;
+  for (const route of [{ model: 'mistralai/mistral-large' }, { model: 'openai/gpt-5.4-mini', reasoning_effort: 'low' }]) {
+    await llm({ task: 'extract', messages, orgConfig: { ...orgConfig, ai_models: { extract: { provider: 'openrouter', ...route } } } });
+  }
+  assert.deepEqual(sent.map(({ model, reasoning }) => [model, reasoning ?? null]), [['mistralai/mistral-large', null], ['openai/gpt-5.4-mini', null]]);
 });
