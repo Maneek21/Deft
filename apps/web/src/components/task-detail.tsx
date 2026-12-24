@@ -289,6 +289,8 @@ type Props = {
   projectPrefix: string;
   /** Set while the list behind the task does not hold it: a new value for each time the list was read. */
   unlisted?: object;
+  /** Called when the task is on the screen, or why it is not. */
+  onShown?: () => void;
   onClose: () => void;
   onUpdated: (task: Task) => void;
   onDuplicate?: (taskId: string) => void;
@@ -905,7 +907,7 @@ function TaskWorkRecordHandoffSection({
   );
 }
 
-export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
+export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
   const router = useRouter();
@@ -1223,6 +1225,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onClose, onUpdated
   useEffect(() => {
     void openTask();
   }, [openTask]);
+  useEffect(() => { if (settledTaskId === taskId) onShown?.(); }, [settledTaskId, taskId, onShown]);
 
   // Another task: nothing of the last one stays in the parts that load on their own.
   useEffect(() => {
