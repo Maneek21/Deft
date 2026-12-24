@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useLinkToken } from '@/lib/use-link-token';
-import { postOrSay } from '@/lib/auth-request';
+import { COULD_NOT_REACH, postOrSay } from '@/lib/auth-request';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -19,6 +19,8 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // After a try without an answer the password may be saved and the link used up, so the advice stays.
+  const [unanswered, setUnanswered] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,6 +38,7 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
 
     setLoading(true);
     const problem = await postOrSay(`${API_URL}/api/auth/reset-password`, { token, password }, (_status, said) => said ?? 'Reset failed');
+    if (problem === COULD_NOT_REACH) setUnanswered(true);
     if (problem) setError(problem);
     else setSuccess(true);
     setLoading(false);
@@ -84,6 +87,12 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
+            {unanswered && (
+              <AuthAlert tone="info" role="status">
+                <p>Your new password may already be saved. Try to sign in with it first.</p>
+                <Link href="/login" className={`text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>Go to sign in</Link>
+              </AuthAlert>
+            )}
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="reset-password" className="deft-label">
