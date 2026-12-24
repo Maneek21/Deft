@@ -7,8 +7,9 @@
 // a page they can open. Capture receipts are never read here; the server
 // checks them and lists their pages as sources.
 //
-// Each message is asked about once, when it is first shown, so a new message
-// is one read about that message (lib/knowledge-dot-reads.ts).
+// Each message read from the server is asked about once, when it is first
+// shown. One that arrives live, or that this person just sent, is not: the
+// next read of all of them includes it (lib/knowledge-dot-reads.ts).
 //
 // The chat's room hears a notice when a page is saved, changed or removed
 // ('knowledge:created' | 'knowledge:updated' | 'knowledge:deleted': page id,
@@ -26,6 +27,7 @@ import {
   knowledgeSourcesUrl,
   noticeConcernsChat,
   sameKnowledgeMarks,
+  type KnowledgeChangeNotice,
   type KnowledgeMark,
   type KnowledgeSource,
 } from '@/lib/knowledge-dot';
@@ -58,6 +60,8 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
   marks: Marks;
   /** Reads the sources again now, e.g. after this person's own Save to Knowledge. */
   refresh: () => void;
+  /** This person's own message was just accepted by the server. Call before it is shown. */
+  sent: (messageId: string) => void;
 } {
   const [held, setHeld] = useState(NOTHING_HELD);
   const reads = useRef<KnowledgeDotReads | null>(null);
@@ -91,7 +95,12 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
     };
     // Checked again each REFRESH_MS at the latest, so a read that failed is not left for the longer wait.
     const check = setInterval(() => { if (dots.missed) wait(); }, REFRESH_MS);
+    const onMessage = (message: { id?: unknown; space_id?: unknown } | null) => {
+      if (message && message.space_id === spaceId && typeof message.id === 'string') dots.arrived(message.id);
+    };
     const onChanged = (notice: unknown) => {
+      const about = (notice as Partial<KnowledgeChangeNotice> | null)?.source_message_id;
+      if (typeof about === 'string') dots.notice(about);
       if (noticeConcernsChat(notice, spaceId, shown.current)) refreshNow();
     };
     const onDeleted = (notice: unknown) => {
@@ -110,6 +119,7 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
     if (socket) {
       socket.on('connect', onConnect);
       socket.on('disconnect', wait);
+      socket.on('message:new', onMessage);
       socket.on('knowledge:created', onChanged);
       socket.on('knowledge:updated', onChanged);
       socket.on('knowledge:deleted', onDeleted);
@@ -129,6 +139,7 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
       if (socket) {
         socket.off('connect', onConnect);
         socket.off('disconnect', wait);
+        socket.off('message:new', onMessage);
         socket.off('knowledge:created', onChanged);
         socket.off('knowledge:updated', onChanged);
         socket.off('knowledge:deleted', onDeleted);
@@ -146,5 +157,7 @@ export function useMessageKnowledge(spaceId: string | null | undefined, messageI
     for (const refreshNow of [...(spaceId ? openChats.get(spaceId) ?? [] : [])]) refreshNow();
   }, [spaceId]);
 
-  return { marks: held.spaceId === spaceId ? held.marks : NO_MARKS, refresh };
+  const sent = useCallback((messageId: string) => { reads.current?.arrived(messageId); }, []);
+
+  return { marks: held.spaceId === spaceId ? held.marks : NO_MARKS, refresh, sent };
 }

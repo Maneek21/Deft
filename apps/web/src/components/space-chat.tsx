@@ -795,7 +795,7 @@ export function SpaceChat({
 
   // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
   const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   // Load user's saved/bookmarked message IDs for this space
   useEffect(() => {
@@ -1574,8 +1574,9 @@ export function SpaceChat({
   // The server accepted a message of this room, wherever the person was meanwhile.
   useEffect(() => outbox.listen(() => {}, (created, documentIds) => {
     if (documentIds.length > 0) setPostingPrompts((current) => ({ ...current, [created.id]: documentIds }));
+    noteOwnMessage(created.id);
     setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
-  }), [outbox]);
+  }), [outbox, noteOwnMessage]);
 
   // From the box of the room as it was drawn last, when Send is pressed. It can be posted after another room took the
   // screen: then what is on screen, its rows and its scrolling are not this message's.
