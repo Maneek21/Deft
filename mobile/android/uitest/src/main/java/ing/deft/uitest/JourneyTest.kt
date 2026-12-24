@@ -659,12 +659,17 @@ class JourneyTest {
         device.findObjects(By.pkg(APP)).mapNotNull { it.text ?: it.contentDescription }.filter { it.isNotBlank() }.joinToString("|").take(500)
     }.getOrDefault("?")
 
-    /** The process of the app's web view; the browser has others, under its own name. */
-    private fun pageProcess(): String? = shell("ps -A -o PID,NAME").lines().map { it.trim().split(Regex("\\s+")) }
-        .firstOrNull { it.size > 1 && "webview" in it[1] && "sandboxed_process" in it[1] }?.first()
+    /** Every web view on the phone has a process of the same name; the phone knows which one serves this app. */
+    private fun pageProcess(): String? = shell("dumpsys activity services").split("* ServiceRecord{")
+        .filter { "SandboxedProcessService" in it && APP in it }
+        .firstNotNullOfOrNull { Regex("""\bapp=ProcessRecord\{\S+ (\d+):""").find(it)?.groupValues?.get(1) }
 
     private fun endPageProcess() {
-        val process = waitFor("the page's process") { pageProcess() }
+        val process = try {
+            waitFor("the page's process") { pageProcess() }
+        } catch (error: AssertionError) {
+            throw AssertionError("${error.message?.take(60)}: ${shell("dumpsys activity services").lines().filter { "Sandboxed" in it }.joinToString("|") { it.trim() }.take(1500)}")
+        }
         shell("kill -9 $process")
         waitFor("its end") { (pageProcess() != process).takeIf { it } }
     }
