@@ -441,6 +441,21 @@ test('Settings → Links outside: why a link doesn’t work, and a file in the t
   await tab.context().close();
 });
 
+test('Settings → Links outside: the link to a doc of someone who left has their name with (left), and says the doc was moved or is in the trash', async () => {
+  const doc = (id: string, more: object) => ({ ...link(id, { works: false, kept: true, maker_left: true, moved: false }), kind: 'document', copied_at: inDays(-1), open_count: 0, last_opened_at: null, in_trash: false, document_id: null, document_title: null, ...more });
+  const { tab } = await openPage(browser, '/settings/links', () => ({ body: { enabled: true, next: null, links: [
+    doc('a', { moved: true, document_id: 'd-a', document_title: 'Depot plan' }), doc('b', { in_trash: true }),
+  ] } }), { role: 'admin', phone: true });
+  const rows = tab.locator('[data-workspace-link]');
+  await rows.first().waitFor();
+  const [moved, trashed] = await rows.allInnerTexts();
+  assert.match(moved!, /^Depot plan[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now: this doc was moved to another drive\./);
+  assert.match(trashed!, /^A doc in the trash[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now/);
+  assert.equal(await rows.nth(1).getByRole('button', { name: 'Turn off the link to A doc in the trash, made by Omar Fenwick (left)' }).count(), 1);
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  await tab.context().close();
+});
+
 test('Settings → Links outside: every link, no name for a file that can’t be opened, the switch, Turn off and more pages', async () => {
   const state = { enabled: true, gone: new Set<string>() };
   const row = (id: string, name: string | null) => ({ ...link(id), file_id: name ? `f-${id}` : null, file_name: name });
