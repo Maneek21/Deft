@@ -21,6 +21,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import './globals.css';
 import { Providers } from './providers';
 import { DEFT_APP_NAME, DEFT_ICON_PATH, DEFT_THEME_COLOR, DEFT_THEME_COLOR_LIGHT } from '@/lib/web-app-identity';
+import { DEFT_APP_MARK_SCRIPT } from '@/lib/deft-app-bridge';
 import { THEME_FIRST_PAINT_SCRIPT } from '@/lib/theme-first-paint';
 
 // The two weights every page shows first, asked for with the page itself. The build gives each file one address, the
@@ -60,6 +61,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* The person's theme, on <html> before the first paint (lib/theme-first-paint.ts). A constant: nothing
             from a request or a person is ever put into it. Without it the page is dark until the bundle runs. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_FIRST_PAINT_SCRIPT }} />
+        {/* Inside the phone app: a mark on <html> before the first paint (lib/deft-app-bridge.ts). A constant too. */}
+        <script dangerouslySetInnerHTML={{ __html: DEFT_APP_MARK_SCRIPT }} />
         {FIRST_FONTS.map((href) => <link key={href} rel="preload" as="font" type="font/woff2" crossOrigin="anonymous" href={href} />)}
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         {/* Older iPhone Safari reads only the apple- prefixed tag for Add to
