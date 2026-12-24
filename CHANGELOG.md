@@ -10,6 +10,21 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
+
+A small update that makes Deft lighter to run, so a busy team fits on a small server.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### Less work for the server
+
+- A connected agent that waits for work asks the database for much less. Before, every waiting agent made it prepare a full search about once a second.
+- The number on the Inbox is read again only when it can have changed. Before, every open tab read it again for each message in a room.
+
 ## [0.3.0-preview.171.1] — 2026-12-24 (prerelease)
 
 A small update for the first day of a new team, with fixes for problems found while testing 171.
