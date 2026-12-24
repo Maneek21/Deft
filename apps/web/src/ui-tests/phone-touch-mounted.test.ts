@@ -16,9 +16,11 @@ const ORIGIN = 'http://127.0.0.1';
 
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import Connections from './src/app/(app)/settings/mcp-access/page';
 import Profile from './src/app/(app)/settings/profile/page';
 import Rules from './src/app/(app)/settings/workflows/page';
 import Usage from './src/app/(app)/settings/usage/page';
+import { AppHeaderProvider } from './src/components/app-header-context';
 import { DocumentImportDialog } from './src/components/documents/document-import-dialog';
 import { PersonalAgentsCard } from './src/components/personal-agents-card';
 import { TaskImportDialog } from './src/components/task-import-dialog';
@@ -26,6 +28,8 @@ import { TemplateEditorDialog } from './src/components/template-editor-dialog';
 const nothing = () => {};
 const VIEWS = {
   agents: () => createElement(PersonalAgentsCard),
+  // As in the app: the page is as tall as the screen and scrolls inside.
+  connections: () => createElement(AppHeaderProvider, null, createElement('main', { style: { height: '100dvh' } }, createElement(Connections))),
   documents: () => createElement(DocumentImportDialog, { open: true, defaultDriveId: 'd1', scope: 'phone', onClose: nothing, onImported: nothing }),
   profile: () => createElement(Profile),
   rules: () => createElement(Rules),
@@ -42,7 +46,7 @@ before(async () => {
   css = await appStyles(['src/app/(app)/settings', 'src/components']);
   const result = await build({
     stdin: { contents: ENTRY, resolveDir: web, loader: 'tsx' },
-    bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty' },
+    bundle: true, write: false, platform: 'browser', format: 'iife', logLevel: 'silent', jsx: 'automatic', loader: { '.css': 'empty', '.module.css': 'local-css' }, outdir: 'out',
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' }, define: { 'process.env.NODE_ENV': '"test"' },
     alias: { 'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'), '@': path.join(web, 'src') },
     plugins: [{ name: 'boundaries', setup(b: any) {
@@ -67,7 +71,7 @@ before(async () => {
           fetch: (path, options) => answer(options?.method ?? 'GET')(path), getAccessToken: () => null };` }));
     } }],
   });
-  js = result.outputFiles[0].text;
+  js = result.outputFiles.find((file: { path: string }) => file.path.endsWith('.js')).text;
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
@@ -144,11 +148,12 @@ const CHECK = {
 };
 const DAYS = Array.from({ length: 30 }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 24 + i)).toISOString().slice(0, 10), answers: 1, tokens_in: 100, tokens_out: 10 }));
 const AGENT = { id: 'a1', user_id: 'u1', program: 'claude', name: 'Claude (Ines)', slug: 'claude-ines', is_active: true, paused_by_admin: false, status: { state: 'setup_required', title: 'Not connected', detail: '' }, daily_action_count: 0, max_daily_actions: 50 };
+const PERSONAL = { enabled: true, can_connect: true, can_change_setting: false, programs: [{ id: 'claude', name: 'Claude' }], agents: [AGENT], mcp_url: `${ORIGIN}/mcp`, channel_url: `${ORIGIN}/channel` };
 const FOLDS: Array<[string, string, object, string | RegExp]> = [
   ['the ignored columns of a CSV', 'tasks', { 'POST /api/task-imports/check': CHECK, '/api/task-imports': { imports: [] } }, /^Ignored: Colour/],
   ['how to get a zip of docs', 'documents', { '/api/drives': { drives: [] } }, 'How to get a zip of your docs'],
   ['each day of Usage', 'usage', { '/api/usage': { resets_at: '2026-12-24T00:00:00Z', agents: [], defty: { timezone: 'UTC', days: DAYS, models: [{ model: 'm', answers: 30, tokens_in: 3000, tokens_out: 300 }] } } }, 'Each day as a table'],
-  ['starting your own agent', 'agents', { '/api/personal-agents': { enabled: true, can_connect: true, can_change_setting: false, programs: [{ id: 'claude', name: 'Claude' }], agents: [AGENT], mcp_url: `${ORIGIN}/mcp`, channel_url: `${ORIGIN}/channel` } }, /^(Setup steps|Start it again)/],
+  ['starting your own agent', 'agents', { '/api/personal-agents': PERSONAL }, /^(Setup steps|Start it again)/],
 ];
 for (const [what, view, data, words] of FOLDS) {
   test(`a line that folds out, ${what}: 44 px on a phone, 28 with a mouse`, async (t) => {
@@ -189,4 +194,16 @@ test('the title of a document stays a title on a phone turned sideways', async (
   const page = await open(t, 'rules', RULES, { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
   await page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<textarea class="deft-doc-title" aria-label="Title"></textarea>'); });
   assert.equal(await page.getByLabel('Title').evaluate((el: Element) => getComputedStyle(el).fontSize), '32px');
+});
+
+test('Personal AI connections: only the page scrolls, never the app with its bar', async (t) => {
+  const token = { id: 't1', name: 'My laptop', token_prefix: 'deft_abc', scopes: ['read:workspace'], last_used_at: null, created_at: '2026-12-01T00:00:00Z', recent_actions: [] };
+  // Low, so that the search field is under the edge, as it is below an open list of setup steps.
+  for (const screen of [{ ...PHONE, viewport: { width: 390, height: 300 } }, { viewport: { width: 1280, height: 300 } }]) {
+    const page = await open(t, 'connections', { '/api/mcp-access/tokens': { is_guest: false, tokens: [token] }, '/api/oauth/readiness': { https_ready: false }, '/api/personal-agents': PERSONAL }, screen);
+    const search = page.getByRole('searchbox', { name: 'Search connections' });
+    await search.waitFor();
+    assert.ok((await search.boundingBox())!.y > 300);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight), 0);
+  }
 });

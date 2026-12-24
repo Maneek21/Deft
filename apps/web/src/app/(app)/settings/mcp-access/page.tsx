@@ -1078,7 +1078,7 @@ export default function McpAccessPage() {
                 </p>
               )}
               <div className="mb-4 flex gap-3">
-                <label className="min-w-0 flex-1">
+                <label className="relative min-w-0 flex-1">
                   <span className="sr-only">Search connections</span>
                   <input
                     type="search"
