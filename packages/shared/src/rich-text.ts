@@ -519,6 +519,24 @@ export function taskDescriptionText(value: string | null | undefined): string {
   return blocks ? htmlToText(blocks.join(''), { blockSeparator: '\n' }).trim() : value;
 }
 
+/**
+ * A description as plain text that keeps its shape: a gap between paragraphs and a dash before each list item. Its
+ * formatting, links and pictures are left out. plainTextToHtml(result) reads the same again.
+ */
+export function descriptionToPlainText(value: string | null | undefined): string {
+  if (!value) return '';
+  const blocks = richDescriptionBlocks(value.trim());
+  if (!blocks) return value;
+  const marked = blocks.join('')
+    .replace(/<\/p>\s*<p(?:\s[^>]*)?>/gi, '</p>\uE000<p>')
+    .replace(/<li(?:\s(?:"[^"]*"|'[^']*'|[^>"'])*)?>/gi, '$&\uE001');
+  return htmlToText(marked, { blockSeparator: '\n' })
+    .replace(/\s*\uE000\s*/g, '\n\n')
+    .replace(/\uE001\s*/g, '- ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** A picture can be the entire description, even though it has no plain text. */
 export function hasTaskDescription(value: string | null | undefined): boolean {
   if (!value) return false;

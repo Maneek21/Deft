@@ -45,7 +45,7 @@ import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
 import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai-key-check.js';
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
-import { calendarDayInZone, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
   attachUntrustedContextToCurrentUserMessage,
@@ -1367,7 +1367,7 @@ export async function runAgentQuery(params: {
   // Persist durable notes for agent employees
   if (params.durableNotes !== false && agentEmployeeId && responseText && responseText.length > 100) {
     try {
-      const noteKey = `findings:${new Date().toISOString().slice(0, 10)}`;
+      const noteKey = `findings:${calendarDayInZone(await getOrgTimezone(orgId))}`;
       await db.insert(agentMemory).values({
         id: crypto.randomUUID(),
         org_id: orgId,

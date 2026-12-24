@@ -9,12 +9,17 @@
     "./schema": "./src/schema.ts",
     "./documents": "./src/documents-schema.ts",
     "./drive-files": "./src/drive-file-schema.ts",
+    "./drive-file-links": "./src/drive-file-link-schema.ts",
     "./channel-hooks": "./src/channel-hook-schema.ts",
     "./ics-publish-tokens": "./src/ics-publish-token-schema.ts",
     "./seat-statements": "./src/seat-statement-schema.ts",
     "./two-step": "./src/two-step-schema.ts",
     "./note-files": "./src/note-file-schema.ts",
-    "./user-appearance": "./src/user-appearance-schema.ts"
+    "./user-appearance": "./src/user-appearance-schema.ts",
+    "./account-mail": "./src/account-mail-schema.ts",
+    "./storage-warnings": "./src/storage-warning-schema.ts",
+    "./agent-schedules": "./src/agent-schedule-schema.ts",
+    "./task-imports": "./src/task-import-schema.ts"
   },
   "scripts": {
     "assert-fresh": "tsx scripts/assert-fresh.ts",

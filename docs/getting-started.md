@@ -18,6 +18,37 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 
 Open `http://localhost:3000`. The first account becomes the workspace owner. Create a space and a task to confirm the workspace path. Use the [self-hosting guide](self-hosting.md) for HTTPS, backups, immutable image digests, and upgrades.
 
+## Reuse a project's tasks
+
+Members, admins and owners can turn the tasks of a project into a template:
+
+1. Open the project in **Tasks**, open the menu beside **New task** and choose **Save as template**.
+2. Choose up to 200 tasks, subtasks included. The open ones are already chosen.
+3. Check the preview. It shows everything that is stored: titles, descriptions as plain text, status, priority, labels, estimates, subtasks and due dates as days from the start. People, comments, files, activity, dependencies and links are left out.
+
+Everyone in the workspace except guests can see the template. Its author, admins
+and owners can change, duplicate or delete it in **Settings → Task templates**.
+Built-in templates cannot be changed; duplicate one and change the copy.
+
+To use a template, choose **New task**, then **from template**, or apply it from
+Settings. Pick the start date and check the due dates before you apply it.
+Deleting a template leaves the tasks made from it in place.
+
+## Find messages and files
+
+Open search with **Ctrl+K** (**⌘K** on a Mac). It finds files in drives by name, not by what is in them, and only files you can open. A file in the trash is not found.
+
+To search only messages, choose **From**, **In**, **Before** or **After** under the search box, or type the filter:
+
+| Type | To find messages |
+|---|---|
+| `from:me`, `from:asha`, `from:"Asha Rao"` | from one person |
+| `in:general`, `in:"spring launch"` | in one space |
+| `after:2026-12-01` | from that day on |
+| `before:2026-12-31` | up to and including that day |
+
+Days are in your time zone. Choose a suggestion while you type, or put a name with spaces in quotes. If a name fits several people or spaces, Deft asks which one. A filter works without other words: it lists the matching messages, newest first. To remove a filter, choose it again, or press Backspace at the start of the search box. Direct messages are searched too, but `in:` takes only spaces.
+
 ## Connect an AI client
 
 Start a workspace first. Sign in as the person whose permissions the client should use, open **Settings → Personal AI connections**, and choose your client. For a token connection, select the smallest set of permissions you need. Copy the generated endpoint (`https://<your-api-host>/api/mcp/v1`) and token into a client that supports streamable HTTP MCP and bearer headers.

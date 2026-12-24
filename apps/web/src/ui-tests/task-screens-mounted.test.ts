@@ -139,8 +139,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string } };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {} }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -153,8 +153,9 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
   await page.evaluate((data: any) => {
     (window as any).__deftTestData = data;
     (window as any).__deftOffline = data.offline;
+    (window as any).__deftTestUser = data.user;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   await page.addScriptTag({ content: js });
   return { page, errors };
@@ -205,6 +206,41 @@ test('a folded column is a 44 px strip that takes a dropped card and opens with 
   await page.keyboard.press('Enter');
   await column(page, 'cancelled').getByRole('button', { name: 'Fold Cancelled' }).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tasks:folded-columns')!)), [], 'the choice is remembered');
+});
+
+test('Import CSV is in a project, on My Tasks and where there is no project yet, and not in a project that takes no tasks from this person', async (t) => {
+  const { page } = await open(t);
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  assert.equal(await page.getByLabel('Add the tasks to').inputValue(), 'p1');
+  const { page: mine } = await open(t, { at: '/tasks?view=my' });
+  await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
+  const { page: none } = await open(t, { at: '/tasks', projects: [], tasks: [] });
+  await none.getByRole('button', { name: 'Import tasks from CSV' }).waitFor();
+  const { page: seen } = await open(t, { projects: [{ ...PROJECT, can_add_tasks: false }] });
+  await seen.locator('[data-task-card="t4"]').first().waitFor();
+  assert.equal(await seen.getByRole('button', { name: 'Import CSV' }).count(), 0);
+});
+
+test('on a phone Import CSV is in the menu of a project beside Save as template, and a button on My Tasks', async (t) => {
+  const { page } = await open(t, { width: 390 });
+  await page.getByRole('button', { name: 'Project actions' }).click();
+  await page.getByRole('menuitem', { name: 'Save as template' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Import CSV' }).count(), 0);
+  await page.getByRole('menuitem', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  assert.equal(await page.getByLabel('Add the tasks to').inputValue(), 'p1');
+  const { page: mine } = await open(t, { at: '/tasks?view=my', width: 390 });
+  await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
+});
+
+test('Import CSV on an address that names no project is there only for someone it works for', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=gone' });
+  await page.getByRole('button', { name: 'Import CSV' }).click();
+  await page.getByRole('dialog', { name: 'Import tasks from CSV' }).waitFor();
+  const { page: guest } = await open(t, { at: '/tasks?project=gone', user: { role: 'guest' }, projects: [{ ...PROJECT, can_add_tasks: false }] });
+  await guest.getByText('This project or task is not here').waitFor();
+  assert.equal(await guest.getByRole('button', { name: 'Import CSV' }).count(), 0);
 });
 
 test('projects that cannot load say so with a Retry, and never offer a first project', async (t) => {
@@ -487,6 +523,105 @@ test('Next moves when its rows are there; a page that fails says so and offers R
   assert.equal(await page.getByText('That page did not load.').count(), 0);
   await page.getByRole('button', { name: 'Previous', exact: true }).click();
   await page.getByText('Page 1 · 3 tasks').waitFor();
+});
+
+const EXPORT = '/api/tasks/table/export';
+/** Answers the export with a file, or with `refusal`; keeps it back until `letGo`. */
+const answerExport = (page: any, refusal?: { status: number; body: unknown }) => page.evaluate(([path, no]: any[]) => {
+  const w = window as any;
+  const rest = w.__deftApiOverride;
+  const held = new Promise((resolve) => { w.__deftLetGo = resolve; });
+  w.__deftApiOverride = (method: string, bare: string, full: string) => bare !== path ? rest(method, bare, full) : held.then(() => no
+    ?? new Response('\uFEFFKey,Title\r\nFEST-4,Saddle stitch and trim\r\n', { headers: { 'Content-Disposition': `attachment; filename="harbor-tasks-2026-12-23.csv"; filename*=UTF-8''harbor-lit-tasks-2026-12-23.csv` } }));
+}, [EXPORT, refusal ?? null]);
+const exportQuery = (page: any) => page.evaluate((path: string) => Object.fromEntries(new URLSearchParams((window as any).__deftApiCalls.find((c: any) => c.path.startsWith(path)).path.split('?')[1])), EXPORT);
+
+test('Export CSV sends the filters and the sort of the table, says it is busy, and saves the file once', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&status=todo&priority=p1' });
+  await answerExport(page);
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  const button = page.getByRole('button', { name: 'Export CSV' });
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const busy = page.getByRole('button', { name: 'Exporting...' });
+  await busy.waitFor();
+  assert.equal(await busy.getAttribute('aria-busy'), 'true');
+  assert.ok(await busy.evaluate((el: Element) => el === document.activeElement), 'the keyboard stays on it');
+  await page.keyboard.press('Enter');
+  assert.equal(await sent(page, 'GET', EXPORT), 1, 'a second press starts nothing');
+  assert.equal(await page.evaluate((path: string) => (window as any).__deftApiCalls.find((c: any) => c.path.startsWith(path)).once, EXPORT), true, 'and a lost connection repeats nothing');
+  const { tz, ...asked } = await exportQuery(page);
+  assert.ok(tz);
+  assert.deepEqual(asked, { project_id: 'p1', status: 'todo', priority: 'p1', sort: 'title:asc:last' });
+  const download = page.waitForEvent('download');
+  await letGo(page);
+  assert.equal((await download).suggestedFilename(), 'harbor-lit-tasks-2026-12-23.csv');
+  await page.getByText('Tasks exported to harbor-lit-tasks-2026-12-23.csv').waitFor();
+  await button.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an export that has nothing in it, is too large or fails says so', async (t) => {
+  for (const [status, body, shown] of [
+    [422, { error: 'No tasks match. Change the filters and try again.', code: 'NOTHING_TO_EXPORT' }, 'No tasks match. Change the filters and try again.'],
+    [422, { error: 'This is more than 10,000 tasks, subtasks included. Add a filter, then export again.', code: 'EXPORT_TOO_LARGE' }, 'This is more than 10,000 tasks'],
+    [503, { error: 'Other exports are running. Wait a moment, then try again.', code: 'EXPORT_BUSY' }, 'Other exports are running. Wait a moment, then try again.'],
+    [500, { error: 'Unavailable', code: 'INTERNAL_ERROR' }, 'The export did not finish. Try again.'],
+  ] as const) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=table' });
+    await answerExport(page, { status, body });
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    await letGo(page);
+    await page.getByRole('region', { name: 'Messages' }).getByText(shown).waitFor();
+    await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  }
+});
+
+test('Export CSV is on the Table view and My Tasks, also on a phone, and nowhere else', async (t) => {
+  for (const [at, width, shown] of [['view=table&project=p1', 390, 1], ['view=my', 390, 1], ['view=my', 1190, 1], ['view=board&project=p1', 1190, 0], ['view=calendar&project=p1', 1190, 0]] as const) {
+    const { page } = await open(t, { at: `/tasks?${at}`, width });
+    await page.getByRole('button', { name: 'Priority', exact: true }).first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Export CSV' }).count(), shown, `${at} at ${width}`);
+    if (at !== 'view=my') continue;
+    await answerExport(page);
+    await page.getByRole('button', { name: 'Export CSV' }).click();
+    await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+    const { tz: _tz, ...asked } = await exportQuery(page);
+    assert.deepEqual(asked, { mine: 'true', group: 'project:asc' });
+  }
+});
+
+test('the export of My Tasks has no sort, also after a project was sorted', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('sort=title')));
+  await goTo(page, '/tasks?view=my');
+  await page.getByRole('region', { name: 'Harbor Lit Fest' }).waitFor();
+  await answerExport(page);
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+  const { tz: _tz, ...asked } = await exportQuery(page);
+  assert.deepEqual(asked, { mine: 'true', group: 'project:asc' });
+});
+
+test('My Tasks shows, counts and moves a task where this person is a further assignee, until they are taken off it', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?view=my', keeps: true, tasks: [
+    { ...task(4, 'Saddle stitch and trim', 'todo'), assignee_id: 'u-priya' }, { ...task(3, 'Print run on Press 2', 'in_progress'), assignee_id: 'u-rahul' },
+  ] });
+  const board = page.getByRole('region', { name: 'Harbor Lit Fest' });
+  await card(page, 't3').waitFor();
+  await board.getByText('2 tasks', { exact: true }).waitFor();
+  await page.locator('header, main, #panel').getByText('2 tasks').first().waitFor();
+  await dropOn(page, 't3', 't4');
+  await page.mouse.up();
+  await column(page, 'todo').locator('[data-task-card="t3"]').waitFor();
+  assert.equal(await page.evaluate(() => (window as any).__deftLastPatch.status), 'todo');
+  await page.waitForTimeout(300);
+  await changed(page, 't3', null);
+  await card(page, 't3').waitFor({ state: 'detached' });
+  await changed(page, 't4', null);
+  await page.getByText('No tasks assigned to you').waitFor();
+  assert.deepEqual(errors, []);
 });
 
 test('Escape while dragging puts the card back, and closes nothing else', async (t) => {

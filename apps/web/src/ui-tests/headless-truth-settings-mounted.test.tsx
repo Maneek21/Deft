@@ -17,6 +17,7 @@ const fixtures: Record<string, string> = {
   './page.module.css': `import * as styles from './src/app/(app)/settings/mcp-access/page.module.css'; export default styles;`,
   'next/link': 'export default function Link({ href, children }) { return <a href={href}>{children}</a> }',
   '@/components/app-header-context': 'export function useSetPageContext() {}',
+  '@/components/personal-agents-card': 'export const PersonalAgentsCard = () => null;',
   '@/lib/api': `export const api = { get: async path => Response.json(path === '/api/oauth/readiness'
     ? { https_ready: true, mcp_endpoint_url: 'https://workspace.example.test/api/mcp/v1' }
     : { is_guest: false, tokens: [], grants: [], revoked_tokens: [], revoked_grants: [] }) };`,

@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import { ConfirmEmailLine } from '@/components/confirm-email';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { formatMessageTime, formatFullDateLong } from '@/lib/time';
@@ -631,6 +632,7 @@ function DashboardBody() {
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
       <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
+        <ConfirmEmailLine closable />
         <Hero
           onStandup={handleStandup}
           standupGenerating={standupGenerating}

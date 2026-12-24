@@ -1,3 +1,5 @@
+import { employeeOwnerSql } from './agent-owner-rule.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
@@ -2582,13 +2584,13 @@ async function executeToolCallFor(
           updated_at: agentEmployees.updated_at,
         })
         .from(agentEmployees)
-        .where(
-          status_filter === 'active'
-            ? and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true))
-            : status_filter === 'paused'
-              ? and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, false))
-              : eq(agentEmployees.org_id, orgId),
-        )
+        .where(and(
+          eq(agentEmployees.org_id, orgId),
+          status_filter === 'active' ? eq(agentEmployees.is_active, true)
+            : status_filter === 'paused' ? eq(agentEmployees.is_active, false) : undefined,
+          // Somebody else's own Claude or Codex is not listed here.
+          sql`(NOT ${personalAgentRowSql} OR ${employeeOwnerSql(orgId)} = ${_userId})`,
+        ))
         .orderBy(desc(agentEmployees.created_at));
 
       const employees = await query;

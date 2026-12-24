@@ -87,6 +87,9 @@ test('a prefix takes two to six letters, typed or pasted', () => {
   assert.equal(projectPrefixFrom('beacon'), 'BEACON');
   assert.equal(projectPrefixFrom('  Beacon launch '), 'BEACON', 'spaces around a pasted word cost no letters');
   assert.equal(projectPrefixFrom('q4'), 'Q4');
+  assert.equal(projectPrefixFrom('r&d-x'), 'RDX', 'only letters and digits');
+  assert.equal(projectPrefixFrom('été'), 'ETE');
+  assert.equal(projectPrefixFrom('((--'), '');
 });
 
 test('the line under the project name counts tasks and names the most pressing dates', () => {

@@ -29,7 +29,11 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## AI and agents
 
-- Only workspace owners and admins can create agents. An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
+- Only workspace owners and admins can create shared agents. Every member can connect one [Claude Code and one Codex of their own](agent-bridge.md#your-own-claude-and-codex); guests cannot.
+- Your own Claude or Codex has fixed settings: it proposes changes for your approval and takes at most 50 actions a day. It has no apps, app records, connected tools, webhooks, triggers or schedules, and it does not run plans. Team details and workloads, calendar events and work records are not available to it either.
+- Your own Claude or Codex writes messages only where you asked it. In a direct message with you, it cannot post to a room or change a room's page; ask it in that room instead. It proposes a workspace page only in a room that everyone who can read the page is in.
+- Before going back to 171, turn **Personal agents** off under **Agent employees** and pause the ones that are connected. 171 does not know the switch or these limits.
+- An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
 - When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
 - Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
@@ -62,12 +66,14 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
 - Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- Guests see only the built-in task templates, not the workspace's own. A label a template needs that the workspace lacks is left out when a guest applies it. Descriptions in a template are plain text.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
+- **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
-- Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
+- Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares. A hosted workspace emails invitations, address confirmations, password resets to confirmed addresses, and one late email about unread messages. These emails carry no names and no message text.
 
 ## MCP and external tools
 

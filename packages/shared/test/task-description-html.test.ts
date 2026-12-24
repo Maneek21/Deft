@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasTaskDescription, htmlToText, isRichText, plainTextToHtml, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
+import { descriptionToPlainText, hasTaskDescription, htmlToText, isRichText, plainTextToHtml, taskDescriptionHtml, taskDescriptionText } from '../src/rich-text.js';
 import { repeatedOpenings } from './helpers/chat-text-fixtures.js';
 import { descriptionImports, literalDescriptions } from './helpers/description-imports.js';
 
@@ -147,4 +147,21 @@ test('editor attributes may contain quoted comparisons', () => {
     assert.equal(taskDescriptionHtml(html), html);
   }
   assert.equal(taskDescriptionText('<p><a href="/help" title="1 < 2">Read</a></p>'), 'Read');
+});
+
+test('a description as plain text keeps its paragraphs and lists and reads the same after a round trip', () => {
+  const html = '<h2>Plan</h2><p>First <strong>line</strong><br>second</p><p></p><p>See <a href="https://example.com/x">notes</a></p>'
+    + '<ul><li><p>One</p></li><li data-checked="true"><label><input type="checkbox" checked></label><div><p>Two</p></div></li></ul><img src="/files/1">';
+  const text = 'Plan\nFirst line\nsecond\n\nSee notes\n- One\n- Two';
+  assert.equal(descriptionToPlainText(html), text);
+  assert.equal(descriptionToPlainText(plainTextToHtml(text)), text);
+  assert.equal(descriptionToPlainText('a <b> & c\n\nd'), 'a <b> & c\n\nd');
+  assert.equal(descriptionToPlainText(plainTextToHtml('a <b> & c\n\nd')), 'a <b> & c\n\nd');
+  assert.equal(descriptionToPlainText(null), '');
+});
+
+test('plain text from a long broken list stays fast', () => {
+  const started = Date.now();
+  descriptionToPlainText(`<p>${'<li "'.repeat(20_000)}</p>`);
+  assert.ok(Date.now() - started < 2_000);
 });

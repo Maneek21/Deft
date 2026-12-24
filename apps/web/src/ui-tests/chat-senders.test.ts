@@ -372,3 +372,22 @@ test('on a phone, a first chat with an agent that cannot be opened (360 px) leav
   assert.equal(sideMenu.querySelector('.deft-scrim'), null, 'the dimmed ground is gone');
   assert.equal(sideMenu.querySelector('[role="dialog"][aria-label="Navigation"]'), null, 'and so is the open menu');
 });
+
+const personal = (id: string, name: string, owner: string, extra: object = {}) => ({
+  user_id: `u-${id}`, id: `e-${id}`, name, is_active: true, runtime_kind: 'claude_code', personal_agent: 'claude', access_profile: { preset: 'private', owner_user_id: owner }, ...extra,
+});
+const PRIVATE = { state: 'restricted', title: 'Private', detail: '' };
+
+test('the side menu lists shared agents and your own, and leaves out other people’s', async () => {
+  const document = await show('side menu', { employees: [...EMPLOYEES,
+    personal('mine', 'Claude (Priya)', 'u-priya'), personal('hers', 'Claude (Nadia)', 'u-nadia', { program_status: PRIVATE }), personal('left', 'Claude (Omar)', '', { access_profile: { preset: 'private', owner_user_id: null } })] });
+  const names = [...document.querySelectorAll('.deft-nav-row')].map((each: any) => each.textContent);
+  for (const name of ['Forge', 'Claude (Priya)']) assert.ok(names.some((text: string) => text.includes(name)), name);
+  for (const name of ['Claude (Nadia)', 'Claude (Omar)']) assert.equal(names.some((text: string) => text.includes(name)), false, name);
+});
+
+test('the members of a room show somebody else’s own agent as private', async () => {
+  const document = await show('members', { employees: [...EMPLOYEES.slice(1), personal('forge', 'Forge', 'u-nadia', { program_status: PRIVATE })] });
+  const name = [...document.querySelectorAll('p')].find((each: any) => each.textContent === 'Forge');
+  assert.ok(name.parentElement.textContent.includes('Private'));
+});

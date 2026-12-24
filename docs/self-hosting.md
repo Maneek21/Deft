@@ -387,6 +387,26 @@ only control host-side published ports.
 For a full VPS, DNS, reverse proxy, and HTTPS runbook, see
 [`docs/self-hosting-vps-domain-https.md`](./self-hosting-vps-domain-https.md).
 
+## Workspace Name, Logo And Time Zone
+
+Owners and admins set these in **Settings → Workspace**. Each change is recorded
+in the audit log.
+
+- **Name:** 1 to 80 characters. The sidebar shows it, and everybody who is
+  online sees a new name at once. Invitation pages show it too. The workspace's
+  address does not change.
+- **Logo:** a PNG, JPEG or WebP file up to 2 MB, shown whole in a square in the
+  sidebar and on open invitations. Files are kept in `workspace-logos` in the
+  uploads volume. Without a logo, Deft's own is shown.
+- **Time zone:** the daily standup is posted at 09:00 in this time zone, and
+  meeting notes and agents use its dates. A change applies from the next check
+  for due standups, within about five minutes. Each calendar day there has one
+  standup, including the day of the change. If one was already posted that day,
+  the next comes the day after.
+
+A new workspace starts in the time zone of the browser that signs up. An older
+workspace stays on UTC until an owner or admin changes it.
+
 ## Invites And Password Recovery
 
 After the first account is created, direct signup is blocked. Add teammates from
@@ -685,6 +705,8 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
 
+Owners and admins see the storage limit in **Settings → Storage** and get one notice when more than 80% of it is used. They get the next one only after use was below 75%.
+
 ### Job notifications, imports and request limits
 
 | Variable | Default | When to change it |
@@ -694,8 +716,49 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
 | `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
 | `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
+| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file. |
+| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files. |
 
 Forward the `Retry-After` response header through your proxy. If an uncached MCP gateway check receives HTTP 429 with `Retry-After: 1`, wait one second before retrying. Deft permits two concurrent uncached gateway scans per API process and one per source address.
+
+### Links to Drive files for people without an account
+
+Someone who can edit a drive, guests excepted, can choose **Share outside** on a
+file. That makes a link to the file's current version, which ends after 1, 7
+(the default), 30 or 90 days. A file can have 20 links at a time. Whoever has the
+link sees the workspace's name, the file's name and size and the end date, and can
+download that version. Uploading a new version does not change it.
+
+- **Address.** Links are `/f/link#<token>` on your web address. Browsers do not
+  send the part after `#`, and the page sends the token to the API in the body of
+  `POST /api/file-links/open` and `POST /api/file-links/download`. A proxy that
+  already sends `/api/*` to the API needs no change.
+- **When a link stops.** It stops when it ends or is turned off; when its file,
+  its version or its drive is deleted; when the person who made it is still a
+  member and can no longer edit the drive; and when links are turned off for the workspace. If what stopped
+  it is undone, for example the file is restored, a link that has not ended or been
+  turned off works again, and the person who restored the file is told.
+- **When someone leaves.** The links of a person who leaves the workspace keep
+  working until their end date, unless the person could no longer edit the drive
+  by then. Such a link works while its file is in the drive it was in when the
+  person left; moved to another drive it stops, and moved back it works again.
+  The people who edit the drive, owners and admins can turn it off. The question
+  before a removal says how many links stay, and how many of them don't work now
+  because their file is in the trash or blocked. The links of a person who becomes a
+  guest are turned off for good.
+- **Links that ended.** Deft clears the stored token of a link that ended, and
+  deletes a link 90 days after it ended or was turned off.
+- **Seeing and ending links.** Everyone who can edit the drive sees a file's links
+  on the file's page. Owners and admins see every link of the workspace in
+  **Settings → Links outside**, with a switch for all of them.
+- **Records.** The audit log has an entry when a link is made, copied again, kept
+  because its maker left or turned off, and for each download, with the actor type `someone_with_a_link`.
+  Deft stores no address of the person who downloads.
+- **`ENCRYPTION_KEY`.** The database holds a hash of each token and the token
+  encrypted with this key. If you change the key, links keep working but can't be
+  copied again.
+- **Limits.** Downloads through links have four slots of their own, at most two
+  for one address, apart from those of signed-in people.
 
 ### Health checks and a paused start
 
@@ -971,6 +1034,20 @@ Deft team, exists only on the hosted service.
 
 **Counters.** `/api/metrics` (with `METRICS_SCRAPE_TOKEN`) shows how many
 pings were sent and how many failed: `deft_telemetry_install_pings_total`.
+
+## Storage use
+
+**Settings → Storage** shows owners and admins how much space files take and how much is free on
+the disk that holds the uploads volume. Self-hosted Deft sets no limit. If the disk can't be
+measured, the page says so and still shows what files take.
+
+The page lists the space by kind: files in drives, older versions, trash, files in chat, tasks and
+documents, clips, and other. It shows sums only, never the name of a file, drive or person. The
+sums come from the database and are kept for a minute. They leave out custom emoji and files of
+apps, so the uploads volume can hold more than the page shows.
+
+To make room, delete files from a drive and then from its **Trash** with **Delete forever**. A
+file's older versions are deleted with it. Deft empties the trash by itself after 30 days.
 
 ## Backups
 

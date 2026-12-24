@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { OwnAgentSchedules } from '@/components/agent-schedules';
 import { Bot, Check, ChevronDown, Code2, Copy, Globe2, KeyRound, Plug, Wrench } from 'lucide-react';
 import { api } from '@/lib/api';
 import { APPROVAL_ACCESS_LABEL, appAccess, guestAppLabel, includedScopeHelp, narrowerChoices } from '@/lib/oauth-access-preset';
 import { useSetPageContext } from '@/components/app-header-context';
+import { PersonalAgentsCard } from '@/components/personal-agents-card';
 import { SettingsSteps } from '@/components/settings-steps';
 import styles from './page.module.css';
 
@@ -1045,6 +1047,7 @@ export default function McpAccessPage() {
 
         {!setupOpen ? (
           <>
+            <PersonalAgentsCard />
             <section aria-labelledby="connections-heading">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1228,6 +1231,8 @@ export default function McpAccessPage() {
                 </div>
               )}
             </section>
+
+            <OwnAgentSchedules />
 
             <section className="border-t pt-5" style={border}>
               <button

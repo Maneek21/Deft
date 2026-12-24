@@ -23,6 +23,7 @@ import { attentionItems, meetingBriefs, notifications } from '@deft/db/schema';
 import { visibleAttentionCondition } from '../src/lib/attention.js';
 import { nativeNotificationAccessSql } from '../src/lib/native-mention-visibility.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { countFileLinkDownloadQuery, openFileLinkQuery, workspaceFileLinksQuery } from '../src/lib/drive-file-links.js';
 import {
   documentRoleQuery,
   documentViewersQuery,
@@ -50,6 +51,7 @@ import { briefCitationsVisibleSql, linkedDocumentsQuery, previousMeetingNotesQue
 import { driveFolderDocumentsQuery, searchDocumentsQuery } from '../src/lib/agent-document-tools.js';
 import { documentAudienceQuery, documentsOpenableByAllQuery, drivesVisibleToAllQuery } from '../src/lib/document-audience.js';
 import { openableDocumentTitlesQuery } from '../src/lib/agent-message-run-details.js';
+import { namedDriveFilesQuery, searchDriveFilesQuery } from '../src/lib/drive-files.js';
 import { searchRouteDocumentsQuery } from '../src/routes/search.js';
 import { documentMentionSearchQuery, mentionedInQuery } from '../src/lib/native-mentions.js';
 import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
@@ -371,6 +373,9 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       )).limit(10).toSQL()],
       // GET /api/search's documents group, the route's own query (A2): full text or a title substring.
       ['search', searchRouteDocumentsQuery({ orgId: fx.orgId, userId: member, q: words }).toSQL()],
+      // GET /api/search's files group: the file rule asked once for each drive and folder.
+      ['search files', searchDriveFilesQuery({ id: member, org_id: fx.orgId }, words)!.toSQL()],
+      ['search files (names)', namedDriveFilesQuery({ id: member, org_id: fx.orgId }, ['a', 'b', 'c', 'd', 'e']).toSQL()],
     ];
   });
 });
@@ -435,6 +440,21 @@ test("a project's and a task's linked documents plan within budget (project docs
       ["a task's linked documents, first page", query(targetLinkedDocumentsQuery(member2, fx.orgId, { kind: 'task', id: taskId }))],
       ["a task's linked documents, later page", query(targetLinkedDocumentsQuery(member2, fx.orgId, { kind: 'task', id: taskId },
         { at: '2026-12-07T10:00:00.000000', id: 'link-cursor' }))],
+    ];
+  });
+});
+
+test('the forms of links to files outside the workspace plan within budget', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const admin = { id: fx.people.admin, org_id: fx.orgId };
+    return [
+      // GET /api/file-links: the first page and a later one.
+      ['workspace links, first page', workspaceFileLinksQuery(admin, null).toSQL()],
+      ['workspace links, later page', workspaceFileLinksQuery(admin, { micros: 1_766_000_000_000_000, id: 'link-cursor' }).toSQL()],
+      // POST /api/file-links/open, and the statement that starts a download.
+      ['opening a link', openFileLinkQuery('planning-token').toSQL()],
+      ['starting a download', countFileLinkDownloadQuery(db, { id: 'planning-link', org_id: fx.orgId }).toSQL()],
     ];
   });
 });

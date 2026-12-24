@@ -34,8 +34,11 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     label: 'Workspace',
     description: 'People and tools shared by your workspace.',
     items: [
+      { name: 'Workspace', href: '/settings/workspace', description: 'Workspace name, logo and time zone.', roles: ADMIN_ROLES },
       { name: 'People', href: '/settings/members', description: 'Invite people and manage workspace access.', roles: ADMIN_ROLES },
       { name: 'Drives', href: '/settings/drives', description: 'Private drives that need a manager.', roles: ADMIN_ROLES },
+      { name: 'Storage', href: '/settings/storage', description: 'How much space files take, and what is left.', roles: ADMIN_ROLES },
+      { name: 'Links outside', href: '/settings/links', description: 'Links that let people without an account download a file.', roles: ADMIN_ROLES },
       { name: 'Teams', href: '/settings/teams', description: 'Manage team membership and linked work.', roles: ADMIN_ROLES },
       { name: 'Apps', href: '/settings/apps', description: 'Install apps, build your own, and choose what agents can use.', roles: ADMIN_ROLES },
       { name: 'Mention groups', href: '/settings/groups', description: 'Reusable @mention lists for chat; separate from team access.', roles: ADMIN_ROLES },
@@ -55,7 +58,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     label: 'Work management',
     description: 'Reusable work, task rules and recovery.',
     items: [
-      { name: 'Task templates', href: '/settings/library', description: 'Reusable task sets for projects.', roles: ADMIN_ROLES },
+      { name: 'Task templates', href: '/settings/library', description: 'Reusable task sets for projects.', roles: ['owner', 'admin', 'member'] },
       { name: 'Task rules', href: '/settings/workflows', description: 'Rules triggered by task status changes. App schedules live in Apps.', roles: ADMIN_ROLES },
       { name: 'Tags', href: '/settings/tags', description: 'Workspace labels and usage counts.', roles: ADMIN_ROLES },
       { name: 'Project recovery', href: '/settings/projects', description: 'Restore recently deleted projects.', roles: ADMIN_ROLES },

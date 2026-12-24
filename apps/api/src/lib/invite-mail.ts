@@ -16,15 +16,13 @@
  *
  * Self-hosted Deft never asks.
  */
-import { createHash } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { controlPlaneTarget, type ControlPlaneTarget } from './telemetry/settings.js';
+import { askForMail, forgetMailPauseForTest, hostedMailDeps, mailRequestId, mailTarget, postToMailService } from './hosted-mail.js';
 
 export type InviteMailState = 'queued' | 'sent' | 'not_sent';
 /** What an invitation's answer says about its email. Empty when there is no such service. */
 export type InviteMailAnswer = { email?: 'queued' | 'not_sent' };
 
-const PAUSE_MS = 60 * 1000;
 const STATUS_TIMEOUT_MS = 5_000;
 const STATUS_MAX_IDS = 50;
 /** Older links are not asked about. */
@@ -32,44 +30,8 @@ const STATUS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** After this long without news, an email is not coming. */
 const NO_NEWS_MS = 60 * 60 * 1000;
 
-/** Test seams. */
-export const inviteMailDeps = {
-  env: process.env,
-  fetch: (input: string, init: RequestInit): Promise<Response> => fetch(input, init),
-  now: (): number => Date.now(),
-  /** How long each try may take: five seconds in all. */
-  triesMs: [3_000, 2_000],
-};
-
-/**
- * The email's id, made from the link's token (its SHA-256, in the form of a
- * version 4 UUID). The same link is the same email, however often it is asked
- * for, and its state can be asked for later from the stored token alone.
- */
-export function inviteMailRequestId(token: string): string {
-  const hash = createHash('sha256').update(token).digest();
-  hash[6] = (hash[6]! & 0x0f) | 0x40;
-  hash[8] = (hash[8]! & 0x3f) | 0x80;
-  return hash.toString('hex', 0, 16).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
-}
-
-// A service that does not answer must not hold up someone inviting a whole
-// team: after a try without a proper answer nobody is asked until this time.
-let pausedUntil = 0;
-
-export function forgetInviteMailPauseForTest(): void {
-  pausedUntil = 0;
-}
-
-function post(target: ControlPlaneTarget, path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Response> {
-  return inviteMailDeps.fetch(`${target.baseUrl}${path}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ cell_id: target.cellId, ...body }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-}
+/** The sending code is shared with the other emails (lib/hosted-mail.ts). */
+export { forgetMailPauseForTest as forgetInviteMailPauseForTest, hostedMailDeps as inviteMailDeps, mailRequestId as inviteMailRequestId };
 
 /** Ask for the email of an invitation that is saved. Never throws. */
 export async function sendInviteMail(invite: {
@@ -89,32 +51,16 @@ export async function sendInviteMail(invite: {
    */
   linkStands: () => Promise<boolean>;
 }): Promise<InviteMailAnswer> {
-  const target = controlPlaneTarget(inviteMailDeps.env);
-  if (!target) return {};
-  if (inviteMailDeps.now() < pausedUntil) return { email: 'not_sent' };
-  for (const [tried, timeoutMs] of inviteMailDeps.triesMs.entries()) {
-    try {
-      if (tried > 0 && !await invite.linkStands()) break;
-      const res = await post(target, '/v1/cells/mail', {
-        request_id: inviteMailRequestId(invite.token),
-        invite_id: invite.personId,
-        kind: 'invite',
-        to: invite.to,
-        token: invite.token,
-        expires_at: invite.expiresAt?.toISOString(),
-      }, timeoutMs);
-      await res.body?.cancel().catch(() => undefined);
-      if (res.status < 500) {
-        pausedUntil = 0;
-        if (res.status === 404) return {};
-        return { email: res.status === 202 ? 'queued' : 'not_sent' };
-      }
-    } catch {
-      // No answer: it may have been written down, so the second try is the same email.
-    }
-    pausedUntil = inviteMailDeps.now() + PAUSE_MS;
-  }
-  return { email: 'not_sent' };
+  const answer = await askForMail('invite', {
+    request_id: mailRequestId(invite.token),
+    invite_id: invite.personId,
+    kind: 'invite',
+    to: invite.to,
+    token: invite.token,
+    expires_at: invite.expiresAt?.toISOString(),
+  }, invite.linkStands);
+  if (answer === null || answer === 'unknown') return {};
+  return { email: answer === 'queued' ? 'queued' : 'not_sent' };
 }
 
 function linkMadeAt(token: string): number | null {
@@ -128,17 +74,17 @@ function linkMadeAt(token: string): number | null {
  * hour, then not sent. Empty when the service does not answer.
  */
 export async function inviteMailStates(pending: Array<{ id: string; token: string }>): Promise<Record<string, InviteMailState>> {
-  const target = controlPlaneTarget(inviteMailDeps.env);
+  const target = mailTarget();
   if (!target) return {};
-  const now = inviteMailDeps.now();
+  const now = hostedMailDeps.now();
   const asked = pending
-    .map(({ id, token }) => ({ id, requestId: inviteMailRequestId(token), madeAt: linkMadeAt(token) ?? 0 }))
+    .map(({ id, token }) => ({ id, requestId: mailRequestId(token), madeAt: linkMadeAt(token) ?? 0 }))
     .filter(({ madeAt }) => now - madeAt <= STATUS_MAX_AGE_MS)
     .sort((a, b) => b.madeAt - a.madeAt)
     .slice(0, STATUS_MAX_IDS);
   if (asked.length === 0) return {};
   try {
-    const res = await post(target, '/v1/cells/mail/status', { request_ids: asked.map(({ requestId }) => requestId) }, STATUS_TIMEOUT_MS);
+    const res = await postToMailService(target, '/v1/cells/mail/status', { request_ids: asked.map(({ requestId }) => requestId) }, STATUS_TIMEOUT_MS);
     if (res.status !== 200) {
       await res.body?.cancel().catch(() => undefined);
       return {};

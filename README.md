@@ -125,7 +125,7 @@ Open a thread to follow a decision. When a message becomes a source for a Knowle
 
 Projects support Board, Table, Timeline, and Calendar views, plus dependencies, subtasks, recurrence, comments, activity diffs, bulk actions, and agent-created drafts.
 
-Paste one title per line to preview several tasks before creating them.
+Paste one title per line to preview several tasks before creating them. Import up to 1,000 tasks from a CSV, check them first, and undo the import for a day.
 
 ![Beacon launch tasks grouped by status on the board](docs/assets/repository/tasks-board.png)
 

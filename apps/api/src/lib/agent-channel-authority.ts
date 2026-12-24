@@ -1,4 +1,5 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { isPersonalAgentSql } from './personal-agent-rule.js';
 import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { currentAgentOwnerSql } from './agent-owner-rule.js';
 import { actionRequesterIdSql, earlierRequesterSql, type BoundRequester } from './agent-action-requester.js';
@@ -8,13 +9,24 @@ import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-o
 import { visibleDocumentIdSql, visibleDocumentProposalSourceSql } from './document-access-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
-/** Leaving a public room keeps read access. Other rooms require a seat even for an agent. */
+/**
+ * Leaving a public room keeps read access. Other rooms require a seat even for
+ * an agent. A member's personal agent works only in rooms it sits in with its owner.
+ */
 function employeeHasRoomSeatSql(spaceAlias: string, userId: SQLWrapper): SQL {
   const space = sql.identifier(spaceAlias);
-  return sql`(${space}.type = 'public' or exists (
+  return sql`((${space}.type = 'public' or exists (
     select 1 from space_members authority_member
     where authority_member.space_id = ${space}.id and authority_member.user_id = ${userId}
-  ))`;
+  )) and ${personalAgentSeatedSql(sql`${space}.id`, sql`${space}.org_id`, userId)})`;
+}
+
+function personalAgentSeatedSql(spaceId: SQLWrapper, orgId: SQLWrapper, userId: SQLWrapper): SQL {
+  return sql`not exists (select 1 from agent_employees seated_agent
+    where seated_agent.org_id = ${orgId} and seated_agent.user_id = ${userId}
+      and ${isPersonalAgentSql(sql`seated_agent.heartbeat_overrides`)}
+      and (select count(*) from space_members both_seats where both_seats.space_id = ${spaceId}
+        and both_seats.user_id in (seated_agent.user_id, seated_agent.created_by)) < 2)`;
 }
 
 // A human can review an existing proposal while its employee cannot work.
@@ -70,7 +82,8 @@ function sourceRoomOpenSql(orgId: SQLWrapper, employeeId: SQLWrapper, spaceId: S
     join agent_employees source_employee on source_employee.id = ${employeeId} and source_employee.org_id = ${orgId}
     where source_room.id = ${spaceId} and source_room.org_id = ${orgId} and source_room.is_archived = false
       ${purpose === 'work' ? sql`and source_employee.is_active = true and source_employee.is_deleted = false
-        and ${postingOnlySpaceRuleSql('source_employee', 'source_room')}` : sql``}
+        and ${postingOnlySpaceRuleSql('source_employee', 'source_room')}
+        and ${personalAgentSeatedSql(sql`source_room.id`, sql`source_room.org_id`, sql`source_employee.user_id`)}` : sql``}
       and not exists (
         select 1 from (values (source_employee.user_id, true), (${readerUserId}::text, false)) viewer(user_id, is_employee)
         where not exists (select 1 from space_members seat where seat.space_id = source_room.id and seat.user_id = viewer.user_id)

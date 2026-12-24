@@ -108,7 +108,7 @@ test('a public page is matched on the whole first part of the address', () => {
     assert.equal(paint({ mode: 'light', accent: 'moss', signedIn: true, path }).attributes['data-accent'], 'moss', path);
   }
   for (const path of ['/login', '/login/', '/oauth/authorize', '/reset-password']) assert.equal(isPublicPath(path), true, path);
-  assert.deepEqual([...PUBLIC_PATHS], ['/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/setup',
+  assert.deepEqual([...PUBLIC_PATHS], ['/login', '/signup', '/invite', '/forgot-password', '/reset-password', '/confirm-email', '/stop-emails', '/setup',
     '/setup-ai', '/two-step-setup', '/welcome', '/license', '/oauth']);
 });
 

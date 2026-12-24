@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { useMailPresence } from '@/hooks/use-mail-presence';
 import { useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
@@ -90,7 +91,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
+  useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
@@ -409,6 +411,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       ), { revalidate: members => !members });
     };
     socket.on('user:status_changed', handleStatusChanged);
+    // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
+    socket.on('workspace:updated', updateOrg);
 
     // Idle detection: 5 minutes of no mouse/keyboard → idle
     let idleTimer: ReturnType<typeof setTimeout>;
@@ -438,6 +442,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       socket.off('message:new', handleNewMessage);
       stopSignals();
       socket.off('user:status_changed', handleStatusChanged);
+      socket.off('workspace:updated', updateOrg);
       clearTimeout(idleTimer);
       window.removeEventListener('mousemove', resetIdleTimer);
       window.removeEventListener('keydown', resetIdleTimer);

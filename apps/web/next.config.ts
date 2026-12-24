@@ -195,10 +195,21 @@ const nextConfig: NextConfig = {
       // token in the address (old-style links). Send no Referer from them,
       // so the token cannot leak onward. Later entries override the
       // site-wide Referrer-Policy above.
-      ...['/invite', '/invite/:path*', '/reset-password'].map((source) => ({
+      ...['/invite', '/invite/:path*', '/reset-password', '/confirm-email', '/stop-emails'].map((source) => ({
         source,
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       })),
+      {
+        // A file shared outside the workspace (app/f/link): anyone can open
+        // it. The token is after `#`, so it is never sent; the page is kept
+        // out of caches and search all the same.
+        source: '/f/link',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'private, no-store' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      },
     ];
   },
 };

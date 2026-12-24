@@ -5,6 +5,7 @@ import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './deft
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
 
+import { SentBySchedule } from '@/components/sent-by-schedule';
 import { formatChatInline } from '@/lib/chat-links';
 
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
@@ -924,6 +925,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               </div>
               {/* With a mouse the dot follows the last word (or stands by the time); by touch it is the badge on the "…". */}
               <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${displayContent}`} />
+              <SentBySchedule metadata={msg.metadata} />
 
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
                 // A picture that leaves the thread (its reply deleted or edited) closes its preview.

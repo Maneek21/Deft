@@ -38,9 +38,28 @@ Choose **Create task**, then open the task. Check the project, assignee, and des
 
 Move the task to **In Progress** in Board. Switch to Table and confirm it has the same status. Both views show the same task.
 
+In Table, **Export CSV** downloads every task that matches the current filters and sort, not only the page on the screen. Subtasks follow their parent, also when only the parent matches. The file holds the tasks you can see, with these columns: Key, Title, Description, Status, Priority, Assignee, Other assignees, Start date, Due date, Estimate, Labels, Project, Parent key, Created, Updated and Completed. **My Tasks** has the same button for the tasks you are assigned to. One export holds up to 10,000 tasks; above that, add a filter.
+
+### Bring tasks from another tool
+
+Choose **Import CSV** in a project or on **My Tasks** to add up to 1,000 tasks from one CSV file of up to 5 MB. Anyone who can add tasks to the project can import, and anyone who can create projects can choose **New project** as the place for them. Exports from Asana, Trello, Jira, Linear, ClickUp and monday.com are recognized.
+
+1. **Choose a file.** It can be saved as UTF-8 or Windows-1252, with commas, semicolons or tabs.
+2. **Match the columns.** Deft guesses what each column, status, priority and person means, and you can change every guess. Choose a status for each value Deft does not know. A person who is not an active member becomes nobody, and agents cannot be chosen. If the day and month of a date could be swapped, say once which comes first.
+3. **Check.** See the first 20 tasks, and the line of every row with a problem, such as a name that is nobody here. A task takes up to 20 labels and 20 other assignees. Tasks whose title is already in the project are skipped unless you clear **Skip**. Nothing is added before you choose **Import**.
+
+Tasks get new numbers. Subtasks go one level deep. Missing labels are created. Each assignee gets one notification for the whole import, and no automation or agent starts because of it.
+
+For 24 hours, **Undo import** deletes the tasks again. The person who imported them, owners and admins can use it, also later from **Recent imports** in the same dialog. Tasks that somebody changed, commented on, watches or linked since are kept, and so are labels and a project that the import created.
+
 ## 4. Invite a teammate
 
 Open **Settings → People** and choose **Invite teammate**. Enter their email and role, and choose **Generate** to create an invitation link. Share the link directly: a self-hosted Deft sends no email. A hosted workspace also emails the link to them.
+
+On a hosted workspace, ask everyone to confirm their email address in **Settings → Profile**. Deft emails a link that lasts 24 hours. With a confirmed address a person can:
+
+- use **Forgot password** on the sign-in page to get a reset link that lasts 60 minutes. Everyone else still asks an owner or admin for a recovery link. Two-step verification is still asked for afterwards.
+- get one email when direct messages or mentions have waited for more than 4 hours and they have not been in Deft. They get no more until they have been back, and never more than one in 24 hours. Do Not Disturb and quiet hours delay it. **Email me about messages I missed** in **Settings → Profile → Availability & notifications** turns it off, and so does the link in the email.
 
 Ask the teammate to open `launch-room` and reply to your message. Invitation links expire after seven days and work once. See [First login](https://deft.ing/docs/first-login/) for recovery and administrator setup.
 

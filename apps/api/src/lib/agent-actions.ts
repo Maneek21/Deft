@@ -1,4 +1,5 @@
 import { mayRunApprovedAction } from './agent-personal-work.js';
+import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
@@ -70,7 +71,7 @@ import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-sugg
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
 import {
-  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, endRefusedComment, preparePendingComment, publishAgentComment,
   storePendingCommentInTx, type PendingAgentComment,
 } from './document-comments.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
@@ -1694,6 +1695,12 @@ export async function executeAction(
       id: actionId, org_id: orgId, agent_employee_id: agentEmployeeId,
     }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
       return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
+    }
+    const personalRefusal = agentEmployeeId ? await personalActionRefusal(orgId, actionId) : null;
+    if (personalRefusal) {
+      // Final for a new document and a comment: having the right back later does not bring them back.
+      const ended = action === CREATE_DOCUMENT_ACTION || await endRefusedComment(orgId, actionId, action);
+      return { success: false, result: ended ? { ...TERMINAL_REFUSAL_RESULT } : null, error: personalRefusal };
     }
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);

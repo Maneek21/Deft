@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useLinkToken } from '@/lib/use-link-token';
+import { COULD_NOT_REACH, postOrSay } from '@/lib/auth-request';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -18,6 +19,8 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // After a try without an answer the password may be saved and the link used up, so the advice stays.
+  const [unanswered, setUnanswered] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,24 +37,11 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
     }
 
     setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/api/auth/reset-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Reset failed');
-      }
-
-      setSuccess(true);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    const problem = await postOrSay(`${API_URL}/api/auth/reset-password`, { token, password }, (_status, said) => said ?? 'Reset failed');
+    if (problem === COULD_NOT_REACH) setUnanswered(true);
+    if (problem) setError(problem);
+    else setSuccess(true);
+    setLoading(false);
   };
 
   if (token === undefined) {
@@ -87,6 +77,9 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
         {success ? (
           <div className="flex flex-col gap-4">
             <AuthAlert tone="done" role="status">Password has been reset successfully.</AuthAlert>
+            <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
+              Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.
+            </p>
             <Link href="/login" className={`self-start text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
               Sign in with your new password
             </Link>
@@ -94,6 +87,14 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
+            {unanswered && (
+              <div role="status">
+                <AuthAlert tone="info">
+                  <p>Your new password may already be saved. Try to sign in with it first.</p>
+                  <Link href="/login" className={`text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>Go to sign in</Link>
+                </AuthAlert>
+              </div>
+            )}
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="reset-password" className="deft-label">
