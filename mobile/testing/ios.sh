@@ -52,6 +52,7 @@ case "$STEP" in
     status=0
     build unit test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
       -only-testing:DeftTests -resultBundlePath "$OUT/unit.xcresult" || status=1
+    grep DIAG "$OUT/results/unit.log" || true
     report "$OUT/unit.xcresult" "iPhone unit tests" || status=1
     exit $status
     ;;

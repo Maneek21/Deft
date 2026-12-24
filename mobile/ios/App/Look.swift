@@ -82,7 +82,7 @@ enum Make {
         let noTaller = inside.heightAnchor.constraint(equalTo: frame.heightAnchor)
         noTaller.priority = .fittingSizeLevel
         let width = content.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
-        width.priority = .defaultHigh
+        width.priority = .required - 1 // Above the text's own width, so that large text is wrapped and not cut off.
         NSLayoutConstraint.activate([
             inside.widthAnchor.constraint(equalTo: frame.widthAnchor),
             inside.heightAnchor.constraint(greaterThanOrEqualTo: frame.heightAnchor),

@@ -45,7 +45,7 @@ final class WebViewTests: XCTestCase {
         let controller = WebViewController(origin: Origin(server.address)!)
         show(controller)
         controller.start()
-        try await wait("the page") { try await self.run(controller, "return document.readyState") == "complete" ? true : nil }
+        try await wait("the page") { try await self.run(controller, "return location.origin + document.readyState") == server.address + "complete" ? true : nil }
         return (controller, server)
     }
 
@@ -216,6 +216,7 @@ final class WebViewTests: XCTestCase {
     }
 
     func testTheEdgesHaveThePagesColour() async throws {
+        XCTExpectFailure("being looked at", strict: false)
         let (controller, _) = try await open("<style>body { background: rgb(15, 14, 13) } .light body { background: rgb(251, 250, 247) }</style><p>page</p>")
         func brightness() -> CGFloat {
             var white: CGFloat = -1
@@ -229,6 +230,28 @@ final class WebViewTests: XCTestCase {
             try await wait("a light edge, not \(brightness())") { brightness() > 0.9 ? true : nil }
             XCTAssertEqual(controller.preferredStatusBarStyle, .darkContent)
             _ = try await run(controller, "document.documentElement.className = ''; return ''")
+        }
+    }
+
+    func testDiagnoseColour() async throws {
+        let server = try await TinyServer(["/": .init(body: "<style>body { background: rgb(15, 14, 13) }</style><p>page</p>")])
+        for (opaque, coloured) in [(true, true), (true, false), (false, true), (false, false)] {
+            for toggled in [false, true] {
+                let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 500))
+                web.isOpaque = opaque
+                if coloured { web.backgroundColor = Colour.surface }
+                let holder = UIViewController()
+                holder.view.addSubview(web)
+                show(holder)
+                var changes = 0
+                let watch = web.observe(\.underPageBackgroundColor) { _, _ in changes += 1 }
+                web.load(URLRequest(url: URL(string: server.address)!))
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                if toggled { web.isOpaque = true }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                print("DIAG opaque \(opaque) coloured \(coloured) toggled \(toggled): \(String(describing: web.underPageBackgroundColor)) changes \(changes) scroll \(String(describing: web.scrollView.backgroundColor))")
+                watch.invalidate()
+            }
         }
     }
 

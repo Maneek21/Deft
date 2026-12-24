@@ -83,7 +83,7 @@ final class Downloads: NSObject, WKDownloadDelegate, QLPreviewControllerDataSour
         text = text.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".")))
         var ending = (text as NSString).pathExtension
         var base = (text as NSString).deletingPathExtension
-        if ending.isEmpty || ending.utf8.count > 16 {
+        if ending.isEmpty || ending.utf8.count > 16 || !ending.unicodeScalars.allSatisfy(CharacterSet.alphanumerics.contains) {
             base = text
             ending = type.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension } ?? ""
         }

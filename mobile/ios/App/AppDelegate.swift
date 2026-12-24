@@ -42,7 +42,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     #endif
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        await PendingPage.shared.open(response)
+        PendingPage.shared.open(response)
     }
 }
 
