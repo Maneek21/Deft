@@ -16,7 +16,7 @@ import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
-import { deftApp, forgetAppDevice } from './deft-app';
+import { appPushAccount, deftApp, endAppSession, forgetAppDevice } from './deft-app';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -259,7 +259,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
   // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
   // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
-  const clearSessionCacheScope = useCallback(() => {
+  // The phone app forgets its keys here as well; Sign out does more than that (forgetAppDevice) and says so.
+  const clearSessionCacheScope = useCallback((signingOut = false) => {
+    if (!signingOut) void endAppSession();
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
     // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
@@ -565,14 +567,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionCacheEpoch.current += 1;
     api.clearTokens();
     disconnectSocket();
-    clearSessionCacheScope();
+    clearSessionCacheScope(true);
     setUser(null);
     setOrg(null);
     setPaused(null);
     router.replace(options.destination ?? '/login');
     // The page is signed out by now. In the phone app the session's last request removes this device, for a few
     // seconds at most, before the server ends the session.
-    if (app) await forgetAppDevice(app, { account: user && org ? `${user.id}:${org.id}` : null, accessToken, refreshToken });
+    if (app) await forgetAppDevice(app, { account: appPushAccount(user, org), accessToken, refreshToken });
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
     }
