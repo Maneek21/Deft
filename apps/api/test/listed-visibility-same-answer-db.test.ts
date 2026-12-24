@@ -7,7 +7,8 @@
  * A random workspace with fixed seeds: open, restricted, deleted and unassigned
  * tasks; live, archived and deleted projects, some linked to rooms, archived
  * rooms and a room of another workspace; and owners, admins, members, guests,
- * removed and deactivated people and agents.
+ * removed and deactivated people and agents. The routes that count tasks per
+ * project are compared with the counts the rule per row gives.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/listed-visibility-same-answer-db.test.ts
@@ -16,11 +17,16 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { Hono } from 'hono';
 import pg from 'pg';
 import { projects, tasks } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { visibleProjectSql } from '../src/lib/project-visibility.js';
+import { calendarDayInZone } from '../src/lib/task-dates.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../src/lib/task-visibility.js';
+import { dashboardRoutes } from '../src/routes/dashboard.js';
+import { projectRoutes } from '../src/routes/projects.js';
+import { teamRoutes } from '../src/routes/teams.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 // ── The rules per row ─────────────────────────────────────────────────────
@@ -93,7 +99,7 @@ const PEOPLE: ReadonlyArray<readonly [string, string | null, boolean, 'human' | 
 const READERS = [...PEOPLE.map(([name]) => id(name)), id('nobody')];
 /** People tasks name at random; the watcher only ever watches, and the rest are named nowhere. */
 const NAMED = ['member', 'busy', 'guest-rooms', 'guest-left', 'guest-tasks', 'removed', 'inactive-guest', 'agent-user', 'agent-guest', 'employee-guest'].map(id);
-const PROJECTS = 60, TASKS = 1500;
+const PROJECTS = 60, TASKS = 1500, TEAM = id('team');
 let client: pg.Client;
 
 /** mulberry32: the same world on every run. */
@@ -165,12 +171,17 @@ before(async () => {
   const link = (share: number) => taskRows.filter(() => chance(share)).map((task) => ({ id: randomUUID(), task_id: task.id, user_id: pick(NAMED), created_at: now }));
   await insert('task_assignees', link(0.03));
   await insert('task_watchers', [...link(0.1), ...taskRows.filter(() => chance(0.2)).map((task) => ({ id: randomUUID(), task_id: task.id, user_id: id('guest-watcher'), created_at: now }))]);
+  await client.query("INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'Team', $1, 'org', $3)", [TEAM, org, id('owner')]);
+  await insert('team_resources', Array.from({ length: PROJECTS }, (_, n) => n).filter((n) => n % 2 === 0).map((n) => ({
+    id: randomUUID(), org_id: org, team_id: TEAM, resource_type: 'project', resource_id: id(`project-${n}`), created_at: now,
+  })));
 });
 
 after(async () => {
   if (client) {
     const orgs = [org, otherOrg];
     for (const [table, where] of [
+      ['team_resources', 'org_id = ANY($1::text[])'], ['teams', 'org_id = ANY($1::text[])'],
       ['task_assignees', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'], ['task_watchers', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'],
       ['tasks', 'org_id = ANY($1::text[])'], ['project_spaces', 'project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))'],
       ['projects', 'org_id = ANY($1::text[])'], ['space_members', 'space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))'],
@@ -257,4 +268,58 @@ test('a statement that names its workspace reads the role once', { skip: unavail
     const query = db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.org_id, org), visibleTaskSql(reader, undefined, org)));
     assert.equal(await readsOf(query.getSQL(), 'full_view_member'), 1, reader);
   }
+});
+
+const app = (reader: string) => {
+  const hono = new Hono();
+  hono.use('*', async (c, next) => {
+    // The session claims a member for everybody but the owner: only org_members decides.
+    c.set('user', { id: reader, org_id: org, email: `${reader}@test.local`, sid: 's', role: reader === id('owner') ? 'owner' : 'member' } as never);
+    await next();
+  });
+  hono.route('/projects', projectRoutes);
+  hono.route('/dashboard', dashboardRoutes);
+  hono.route('/teams', teamRoutes);
+  return hono;
+};
+async function read(reader: string, path: string) {
+  const answer = await app(reader).request(path);
+  assert.equal(answer.status, 200, `${path} for ${reader}`);
+  return await answer.json() as any;
+}
+
+test('the projects list, Home and a team count the tasks the rule per row allows', { skip: unavailable }, async () => {
+  for (const reader of ['owner', 'busy', 'guest-rooms', 'guest-left', 'guest-tasks', 'guest-leads', 'guest-watcher', 'agent-guest'].map(id)) {
+    const counted = await db.execute(sql`SELECT p.id, p.is_archived,
+        (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND ${taskPerRow(reader, 't')}) AS total,
+        (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND t.status = 'done' AND ${taskPerRow(reader, 't')}) AS done,
+        (SELECT count(*)::int FROM tasks t WHERE t.project_id = p.id AND t.is_deleted = false AND t.assignee_id = ${reader}) AS mine
+      FROM projects p WHERE p.org_id = ${org} AND p.is_deleted = false AND ${projectPerRow(reader, 'p')}`);
+    const wanted = (counted.rows as Array<{ id: string; is_archived: boolean; total: number; done: number; mine: number }>).sort((a, b) => a.id.localeCompare(b.id));
+    const byId = (rows: Array<{ id: string }>) => [...rows].sort((a, b) => a.id.localeCompare(b.id));
+    const listed = byId(await read(reader, '/projects?include_archived=true')) as any[];
+    assert.deepEqual(listed.map((p) => [p.id, p.total_tasks, p.done_tasks]), wanted.map((p) => [p.id, p.total, p.done]), `projects for ${reader}`);
+    if (reader === id('guest-watcher')) assert.deepEqual(listed, []);
+    if (reader === id('owner')) assert.ok(listed.some((p) => p.total_tasks === 0 && p.done_tasks === 0));
+    const live = wanted.filter((p) => !p.is_archived);
+    const home = byId((await read(reader, '/dashboard?tz=UTC')).projects) as any[];
+    assert.deepEqual(home.map((p) => [p.id, p.total_tasks, p.done_tasks, p.my_tasks]), live.map((p) => [p.id, p.total, p.done, p.mine]), `Home for ${reader}`);
+
+    const today = calendarDayInZone('UTC', 0), week = calendarDayInZone('UTC', 7);
+    const [team] = (await db.execute(sql`SELECT count(*)::int AS open,
+        (count(*) FILTER (WHERE t.due_date::date < ${today}::date))::int AS overdue,
+        (count(*) FILTER (WHERE t.due_date::date BETWEEN ${today}::date AND ${week}::date))::int AS due_soon,
+        (count(*) FILTER (WHERE t.status = 'in_review'))::int AS in_review
+      FROM tasks t WHERE t.org_id = ${org} AND t.is_deleted = false AND t.status NOT IN ('done', 'cancelled') AND ${taskPerRow(reader, 't')}
+        AND t.project_id IN (SELECT r.resource_id FROM team_resources r JOIN projects p ON p.id = r.resource_id
+          WHERE r.team_id = ${TEAM} AND ${projectPerRow(reader, 'p')})`)).rows as any[];
+    const { attention, workload } = await read(reader, `/teams/${TEAM}/dashboard?tz=UTC`);
+    assert.deepEqual({ open: workload.open_tasks, overdue: attention.overdue_tasks, due_soon: attention.due_soon_tasks, in_review: attention.in_review_tasks }, team, `team for ${reader}`);
+    assert.equal(Object.values<number>(workload.by_status).reduce((sum, n) => sum + n, 0), team.open);
+  }
+});
+
+test('a workspace without projects lists none', { skip: unavailable }, async () => {
+  await client.query('UPDATE projects SET is_deleted = NOT is_deleted WHERE org_id = $1 AND is_deleted = false', [org]);
+  assert.deepEqual(await read(id('owner'), '/projects'), []);
 });

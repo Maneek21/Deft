@@ -512,34 +512,27 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
         // restricted task only when it names them or they lead its project,
         // and for a guest only the tasks of their projects and the tasks
         // that name them (lib/task-visibility.ts).
-        visibleTaskSql(viewer.id),
+        visibleTaskSql(viewer.id, undefined, orgId),
       )
     : null;
 
   const [
-    openTaskCount,
-    overdueTaskCount,
-    dueSoonTaskCount,
-    inReviewTaskCount,
     statusRows,
     ownerRows,
     attentionTasks,
     pendingActions,
   ] = await Promise.all([
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(openTaskPredicate)
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, overdueSql(today)))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDaySql} between ${today}::date and ${weekLastDay}::date`))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, eq(tasks.status, 'in_review')))
-      : Promise.resolve([{ count: 0 }]),
-    openTaskPredicate
-      ? db.select({ status: tasks.status, count: count(tasks.id) }).from(tasks).where(openTaskPredicate).groupBy(tasks.status)
+      ? db
+          .select({
+            status: tasks.status,
+            count: count(tasks.id),
+            overdue: sql<number>`(count(*) filter (where ${overdueSql(today)}))::int`,
+            due_soon: sql<number>`(count(*) filter (where ${dueDaySql} between ${today}::date and ${weekLastDay}::date))::int`,
+          })
+          .from(tasks)
+          .where(openTaskPredicate)
+          .groupBy(tasks.status)
       : Promise.resolve([]),
     openTaskPredicate
       ? db
@@ -581,6 +574,9 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       : Promise.resolve([{ count: 0 }]),
   ]);
 
+  // Every open count is a sum over the statuses.
+  const openTasks = (of: (row: (typeof statusRows)[number]) => number) => statusRows.reduce((sum, row) => sum + of(row), 0);
+
   // A guest is not told who, among people they share no space with, owns
   // the work: those rows keep their counts without a name or id
   // (lib/people-visibility.ts).
@@ -605,16 +601,16 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
     },
     summary,
     attention: {
-      overdue_tasks: overdueTaskCount[0]?.count ?? 0,
-      due_soon_tasks: dueSoonTaskCount[0]?.count ?? 0,
-      in_review_tasks: inReviewTaskCount[0]?.count ?? 0,
+      overdue_tasks: openTasks((row) => row.overdue),
+      due_soon_tasks: openTasks((row) => row.due_soon),
+      in_review_tasks: openTasks((row) => (row.status === 'in_review' ? row.count : 0)),
       pending_agent_actions: pendingActions[0]?.count ?? 0,
       top_tasks: attentionTasks.map((task) => (shown(task.assignee_id)
         ? task
         : { ...task, assignee_id: null, assignee_name: null })),
     },
     workload: {
-      open_tasks: openTaskCount[0]?.count ?? 0,
+      open_tasks: openTasks((row) => row.count),
       by_status: Object.fromEntries(statusRows.map((row) => [row.status, row.count])),
       by_owner: ownerRows.map((row) => (shown(row.assignee_id)
         ? { user_id: row.assignee_id, name: row.assignee_name ?? 'Unassigned', count: row.count }
