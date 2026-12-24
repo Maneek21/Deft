@@ -47,9 +47,11 @@ const ONE = Buffer.from('first version\n');
 const TWO = Buffer.from('second version, longer\n');
 const GONE = { error: 'This link doesn’t work any more', code: 'LINK_NOT_WORKING' };
 
-function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 }), refusalMs = 0) {
+function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 }), refusalMs: number | null = 0) {
   const app = new Hono();
-  app.route('/api/file-links', createPublicFileLinkRoutes(limits, undefined, refusalMs));
+  // null: the time the server itself uses.
+  app.route('/api/file-links', refusalMs === null
+    ? createPublicFileLinkRoutes(limits) : createPublicFileLinkRoutes(limits, undefined, refusalMs));
   app.use('/api/*', authMiddleware);
   app.route('/api/drive-files', driveFileLinkRoutes);
   app.route('/api/drive-files', driveFileRoutes);
@@ -381,7 +383,7 @@ test('refusals take the same time, whatever the reason', opts, async () => {
   const { fileId } = await driveWithFile();
   const off = await makeLink(fx.people.member, fileId);
   await call(fx.people.member, 'DELETE', `/api/drive-files/${fileId}/links/${off.id}`);
-  const timed = buildApp(undefined, LINK_REFUSAL_MS);
+  const timed = buildApp(undefined, null);
   for (const token of [off.token, 'C'.repeat(43), 'short']) {
     const started = performance.now();
     assert.equal((await open(token, timed)).status, 404);

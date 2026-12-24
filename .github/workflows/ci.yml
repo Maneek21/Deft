@@ -1601,7 +1601,7 @@ jobs:
             test -f /app/packages/app-kit/dist/index.js
             test -f /app/packages/app-kit/dist/cli.js
             # Only a later build reads what `next build` keeps here.
-            test ! -e /app/apps/web/.next/cache/webpack
+            test -z "$(ls -A /app/apps/web/.next/cache)"
           '
       - name: Start production-image test stack
         env:

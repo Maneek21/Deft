@@ -1209,10 +1209,10 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 while IFS= read -r image; do
   docker image inspect "$image" --format '{{json .RepoDigests}}'
 done < "$RECOVERY/configured-images.txt" > "$RECOVERY/image-repo-digests.jsonl"
+docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml start deft
 (cd "$RECOVERY" && find . -type f ! -name SHA256SUMS -print0 \
   | sort -z | xargs -0 sha256sum > SHA256SUMS)
 chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar"
-docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml start deft
 ```
 
 Store that directory together as a protected recovery artifact. `.env` contains
