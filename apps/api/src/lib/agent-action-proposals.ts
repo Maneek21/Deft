@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { splitStepsNote, withStepsNote } from './agent-refused-writes.js';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
 import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages, orgs, projects, tasks } from '@deft/db/schema';
@@ -186,7 +187,8 @@ export function hasUnrequestedWikiPlaceholder(content: unknown, userRequest: str
 }
 
 /** The planned graph is evidence of intent; only actual rows describe proposals. */
-export function reconcilePersistedProposalContent(content: string, actionNames: string[], rejected: string[], metadata: Record<string, any>, existingActionNames: string[] = []): string {
+export function reconcilePersistedProposalContent(reply: string, actionNames: string[], rejected: string[], metadata: Record<string, any>, existingActionNames: string[] = []): string {
+  const [content, stepsWithoutCard] = splitStepsNote(reply);
   const graph = isRecord(metadata.action_graph) && Array.isArray(metadata.action_graph.actions) ? metadata.action_graph.actions : null;
   const remaining = [...actionNames, ...existingActionNames];
   const omitted: string[] = [...rejected];
@@ -197,15 +199,16 @@ export function reconcilePersistedProposalContent(content: string, actionNames: 
     else if (!omitted.includes(node.tool)) omitted.push(node.tool);
   }
   // That answer already says why the task was not prepared, and no other target would help.
-  if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return content;
+  if (actionNames.length === 0 && existingActionNames.length === 0 && omitted.every(action => action === 'create_task') && isNoProjectAnswer(content)) return reply;
   const warnings = Array.isArray(metadata.proposal_preparation_warnings)
     ? metadata.proposal_preparation_warnings.filter((value: unknown): value is string => typeof value === 'string') : [];
-  if (omitted.length === 0 && warnings.length === 0 && existingActionNames.length === 0 && (!graph || (remaining.length === 0 && graph.length === actionNames.length && graph.every((node: unknown) => isRecord(node) && typeof node.tool === 'string')))) return content;
+  if (omitted.length === 0 && warnings.length === 0 && existingActionNames.length === 0 && (!graph || (remaining.length === 0 && graph.length === actionNames.length && graph.every((node: unknown) => isRecord(node) && typeof node.tool === 'string')))) return reply;
   return [
     actionNames.length ? `I prepared ${actionNames.length} proposal${actionNames.length === 1 ? '' : 's'} for review.` : 'I could not prepare any approval proposals.',
     omitted.length ? `Not prepared: ${omitted.map(humanizeAction).join(', ')}. Verify the exact targets, current record revision, manifest digest, field changes and access before preparing these changes.` : '',
     existingActionNames.length ? `An existing request already represents: ${existingActionNames.map(humanizeAction).join(', ')}.` : '',
     ...warnings,
+    stepsWithoutCard,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -423,12 +426,13 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
     }
 
     const duplicateOnly = readyActions.length > 0 && novelActions.length === 0 && duplicateActions.length > 0;
+    const stepsWithoutCard = splitStepsNote(params.content)[1];
     const messageContent = rejectedModuleActions.length > 0 && readyActions.length === 0
-      ? 'I could not safely prepare that change to the app. Refresh the app or its permissions, then try again.'
+      ? withStepsNote('I could not safely prepare that change to the app. Refresh the app or its permissions, then try again.', stepsWithoutCard)
       : duplicateOnly
-      ? duplicateActions.every((action) => action.approval_status === 'approved')
+      ? withStepsNote(duplicateActions.every((action) => action.approval_status === 'approved')
         ? 'This request was already approved and completed.'
-        : 'I already drafted this request. Use the existing approval card to review it.'
+        : 'I already drafted this request. Use the existing approval card to review it.', stepsWithoutCard)
       : params.content;
     const messageMetadata = {
       ...sanitizeAgentReplyActionMetadata(params.metadata),
@@ -924,6 +928,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     orgConfig: orgConfig as any,
     system: [
       'You convert a Defty chat request into one or more registered Deft write tool calls.',
+      'A request with several steps needs one write tool call for each step.',
       'Call the exact matching write tool. Never substitute a task for a wiki, note, message, canvas, decision, or other requested object.',
       'A reminder request must use create_reminder, never create_task.',
       'Resolve relative reminder times using current_time_iso and org_timezone from the request context.',

@@ -566,15 +566,17 @@ test('a mouse: the dot stays after the last word when the words end in a link, a
 test('a mouse: an agent reply whose approval resolves keeps its dot after the last word of the words shown', async () => {
   const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
   try {
-    await page.getByText('I drafted the update. Review the approval card below.').waitFor();
+    await page.getByText('Review the approval card below.').waitFor();
     await mark(page, ['agent']);
-    let end = await endOf(page, 'I drafted the update');
+    assert.equal(await page.getByText('Pack the crates by Friday.').count(), 1, 'what the reply says stays');
+    let end = await endOf(page, 'Review the approval card');
     assert.ok(afterLastWord(end), `pending: after "below." (${JSON.stringify(end)})`);
     await page.evaluate(() => {
       const w = window as any;
       w.__pending = [];
       w.__deftDeliver('attention:updated', { source_type: 'agent_action' });
     });
+    await page.getByText('Review the approval card below.').waitFor({ state: 'detached' });
     await page.getByText('Pack the crates by Friday.').waitFor();
     end = await endOf(page, 'Pack the crates by Friday.');
     assert.ok(afterLastWord(end), `resolved: after "created." (${JSON.stringify(end)})`);
@@ -588,7 +590,7 @@ for (const press of ['approve', 'dismiss', 'failed approve'] as const) {
     const { context, page, errors } = await openChat({ width: 1280, height: 1600, touch: false, endings: true });
     try {
       if (press === 'failed approve') await page.evaluate(() => { (window as any).__approveFails = true; });
-      await page.getByText('I drafted the update. Review the approval card below.').waitFor();
+      await page.getByText('Review the approval card below.').waitFor();
       const dot = page.locator('[data-message-id="agent"] [data-knowledge-dot]:not([data-knowledge-line])');
       const reads = await page.evaluate(() => (window as any).__sourceReads);
       // No notice is delivered: only the card's own refresh can read the dots again.

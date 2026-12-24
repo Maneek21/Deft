@@ -29,7 +29,7 @@ import { ensureDeftyEmployeeRow, ensureDeftyDm } from '../lib/ensure-defty-membe
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { OrgMembershipError, requireActiveOrgMembership } from '../lib/org-membership.js';
-import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError } from '../lib/web-sessions.js';
+import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError, WebSessionRefusedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { SecondStepRequiredError } from '../lib/two-step-policy.js';
 import { pausedNotice } from '../lib/paused-start.js';
@@ -333,7 +333,6 @@ authRoutes.post('/refresh', async (c) => {
     const issued = await issueSession({ via: 'refresh', refreshToken: parsed.data.refreshToken });
     return c.json(issuedSessionBody(issued));
   } catch (err) {
-    if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {
       return c.json({ error: err.message, code: err.code }, err.status as 403);
     }
@@ -341,7 +340,12 @@ authRoutes.post('/refresh', async (c) => {
     if (err instanceof SecondStepRequiredError) {
       return c.json({ error: err.message, code: err.code }, 401);
     }
-    return c.json({ error: 'Invalid refresh token', code: 'INVALID_TOKEN' }, 401);
+    if (err instanceof WebSessionRefusedError) {
+      return c.json({ error: 'Invalid refresh token', code: 'INVALID_TOKEN' }, 401);
+    }
+    // Anything else says nothing about the session: a browser takes a 401 as its end, and a 503 as "try again".
+    if (!isDatabaseFailure(err)) console.error('[auth] a session renewal failed:', logRouteFailure('POST', '/api/auth/refresh', err));
+    return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
   }
 });
 

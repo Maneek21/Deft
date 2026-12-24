@@ -298,7 +298,7 @@ test('the box that asks once more names both ends of a link between tasks', () =
 
 test('a task held by its raw id is said by its key and title, or as "a task", and never by the id', () => {
   const [one, two] = ['986c32e8-6818-4c7a-90e3-20a616df5f3d', '33333333-3333-4333-8333-333333333333'];
-  const names = { [`tasks:${one}`]: 'BCN-11, Press embargo list', [`tasks:${two}`]: 'BCN-3, Call the venue' };
+  const names = { [`tasks:${one}`]: 'BCN-11 "Press embargo list"', [`tasks:${two}`]: 'BCN-3 "Call the venue"' };
   const all = (action: string, params: Record<string, unknown>, known: Record<string, string>, target?: AgentAction['target']) => {
     const before = structuredClone(params);
     const card = { id: 'a', action, params, target, proposer: 'defty' };
@@ -311,31 +311,89 @@ test('a task held by its raw id is said by its key and title, or as "a task", an
   };
   const beacon = { kind: 'project', id: 'p', name: 'Beacon' } as const;
   for (const [action, params] of [['task_update', { task_id: one, patch: { comment: 'Ten.' } }], ['add_task_comment', { task_id: one, comment: 'Ten.' }], ['comment_on_task', { task_identifier: one, content: 'Ten.' }]] as const) {
-    assert.deepEqual(all(action, params, names, beacon), ['comment on BCN-11, Press embargo list, in Beacon', 'Ten.'], action);
+    assert.deepEqual(all(action, params, names, beacon), ['comment on BCN-11 "Press embargo list" in Beacon', 'Ten.'], action);
     assert.deepEqual(all(action, params, {}, beacon), ['comment on task 986c32e8… in Beacon', 'Ten.'], `${action}: no name`);
   }
-  assert.deepEqual(all('set_due_date', { task_identifier: one, due_date: '' }, names)[0], 'clear when BCN-11, Press embargo list, is due');
+  assert.deepEqual(all('set_due_date', { task_identifier: one, due_date: '' }, names)[0], 'clear when BCN-11 "Press embargo list" is due');
   const ends = { source_task_identifier: one, target_task_identifier: two, type: 'blocks' };
-  assert.equal(all('add_dependency', ends, names)[0], 'make BCN-3, Call the venue, wait for BCN-11, Press embargo list');
+  assert.equal(all('add_dependency', ends, names)[0], 'make BCN-3 "Call the venue" wait for BCN-11 "Press embargo list"');
   assert.equal(all('add_dependency', ends, {})[0], 'make task 33333333… wait for task 986c32e8…');
   assert.equal(approvalRequest({ action: 'add_dependency', params: ends, proposer: 'defty' }).headline, 'Defty wants to make another task wait for one task');
   assert.equal(approvalRequest({ action: 'remove_dependency', params: ends, proposer: 'defty', names: {} }, undefined, true).headline, `Defty wants to unlink task ${one} and task ${two}`);
-  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11, Press embargo list, and task 33333333…');
-  assert.match(all('link_decision_to_tasks', { decision_id: 'd', task_ids: [one, two, 'BCN-9'] }, names)[1]!, /Tasks: BCN-11, Press embargo list; BCN-3, Call the venue; BCN-9/);
-  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3, Call the venue' })[1]!, new RegExp(`Tasks: ${one}; BCN-3, Call the venue`));
+  assert.equal(all('remove_dependency', ends, { [`tasks:${one}`]: names[`tasks:${one}`]! })[0], 'unlink BCN-11 "Press embargo list" and task 33333333…');
+  assert.match(all('link_decision_to_tasks', { decision_id: 'd', task_ids: [one, two, 'BCN-9'] }, names)[1]!, /Tasks: BCN-11 "Press embargo list"; BCN-3 "Call the venue"; BCN-9/);
+  assert.match(all('bulk_update_tasks', { task_identifiers: [one, two], updates: { status: 'done' } }, { [`tasks:${two}`]: 'BCN-3 "Call the venue"' })[1]!, new RegExp(`Tasks: ${one}; BCN-3 "Call the venue"`));
   const fifty = Array.from({ length: 50 }, (_, i) => `${String(i).padStart(8, '0')}-3333-4333-8333-333333333333`);
   const inBox = namedIn(approvalContent({ id: 'a', action: 'bulk_update_tasks', params: { task_identifiers: fifty }, proposer: 'defty' }, { key: 'k', names: {} }).blocks);
   assert.ok(fifty.every((id) => inBox.includes(id)), 'the box holds every id whole');
-  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, names)[1]!, /Parent task: BCN-11, Press embargo list/);
+  assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, names)[1]!, /Parent task: BCN-11 "Press embargo list"/);
   assert.match(all('create_task', { title: 'Book it', parent_task_id: one }, {})[1]!, new RegExp(`Parent task: ${one}`));
-  assert.match(all('update_task_status', { task_identifier: 'the embargo one', resolved_task_id: one, new_status: 'done' }, names)[1]!, /Changes the task: BCN-11, Press embargo list/);
-  assert.match(all('create_plan', { title: 'P', steps: [{ description: 'S', tool: 'x', params: { task_identifier: one } }] }, names)[1]!, /Task: BCN-11, Press embargo list/);
+  assert.match(all('update_task_status', { task_identifier: 'the embargo one', resolved_task_id: one, new_status: 'done' }, names)[1]!, /Changes the task: BCN-11 "Press embargo list"/);
+  assert.match(all('create_plan', { title: 'P', steps: [{ description: 'S', tool: 'x', params: { task_identifier: one } }] }, names)[1]!, /Task: BCN-11 "Press embargo list"/);
   // Its receipt keeps the name, and an older one that looked nothing up does not show the id.
   const commented = { id: 'a', action: 'comment_on_task', params: { task_identifier: one, content: 'Ten.' }, target: beacon, proposer: 'defty' };
-  assert.equal(agentActionDone({ ...commented, names }), 'Defty commented on BCN-11, Press embargo list, in Beacon');
+  assert.equal(agentActionDone({ ...commented, names }), 'Defty commented on BCN-11 "Press embargo list" in Beacon');
   assert.equal(agentActionDone(commented), 'Defty commented on a task in Beacon');
   // A connected tool is shown what it gets, to the letter.
   assert.match(contentText('mcp__tracker__comment', { task_id: one }), new RegExp(one));
+});
+
+test('a task named by its key is said with its title too, on every kind of card that names one', () => {
+  const names = { 'tasks:BCN-17': 'BCN-17 "Test C"', 'tasks:BCN-18': 'BCN-18 "Call the venue"' };
+  const say = (action: string, params: Record<string, unknown>, known: Record<string, string> | undefined = names) =>
+    approvalRequest({ action, params, proposer: 'defty', names: known }).headline.replace('Defty wants to ', '');
+  const one = { task_identifier: 'BCN-17' };
+  for (const [action, params, words] of [
+    ['set_priority', { ...one, priority: 'p1' }, 'set the priority of BCN-17 "Test C"'],
+    ['update_task_status', { ...one, new_status: 'todo' }, 'move BCN-17 "Test C"'],
+    ['assign_task', { ...one, assignee_name: 'Ines' }, 'assign BCN-17 "Test C"'],
+    ['set_due_date', { ...one, due_date: '2026-12-30' }, 'set when BCN-17 "Test C" is due'],
+    ['comment_on_task', { ...one, content: 'Ten.' }, 'comment on BCN-17 "Test C"'],
+    ['add_label', { ...one, label_name: 'urgent' }, 'label BCN-17 "Test C"'],
+    ['close_task', one, 'close BCN-17 "Test C"'],
+    ['reopen_task', one, 'reopen BCN-17 "Test C"'],
+    ['delete_task', one, 'delete BCN-17 "Test C"'],
+    ['remove_dependency', { source_task_identifier: 'BCN-17', target_task_identifier: 'BCN-18' }, 'unlink BCN-17 "Test C" and BCN-18 "Call the venue"'],
+    ['link_decision_to_tasks', { decision_id: 'd', task_ids: ['BCN-17', 'BCN-18'] }, 'link a decision to BCN-17 "Test C" and BCN-18 "Call the venue"'],
+    ['bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18'], updates: { status: 'done' } }, 'change 2 tasks: BCN-17 "Test C" and BCN-18 "Call the venue"'],
+    ['bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18', 'BCN-19', 'BCN-20'], updates: { status: 'done' } }, 'change 4 tasks: BCN-17 "Test C", BCN-18 "Call the venue" and 2 more'],
+  ] as const) {
+    assert.equal(say(action, params), words, action);
+    const body = blocksText(approvalContent({ id: 'a', action, params, proposer: 'defty' }, { key: 'k', names }).blocks);
+    assert.match(body, /BCN-17 "Test C"/, `${action}: also in its rows`);
+  }
+  // No title this reader may see: the key alone.
+  assert.equal(say('set_priority', { ...one, priority: 'p1' }, {}), 'set the priority of BCN-17');
+  assert.equal(say('delete_task', one, {}), 'delete BCN-17');
+  assert.equal(say('bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18'] }, {}), 'change 2 tasks: BCN-17 and BCN-18');
+  // The task the server settled on is the one that changes, so it is the one that is named.
+  const settled = '986c32e8-6818-4c7a-90e3-20a616df5f3d';
+  assert.equal(say('update_task_status', { ...one, resolved_task_id: settled, new_status: 'todo' }, { ...names, [`tasks:${settled}`]: 'LAB-2 "Moved here"' }), 'move LAB-2 "Moved here"');
+});
+
+test('a key given as `id` is named in the rows too, and a settled card for several tasks still says their keys', () => {
+  for (const id of ['BCN-17', 'bcn-17']) {
+    const names = { [`tasks:${id}`]: 'BCN-17 "Test C"' };
+    const card = { id: 'a', action: 'delete_task', params: { id }, proposer: 'defty' };
+    assert.equal(approvalRequest({ ...card, names }).headline, 'Defty wants to delete BCN-17 "Test C"');
+    assert.match(blocksText(approvalContent(card, { key: 'k', names }).blocks), /Task: BCN-17 "Test C"/);
+  }
+  const settled = (params: Record<string, unknown>) => agentActionDone({ id: 'a', action: 'bulk_update_tasks', params, proposer: 'defty' } as Parameters<typeof agentActionDone>[0]);
+  assert.equal(settled({ task_identifiers: ['BCN-17', '9RC-1', 'BCN-19'] }), 'Defty changed 3 tasks: BCN-17, 9RC-1 and 1 more');
+  assert.equal(settled({ task_identifiers: ['986c32e8-6818-4c7a-90e3-20a616df5f3d', 'BCN-19'] }), 'Defty changed 2 tasks');
+});
+
+test('a long title is cut in the first line, and whole in the rows', () => {
+  const title = `Collect ${'every signed form '.repeat(12)}before the doors open`;
+  for (const ref of ['BCN-17', '986c32e8-6818-4c7a-90e3-20a616df5f3d']) {
+    const names = { [`tasks:${ref}`]: `BCN-17 "${title}"` };
+    const card = { id: 'a', action: 'set_priority', params: { task_identifier: ref, priority: 'p1' }, proposer: 'defty' };
+    const { headline } = approvalRequest({ ...card, names });
+    assert.ok(headline.length < 140 && headline.endsWith('…"'), headline);
+    assert.ok(blocksText(approvalContent(card, { key: 'k', names }).blocks).includes(title), ref);
+    const { blocks } = approvalContent({ id: 'a', action: 'delete_task', params: { id: ref }, proposer: 'defty' }, { key: 'k', names });
+    assert.equal(namedIn(blocks), `Task BCN-17 "${title}"`, `${ref}: also in the box that asks once more`);
+  }
 });
 
 // The row of GET /api/agent/actions/pending-by-space for a task an agent proposed from a chat message: what

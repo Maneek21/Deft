@@ -10,19 +10,58 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
-- **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
-- Pasting into a spreadsheet adds the rows and columns it needs, and one undo takes it all back. A paste that cannot fit writes nothing and says how many rows and columns are too many.
-- Typing Chinese, Japanese, Korean, emoji or accented letters on a chosen spreadsheet cell starts the cell with exactly what you typed.
+- An approval card names each task by its key and title, for example `BCN-17 "Test C"`, in chat and in Notifications.
+- When Deft turns down one of several steps, such as a post to a room that does not exist, Defty's answer names it.
+- You stay signed in, in every window, when the connection drops while Deft renews your sign-in.
+- When the server cannot renew your sign-in just then, Deft keeps it and tries again.
+- If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
+- **Run `pnpm db:upgrade` before starting the new app.** One add-only upgrade, `0.3.0-preview.171.3`, adds a column to `web_sessions`.
+
+## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)
+
+A small update: Knowledge pages stay where they are, projects and drives get their settings, and AI apps read times as you mean them.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+- **Do you use GPT-4o, GPT-4o mini, GPT-4.1 or GPT-4.1 mini?** OpenAI retires them on 14 January 2027. If you chose one of them yourself in Settings, AI, choose another before that day. Deft's own defaults no longer use them.
+
+### Chat and reminders
+
+- Struck-through words in a message stay struck through in rooms, threads and forwarded messages.
+- A reply in a thread has the menu of a message in the room: edit, delete, react, create a task, save, copy link, quote, forward and remind.
+- `/remind` reads durations, "tomorrow" and clock times in your profile's time zone, keeps all your words and names the day and time it set. When it does not understand the time, it sets nothing, keeps your text and says what works.
+- A reminder you set always appears in Notifications. The Calendar switch rules meeting notices; Do Not Disturb and quiet hours hold back only the pop-up, sound and browser alert.
+
+### Knowledge
+
+- The nightly check writes notes and never changes or removes a page. Pages it removed before come back once, with their version, date and readers as they were, and Activity says so. A page that somebody deleted, or changed since, stays as it is.
+- An old page or one with low confidence stays and is noted for review, at most once in 90 days. A decision shows as reversed only when somebody reversed it.
+
+### Tasks, projects and drives
+
 - **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you close the window or leave the page, and a notice says how it ended.
 - **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
 - **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
+
+### Spreadsheets
+
+- Pasting into a spreadsheet adds the rows and columns it needs, and one undo takes it all back. A paste that cannot fit writes nothing and says how many rows and columns are too many.
+- Typing Chinese, Japanese, Korean, emoji or accented letters on a chosen spreadsheet cell starts the cell with exactly what you typed.
+
+### People
+
 - Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window. A new status replaces the old one completely, with its end time.
 - Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it. When the person who made the room has left the workspace, any owner can remove guests from it.
-- Struck-through words in a message stay struck through in rooms, threads and forwarded messages.
-- `/remind` reads durations, "tomorrow" and clock times in your profile's time zone, keeps all your words and names the day and time it set. When it does not understand the time, it sets nothing, keeps your text and says what works.
-- A reminder you set always appears in Notifications. The Calendar switch rules meeting notices; Do Not Disturb and quiet hours hold back only the pop-up, sound and browser alert.
-- A reply in a thread has the menu of a message in the room: edit, delete, react, create a task, save, copy link, quote, forward and remind.
+
+### AI and AI apps
+
+- A picture from another site in an answer of Defty is shown as a link to it, and opens in a new tab when you press it. Pictures that people post look as before.
+- **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
+- **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
+- With only an OpenRouter key, the small AI jobs (summaries, sorting, finding tasks, digests) use GPT-6 Luna and GPT-6.2 Sol instead of GPT-4o mini and GPT-4o.
 
 ## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
 
