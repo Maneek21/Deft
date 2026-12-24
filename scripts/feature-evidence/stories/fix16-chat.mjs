@@ -32,6 +32,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   const command = async (page, words) => { await box(page).click(); await page.keyboard.press('ControlOrMeta+a'); await page.keyboard.type(words, { delay: 50 }); await page.keyboard.press('Enter'); };
   const HELP = 'When? Try "/remind 30m check email" or "/remind tomorrow 9am check email".';
   const UNCLEAR = 'That time is not clear. Try "/remind 1h30m check email" or "/remind tomorrow 3pm check email".';
+  const ZONED = 'The time is read in your own time zone. Try it without the zone, as in "/remind tomorrow 3pm check email".';
   const pending = () => api('member', 'GET', '/api/reminders');
 
   // 1. Struck-through words.
@@ -86,6 +87,12 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     return (await box(laptop).innerText()).trim() === '/remind tomorrow morning call Kai' && (await pending()).length === 2;
   });
   await photo(laptop, 'Remind tomorrow morning');
+  await command(laptop, '/remind 3pm EST call Kai');
+  await check('A time zone sets nothing, and the box says how the time is read', async () => {
+    await laptop.getByRole('alert').getByText(ZONED).waitFor();
+    return (await box(laptop).innerText()).trim() === '/remind 3pm EST call Kai' && (await pending()).length === 2;
+  });
+  await photo(laptop, 'Remind with a time zone');
   await command(laptop, '/remind tomorrow noon, pack the lamps');
   await check('Noon with a comma is noon, and the comma is not in the text', () => laptop.getByText(/^Reminder set for \w+, \w{3} \d+(, \d{4})? at 12:00 PM: "pack the lamps"$/).waitFor());
   await photo(laptop, 'Remind tomorrow at noon');
