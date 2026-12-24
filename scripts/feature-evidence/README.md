@@ -52,9 +52,10 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 }
 ```
 
-`example-tasks.mjs` and `example-hosted-invite.mjs` are complete ones.
+A feature that asks an outside service needs a stand-in: `export const standIns = { 'https://api.example.com': 'http://localhost:4014' };`
+sends the API's requests for the first address to the second, where the story file itself listens (`web-search.mjs` does).
 
-`export const settings = { DEFT_HOSTED_LIMIT_STORAGE_PERCENT: '50' };` sets limits of a hosted install; only names that start with `DEFT_HOSTED_LIMIT_`.
+`example-tasks.mjs` and `example-hosted-invite.mjs` are complete ones.
 
 ### People
 

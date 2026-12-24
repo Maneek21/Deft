@@ -9,7 +9,7 @@ import { createContext } from './context.mjs';
 import { prepareDatabase, startInstall } from './install.mjs';
 import { HERE, option, plain, storyNames } from './lib.mjs';
 
-const LIMIT_MIN = 6;
+const LIMIT_MIN = 10;
 const app = path.resolve(option('app'));
 const out = path.resolve(option('out'));
 const known = storyNames();
@@ -45,7 +45,7 @@ async function runStory(name) {
     const story = await import(new URL(`./stories/${name}.mjs`, import.meta.url));
     if (typeof story.title !== 'string' || typeof story.run !== 'function') throw new Error('A story exports title, hosted, setup and run');
     Object.assign(result, { title: story.title, hosted: story.hosted === true });
-    install = await startInstall({ app, hosted: result.hosted, settings: story.settings, logs: path.join(work, 'logs') });
+    install = await startInstall({ app, hosted: result.hosted, settings: story.settings, logs: path.join(work, 'logs'), standIns: story.standIns });
     const { sessions, company } = await makeCompany(install);
     browsers = [await launch(chromium), await launch(chromium, 300)];
     context = createContext({ result, folder, work, install, sessions, company, expect, browsers, expected: story.expected ?? [] });

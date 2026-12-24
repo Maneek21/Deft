@@ -12,8 +12,6 @@ const fixture = (name) => import(pathToFileURL(path.join(app, 'apps/api/test/fix
 const { CELL_ID, CONTROL_PLANE, FETCH_TOKEN } = await fixture('telemetry.ts');
 const { inviteMailService } = await fixture('invite-mail-service.ts');
 const service = inviteMailService();
-// Every email asked for, oldest first. Newer commits keep the kinds other than invitations in a list of their own.
-const mails = [];
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const SEATS = 25;
 let version = 0;
@@ -36,14 +34,13 @@ const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }
       return answer(200, JSON.stringify({ statement: seatStatement() }));
     }
     if (request.method !== 'POST' || !request.url.startsWith('/v1/cells/mail')) return answer(404, '{}');
+    const before = service.mails.length;
     const result = await service.fetch(`${CONTROL_PLANE}${request.url}`, {
       method: 'POST', redirect: 'error', body: Buffer.concat(chunks).toString('utf8'),
       headers: { 'content-type': request.headers['content-type'] ?? '', authorization: request.headers.authorization ?? '' },
     });
-    const asked = [service.mails, service.personMails ?? []].flat().filter((mail) => !mails.includes(mail));
-    mails.push(...asked);
     // An email that was accepted counts as sent the next time the workspace asks.
-    if (result.status === 202) for (const mail of asked) service.states[mail.request_id] = 'sent';
+    if (result.status === 202) for (const mail of service.mails.slice(before)) service.states[mail.request_id] = 'sent';
     answer(result.status, await result.text());
   } catch {
     service.problems.push(`${request.method} ${request.url.split('?')[0]}`);
@@ -52,7 +49,7 @@ const server = createServer({ cert: readFileSync(cert), key: readFileSync(key) }
 });
 
 process.on('message', ({ id, ask }) => {
-  process.send({ id, value: ask === 'mails' ? mails : ask === 'problems' ? service.problems : null });
+  process.send({ id, value: ask === 'mails' ? service.mails : ask === 'problems' ? service.problems : null });
 });
 process.on('disconnect', () => process.exit(0));
 server.listen(4013, 'localhost', () => process.send({

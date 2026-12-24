@@ -16,6 +16,9 @@ let drive;
 let file;
 let budget;
 let shareable;
+let programme;
+let lamps;
+let stopped;
 
 export async function setup({ api, company }) {
   const leo = new Session(company.people.admin);
@@ -37,10 +40,22 @@ export async function setup({ api, company }) {
   drive = await makeDrive('Autumn fair', [['member', 'edit'], ['guest', 'edit'], ['owner', 'view'], ['member2', 'view']]);
   file = await upload(drive, NAME, FIRST);
   shareable = await upload(drive, 'Opening hours.txt', 'Saturday and Sunday, ten to six.\n');
+  // Priya makes a link in this drive, then may only view it: that link has stopped.
+  const suppliers = await makeDrive('Suppliers', []);
+  const { member: seat } = await api('admin', 'POST', `/api/drives/${suppliers}/members`, { principal_type: 'user', principal_id: company.people.member.id, role: 'edit' });
+  const prices = await upload(suppliers, 'Prices.csv', 'Item,Price\nTent,120\n');
+  const made = await api('member', 'POST', `/api/drive-files/${prices}/links`, { days: 30, version: 1 });
+  stopped = { file: prices, id: made.link.id, token: made.path.split('#')[1] };
+  await api('admin', 'PATCH', `/api/drives/${suppliers}/members/${seat.id}`, { role: 'view' });
+  programme = await upload(drive, 'Programme.txt', 'Ten: the doors open.\nThree: the brass band.\n');
+  lamps = await upload(drive, 'Lamp list.txt', 'Hall: twelve lamps.\nEntrance: four lamps.\n');
   budget = await upload(await makeDrive('Accounts', []), 'Fair budget.csv', 'Item,Cost\nHall,900\nLights,240\n');
 }
 
-export async function run({ open, visitor, photo, video, step, check, seen, api, web, mailApp, until }) {
+export async function run({ open: openPage, visitor, photo, video, step, check, seen, api, web, mailApp, until }) {
+  // Priya's pages, which are left before Priya is removed: a removal signs them out.
+  const priyas = [];
+  const open = async (person, screen) => { const page = await openPage(person, screen); if (person === 'member') priyas.push(page); return page; };
   const linksOf = (id) => `/api/drive-files/${id}/links`;
   const share = async (person, id, days, version = 1) => {
     const made = await api(person, 'POST', linksOf(id), { days, version });
@@ -135,10 +150,10 @@ export async function run({ open, visitor, photo, video, step, check, seen, api,
 
     await step(nadia, 'Nadia, on the left, opens Links outside in Settings and sees every link');
     await nadia.getByRole('link', { name: 'Links outside' }).click();
-    await check('All three links are there; the file Nadia can’t open has no name', async () => {
-      await rows.nth(2).waitFor();
+    await check('All four links are there; the files Nadia can’t open have no name', async () => {
+      await rows.nth(3).waitFor();
       await seen(nadia, 'A file you can’t open');
-      return await rows.count() === 3 && await nadia.getByText('Fair budget').count() === 0;
+      return await rows.count() === 4 && await nadia.getByText('Fair budget').count() === 0;
     });
 
     await step(priya, 'In the middle, Priya opens the menu of a file. It has Share outside');
@@ -149,7 +164,7 @@ export async function run({ open, visitor, photo, video, step, check, seen, api,
     await priya.keyboard.press('Escape');
     await rows.filter({ hasText: 'Opening hours.txt' }).getByRole('button', { name: /^Turn off/ }).click();
     await nadia.getByRole('dialog').getByRole('button', { name: 'Turn off' }).click();
-    await check('Two links are left', () => until(async () => await rows.count() === 2, 'the link leaves the list'));
+    await check('Three links are left', () => until(async () => await rows.count() === 3, 'the link leaves the list'));
     await check('That link gives nothing any more', async () => (await fetch(`${API}/api/file-links/download`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: old.url.split('#')[1] }),
     })).status === 404);
@@ -244,4 +259,130 @@ export async function run({ open, visitor, photo, video, step, check, seen, api,
   await check('A member can’t open Links outside in Settings', async () => { await seen(member, 'Only workspace owners and admins can see this page.'); return refused('member', 403, 'GET', '/api/file-links'); });
   await check('The audit log says who downloaded: someone with a link', async () => (await api('owner', 'GET', `/api/audit?entity_type=drive_file&entity_id=${file}&actor_type=someone_with_a_link`))
     .some((entry) => entry.actor_name === 'Someone with a link'));
+
+  // Priya leaves. The links Priya could still make then keep working until their end date.
+  for (const page of priyas) await page.goto('about:blank');
+  /** Leo's question before Priya is removed, with its line about links. */
+  const askRemoval = async (page) => {
+    await page.goto('/settings/members');
+    await page.getByRole('button', { name: /Priya Anand/ }).first().click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    const line = page.getByTestId('offboarding-links');
+    await line.waitFor();
+    return line;
+  };
+  const gives = async (token) => (await fetch(`${API}/api/file-links/download`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })).status === 200;
+  const tokenOf = (link) => link.url.split('#')[1];
+  const stays = await share('member', programme, 30);
+  await check('The link in the drive Priya may only view has stopped already', async () => !(await gives(stopped.token)));
+  // The file of one more link is in the trash when Priya leaves.
+  const waits = await share('member', lamps, 30);
+  await api('member', 'DELETE', `/api/drive-files/${lamps}`);
+  await check('The link to a file in the trash gives nothing', async () => !(await gives(tokenOf(waits))));
+  const SAYS = '3 links outside they made keep working until their end date. 1 more link doesn’t work now, because its file is in the trash or blocked. It works again if that changes. You can turn them off in Settings, Links outside.';
+  // A version without links to docs says “file” where the later one says “file or doc”.
+  const said = async (line) => (await line.innerText()).trim().replace('its file or doc is', 'its file is') === SAYS;
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
+    const page = await open('admin', screen);
+    const line = await askRemoval(page);
+    await check('The question before the removal says that three links stay, that one more waits for its file, and where to turn them off', () => said(line));
+    await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    await photo(page, screen.phone && screen.theme ? 'The question before Priya is removed, dark' : 'The question before Priya is removed');
+  }
+
+  await video('Priya leaves, and the link still works until an admin turns it off', ['admin', { person: 'visitor', phone: true, name: 'Ines, no account' }], async (leoPage, ines) => {
+    await leoPage.goto('/settings/members');
+    await leoPage.getByRole('button', { name: /Priya Anand/ }).first().waitFor();
+    await ines.goto(stays.url);
+    await seen(ines, 'Programme.txt');
+
+    await step(leoPage, 'Ines, on the right, has a link from Priya. Leo, an admin, opens Priya in People');
+    await leoPage.getByRole('button', { name: /Priya Anand/ }).first().click();
+    await check('Priya’s page has Remove', () => leoPage.getByRole('button', { name: 'Remove', exact: true }).waitFor());
+
+    await step(leoPage, 'Leo chooses Remove. The question says that three links outside keep working, and one waits for its file');
+    await leoPage.getByRole('button', { name: 'Remove', exact: true }).click();
+    await check('The line names both numbers and the place to turn them off', async () => {
+      const line = leoPage.getByTestId('offboarding-links');
+      await line.waitFor();
+      await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      return said(line);
+    });
+
+    await step(leoPage, 'Priya’s open tasks go to Tomas, and Leo removes Priya');
+    await leoPage.getByTestId('offboarding-replacement-select').selectOption({ label: 'Tomas Lindqvist - Engineer' });
+    await leoPage.getByRole('button', { name: 'Transfer and remove' }).click();
+    await check('Priya is no longer a member', () => until(async () => !(await api('owner', 'GET', '/api/members')).some?.((one) => one.email === 'priya@fernhill.example' && one.is_active !== false), 'Priya leaves the list'));
+
+    await step(ines, 'Ines loads the page again. The link still works');
+    await ines.reload();
+    await check('Ines downloads the file', async () => (await saved(ines, () => ines.getByRole('button', { name: 'Download' }).tap())).text.startsWith('Ten: the doors open.'));
+
+    await step(leoPage, 'Leo opens Links outside in Settings. Priya’s links say “(left)”');
+    await leoPage.getByRole('link', { name: 'Links outside' }).click();
+    const mine = leoPage.locator('[data-workspace-link]').filter({ hasText: 'Programme.txt' });
+    await check('The link is there with Priya’s name and “(left)”, and works', async () => {
+      await mine.waitFor();
+      const text = await mine.innerText();
+      return text.includes('Made by Priya Anand (left)') && !text.includes('Doesn’t work');
+    });
+
+    await step(leoPage, 'Leo turns the link to the programme off');
+    await mine.getByRole('button', { name: /^Turn off/ }).click();
+    await leoPage.getByRole('dialog').getByRole('button', { name: 'Turn off' }).click();
+    await check('It leaves the list', () => mine.waitFor({ state: 'detached' }));
+
+    await step(ines, 'Ines loads the page once more. Now the link is gone');
+    await ines.reload();
+    await check('Ines reads that the link doesn’t work', () => gone(ines));
+  });
+
+  await check('Priya’s other links still work', async () => await gives(tokenOf(kept)));
+  await check('The link that had stopped before Priya left stays dead', async () => !(await gives(stopped.token)));
+  await check('It is on no list any more', async () => (await api('admin', 'GET', linksOf(stopped.file))).links.length === 0);
+  await check('The audit log says that the link was kept', async () => (await api('owner', 'GET', `/api/audit?entity_type=drive_file&entity_id=${file}`)).some((entry) => entry.action === 'drive_file.link_kept'));
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
+    const page = await open('admin', screen);
+    await page.goto('/settings/links');
+    await seen(page, /Made by Priya Anand \(left\)/);
+    const waiting = page.locator('[data-workspace-link]').filter({ hasText: 'A file in the trash' });
+    await check('The link whose file is in the trash is listed too, and can be turned off there', async () => {
+      await waiting.waitFor();
+      const shown = await waiting.innerText();
+      return shown.includes('Priya Anand (left)') && shown.includes('Doesn’t work now') && await waiting.getByRole('button', { name: /^Turn off/ }).count() === 1;
+    });
+    await photo(page, 'Links outside after Priya left');
+  }
+
+  // The file comes back, and so does its link.
+  await check('While the file is in the trash, its link gives nothing', async () => !(await gives(tokenOf(waits))));
+  const restorer = await open('admin', { phone: true });
+  await restorer.goto(`/drive/${drive}?tab=trash`);
+  await restorer.getByRole('button', { name: 'Restore Lamp list.txt' }).tap();
+  await check('Leo, who restores the file, reads that its links work again', () => seen(restorer, 'Its links for people outside work again.'));
+  await photo(restorer, 'After restoring a file whose link Priya made');
+  const reader = await visitor({ phone: true });
+  await reader.goto(waits.url);
+  await reader.getByRole('heading', { name: 'Lamp list.txt' }).waitFor();
+  await check('Someone without an account opens that link and gets the file', async () => (await saved(reader, () => reader.getByRole('button', { name: 'Download' }).tap())).text.startsWith('Hall: twelve lamps.'));
+  await photo(reader, 'The link of the restored file, for someone without an account');
+  const [filePage, movedPage] = [await open('admin'), await open('admin', { phone: true })];
+  await filePage.goto(`/f/${file}`);
+  await check('The file’s page says that its maker left', () => seen(filePage, /Made by Priya Anand \(left\)/));
+  await photo(filePage, 'The file’s links after Priya left');
+  const other = await api('admin', 'POST', '/api/drives', { name: 'Archive', kind: 'private' });
+  const move = (id) => api('admin', 'PATCH', `/api/drive-files/${file}`, { drive_id: id });
+  await move(other.drive?.id ?? other.id);
+  await check('Moved to another drive, the link stops', async () => !(await gives(tokenOf(kept))));
+  await movedPage.goto(`/f/${file}`);
+  await check('The file’s page says why', () => seen(movedPage, 'Doesn’t work now: this file was moved to another drive.'));
+  await movedPage.locator('[data-file-link]').first().evaluate((row) => row.closest('section').scrollIntoView({ block: 'center' }));
+  await photo(movedPage, 'A link that stands still because the file was moved');
+  await move(drive);
+  await check('Moved back, it works again', () => gives(tokenOf(kept)));
+  for (const [person, who] of [['member2', 'A member'], ['guest', 'A guest']]) {
+    const page = await open(person);
+    await page.goto('/settings/links');
+    await check(`${who} can’t see the workspace’s links`, async () => { await seen(page, 'Only workspace owners and admins can see this page.'); return refused(person, 403, 'GET', '/api/file-links'); });
+  }
 }

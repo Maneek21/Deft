@@ -5,6 +5,7 @@ import { sleep } from '../lib.mjs';
 export const title = 'Your own Claude in Deft';
 export const hosted = false;
 
+const OLD = 'Please list the open tasks';
 const GIFT = 'Buy a farewell gift for Leo';
 
 /** Stands in for the program on the member's computer. */
@@ -51,7 +52,22 @@ class Program {
   async stop() { this.running = false; await this.done; }
 }
 
-export async function setup({ api, company }) {
+const shared = {};
+const places = {};
+
+export async function setup({ api, company, db }) {
+  const { member, admin } = company.people;
+  // An owner once made a shared agent called Claude for the team of two, Priya and Leo, and Priya owns it now.
+  Object.assign(shared, (await api('owner', 'POST', '/api/agent-employees', { name: 'Claude', role: 'custom', job_title: 'Shared with Leo', runtime_kind: 'custom_mcp', system_prompt: 'Helps the studio.' })).employee);
+  await db(`UPDATE agent_employees SET created_by = $2, heartbeat_overrides = jsonb_build_object('access_policy', jsonb_build_object('preset', 'private', 'allowed_user_ids', jsonb_build_array($3::text))) WHERE id = $1`, [shared.id, member.id, admin.id]);
+  // Two drives of Nadia: Priya may read in the one and write in the other.
+  for (const [name, role] of [['Contracts', 'view'], ['Fair plans', 'edit']]) {
+    const drive = await api('owner', 'POST', '/api/drives', { name, kind: 'private' });
+    const id = drive.id ?? drive.drive.id;
+    await api('owner', 'POST', `/api/drives/${id}/members`, { principal_type: 'user', principal_id: member.id, role });
+    const made = await api('owner', 'POST', '/api/documents', { drive_id: id, title: `${name}, page one` });
+    places[role] = { id, document: made.id ?? made.document.id };
+  }
   await api('member', 'POST', '/api/tasks', {
     project_id: company.project, title: GIFT, status: 'todo', priority: 'p2', metadata: { visibility: 'restricted', visible_user_ids: [company.people.member.id] },
   });
@@ -72,9 +88,12 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   const titles = [GIFT, ...Object.keys(company.tasks)];
   let program;
   let readInRoom = '';
+  /** Every question the program was given. */
+  const given = [];
 
   /** What the stand-in says. In a room it looks the open tasks up first and names what it was given. */
   const answer = async (event) => {
+    given.push(String(event.payload.content));
     if (event.space_id !== company.spaces.design) return /back/i.test(event.payload.content) ? 'Yes, I am back. Nothing had to be set up again.' : 'Hello Priya. I run on your computer, and only you can ask me.';
     readInRoom = (await program.tool('task_query', {}, event.id)).text;
     const open = titles.filter((name) => readInRoom.includes(name) && !['Book the hall', 'Plan the after-party'].includes(name));
@@ -133,9 +152,13 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await check('Claude (Priya) is in the room', () => until(async () => (await api('member', 'GET', `/api/spaces/${company.spaces.design}/members`)).some((one) => one.id === agent.user_id), 'it has a seat'));
     await members.getByRole('button', { name: 'Close' }).click();
 
-    await step(priya, 'She asks @claude what is still open for the fair');
+    await step(priya, 'She also owns a shared agent called Claude. She asks @claude what is still open');
     await say(priya, '@claude what is still open for the fair?');
-    await check('The question names her Claude', () => seen(priya, /what is still open for the fair\?/));
+    await check('The question names the Claude she connected as her own, not the shared one', async () => {
+      await seen(priya, /what is still open for the fair\?/);
+      const said = JSON.stringify(await api('member', 'GET', `/api/messages/${company.spaces.design}`));
+      return said.includes(`<@${agent.user_id}|`) && !said.includes(`<@${shared.user_id}|`);
+    });
 
     await step(priya, 'Claude (Priya) answers in the thread, with only the tasks both of them can see');
     for (const page of [priya, tomas]) await page.getByText(/^1 thread reply/).filter({ visible: true }).first().click({ timeout: 30_000 });
@@ -152,7 +175,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await check('Only Tomas is told how to connect his own', async () => { await seen(tomas, /@claude reached nobody\. Connect your own Claude/); return await priya.getByText(/reached nobody/).count() === 0; });
   });
 
-  await video('The workspace owner pauses it, and turns personal agents off and on', ['owner', 'member'], async (nadia, priya) => {
+  await video('The owner pauses it, turns personal agents off and on, and an old request stays gone', ['owner', 'member'], async (nadia, priya) => {
     await nadia.goto(employees);
     await seen(nadia, 'Claude (Priya)');
     await priya.goto(connections);
@@ -161,7 +184,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     const again = async () => { await priya.reload(); await seen(priya, 'Your own Claude and Codex in Deft'); };
 
     await step(nadia, 'Nadia, the owner, sees whose agent it is and whether it runs. Not what it does');
-    await nadia.getByText('Owner: Priya Anand').hover();
+    await nadia.getByText('Only its owner can use it and see what it does.').hover();
     await check('The list says whose it is and how much it did', async () => { await seen(nadia, 'Owner: Priya Anand'); await seen(nadia, /of 50 actions today/); await seen(nadia, 'Only its owner can use it and see what it does.'); });
 
     await step(nadia, 'She pauses it. Priya, on the right, reads who can resume it');
@@ -173,6 +196,15 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await step(nadia, 'Nadia starts it again');
     await nadia.getByRole('button', { name: 'Resume Claude (Priya)' }).click();
     await check('It runs again', () => until(() => program.last === 200, 'the program is let in'));
+    await again();
+    await card(priya).getByRole('button', { name: 'Say hello' }).waitFor({ timeout: 30_000 });
+
+    await step(priya, 'Priya asks her Claude something while her computer is off. The request waits');
+    await card(priya).getByRole('button', { name: 'Say hello' }).click({ timeout: 30_000 });
+    await priya.waitForURL('**/chat**');
+    await program.stop();
+    await say(priya, OLD);
+    await check('Her request is sent, and nothing answers', async () => { await seen(priya, OLD); return !given.some((text) => text.includes(OLD)); });
 
     await step(nadia, 'She turns personal agents off for the whole workspace');
     await nadia.getByRole('switch', { name: 'Personal agents' }).click();
@@ -180,20 +212,26 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await check('The switch is off', () => nadia.locator('[role="switch"][aria-checked="false"]').waitFor());
 
     await step(priya, 'Priya’s Claude is refused from then on');
-    await again();
+    await priya.goto(connections);
     await check('Her page says so', () => seen(priya, 'Personal agents are off in this workspace. An owner or admin can turn them on.'));
-    await check('Her program is refused on both of its ways in', () => until(async () => program.last === 403 && (await program.tool('task_query')).status === 403, 'it is refused'));
+    await check('Her program is refused on both of its ways in', async () => (await program.channel('GET', '/connect')).status === 403 && (await program.tool('task_query')).status === 403);
 
     await step(nadia, 'Nadia turns them on again');
     await nadia.getByRole('switch', { name: 'Personal agents' }).click();
     await check('The switch is on', () => nadia.locator('[role="switch"][aria-checked="true"]').waitFor());
 
-    await step(priya, 'It works again, without a new setup');
-    await again();
+    await step(priya, 'Priya’s computer is on again. Her Claude works without a new setup');
+    program.start(answer);
+    await priya.reload();
     await card(priya).getByRole('button', { name: 'Say hello' }).click({ timeout: 30_000 });
     await priya.waitForURL('**/chat**');
     await say(priya, 'Are you back?');
     await check('It answers', () => priya.getByText('Yes, I am back.').filter({ visible: true }).first().waitFor({ timeout: 30_000 }));
+
+    await step(priya, 'Only the new question is answered. The old request does not come back');
+    await priya.getByText('Yes, I am back.').filter({ visible: true }).first().hover();
+    await sleep(2_500);
+    await check('Her Claude was never given the old request', () => given.some((text) => text.includes('Are you back?')) && !given.some((text) => text.includes(OLD)));
   });
 
   // Who may not.
@@ -225,6 +263,19 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     return !proposed.refused && await sees('member') && !(await sees('owner')) && !(await sees('admin')) && !(await sees('member2'));
   });
 
+  // Nadia lets Priya's Claude write in both drives. In the one Priya may only read herself.
+  for (const { id } of Object.values(places)) await api('owner', 'POST', `/api/drives/${id}/members`, { principal_type: 'user', principal_id: agent.user_id, role: 'edit' });
+  const makes = (place) => program.tool('document_create', { title: 'A new page', drive_id: place.id });
+  const comments = (place) => program.tool('document_comment', { document_id: place.document, body_markdown: 'Looks good.', idempotency_key: `story-${place.id}` });
+  await check('Where Priya may only read, her Claude cannot make a document or comment, though it may edit there itself', async () => {
+    const [made, said] = [await makes(places.view), await comments(places.view)];
+    return made.refused && /Drive not found/.test(made.text) && said.refused && /You can only view this document/.test(said.text);
+  });
+  await check('Where Priya may write, both wait for her approval', async () => {
+    const [made, said] = [await makes(places.edit), await comments(places.edit)];
+    return [made, said].every((one) => !one.refused && /queued_for_approval/.test(one.text));
+  });
+
   for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
     const page = await open('member', screen);
     await page.goto(connections);
@@ -239,7 +290,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   const other = await open('member2');
   await other.goto(employees);
   await seen(other, 'Claude (Priya)');
-  await check('Another member sees whose it is, and no numbers', async () => { await seen(other, 'Owner: Priya Anand'); return await other.getByText(/actions today/).count() === 0; });
+  await check('Another member sees whose it is, and no numbers', async () => { const mine = other.locator('.deft-soft-card').filter({ hasText: 'Claude (Priya)' }).last(); await seen(mine, 'Owner: Priya Anand'); return await mine.getByText(/actions today/).count() === 0; });
   await photo(other, 'The same list for another member');
   const asked = await open('member2', { phone: true });
   await asked.goto(design);

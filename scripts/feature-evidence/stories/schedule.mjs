@@ -17,6 +17,9 @@ const PROMPT = 'What is still to do for the fair? Name who has it.';
 const ORDER_PROMPT = 'Sum up the new order in one sentence.';
 const ORDER = { order: 'F-204', customer: 'Harbour Cafe', items: [{ name: 'paper lanterns', count: 12 }, { name: 'green banners', count: 2 }], pickup: 'Friday' };
 
+/** In an order that has to wait. */
+const HELD = 'Quay Bakery';
+
 const STAND_IN = `#!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 if (process.argv[2] === 'auth') process.exit(0);
@@ -69,7 +72,11 @@ async function startProgram(home, agent, keys, web) {
 
 const state = {};
 
-export async function setup({ api, company, until, web }) {
+export async function setup({ api, company, until, web, db }) {
+  // A call with this word waits in the queue until the story starts it, as behind other work.
+  await db(`CREATE FUNCTION hold_call() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF NEW.name = 'agent-schedule-run' AND NEW.data::text LIKE '%${HELD}%' THEN NEW.run_at := now() at time zone 'utc' + interval '1 hour'; END IF; RETURN NEW; END $$`);
+  await db('CREATE TRIGGER hold_call BEFORE INSERT ON job_queue FOR EACH ROW EXECUTE FUNCTION hold_call()');
   const make = async (person, fields) => {
     const made = await api(person, 'POST', '/api/agent-employees', { role: 'custom', system_prompt: 'Helps the studio.', trust_level: 'standard', wake_mode: 'polling', ...fields });
     return made.employee ?? made;
@@ -153,8 +160,8 @@ async function journeys({ open, photo, video, step, check, seen, api, company, u
   });
 
   let hook;
-  const call = (signed) => {
-    const sent = JSON.stringify(ORDER);
+  const call = (signed, order = ORDER) => {
+    const sent = JSON.stringify(order);
     return fetch(`${API}/api/agent-webhooks/${hook.slug}`, {
       method: 'POST', body: sent, headers: { 'content-type': 'application/json', ...(signed ? { 'x-deft-webhook-signature': `sha256=${createHmac('sha256', hook.key).update(sent).digest('hex')}` } : {}) },
     });
@@ -210,6 +217,28 @@ async function journeys({ open, photo, video, step, check, seen, api, company, u
     await nadia.reload();
     await check('Only the signed call is counted', () => seen(nadia, /1 fires/));
   });
+
+  // An order waits in the queue while Nadia moves the schedule to another room, and once more while she only changes the words.
+  const orders = (await listed()).find((one) => one.webhook);
+  const inRoom = async (room) => (await api('owner', 'GET', `/api/messages/${room}`));
+  const filesIn = async (room) => JSON.stringify(await inRoom(room)).split('Data from outside Deft').length - 1;
+  const { design, general } = company.spaces;
+  await until(async () => (await listed()).find((one) => one.id === orders.id).last_run?.waiting === false, 'the first order is answered', 40_000);
+  const before = [await filesIn(design), await filesIn(general)];
+  await check('An order that waits is dropped when the schedule has another room by then', async () => {
+    if ((await call(true, { ...ORDER, customer: HELD })).status !== 200) throw new Error('The call was not accepted');
+    await api('owner', 'PATCH', `/api/agent-schedules/${orders.id}`, { space_id: general });
+    await clock.run('agent-schedule-run');
+    return JSON.stringify([await filesIn(design), await filesIn(general)]) === JSON.stringify(before);
+  });
+  await api('owner', 'PATCH', `/api/agent-schedules/${orders.id}`, { space_id: design });
+  await check('An order that waits is posted when only the words were changed', async () => {
+    if ((await call(true, { ...ORDER, customer: HELD })).status !== 200) throw new Error('The call was not accepted');
+    await api('owner', 'PATCH', `/api/agent-schedules/${orders.id}`, { prompt: `${ORDER_PROMPT} Be brief.` });
+    await clock.run('agent-schedule-run');
+    return await filesIn(design) > before[0] && await filesIn(general) === before[1];
+  });
+  await api('owner', 'PATCH', `/api/agent-schedules/${orders.id}`, { prompt: ORDER_PROMPT });
 
   // A schedule whose time comes: Deft itself starts it, nobody presses anything.
   const timed = await api('owner', 'POST', '/api/agent-schedules', body(claude, company.spaces.launch));
