@@ -32,6 +32,8 @@ import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
 export const UPLOAD_MAX_BODY_BYTES = MAX_ATTACHMENT_BYTES + 1024 * 1024;
+/** A request of at most this many bytes, by its Content-Length, takes no upload slot. */
+const SMALL_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 /** What every document id looks like (they are crypto.randomUUID()); anything else is malformed. */
 const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -130,7 +132,7 @@ async function receiveFile(c: Context, declaredBytes: number | null): Promise<Re
 // POST /api/upload — multipart file upload (protected)
 //
 // The file is streamed to disk (lib/upload-form.ts, lib/drive-file-store.ts)
-// under one of the upload slots drives use. Whether the caller may add it is
+// under one of the upload slots drives use, unless it is small. Whether the caller may add it is
 // checked before anything is read, and again once the file has arrived.
 //
 // With `document_id` (plan Task F10) the file is an image in that document:
@@ -167,8 +169,10 @@ uploadRoutes.post(
     const refused = await refuseTarget(c, target);
     if (refused) return refused;
 
-    releaseSlot = await waitForDriveUploadSlot(user.id, c.req.raw.signal);
-    if (!releaseSlot) {
+    // A small file needs no slot: it is not held up by large ones, and holds up none.
+    const small = declaredBytes !== null && declaredBytes <= SMALL_UPLOAD_BYTES;
+    if (!small) releaseSlot = await waitForDriveUploadSlot(user.id, c.req.raw.signal);
+    if (!small && !releaseSlot) {
       c.header('Retry-After', '5');
       return c.json({ error: 'Too many uploads are running. Wait for one to finish.', code: 'TOO_MANY_UPLOADS' }, 429);
     }

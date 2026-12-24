@@ -51,7 +51,7 @@ test('the built files import nothing but Node and packages, each the copy its so
   assert.ok(inputs.includes('packages/db/src/schema.ts'), 'workspace packages are inside');
   assert.ok(!inputs.some((file) => file.includes('node_modules/')), 'packages are outside');
   for (const { imports } of Object.values(metafile.outputs)) {
-    for (const { path } of imports) assert.ok(!path.startsWith('.') || path.includes('/node_modules/'), path);
+    for (const { path } of imports) assert.ok(!path.startsWith('.') || path.includes('/node_modules/') || path === './server-first.mjs', path);
   }
 });
 
@@ -94,7 +94,7 @@ test('the built server starts without tsx, names its sources in a stack trace, a
     process.on('SIGUSR2', () => { globalThis.probe = true; console.log('PROBE'); });`;
   const port = await freePort();
   const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(probe)}`, serverFile], {
-    cwd: apiRoot, env: { ...process.env, API_PORT: String(port), PORT: String(port), DEFT_PAUSED_START: 'true', NODE_OPTIONS: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: apiRoot, env: { ...process.env, API_PORT: String(port), PORT: String(port), DEFT_PAUSED_START: 'true', NODE_OPTIONS: '', DEBUG: 'socket.io*,engine*' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
@@ -109,6 +109,7 @@ test('the built server starts without tsx, names its sources in a stack trace, a
   const health = () => fetch(`http://127.0.0.1:${port}/health`).then((response) => response.ok, () => false);
   try {
     await until(health);
+    assert.doesNotMatch(output, /socket\.io|engine/, 'server-first.ts ran before the packages loaded');
     child.kill('SIGUSR2');
     await until(() => output.includes('PROBE'));
     await until(async () => { await health(); return /STACK.*\n/.test(output); });

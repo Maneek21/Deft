@@ -48,7 +48,11 @@ export async function writeTraceFiles(builtFile: string, repoRoot: string): Prom
       const word = /^[\w$]+/.exec(built[builtLine]!.slice(builtColumn, builtColumn + 200))?.[0];
       if (rest.length > 3) {
         name += rest[3]!;
-        if (word && word !== map.names[name]) names.set(word, map.names[name]!);
+        if (word && word !== map.names[name]) {
+          // Two names that became the same one say nothing for certain either.
+          if ((names.get(word) ?? map.names[name]) !== map.names[name]) kept.add(word);
+          names.set(word, map.names[name]!);
+        }
       } else if (word) kept.add(word);
       // The line is what a trace needs: one record for each stretch of the same source line.
       if (last === `${source}:${line}`) continue;

@@ -6,7 +6,7 @@
 // (scripts/build-server-traces.ts), and an error reads only the entries of its
 // own lines from the disk.
 //
-// server.ts imports this first. It does nothing when the API runs from source.
+// server-first.ts imports this first. It does nothing when the API runs from source.
 import { closeSync, openSync, readFileSync, readSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isBuiltServer } from './built-server.js';

@@ -141,7 +141,7 @@ async function leavesNothing(userId: string, work: () => Promise<void>): Promise
   await work();
   await eventually(async () => JSON.stringify(await onDisk()) === JSON.stringify(before[0]), 'nothing new is left on disk');
   assert.equal(await rows(), before[1]);
-  const three = await Promise.all([1, 2, 3].map(() => send(userId, formOf(Buffer.from('after')))));
+  const three = await Promise.all([1, 2, 3].map(() => send(userId, formOf(Buffer.from('after')), '', false)));
   assert.deepEqual(three.map((answer) => answer.status), [201, 201, 201]);
 }
 /** Shortens the given waits: the clock itself stays real. */
@@ -359,7 +359,7 @@ test('room is held for the declared size, or for the largest file, and freed aga
   }
 });
 
-test('a fourth upload by one person waits for a slot, then is told to try again; others go on', options, async (t) => {
+test('a fourth upload by one person waits for a slot, then is told to try again; others and small files go on', options, async (t) => {
   const { member, guest } = fx.people;
   const running = [1, 2, 3].map(() => {
     const upload = begin(member);
@@ -367,8 +367,10 @@ test('a fourth upload by one person waits for a slot, then is told to try again;
     return upload;
   });
   await eventually(async () => (await onDisk()).filter((name) => name.startsWith('part ')).length === 3, 'three are being written');
-  const fourth = send(member, formOf(Buffer.from('fourth')));
-  assert.equal((await send(guest, formOf(Buffer.from('other')))).status, 201, 'someone else is not held up');
+  // Without a declared length, as the three: a file known to be small takes no slot.
+  const fourth = send(member, formOf(Buffer.from('fourth')), '', false);
+  assert.equal((await send(guest, formOf(Buffer.from('other')), '', false)).status, 201, 'someone else is not held up');
+  assert.equal((await send(member, formOf(Buffer.from('small')))).status, 201, 'nor is a small file');
   running[0]!.request.end(CLOSING);
   assert.equal((await running[0]!.answer).status, 201);
   assert.equal((await fourth).status, 201, 'the fourth went on once a slot came free');
@@ -377,7 +379,7 @@ test('a fourth upload by one person waits for a slot, then is told to try again;
   again.request.write(Buffer.concat([opening('slow.txt', 'text/plain'), Buffer.from('start')]));
   await eventually(async () => (await onDisk()).filter((name) => name.startsWith('part ')).length === 3, 'three are being written');
   hurry(t, UPLOAD_SLOT_WAIT_MS);
-  const refused = await send(member, formOf(Buffer.from('too many')));
+  const refused = await send(member, formOf(Buffer.from('too many')), '', false);
   t.mock.restoreAll();
   assert.deepEqual([refused.status, refused.body, refused.headers['retry-after']],
     [429, { error: 'Too many uploads are running. Wait for one to finish.', code: 'TOO_MANY_UPLOADS' }, '5']);

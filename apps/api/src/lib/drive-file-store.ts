@@ -165,6 +165,15 @@ export type StreamedSizeLimit = {
   reserve: number;
 };
 
+let makingPartsFolder: Promise<void> | null = null;
+/** Makes the folder for part files and has it on disk. Uploads that start together wait for the same making. */
+function partsFolder(): Promise<void> {
+  return makingPartsFolder ??= (async () => {
+    const firstMade = await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
+    if (firstMade) await driveFileDisk.syncDirectory(dirname(firstMade));
+  })().finally(() => { makingPartsFolder = null; });
+}
+
 /**
  * Writes `body` to the uploads folder under `key` (a new file; an existing
  * one is never overwritten), holding only ATTACHMENT_HEAD_BYTES of it. It
@@ -182,8 +191,7 @@ export async function writeDriveFileStream(
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
-  const firstMade = await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
-  if (firstMade) await driveFileDisk.syncDirectory(dirname(firstMade));
+  await partsFolder();
   const release = await reserveStorage(localFileStore.rootDir, reserve);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
