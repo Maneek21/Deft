@@ -299,7 +299,7 @@ class JourneyTest {
         find(By.text("Take photo")).click()
         // The system ends the app behind the camera, as it does when memory is short.
         camera {
-            waitFor("the process to end") {
+            waitFor<Boolean>("the process to end") {
                 shell("am kill $APP")
                 shell("pidof $APP").isBlank().takeIf { it }
             }
