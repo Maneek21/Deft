@@ -33,6 +33,9 @@ export function currentZoneName(zone: string): string {
   return current && known(current) ? current : zone;
 }
 
+/** Whether two names are of one zone, also where this browser knows only one of them. */
+export const sameZone = (one: string, other: string) => (CURRENT_NAMES[one] ?? one) === (CURRENT_NAMES[other] ?? other);
+
 /** Every zone this browser knows, once, in order. `extra` is listed even when it does not. */
 export function timeZones(extra?: string): string[] {
   const listed = Intl.supportedValuesOf?.('timeZone') ?? [];
