@@ -5,12 +5,15 @@ export const expected = [];
 const lines = (count) => Array.from({ length: count }, (_, i) => `Stand ${i + 1}: unpack and set up`);
 const ids = {};
 
-export async function setup({ api }) {
+export async function setup({ api, company }) {
   const project = async (name, prefix) => (await api('admin', 'POST', '/api/projects', { name, prefix, color: '#3B82F6' })).id;
   ids.list = await project('Stand list', 'STA');
   ids.long = await project('Setup day', 'SET');
   ids.spring = await project('Spring fair', 'SPR');
   ids.old = await project('Old website', 'OLD');
+  ids.led = await project('Lantern walk', 'LAN');
+  ids.away = await project('Raffle', 'RAF');
+  await api('admin', 'PATCH', `/api/projects/${ids.led}`, { lead_id: company.people.member.id });
   await api('admin', 'POST', `/api/projects/${ids.spring}/tasks`, { title: 'Ask for the permit' });
   await api('admin', 'DELETE', `/api/projects/${ids.old}`);
   ids.drive = (await api('admin', 'POST', '/api/drives', { name: 'Fair plans', kind: 'private' })).drive.id;
@@ -32,7 +35,7 @@ export async function run({ open, photo, video, step, check, seen, api, until })
     await step(page, 'A list of 212 lines is pasted');
     await page.getByRole('button', { name: 'Paste tasks' }).click();
     await box(page).fill(lines(212).join('\n'));
-    await check('The window says how many lines are too many', () => seen(page, '212 lines are 12 too many. You can create up to 200 tasks at once.'));
+    await check('The window says how many lines are too many', () => seen(page, '12 lines over the limit of 200 tasks.'));
     await step(page, 'Create waits until the list fits');
     await check('Create cannot be pressed', () => dialog(page, 'Paste task titles').getByRole('button', { name: 'Create' }).isDisabled());
     await step(page, 'With 60 lines, the window shows 60 tasks before anything is made');
@@ -60,9 +63,33 @@ export async function run({ open, photo, video, step, check, seen, api, until })
     await check('The number of tasks shows before they are made', () => page.getByRole('button', { name: 'Create 60' }).waitFor());
     await photo(page, 'Sixty pasted lines are sixty tasks');
     await box(page).fill(lines(212).join('\n'));
-    await check('Too many lines are counted, and Create waits', async () => { await seen(page, /are 12 too many/); return dialog(page, 'Paste task titles').getByRole('button', { name: 'Create' }).isDisabled(); });
+    await check('Too many lines are counted, and Create waits', async () => { await seen(page, '12 lines over the limit of 200 tasks.'); return dialog(page, 'Paste task titles').getByRole('button', { name: 'Create' }).isDisabled(); });
     await photo(page, 'More lines than fit');
     await check('Nothing was made', async () => (await made(ids.long)).length === 0);
+    // The person leaves while the lines are being made.
+    await dialog(page, 'Paste task titles').getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: /Raffle/ }).first().click();
+    await page.locator('h1').getByText('Raffle').waitFor();
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+    await check('Another project’s window has an empty box', async () => (await box(page).inputValue()) === '');
+    await box(page).fill(lines(80).join('\n'));
+    await page.getByRole('button', { name: 'Create 80' }).click();
+    await page.getByRole('progressbar', { name: 'Creating tasks' }).waitFor();
+    await page.goBack();
+    await check('The other project shows, without the window', async () => { await page.locator('h1').getByText('Setup day').waitFor(); return await dialog(page, 'Paste task titles').count() === 0; });
+    await check('A notice says how it ended', () => page.getByText('80 tasks created in Raffle').waitFor({ timeout: 40_000 }));
+    await photo(page, 'The rest is made after leaving');
+    await check('All 80 are there, in order', async () => same(await made(ids.away), lines(80)));
+  }
+  {
+    const page = await open('admin', { theme: 'dark' });
+    await page.goto(board(ids.long));
+    await seen(page, 'No tasks');
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+    await box(page).fill(lines(201).join('\n'));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await check('One line too many is one line', () => seen(page, '1 line over the limit of 200 tasks.'));
+    await photo(page, 'Pasting on a narrow screen');
   }
 
   // ── A project
@@ -100,7 +127,7 @@ export async function run({ open, photo, video, step, check, seen, api, until })
     await page.goto(board(ids.spring));
     await check('The menu and the page show it with its task', () => Promise.all([page.getByRole('button', { name: 'More for Garden fair' }).waitFor(), seen(page, 'Ask for the permit')]));
   });
-  for (const [person, screen, name] of [['admin', {}, 'Project settings'], ['admin', { phone: true }, 'Project settings']]) {
+  for (const [person, screen, name] of [['admin', {}, 'Project settings'], ['admin', { phone: true }, 'Project settings'], ['admin', { phone: true, theme: 'dark' }, 'Project settings']]) {
     const page = await open(person, screen);
     await page.goto(board(ids.spring));
     await page.locator('h1').getByRole('button', { name: 'Garden fair' }).click();
@@ -113,6 +140,15 @@ export async function run({ open, photo, video, step, check, seen, api, until })
     await page.goto('/settings/projects');
     await check('A deleted project says how long it can be restored', () => seen(page, /7 days left to restore/));
     await photo(page, 'Archived and deleted projects');
+    // A member who leads a project finds the page in Settings and restores it there.
+    await api('member', 'PATCH', `/api/projects/${ids.led}`, { is_archived: true });
+    for (const screen of [{}, { phone: true, theme: 'dark' }]) {
+      const lead = await open('member', screen);
+      await lead.goto('/settings/projects');
+      await check('The lead can restore the project they lead, and no other', async () => { await lead.getByRole('button', { name: 'Restore Lantern walk' }).waitFor(); return await lead.getByRole('button', { name: 'Restore Old website' }).count() === 0; });
+      if (!screen.phone) await check('Project recovery is in the menu', () => lead.getByRole('link', { name: 'Project recovery' }).first().waitFor());
+      await photo(lead, 'A lead restores a project');
+    }
     const guest = await open('guest');
     await guest.goto('/settings/projects');
     await check('A guest is not shown any', async () => { await seen(guest, 'Guests can’t restore projects'); return await guest.getByText('Old website').count() === 0; });
