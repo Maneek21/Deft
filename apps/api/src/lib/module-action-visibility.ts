@@ -266,16 +266,20 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
   const requestedRoom = normalized(sql`${agentActions.params}->>'space_name'`);
+  // Documents and rooms are looked up by the ids named, never by reading all of them. Only a room's
+  // name is compared with each room of the workspace, and only when there is a name.
   return sql`(NOT EXISTS (SELECT 1 FROM tasks action_target_task
       WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${ids('task_id')})
         AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
-    AND NOT EXISTS (SELECT 1 FROM ${notes}
+    AND (CASE WHEN COALESCE(${ids('note_id')}) IS NULL THEN true ELSE NOT EXISTS (SELECT 1 FROM ${notes}
       WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
         AND NOT COALESCE(${legacyNoteVisibleSql(userId)}, false))
     AND NOT EXISTS (SELECT 1 FROM documents action_target_document
       WHERE action_target_document.org_id = ${agentActions.org_id}
-        AND (action_target_document.id IN (${ids('note_id')})
-          OR action_target_document.id IN (SELECT action_target_map.target_id FROM note_document_map action_target_map
+        AND action_target_document.id = ANY(ARRAY(
+          SELECT unnest(ARRAY[${ids('note_id')}])
+          UNION ALL
+          SELECT action_target_map.target_id FROM note_document_map action_target_map
             WHERE action_target_map.org_id = ${agentActions.org_id} AND action_target_map.source_type = 'note'
               AND action_target_map.source_id IN (${ids('note_id')})))
         AND NOT COALESCE(${visibleDocumentIdSql(userId, sql.raw('action_target_document.org_id'), sql.raw('action_target_document.id'))}, false))
@@ -286,7 +290,7 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
           WHERE action_named_document.org_id = ${agentActions.org_id} AND action_named_document.id = action_target_note.id)
         AND NOT EXISTS (SELECT 1 FROM note_document_map action_named_map
           WHERE action_named_map.org_id = ${agentActions.org_id} AND action_named_map.source_type = 'note'
-            AND action_named_map.source_id = action_target_note.id))
+            AND action_named_map.source_id = action_target_note.id)) END)
     AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
       WHERE ${wikiPages.org_id} = ${agentActions.org_id}
         AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
@@ -294,10 +298,12 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
-          OR (COALESCE(${requestedRoom}, '') <> ''
-            AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
+        AND action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
+    AND (CASE WHEN COALESCE(${requestedRoom}, '') = '' THEN true ELSE NOT EXISTS (SELECT 1 FROM spaces action_named_space
+      WHERE action_named_space.org_id = ${agentActions.org_id}
+        AND strpos(${normalized(sql.raw('action_named_space.name'))}, (SELECT ${requestedRoom})) > 0
+        AND NOT ${readableRoom('action_named_space.id', 'action_named_space.org_id')}) END)
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
         AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
