@@ -188,6 +188,7 @@ final class JourneyTests: XCTestCase {
 
     func test11DarkAndLight() {
         app.activate()
+        findOnPage("Nothing due today.")
         picture("13-light")
         setDark(true)
         picture("14-dark")
