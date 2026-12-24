@@ -40,6 +40,12 @@ export async function run({ open, photo, video, step, check, api, company, until
   await asking.getByRole('button', { name: 'Remove Ben Ito from #general' }).click();
   await check('The question names the guest and the room', () => asking.getByText('Remove Ben Ito from #general?').waitFor());
   await photo(asking, 'The question before a removal');
+  await asking.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await check('Cancel removes nobody and gives the focus back to the button', async () => {
+    await expect(asking.getByRole('button', { name: 'Remove Ben Ito from #general' })).toBeFocused();
+    await expect(heading(asking, 3)).toBeVisible();
+  });
+  await photo(asking, 'The list after Cancel');
   await check('An admin, a member and a guest are refused', async () => (await refused('admin', 'ana')) && (await refused('member', 'ana')) && refused('guest', 'ana'));
   await check('A member of the workspace is not taken out this way', () => refused('owner', company.people.member2.id));
 
