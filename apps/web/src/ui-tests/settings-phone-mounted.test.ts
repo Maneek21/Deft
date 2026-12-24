@@ -288,7 +288,8 @@ for (const width of [320, 360, 390]) {
       const rect = el.getBoundingClientRect();
       return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     }), 'its Close is on top');
-    assert.ok(await close.evaluate((el: HTMLElement) => document.activeElement === el), 'and has the keyboard');
+    // A dialog takes the keyboard in the frame after it is drawn.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'receipt-close');
     assert.deepEqual(errors, []);
   });
 }
