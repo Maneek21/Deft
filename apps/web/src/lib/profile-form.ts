@@ -98,19 +98,20 @@ export function changedProfile(form: ProfileForm, saved: ProfileForm): Record<st
   return Object.keys(body).length ? body : null;
 }
 
-/** The body for PATCH /api/users/status, or null when the status was not touched. */
-export function changedStatus(form: ProfileForm, saved: ProfileForm): { emoji?: string | null; text?: string | null } | null {
-  const body = {
-    ...(changed('statusEmoji', form, saved) && { emoji: form.statusEmoji.trim() || null }),
-    ...(changed('statusText', form, saved) && { text: form.statusText.trim() || null }),
-  };
-  return Object.keys(body).length ? body : null;
+const statusTouched = (form: ProfileForm, saved: ProfileForm) => changed('statusEmoji', form, saved) || changed('statusText', form, saved);
+
+/** The body for PATCH /api/users/status, or null when the status was not touched: all of it as the form shows it, with no end time. */
+export function changedStatus(form: ProfileForm, saved: ProfileForm): { emoji: string | null; text: string | null; expires_at: null } | null {
+  if (!statusTouched(form, saved)) return null;
+  return { emoji: form.statusEmoji.trim() || null, text: form.statusText.trim() || null, expires_at: null };
 }
 
-/** The form after the account changed from `saved` to `account`: fields the person has not touched follow it. */
+/** The form after the account changed from `saved` to `account`: fields the person has not touched follow it, a status only as a whole. */
 export function followAccount(form: ProfileForm, saved: ProfileForm, account: ProfileForm): ProfileForm {
   const next: ProfileForm = { ...form, notificationChannels: { ...form.notificationChannels } };
+  const ownStatus = statusTouched(form, saved);
   const follow = <K extends Exclude<keyof ProfileForm, 'notificationChannels'>>(key: K) => {
+    if (ownStatus && (key === 'statusEmoji' || key === 'statusText')) return;
     if (!changed(key, form, saved) && changed(key, account, saved)) next[key] = account[key];
   };
   (Object.keys(form) as Array<keyof ProfileForm>).forEach((key) => { if (key !== 'notificationChannels') follow(key); });

@@ -181,7 +181,7 @@ test('a status is cleared by emptying its fields, and by the button', async (t) 
   page.type('Status marker', '');
   page.type('Status text', '');
   await page.save();
-  assert.deepEqual(page.saves(), [{ method: 'PATCH', path: '/api/users/status', body: { emoji: null, text: null } }]);
+  assert.deepEqual(page.saves(), [{ method: 'PATCH', path: '/api/users/status', body: { emoji: null, text: null, expires_at: null } }]);
 
   const other = await profile(t, LUNCH);
   await other.click('Clear status');
@@ -196,7 +196,25 @@ test('a status typed here is saved; one that is over is not shown', async (t) =>
   assert.deepEqual([page.field('Status marker').value, page.field('Status text').value], ['', '']);
   page.type('Status text', 'In the field');
   await page.save();
-  assert.deepEqual(page.saves(), [{ method: 'PATCH', path: '/api/users/status', body: { text: 'In the field' } }]);
+  assert.deepEqual(page.saves(), [{ method: 'PATCH', path: '/api/users/status', body: { emoji: null, text: 'In the field', expires_at: null } }]);
+  assert.deepEqual(page.status(), [null, 'In the field', null]);
+});
+
+test('a new status replaces the one before as a whole', async (t) => {
+  const page = await profile(t, LUNCH);
+  page.type('Status text', 'In the field');
+  await page.save();
+  assert.deepEqual(page.saves(), [{ method: 'PATCH', path: '/api/users/status', body: { emoji: '🍜', text: 'In the field', expires_at: null } }], 'what the form shows, with no end time');
+
+  // Lunch is set in another window while a status is typed here: neither gives the other its marker or its end time.
+  const typing = await profile(t);
+  typing.type('Status text', 'In the field');
+  Object.assign(typing.account, LUNCH);
+  typing.window.__account({ ...typing.account, title: 'Lead buyer' });
+  await typing.until('the news is here', () => typing.field('Title').value === 'Lead buyer');
+  assert.deepEqual([typing.field('Status marker').value, typing.field('Status text').value], ['', 'In the field']);
+  await typing.save();
+  assert.deepEqual(typing.status(), [null, 'In the field', null]);
 });
 
 test('photo, time zone and notification choices set in another window stay', async (t) => {
@@ -225,25 +243,41 @@ test('news of the account does not take away what the person is typing', async (
 
 const GUESTS = [{ id: 'g-ana', name: 'Ana Costa', avatar_url: null }, { id: 'g-ben', name: 'Ben Ito', avatar_url: null }, { id: 'g-cleo', name: 'Cleo Marsh', avatar_url: null }];
 
-async function people(t: TestContext, options: { role?: string; guests?: typeof GUESTS; canRemove?: boolean; refuse?: boolean } = {}) {
+const ME = {
+  id: 'u-me', name: 'Olga Berg', email: 'olga@example.test', avatar_url: null, title: null, profile_summary: null, expertise_tags: [], role: 'owner', kind: 'human',
+  is_active: true, email_verified: true, joined_at: '2026-01-01T00:00:00.000Z', last_seen_at: null, timezone: 'UTC', status_emoji: null, status_text: null,
+  lifecycle_status: 'active', pending_invite_id: null, pending_invite_expires_at: null, agent: null,
+  stats: { spaces: 1, assigned_tasks_open: 0, assigned_tasks_total: 0, led_projects: 0, wiki_pages: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
+};
+
+async function people(t: TestContext, options: { role?: string; guests?: typeof GUESTS; canRemove?: boolean; remover?: string | null; refuse?: boolean } = {}) {
   let guests = options.guests ?? GUESTS;
+  // What the server does next: another list, or none.
+  const server = { fails: false, wait: null as Promise<void> | null, set guests(next: typeof GUESTS) { guests = next; } };
   const page = await show(t, 'app/(app)/settings/members/page.tsx', {
     user: { id: 'u-me', name: 'Olga Berg', email: 'olga@example.test', role: options.role ?? 'owner', avatar_url: null, timezone: 'UTC' },
     api: (method, at, body) => {
-      if (at === '/api/members/directory') return { body: { members: [], invites: [], summary: { active: 1, pending: 0, inactive: 0, agents: 0 } } };
+      if (at === '/api/members/directory') return { body: { members: [ME], invites: [], summary: { active: 1, pending: 0, inactive: 0, agents: 0 } } };
       if (at === '/api/members/seats') return { body: { hosted: false } };
       if (at === '/api/members/general-guests') {
-        return { body: guests.length ? { room: { id: 'r1', name: 'general' }, guests, can_remove: options.canRemove ?? true, remover_name: options.canRemove === false ? 'Olga Berg' : null }
-          : { room: null, guests: [], can_remove: false, remover_name: null } };
+        const { wait } = server;
+        if (server.fails) return { status: 500, body: { error: 'Failed to fetch guests' } };
+        const list = () => (guests.length ? { room: { id: 'r1', name: 'general' }, guests, can_remove: options.canRemove ?? true, remover_name: options.canRemove === false ? (options.remover === undefined ? 'Olga Berg' : options.remover) : null }
+          : { room: null, guests: [], can_remove: false, remover_name: null });
+        return { body: wait ? wait.then(list) : list() };
       }
+      if (at.endsWith('/detail')) return { body: new Promise(() => {}) }; // still loading
       if (options.refuse && method !== 'GET') return { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } };
       if (at === '/api/members/general-guests/keep') { guests = guests.filter((guest) => !body!.guest_ids.includes(guest.id)); return { body: { success: true } }; }
+      if (method === 'DELETE' && !guests.some((guest) => at.endsWith(guest.id))) return { status: 404, body: { error: 'User is not a member of this space', code: 'NOT_FOUND' } };
       if (method === 'DELETE') { guests = guests.filter((guest) => !at.endsWith(guest.id)); return { body: { success: true } }; }
       return undefined;
     },
   });
   await page.until('the page', () => page.calls.some((call) => call.path === '/api/members/directory'));
-  return page;
+  const asked = () => page.calls.filter((call) => call.path === '/api/members/general-guests').length;
+  const focused = () => (page.document.activeElement?.getAttribute('aria-label') ?? page.document.activeElement?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return { ...page, server, asked, focused };
 }
 
 test('one guest is removed after a question, and the notice goes on without them', async (t) => {
@@ -260,6 +294,47 @@ test('one guest is removed after a question, and the notice goes on without them
   assert.ok(!page.button('Remove Ben Ito from #general'));
 });
 
+test('the list is loaded once when the page opens', async (t) => {
+  const page = await people(t);
+  await page.until('the notice', () => page.text().includes('3 guests can read #general'));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(page.asked(), 1);
+});
+
+test('the names leave the screen although the list cannot be loaded again', async (t) => {
+  const page = await people(t);
+  await page.click('Remove Ben Ito from #general');
+  page.server.fails = true;
+  await page.click('Remove');
+  await page.until('two are left', () => page.text().includes('2 guests can read #general') && page.asked() === 2);
+  assert.ok(!page.button('Remove Ben Ito from #general'));
+  assert.ok(!page.document.querySelector('[role="alert"]'));
+  await page.until('the focus is on what is left', () => page.focused() === '2 guests can read #general');
+  await page.click('Keep all');
+  await page.until('it is gone', () => !page.text().includes('can read #general') && page.asked() === 3);
+  await page.until('the focus is on what was said', () => page.focused() === 'Your choice is saved for the workspace.');
+});
+
+test('the question keeps its guest and its room when the list changes meanwhile', async (t) => {
+  const page = await people(t);
+  // The list is on its way after Ana was removed, and the others are decided on in another window.
+  let arrive = () => {};
+  await page.click('Remove Ana Costa from #general');
+  page.server.wait = new Promise<void>((resolve) => { arrive = resolve; });
+  await page.click('Remove');
+  await page.until('two are left', () => page.text().includes('2 guests can read #general'));
+  await page.click('Remove Ben Ito from #general');
+  await page.until('a question', () => page.text().includes('Remove Ben Ito from #general?'));
+  page.server.guests = [];
+  arrive();
+  await page.until('the notice is gone', () => !page.text().includes('guests can read'));
+  assert.match(page.text(), /Remove Ben Ito from #general\?/);
+  await page.click('Remove');
+  await page.until('it is said', () => page.document.querySelector('[role="status"]')?.textContent === 'Ben Ito was removed from #general.');
+  assert.deepEqual(page.saves().map((call) => [call.method, call.path]), [['DELETE', '/api/spaces/r1/members/g-ana'], ['DELETE', '/api/spaces/r1/members/g-ben']]);
+  assert.ok(!page.document.querySelector('[role="alert"]'));
+});
+
 test('Keep all sends the people who were shown, and the notice is gone', async (t) => {
   const page = await people(t);
   await page.click('Keep all');
@@ -273,6 +348,25 @@ test('someone who cannot remove people from the room reads who can, and may keep
   assert.match(page.text(), /Only Olga Berg can remove people from it\./);
   assert.ok(!page.button('Remove Ana Costa from #general'));
   assert.ok(page.button('Keep all'));
+});
+
+test('when whoever made the room has left, an admin reads that an owner can remove guests', async (t) => {
+  const page = await people(t, { role: 'admin', canRemove: false, remover: null });
+  await page.until('the notice', () => page.text().includes('3 guests can read #general'));
+  assert.match(page.text(), /An owner can remove guests from it\./);
+  assert.doesNotMatch(page.text(), /the person who made/i);
+  assert.ok(!page.button('Remove Ana Costa from #general'));
+});
+
+test('a removal that is refused is said, the guest stays, and the focus is on their button', async (t) => {
+  const page = await people(t, { refuse: true });
+  (await page.until('the button', () => page.button('Remove Ben Ito from #general'))).focus();
+  await page.click('Remove Ben Ito from #general');
+  await page.click('Remove');
+  await page.until('the reason', () => page.document.querySelector('[role="alert"]')?.textContent.includes('Forbidden'));
+  await page.until('the list is loaded again', () => page.asked() === 2);
+  assert.match(page.text(), /3 guests can read #general/);
+  await page.until('the focus is back', () => page.focused() === 'Remove Ben Ito from #general');
 });
 
 test('a refusal is said, and nothing looks done', async (t) => {

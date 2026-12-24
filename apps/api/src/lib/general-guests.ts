@@ -1,14 +1,17 @@
 /**
  * Guests in the workspace's general room (its default space). A guest joins no
  * default space by themselves, so owners and admins decide once about each one
- * who is there: take them out with the room's own route, or keep them.
+ * who is there: take them out with the room's own route, or keep them. Whoever
+ * made the room takes people out of it; when the workspace no longer has that
+ * person, its owners may take guests out (ownerMayRemoveGuest).
  *
  * The decision is an entry in the workspace's audit log, which is never
- * deleted: who kept whom, in which room, as ids. Being added to the room by
- * someone counts as a decision too. A second kind of entry marks that the
- * owners were told, once per workspace.
+ * deleted: who kept whom, in which room, as ids. Being added to the room by an
+ * owner, admin or member counts as a decision too. A second kind of entry marks
+ * that the owners were told, once per workspace.
  */
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { auditLog, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { syncNotificationToAttention } from './attention.js';
 import { logAuditEvent } from './audit.js';
@@ -22,13 +25,38 @@ const TOLD = 'general_guests.owners_told';
 type Reader = Pick<typeof db, 'select'>;
 type Writer = Pick<typeof db, 'select' | 'insert'>;
 
+/** `spaces` is its workspace's general room: the oldest default room everyone there can open. */
+const first = alias(spaces, 'first_room');
+const isGeneralRoom = sql`${spaces.id} = (
+  SELECT ${first.id} FROM ${spaces} "first_room"
+  WHERE ${first.org_id} = ${spaces.org_id} AND ${first.is_default} AND NOT ${first.is_archived} AND ${first.type} = 'public'
+  ORDER BY ${first.created_at}, ${first.id} LIMIT 1
+)`;
+
 async function generalRoom(reader: Reader, orgId: string) {
   const [room] = await reader.select({ id: spaces.id, name: spaces.name, created_by: spaces.created_by })
     .from(spaces)
-    .where(and(eq(spaces.org_id, orgId), eq(spaces.is_default, true), eq(spaces.is_archived, false), eq(spaces.type, 'public')))
-    .orderBy(asc(spaces.created_at), asc(spaces.id))
+    .where(and(eq(spaces.org_id, orgId), isGeneralRoom))
     .limit(1);
   return room ?? null;
+}
+
+/** Whoever made the room, while they are an active member of the workspace. */
+async function roomMaker(reader: Reader, orgId: string, room: { created_by: string | null }) {
+  if (!room.created_by) return null;
+  const [maker] = await reader.select({ id: users.id, name: users.name })
+    .from(users)
+    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true)))
+    .where(eq(users.id, room.created_by))
+    .limit(1);
+  return maker ?? null;
+}
+
+async function hasRole(reader: Reader, orgId: string, userId: string, roles: Array<'owner' | 'admin' | 'member' | 'guest'>): Promise<boolean> {
+  const [member] = await reader.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), inArray(orgMembers.role, roles)))
+    .limit(1);
+  return !!member;
 }
 
 const notDecided = sql`NOT EXISTS (
@@ -38,7 +66,7 @@ const notDecided = sql`NOT EXISTS (
     AND ${auditLog.after_state} @> jsonb_build_object('space_id', ${spaces.id}, 'guest_ids', jsonb_build_array(${users.id}))
 )`;
 
-function undecidedGuests(reader: Reader, orgId: string, roomId: string) {
+function undecidedGuests(reader: Reader, orgId: string, roomId: string, userId?: string) {
   return reader.select({ id: users.id, name: users.name, avatar_url: users.avatar_url })
     .from(spaceMembers)
     .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
@@ -48,6 +76,7 @@ function undecidedGuests(reader: Reader, orgId: string, roomId: string) {
       eq(spaces.org_id, orgId), eq(spaces.id, roomId),
       eq(orgMembers.role, 'guest'), eq(orgMembers.is_active, true), eq(users.kind, 'human'),
       notDecided,
+      userId ? eq(users.id, userId) : undefined,
     ))
     .orderBy(asc(users.name), asc(users.id));
 }
@@ -66,14 +95,19 @@ export async function generalGuestsFor(orgId: string, viewerId: string) {
   const room = await generalRoom(db, orgId);
   const guests = room ? await undecidedGuests(db, orgId, room.id) : [];
   if (!room || guests.length === 0) return { room: null, guests: [], can_remove: false, remover_name: null };
-  // Only whoever made a room takes people out of it (DELETE /api/spaces/:id/members/:userId).
-  const canRemove = room.created_by === viewerId;
-  const [creator] = canRemove || !room.created_by ? [] : await db.select({ name: users.name })
-    .from(users)
-    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true)))
-    .where(eq(users.id, room.created_by))
-    .limit(1);
-  return { room: { id: room.id, name: room.name }, guests, can_remove: canRemove, remover_name: creator?.name ?? null };
+  // As DELETE /api/spaces/:id/members/:userId answers. With no name, the owners can.
+  const maker = await roomMaker(db, orgId, room);
+  const canRemove = maker ? maker.id === viewerId : await hasRole(db, orgId, viewerId, ['owner']);
+  return { room: { id: room.id, name: room.name }, guests, can_remove: canRemove, remover_name: canRemove ? null : maker?.name ?? null };
+}
+
+/** An owner takes a guest out of the general room while nobody who made it is an active member. */
+export async function ownerMayRemoveGuest(reader: Reader, input: { orgId: string; actorId: string; roomId: string; userId: string }): Promise<boolean> {
+  const room = await generalRoom(reader, input.orgId);
+  return room?.id === input.roomId
+    && !(await roomMaker(reader, input.orgId, room))
+    && await hasRole(reader, input.orgId, input.actorId, ['owner'])
+    && await hasRole(reader, input.orgId, input.userId, ['guest']);
 }
 
 /** Keeps the guests who were shown. False when the general room is another one by now. */
@@ -88,10 +122,11 @@ export async function keepGeneralGuests(input: { orgId: string; actorId: string;
   });
 }
 
-/** In the transaction that adds someone to a room: a guest added to the general room is decided on. */
+/** In the transaction that adds a guest to a room: in the general room they are decided on, unless another guest added them. */
 export async function keepAddedGuest(tx: Writer, input: { orgId: string; actorId: string; roomId: string; userId: string }): Promise<void> {
   if ((await generalRoom(tx, input.orgId))?.id !== input.roomId) return;
-  const added = (await undecidedGuests(tx, input.orgId, input.roomId)).some((guest) => guest.id === input.userId);
+  if (!(await hasRole(tx, input.orgId, input.actorId, ['owner', 'admin', 'member']))) return;
+  const [added] = await undecidedGuests(tx, input.orgId, input.roomId, input.userId);
   if (added) await recordKept(tx, input.orgId, input.roomId, input.actorId, [input.userId]);
 }
 
@@ -107,7 +142,7 @@ export async function notifyOwnersOfGeneralGuests(): Promise<void> {
     .innerJoin(users, eq(users.id, spaceMembers.user_id))
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, spaces.org_id)))
     .where(and(
-      eq(spaces.is_default, true), eq(spaces.is_archived, false),
+      isGeneralRoom,
       eq(orgMembers.role, 'guest'), eq(orgMembers.is_active, true), eq(users.kind, 'human'),
       sql`NOT EXISTS (SELECT 1 FROM ${auditLog} WHERE ${auditLog.entity_type} = 'org' AND ${auditLog.entity_id} = ${spaces.org_id}
         AND ${auditLog.org_id} = ${spaces.org_id} AND ${auditLog.action} = ${TOLD})`,
@@ -115,9 +150,11 @@ export async function notifyOwnersOfGeneralGuests(): Promise<void> {
     ));
   for (const { orgId } of waiting) {
     try {
-      const sent = await tellOwners(orgId);
-      for (const notice of sent) await syncNotificationToAttention(notice);
-      await emitVisibleNotifications(sent);
+      for (const notice of await tellOwners(orgId)) {
+        await syncNotificationToAttention(notice)
+          .then(() => emitVisibleNotifications([notice]))
+          .catch(() => console.warn('[general-guests] passing a notice on failed'));
+      }
     } catch {
       console.warn('[general-guests] telling the owners failed');
     }
