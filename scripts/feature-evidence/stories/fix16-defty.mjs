@@ -7,7 +7,7 @@ const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
 const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
 const COMMENT = 'Move Print the posters to In progress and comment on FAIR-1 "The paper is here"';
-const NOWHERE = 'Post a summary in #general and post a summary in #nowhere';
+const NOWHERE = 'Post a summary in #general and #nowhere';
 const NEW_TASK = 'Set FAIR-1 to p1 and create a task to notify support';
 const UNLINK = 'Remove the dependency between FAIR-1 and FAIR-2 and set FAIR-1 to p1';
 const REMINDER = 'Remind me to post the announcement in #general tomorrow';
@@ -135,7 +135,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await ask(nadia, NOWHERE);
   await check('The reason of the refusal stays above the step', async () => {
     await nadia.getByText(/nowhere.* was not found/).last().waitFor();
-    for (const words of ['This step is not on a card yet:', 'post a summary in #nowhere', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+    for (const words of ['This step is not on a card yet:', 'post message (#nowhere)', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
   await photo(nadia, 'A refused step beside a card of its kind');
   await ask(nadia, NEW_TASK);
