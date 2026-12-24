@@ -110,6 +110,15 @@ test('a step that a rule refuses is named, with the reason', skip, async () => {
   assert.match(reply, /This step is not on a card yet:\n- post a summary in #nowhere\n/);
 });
 
+test('a refused step is named as such when another one of its kind has a card', skip, async () => {
+  const lost = { name: 'post_message', input: { space_name: 'nowhere', content: 'Test C is up next.' } };
+  for (const request of ['post a summary in #random and post a summary in #nowhere', 'post a summary in #nowhere and post a summary in #random']) {
+    const { text: reply, cards } = await ask(request, [{ calls: [post, lost] }, { text }]);
+    assert.deepEqual(cards.map((card) => card.action), ['post_message']);
+    assert.ok(reply.endsWith('This step is not on a card yet:\n- post a summary in #nowhere\n\nAsk me for it again on its own.'), reply);
+  }
+});
+
 test('the words of a comment are no steps', skip, async () => {
   const comment = { name: 'comment_on_task', input: { task_identifier: 'BCN-17', content: 'Move it to To do.' } };
   const { text: reply, cards } = await ask('Comment on BCN-17 saying move it to To do and post it in #random', [{ calls: [comment] }, { text }]);

@@ -51,9 +51,11 @@ const TITLE = '\uE000', QUOTED = '\uE001';
 const IT = /\b(?:it|its|this|that|them|these|those)\b/i;
 /** The task that was just spoken of. "This summary" is something else. */
 const THE_TASK = /\b(?:it|this|that|them|these|those)(?=\s*(?:$|[,.;:!?]|(?:to|as|done|urgent|p[0-3])\b))|\bthe task\b/i;
+const WIKI = /\b(?:wiki|knowledge)\b/i;
 const PAPER = /\b(?:wiki|knowledge|pages?|documents?|docs?|notes?|(?:spread)?sheets?|canvas)\b/i;
 const RECORD = /\b(?:contacts?|deals?|records?|compan(?:y|ies)|leads?|opportunit(?:y|ies)|stage)\b/i;
 const PLACE = /#\w|\b(?:in|to|on) the [\w -]{0,40}\b(?:channel|space|chat)\b/i;
+const AFTER_PLACE = /(?<=\b(?:in|to|on) (?:#[\w-]+|the [\w -]{0,40}\b(?:channel|space|chat))\s+)(?!(?:and|then|also|please|now|today|tomorrow)\b)\w/i;
 
 /** Quoted words, and the titles of known tasks, say nothing about what to do. Same length, so a cut fits both. */
 function masked(text: string, titles: string[], prefixes: Set<string>): string {
@@ -89,16 +91,18 @@ function read(verb: string, clause: string): { facets: Facet[]; content: number 
   if (is('comment') || (is('add leave write post put make') && /^\w+ (?:a |the |this )?(?:short |quick )?comment\b/i.test(clause))) return step('comment', said);
   if (is('tell message dm notify ping')) return step(task || /^\w+ (?:me|us)\b/i.test(clause) ? null : 'message', verb.length);
   if (is('post send share announce publish reply put')) {
-    if (PLACE.test(clause) && !/\bwith (?:me|us)\b/i.test(clause)) return step('message', said >= 0 ? said : upTo(/(?<=^\s+(?:in|to|on) #[\w-]+\s+)(?!and\b|then\b)\w/i));
+    if (PLACE.test(clause) && !/\bwith (?:me|us)\b/i.test(clause)) return step('message', said >= 0 ? said : upTo(AFTER_PLACE));
     if (!is('put publish')) return null;
   }
+  // A note in a channel can be a message or a document, so the step is not sure, and its words are no steps.
+  if (/^\w+ (?:an? |the |this )?(?:\w+ )?(?:note|message)s?\b/i.test(clause) && PLACE.test(clause)) return step(null, said >= 0 ? said : upTo(AFTER_PLACE));
   if (is('assign reassign unassign')) return on && !new RegExp(String.raw`\bto (?:${VERBS})\b`, 'i').test(clause) ? step('assign') : null;
   if (is('label tag untag')) return on ? step('label') : null;
   if (is('close finish complete resolve reopen cancel')) return task || (on && is('close reopen')) ? step('status') : null;
   if (is('link unlink')) return task ? step('link') : null;
   if (is('rename')) return on ? step('title', upTo(/\bto\b/i)) : null;
   if (is('duplicate copy merge convert promote')) return task ? step('other') : null;
-  if (is('create add open make log track schedule book') && !(is('add make') && /^\w+ (?:an? |the )?(?:label|tag|due date|deadline|priority|description)\b/i.test(clause))) {
+  if (is('create add open make log track schedule book') && !(is('add make') && /^\w+ (?:an? |the )?(?:(?:[\w-]+ )?(?:label|tag)|due date|deadline|priority|description)\b/i.test(clause))) {
     // What is made stands before the first "for", "to" or "in": "a plan for this task" is a plan. "Add this to the wiki" names no thing.
     const [, thing = ''] = /^\w+\s+(.*?)(?=\s*(?:$|[:,]|\b(?:for|to|in|on|about|from|with|that|titled|called|named)\b))/i.exec(clause) ?? [];
     const words = upTo(/:|\b(?:to|about|for|titled|called|named|that)\b/i);
@@ -114,7 +118,8 @@ function read(verb: string, clause: string): { facets: Facet[]; content: number 
 
   // A change of a field. A new title or description goes on to the end; what stands in it is no field.
   const words = /\b(?:title|name|description)\b/i.test(clause) ? upTo(/:|\b(?:to|with|saying)\b/i) : -1;
-  const head = words < 0 ? clause : clause.slice(0, words);
+  // The words of a label are no fields either: "add label p1", "add a due-soon label".
+  const head = (words < 0 ? clause : clause.slice(0, words)).replace(/(?:\b(?!and\b)[\w-]{1,40} ){0,4}\b(labels?|tags?)\b(?!\s*(?:,|and\b)).*/i, '$1');
   const facets = FIELDS.filter(([facet, field]) => field.test(head) || (facet === 'status' && on && (TO_STATUS.test(head) || HAS_STATUS.test(head)))).map(([facet]) => facet);
   if (RECORD.test(head) && !task) return facets.length ? null : step('record');
   if (facets.length) return PAPER.test(head) && !task ? null : step(facets, words);
@@ -127,8 +132,9 @@ const MOST_STEPS = 40;
 const MOST_TEXT = 6000;
 
 function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): Step[] {
-  const lines = htmlToText(request.replace(/<@[^>|]*>/g, ''), { blockSeparator: '\n', keepTypeArguments: true }).slice(0, MOST_TEXT)
-    .replace(/(^|[^\p{L}\p{N}_])(?:(?:hi|hey|hello)\s+)?@(?:agent|defty|deft)\b[,:]?/giu, '$1').replace(/(?<![\p{L}\p{N}._%+-])@(?=\p{L})/gu, '').replace(/’/g, "'")
+  // A quote or a block of code is somebody else's text: an order in it or after it is not sure.
+  const lines = htmlToText(request.replace(/<@[^>|]*>/g, '').replace(/<(?=(?:blockquote|pre)\b)/gi, '<p>.</p><'), { blockSeparator: '\n', keepTypeArguments: true }).slice(0, MOST_TEXT)
+    .replace(/(^|[^\p{L}\p{N}._%+-])(?:(?:hi|hey|hello)\s+)?@(?:agent|defty|deft)\b[,:]?/giu, '$1').replace(/(?<![\p{L}\p{N}._%+-])@(?=\p{L})/gu, '').replace(/’/g, "'")
     .split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const mask = (line: string) => masked(line, tasks.map((task) => task.title.replace(/\s+/g, ' ').trim()), prefixes);
   const whole = lines.map(mask).join('\n');
@@ -168,13 +174,13 @@ function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): 
           const text = line.slice(from, from + pair.length).replace(/[\s,;:.!?]+$/, '');
           const facets = pairs.length === 1 ? what.facets : read(verb, first ? pair : `${verb} ${pair}`)?.facets ?? [];
           // The keys that stand together: "BCN-1, BCN-2 and BCN-3".
-          const written = RUN.exec(pair)?.[0].match(KEY) ?? [];
+          const written = (facets.includes('link') ? pair : RUN.exec(pair)?.[0])?.match(KEY) ?? [];
           const titled = pair.includes(TITLE) ? tasks.filter((task) => text.toLowerCase().includes(task.title.toLowerCase())) : [];
           const keys = written.length ? written.filter((key) => prefixes.has(prefixOf(key))) : titled.length === 1 ? [titled[0]!.identifier.toUpperCase()] : [];
           // After a record or a page, "it" and "the title" are no longer a task's.
           const lost = about === 'record' || (about === 'writing' && (IT.test(pair) || facets.some((facet) => ['title', 'description', 'label'].includes(facet))));
-          // "Close it and mark it as done" is one step.
-          const again = facets.length === 1 && facets[0] === about && IT.test(pair);
+          // "Close it and mark it as done" is one step. "Update the canvas and add this to the wiki" is not.
+          const again = facets.length === 1 && facets[0] === about && (about === 'writing' && WIKI.test(pair) && !WIKI.test(steps.at(-1)?.text ?? '') ? /\b(?:it|them|that)\b/i : IT).test(pair);
           if (!facets.length || again || (lost && !written.length && !titled.length && FIELDS.some(([facet]) => facets.includes(facet)))) continue;
           steps.push({ text: `${first ? '' : `${verb} `}${text}${more ? '…' : ''}`, facets, keys: [...new Set(keys)], written });
           if (steps.length >= MOST_STEPS) return steps;
@@ -193,7 +199,7 @@ function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): 
 // ── What was proposed ──
 
 /** `facets`: how often each can still answer for a step. `any`: what it changes is not known here, or it is an App's own. */
-type Offer = { facets: Map<Facet, number>; keys: string[] | null; any?: 'record' | 'tool'; values: unknown[]; used: boolean };
+type Offer = { facets: Map<Facet, number>; keys: string[] | null; any?: 'record' | 'tool'; paper?: RegExp; values: unknown[]; used: boolean };
 
 const BY_NAME: Record<string, Facet> = {
   update_task_status: 'status', close_task: 'status', reopen_task: 'status', set_priority: 'priority', assign_task: 'assign', set_due_date: 'due', add_label: 'label',
@@ -203,6 +209,13 @@ const BY_NAME: Record<string, Facet> = {
   add_knowledge: 'writing', wiki_write: 'writing', wiki_create: 'writing', wiki_update: 'writing', memory_update: 'writing', create_note: 'writing', note_to_wiki: 'writing', create_document: 'writing',
   edit_document: 'writing', write_sheet_cells: 'writing', write_canvas: 'writing', mark_decision_implemented: 'writing',
 };
+/** How a step speaks of the text that a card writes. */
+const BY_PAPER: Array<[action: RegExp, words: RegExp]> = [
+  [/^edit_document$/, /^(?!create\b(?!.*\b(?:in|to|on)\b)).*(?:\b(?:documents?|docs?|notes?|canvas)\b|(?<!\b(?:wiki|knowledge) )\bpages?\b)/i],
+  [/^write_canvas$/, /\bcanvas\b|\b(?:the|this|that) (?:page|doc|document)\b/i], [/^write_sheet_cells$/, /\b(?:spread)?sheets?\b|\b(?:the|this|that) (?:page|doc|document)\b/i],
+  [/^create_note$/, /^(?!update|change|edit).*\bnotes?\b/i], [/^create_document$/, /^(?!update|change|edit).*\b(?:documents?|docs?|pages?)\b/i],
+  [/wiki|knowledge|^memory_update$/, WIKI],
+];
 const BY_FIELD: Array<[RegExp, Facet]> = [
   [/^(?:new_)?status$/, 'status'], [/^priority$/, 'priority'], [/^assignee/, 'assign'], [/^due_date$/, 'due'], [/label/, 'label'], [/^title$/, 'title'],
   [/^description$/, 'description'], [/^comment$/, 'comment'],
@@ -210,15 +223,17 @@ const BY_FIELD: Array<[RegExp, Facet]> = [
 
 function offerOf({ action, params }: ProposedStep, tasks: TaskName[]): Offer {
   const given = isRecord(params) ? params : {};
-  const several = Array.isArray(given.task_identifiers) ? given.task_identifiers : [];
-  const refs = [given.resolved_task_id, given.task_identifier, given.task_id, ...(/_task$/.test(action) ? [given.id] : []), ...several]
-    .filter((ref): ref is string => typeof ref === 'string' && ref !== '');
-  const keys = refs.map((ref) => tasks.find((task) => task.id === ref || task.identifier.toUpperCase() === ref.toUpperCase())?.identifier.toUpperCase()
-    ?? (ref.match(KEY)?.[0] === ref ? ref.toUpperCase() : null));
+  const several = [given.task_identifiers, given.task_ids].find(Array.isArray) ?? [];
+  const keysOf = (refs: unknown[]) => refs.filter((ref): ref is string => typeof ref === 'string' && ref !== '')
+    .map((ref) => tasks.find((task) => task.id === ref || task.identifier.toUpperCase() === ref.toUpperCase())?.identifier.toUpperCase()
+      ?? (ref.match(KEY)?.[0] === ref ? ref.toUpperCase() : null));
+  const one = keysOf([given.resolved_task_id, given.task_identifier, given.task_id, ...(/_task$/.test(action) ? [given.id] : [])]);
+  const each = keysOf([given.source_task_identifier, given.target_task_identifier, ...several]);
+  const keys = [...one, ...each].filter((key): key is string => key !== null);
   const offer: Offer = {
-    facets: new Map(), values: Object.values(given), used: false,
+    facets: new Map(), values: Object.values(given), used: false, paper: BY_PAPER.find(([name]) => name.test(action))?.[1],
     // A task known only by its id could be any of them.
-    keys: keys.length === 0 || (keys.includes(null) && !keys.some(Boolean)) ? null : keys.filter((key): key is string => key !== null),
+    keys: keys.length === 0 || each.includes(null) ? null : keys,
   };
   const own = BY_NAME[action];
   const times = Math.max(1, several.length);
@@ -245,6 +260,11 @@ function fits(offer: Offer, step: Step, facet: Facet, key: string | null): numbe
   // What a step without a known kind means can be any action that answers for nothing else.
   if (facet === 'other' || facet === 'record') return offer.used ? 0 : 0.5;
   if ((offer.facets.get(facet) ?? 0) <= 0) return 0;
+  // A link is one step for all the tasks it names, and its card can name one of them.
+  if (facet === 'link' && offer.keys && step.keys.length) return step.keys.filter((one) => offer.keys!.includes(one)).length;
+  // What a new task is given is no change of a task that is there. A card for one text answers for all that is said of that text, or else for one step.
+  if (facet !== 'create' && offer.facets.has('create') && step.written.length + step.keys.length) return 0;
+  if (facet === 'writing' && offer.paper) return offer.paper.test(step.text) ? 3 : offer.used ? 0 : 1;
   return key ? (offer.keys ? 4 : 3) : 2;
 }
 
@@ -278,12 +298,14 @@ export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: T
   const prefixes = new Set([...tasks.map((task) => task.identifier.toUpperCase()), ...offers.flatMap((offer) => offer.keys ?? [])].map(prefixOf));
   const steps = askedSteps(request, tasks, prefixes);
   let wanted = steps.flatMap((step) => step.facets.flatMap((facet) =>
-    (step.keys.length ? step.keys : [null]).map((key) => ({ step, facet, key }))));
+    (step.keys.length && facet !== 'link' ? step.keys : [null]).map((key) => ({ step, facet, key }))));
   // The surest matches first, so a step does not take what belongs to another.
   while (wanted.length) {
     let best: { score: number; want: (typeof wanted)[number]; offer: Offer } | null = null;
     for (const want of wanted) for (const offer of offers) {
-      const score = fits(offer, want.step, want.facet, want.key);
+      const fit = fits(offer, want.step, want.facet, want.key);
+      // Of two steps of a kind, a card belongs to the one that says its title or its channel.
+      const score = fit && fit + (offer.values.some((value) => typeof value === 'string' && value.length > 2 && want.step.text.toLowerCase().includes(value.toLowerCase())) ? 0.25 : 0);
       if (score > (best?.score ?? 0)) best = { score, want, offer };
     }
     if (!best) break;
@@ -317,7 +339,7 @@ const LINE = 160;
 const LINES = 10;
 
 function listed(steps: string[]): string {
-  const lines = steps.slice(0, LINES).map((step) => `- ${(step.length > LINE ? `${step.slice(0, LINE - 1).trimEnd()}…` : step).replace(/[\\`*_[\]<>]/g, '\\$&')}`);
+  const lines = steps.slice(0, LINES).map((step) => `- ${(step.length > LINE ? `${step.slice(0, LINE - 1).trimEnd()}…` : step).replace(/[\\`*_~[\]<>]/g, '\\$&')}`);
   if (steps.length > LINES) lines.push(`- and ${steps.length - LINES} more`);
   return lines.join('\n');
 }
