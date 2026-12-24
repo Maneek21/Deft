@@ -1248,6 +1248,7 @@ export default function KnowledgePage() {
                     )}
                     <div data-wiki-meta className="deft-label deft-num flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="inline-flex items-center gap-1.5"><WikiTypeTile type={detail.type} size={18} />{wikiTypeVisual(detail.type).label}</span>
+                      {detail.type === 'decision' && <DecisionState reversed={isDecisionReversed(detail)} />}
                       <MemoryRouteBadge page={detail} />
                       <span>v{detail.version}</span>
                       <ConfidenceMark value={detail.confidence} />
