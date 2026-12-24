@@ -399,12 +399,15 @@ class JourneyTest {
         val loaded = page().getDouble("loaded")
         device.pressHome()
         waitForPage("a page that knows it is not seen") { it.getString("seen") == "hidden" }
+        val before = seen().getJSONArray("documents").length()
         endPageProcess()
-        Thread.sleep(4000)
-        assertEquals("no page is loaded behind another app", null, pageProcess())
+        Thread.sleep(5000)
+        // The phone may keep an empty process ready; what counts is that the server is asked for no page.
+        assertEquals("no page is loaded behind another app", before, seen().getJSONArray("documents").length())
         start()
-        val state = waitForPage("the same page again") { it.getDouble("loaded") != loaded }
-        assertTrue("${state.getString("path")}", state.getString("path").startsWith("/inbox"))
+        waitForPage("the page again") { it.getDouble("loaded") != loaded }
+        val after = seen().getJSONArray("documents")
+        assertEquals("the page it was on, and once", listOf("/inbox"), List(after.length()) { after.getString(it) }.drop(before))
     }
 
     @Test fun a12j_theWebViewsProcessEndsAgainAndAgain() {
