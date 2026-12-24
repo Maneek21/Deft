@@ -77,7 +77,8 @@ export function SheetFormulaBar({
         style={{ color: 'var(--on-surface)' }}
       />
       {canEdit && editing && (
-        <div className="flex items-center gap-1">
+        // A press leaves the focus in the cell: losing it would save the text before the button is heard.
+        <div className="flex items-center gap-1" onMouseDown={(e) => e.preventDefault()}>
           <button
             type="button"
             aria-label="Cancel edit"
