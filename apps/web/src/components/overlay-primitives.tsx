@@ -623,16 +623,19 @@ export function AnchoredOverlay({
     } as CSSProperties);
   }, [align, anchorRef, side, width, viewportRef]);
 
-  // It forgets its place when it closes. One overlay can serve many buttons, and at the place of the last one it would
-  // lie over other rows until it is measured again: a quick press there would meet the menu.
-  useLayoutEffect(() => { if (!open) setStyle(null); }, [open]);
-
   useReturnFocus(open, anchorRef);
   const layer = useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
 
-  useEffect(() => {
+  // Placed in the same step it opens in. One overlay can serve many buttons, and it still has the place of the last one:
+  // until it is measured again it would lie over other rows there, and a quick press would meet the menu.
+  useLayoutEffect(() => {
     if (!open) return;
     sideRef.current = null;
+    updatePosition();
+  }, [open, updatePosition, mounted]);
+
+  useEffect(() => {
+    if (!open) return;
     updatePosition();
     const frame = viewportRef ? window.requestAnimationFrame(updatePosition) : null;
     if (viewportRef) {
