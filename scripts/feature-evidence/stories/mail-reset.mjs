@@ -33,6 +33,8 @@ const hex = (token) => token.split('.').map((part) => Buffer.from(part, 'base64u
 const NEW = 'made-up-people-only-3';
 
 const READ_ONLY = 'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
+const NO_ANSWER = 'Could not reach the server. Try again in a moment.';
+const ADVICE = 'Your new password may already be saved. Try to sign in with it first.';
 const STAY = /stay connected after a reset\. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections\./;
 
 /** The same API beside the running one, started read-only as an operator does. It writes nothing. Requests of `page` to change a password go there. */
@@ -49,6 +51,10 @@ async function startReadOnly(until) {
   return child;
 }
 const readOnly = (page) => page.route(/\/api\/auth\/(forgot|reset)-password$/, (route) => route.continue({ url: route.request().url().replace(API, PAUSED_API) }));
+
+/** The server gets the new password and saves it, but its answer never reaches `page`. */
+const RESET = /\/api\/auth\/reset-password$/;
+const holdAnswer = (page) => page.route(RESET, async (route) => { await route.fetch(); });
 
 export async function run(story) {
   const paused = await startReadOnly(story.until);
@@ -262,8 +268,63 @@ async function journeys({ open, visitor, api, photo, video, step, check, seen, m
     await check('Priya is signed in', () => desk.waitForURL('**/dashboard'));
   });
 
+  // The answer to a new password does not come in time.
+  const LATER = 'made-up-people-only-6';
+  await video('A new password when the server does not answer in time', [{ person: 'visitor', name: 'Hana at her computer' }], async (desk) => {
+    await holdAnswer(desk);
+    await desk.goto((await api('owner', 'POST', `/api/members/${hana.id}/recovery-url`, {})).recovery_url);
+    await desk.getByLabel('New password').waitFor();
+
+    await step(desk, 'Hana opened the recovery link she was given and types a new password twice');
+    await setPassword(desk, LATER);
+    await check('Nothing is said yet', async () => await desk.locator('main').getByRole('alert').count() === 0 && await desk.getByText(ADVICE).count() === 0);
+
+    await step(desk, 'She presses Reset password. The server saves it, but its answer does not come');
+    await desk.getByRole('button', { name: 'Reset password' }).click();
+    await check('The page waits', () => desk.getByRole('button', { name: 'Resetting...' }).waitFor());
+    await check('After eight seconds it says that the server could not be reached', () => desk.getByText(NO_ANSWER).waitFor({ timeout: 12_000 }));
+
+    await step(desk, 'It also says that the password may already be saved, and what to try first');
+    await desk.getByText(ADVICE).hover();
+    await check('The advice has a link to the sign-in page, and the form is still there', async () => {
+      await desk.getByRole('link', { name: 'Go to sign in' }).waitFor();
+      return desk.getByRole('button', { name: 'Reset password' }).isEnabled();
+    });
+
+    await step(desk, 'She presses Reset password again. The link was used, so this is refused');
+    await desk.unroute(RESET);
+    await desk.getByRole('button', { name: 'Reset password' }).click();
+    await check('The refusal shows, and the advice stays beside it', async () => {
+      await desk.locator('main').getByRole('alert').filter({ hasNotText: NO_ANSWER }).waitFor();
+      return desk.getByText(ADVICE).isVisible();
+    });
+
+    await step(desk, 'She follows the advice and goes to the sign-in page');
+    await desk.getByRole('link', { name: 'Go to sign in' }).click();
+    await check('The sign-in page opens', () => seen(desk, 'Sign in to your workspace'));
+
+    await step(desk, 'She signs in with the new password');
+    await signIn(desk, hana, LATER);
+    await check('Hana is signed in', async () => { await desk.waitForURL('**/dashboard'); await seen(desk, 'Hana'); });
+  });
+  hana.password = LATER;
+
   let n = 0;
   for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
+    const late = await visitor(screen);
+    await holdAnswer(late);
+    await late.goto((await api('owner', 'POST', `/api/members/${hana.id}/recovery-url`, {})).recovery_url);
+    await late.getByLabel('New password').waitFor();
+    await setPassword(late, `made-up-people-only-2${n}`);
+    await late.getByRole('button', { name: 'Reset password' }).click();
+    await late.getByText(NO_ANSWER).waitFor({ timeout: 12_000 });
+    await seen(late, ADVICE);
+    await photo(late, 'Set new password: no answer in time, and the advice');
+    await late.unroute(RESET);
+    await late.getByRole('button', { name: 'Reset password' }).click();
+    await late.locator('main').getByRole('alert').filter({ hasNotText: NO_ANSWER }).waitFor();
+    await check('The advice stays beside a refusal', () => seen(late, ADVICE));
+    await photo(late, 'Set new password: a later refusal, and the advice');
     const forgot = await visitor(screen);
     await readOnly(forgot);
     await forgot.goto('/forgot-password');
