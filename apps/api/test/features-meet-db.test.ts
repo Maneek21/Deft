@@ -804,7 +804,7 @@ for (const [what, pair] of Object.entries(documentPairs)) {
 }
 
 for (const how of ['removed', 'made a guest'] as const) {
-  test(`somebody ${how}: what they were asked, set, saved and shared ends, and what they answered stays`, options, async () => {
+  test(`somebody ${how}: what they were asked, set and saved ends, what they answered stays, and what they shared ${how === 'removed' ? 'stays' : 'ends'}`, options, async () => {
     const person = await ws.person('Lea', 'admin'), task = await ws.task(owner);
     assert.equal((await ask(owner, task, person)).status, 201);
     const asked = await waitingSignOff(task);
@@ -836,7 +836,8 @@ for (const how of ['removed', 'made a guest'] as const) {
     await (await run(id, task, owner))();
     assert.equal((await rows(sql`SELECT 1 FROM workflow_web_sends WHERE rule_id = ${id} AND id <> ${waiting}`)).length, 0);
     assert.equal((await rows(sql`SELECT web_pause_reason AS why FROM workflow_rule_settings WHERE rule_id = ${id}`))[0].why, 'saver');
-    assert.equal(await findDocumentLink(token), null);
+    // A link to a copy outlives its maker when they leave, and ends when they become a guest.
+    assert.equal(await findDocumentLink(token) !== null, how === 'removed');
     assert.equal((await rows(sql`SELECT 1 FROM member_exports WHERE user_id = ${person} AND status <> 'deleted'`)).length, 0);
     const [{ attendees }] = await rows(sql`SELECT metadata->'attendees' AS attendees FROM events WHERE id = ${event}`);
     assert.equal(attendees.find((one: { email: string }) => one.email === `${person}@test.invalid`).responseStatus, 'accepted');
