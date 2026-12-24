@@ -124,6 +124,9 @@ test('a long page is read like a short one', () => {
     '- one\n  - two\n\n1. three', '| a | b |\n| - | - |\n| c | d |'];
   const page = Array.from({ length: 60 }, () => [words, ...parts].join('\n\n')).join('\n\n');
   assert.ok(page.length > 20_000 && page.length < MAX_READ_LENGTH);
+  // Code and tables with thousands of signs are no work for the reader.
+  const many = `\`\`\`tsx\n${'<div className="a_b">[x]</div>\n'.repeat(400)}\`\`\`\n\n| a | b |\n| - | - |\n${'| [x](/y) | *c* |\n'.repeat(400)}\n${'- [x](/y)\n'.repeat(400)}`;
+  same(`First.\n\n${many}\n${parts.join('\n\n')}`, `${many}\n${parts.join('\n\n')}`);
   same(`First.\n\n${page}`, page);
   assert.equal(picturesAsLinks(`${CAT}\n\n${page}\n\n![a [b]](https://pics.test/2.png)`, page), `${LINK}\n\n${page}\n\n[\\[Image\\] a \\[b\\]](https://pics.test/2.png)`);
 });
@@ -161,10 +164,15 @@ test('text on the page before that is no picture does not let one out', () => {
       assert.equal(picturesAsLinks(CAT, before), LINK, before.slice(-60));
     }
   }
+  for (const page of ['', `${words}\n\n`]) for (const end of ['\u00A0', '\f', '\uFEFF']) {
+    assert.equal(picturesAsLinks(`${page}~~~\n~~~\n\n${CAT}`, `${page}~~~\n~~~${end}\n\n${CAT}`), `${page}~~~\n~~~\n\n${LINK}`);
+  }
+  // A line with only a no-break space is no empty line: it ends the list, and the code in it.
+  for (const page of ['', `${words}\n\n`]) assert.equal(picturesAsLinks(`${page}- \`\`\`\n\u00A0\n\n  ${CAT}`, `${page}- \`\`\`\n\n  ${CAT}`), `${page}- \`\`\`\n\u00A0\n\n  ${LINK}`);
 });
 
 test('no text takes long', () => {
-  for (const part of [`${CAT}\n`, '![](/a)', '![](//a)', '![a](b', '![a](&', '![a](b "', '![', '[', '<img ', '*', '`', '> ', '- 1. ', '> - ', '- ', `${'- '.repeat(19)}a\n`, `${'> 1. '.repeat(9)}a\n`, '\n', '\n ', '![a](b\n\n', '[a]:\n\n', ']', '*a_', 'a|b\n-|-\n', '[^a]: b\n', `[${CAT}](/y)`]) {
+  for (const part of [`${CAT}\n`, '![](/a)', '![](//a)', '![a](b', '![a](&', '![a](b "', '![', '[', '<img ', '*', '`', '> ', '- 1. ', '> - ', '- ', `${'- '.repeat(19)}a\n`, `${'> 1. '.repeat(9)}a\n`, '\n', '\n ', '![a](b\n\n', '[a]:\n\n', ']', '*a_', 'a|b\n-|-\n', `${'|a'.repeat(4_000)}|\n${'|-'.repeat(4_000)}|\n`, '[^a]: b\n', `[${CAT}](/y)`]) {
     for (const length of [4_000, MAX_READ_LENGTH, 500_000]) {
       const text = `${CAT}\n\n${part.repeat(length / part.length)}`.slice(0, length), started = performance.now();
       picturesAsLinks(text, `a${text}`);

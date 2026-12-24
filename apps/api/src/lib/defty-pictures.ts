@@ -16,25 +16,41 @@ export const MAX_READ_LENGTH = 100_000;
 const EMPTY_LINES = /((?:\r\n|\n|\r(?!\n))(?:[ \t]*(?:\r\n|\n|\r(?!\n)))+)/;
 /** What starts a list or a quote, at the start of a line. */
 const NESTING = /^\uFEFF?(?:[ \t]*(?:(?:[-+*]|\d{1,9}[.)])(?=\s|$)|>))+/gm;
+
+type Root = ReturnType<typeof fromMarkdown>;
+type Node = Root | Root['children'][number];
+type Picture = { start: number; end: number; address: string; alt: string; /** Inside a link. */ linked: boolean };
+
+type Extension = ReturnType<typeof gfm>;
+const read = (text: string, ...more: Extension[]) => fromMarkdown(text, { extensions: [gfm(), ...more], mdastExtensions: [gfmFromMarkdown()] });
+/** With this the reader finds paragraphs, code, lists and tables, and leaves the words in them alone. */
+const BLOCKS: Extension = { disable: { null: ['attention', 'autolink', 'characterEscape', 'characterReference', 'codeText', 'emailAutolink', 'gfmFootnoteCall', 'gfmPotentialFootnoteCall',
+  'hardBreakEscape', 'htmlText', 'labelEnd', 'labelStartImage', 'labelStartLink', 'protocolAutolink', 'strikethrough', 'wwwAutolink'] } };
+
+const times = (text: string, sign: RegExp) => text.match(sign)?.length ?? 0;
 /**
  * Whether the reader is done with a text in about a second, as with ordinary pages, also long ones. The time grows with
  * the square of the signs in one paragraph and of the lists and quotes, so a text with thousands of those is not read: see
  * `plainIn`.
  */
 function isRead(text: string): boolean {
-  if (text.length > MAX_READ_LENGTH || (text.match(/\n|\r(?!\n)/g)?.length ?? 0) > 4_000) return false;
+  if (text.length > MAX_READ_LENGTH || times(text, /\n|\r(?!\n)/g) > 3_000 || times(text, /\|/g) > 20_000) return false;
   let lists = 0;
   for (const [line] of text.matchAll(NESTING)) {
-    const deep = line.match(/[-+*>]|\d+[.)]/g)!.length;
+    const deep = times(line, /[-+*>]|\d+[.)]/g);
     lists += deep;
     if (deep > 19 || lists > 1_500) return false;
   }
-  return text.split(EMPTY_LINES).reduce((sum, part) => sum + (part.match(/[[\]*_~`<!&\\@]|www\.|:\/\//gi)?.length ?? 0) ** 2, 0) <= 1_000 ** 2;
+  let work = 0;
+  const open: Node[] = [read(text, BLOCKS)];
+  while (open.length > 0) {
+    const node = open.pop()!;
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
+      work += times(text.slice(node.position!.start.offset, node.position!.end.offset! + 1), /[[\]*_~`<!&\\@]|www\.|:\/\//gi) ** 2;
+    } else if ('children' in node) open.push(...node.children);
+  }
+  return work <= 1_000 ** 2;
 }
-
-type Root = ReturnType<typeof fromMarkdown>;
-type Node = Root | Root['children'][number];
-type Picture = { start: number; end: number; address: string; alt: string; /** Inside a link. */ linked: boolean };
 
 /** The pictures of a text as the page draws them, in order. One in the description of another is not there on its own. */
 function picturesIn(text: string): Picture[] {
@@ -42,7 +58,7 @@ function picturesIn(text: string): Picture[] {
   const shift = text.startsWith('\uFEFF') ? 1 : 0;
   const addresses = new Map<string, string>();
   const found: Array<Omit<Picture, 'address'> & { address?: string; name: string }> = [];
-  const open: Array<{ node: Node; linked: boolean }> = [{ node: fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }), linked: false }];
+  const open: Array<{ node: Node; linked: boolean }> = [{ node: read(text), linked: false }];
   while (open.length > 0) {
     const { node, linked } = open.pop()!;
     if (node.type === 'definition') {
@@ -97,6 +113,13 @@ function linkFor(picture: Picture, href: string): string {
 /** No picture at all, whatever the rest of the text is. A backslash before the sign could follow another one. */
 const withoutPictures = (text: string) => text.replaceAll('![', '!\\[');
 
+/** Without the spaces and ends of lines at its end. Any other white space is text to the reader. */
+function ended(part: string): string {
+  let end = part.length;
+  while (end > 0 && ' \t\r\n'.includes(part[end - 1]!)) end -= 1;
+  return part.slice(0, end);
+}
+
 /**
  * How far `text` is the page as it was, up to an empty line. What stands there reads as it did, so its pictures were on
  * the page. Not when the rest gives an address to a name: that could be the name of a picture before it.
@@ -104,7 +127,7 @@ const withoutPictures = (text: string) => text.replaceAll('![', '!\\[');
 function unchanged(text: string, before: string): number {
   const parts = text.split(EMPTY_LINES), old = before.split(EMPTY_LINES);
   let same = 0;
-  while (same < parts.length && same < old.length && parts[same]!.trimEnd() === old[same]!.trimEnd()) same += 1;
+  while (same < parts.length && same < old.length && ended(parts[same]!) === ended(old[same]!)) same += 1;
   return [...parts.slice(same), ...old.slice(same)].some((part) => part.includes(']:')) ? 0 : parts.slice(0, same).join('').length;
 }
 
@@ -118,17 +141,16 @@ export function picturesAsLinks(text: string, before = ''): string {
   if (!text.includes('![')) return text;
   const same = unchanged(text, before);
   if (!text.includes('![', same)) return text;
-  const read = isRead(text);
-  const rest = read ? (piece: string) => piece : withoutPictures;
   const out = [text.slice(0, same)];
   let done = same;
   try {
+    const whole = isRead(text), rest = whole ? (piece: string) => piece : withoutPictures;
     const own = ownOrigins(), asked = new Map<string, string | null>();
     const goesTo = (address: string): string | null => {
       if (!asked.has(address)) asked.set(address, elsewhere(address, own));
       return asked.get(address) ?? null;
     };
-    const found = (read ? picturesIn(text) : plainIn(text)).filter(({ start }) => start >= same);
+    const found = (whole ? picturesIn(text) : plainIn(text)).filter(({ start }) => start >= same);
     // Only what the reader found on the page before was a picture there: an address may also have stood in code.
     const kept = new Set(found.some(({ address }) => goesTo(address)) && isRead(before) ? picturesIn(before).map(({ address }) => goesTo(address)) : []);
     for (const picture of found) {
