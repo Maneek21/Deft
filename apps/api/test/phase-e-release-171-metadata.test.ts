@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { upgradeManifest } from '../../../packages/db/upgrades/manifest.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..', '..');
@@ -51,7 +52,7 @@ function extractRelease171ChangelogSection(changelog: string): string {
 }
 
 describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matrix', () => {
-  test('version metadata across package.json, agent-channel.ts, and Hermes manifest stays aligned and keeps schema head at 0.3.0-preview.170.1', () => {
+  test('version metadata across package.json, agent-channel.ts, and Hermes manifest stays aligned and the schema head is the newest upgrade', () => {
     assert.match(activeVersion, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
 
     const agentChannelSource = readRepoFile('apps', 'api', 'src', 'lib', 'agent-channel.ts');
@@ -62,8 +63,8 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     );
     assert.equal(
       agentChannelSource.match(/export const DEFT_SCHEMA_HEAD\s*=\s*'([^']+)';/)?.[1],
-      EXPECTED_SCHEMA_HEAD,
-      'DEFT_SCHEMA_HEAD must remain 0.3.0-preview.170.1 (no new migrations)',
+      upgradeManifest.migrations.at(-1)!.version,
+      'DEFT_SCHEMA_HEAD must be the newest upgrade in the manifest',
     );
 
     const hermesManifest = JSON.parse(
@@ -79,7 +80,8 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
   test('CHANGELOG.md places the dated 171 release under Unreleased with upgrade and rollback instructions', { skip: activeVersion !== EXPECTED_RELEASE }, () => {
     const changelog = readRepoFile('CHANGELOG.md').replaceAll('\r\n', '\n');
     const section171 = extractRelease171ChangelogSection(changelog);
-    assert.ok(changelog.includes('## [Unreleased]\n\n' + section171));
+    const headings = [...changelog.matchAll(/^## \[([^\]]+)\]/gm)].map(match => match[1]);
+    assert.deepEqual(headings.slice(0, 2), ['Unreleased', EXPECTED_RELEASE], '171 comes straight after what is not released yet');
     assert.match(section171.split('\n')[0], / — \d{4}-\d{2}-\d{2} \(prerelease\)$/);
     assert.match(section171, /### Before you upgrade/);
     const rollback = section171.split('\n- ').find(line => line.startsWith('**Going back to 170.**'));

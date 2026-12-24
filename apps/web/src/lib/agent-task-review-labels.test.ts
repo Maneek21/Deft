@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadTaskReviewLabels, taskIdFields, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from './agent-task-review-labels';
+import { loadTaskReviewLabels, taskIdFields, taskKeyFields, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargets, type TaskReviewLabels } from './agent-task-review-labels';
 import { getAgentActionPresentation } from './agent-action-presentation';
 
 const member = '11111111-1111-4111-8111-111111111111';
@@ -81,7 +81,7 @@ test('a task is named by its key and title through its own endpoint; refused, fa
   };
   const row = { id: task, number: 11, project_prefix: 'BCN', title: ' Press  embargo\nlist ', is_deleted: false };
   const paths: string[] = [];
-  assert.deepEqual(await load(async (path) => { paths.push(path); return response(row); }), { [`tasks:${task}`]: 'BCN-11, Press embargo list' });
+  assert.deepEqual(await load(async (path) => { paths.push(path); return response(row); }), { [`tasks:${task}`]: 'BCN-11 "Press embargo list"' });
   assert.deepEqual(paths, [`/api/tasks/${task}`]);
   for (const value of [{ ...row, id: other }, { ...row, is_deleted: true }, { ...row, number: null }, { ...row, project_prefix: '' }, null]) assert.deepEqual(await load(async () => response(value)), {});
   assert.deepEqual(await load(async () => response({ error: 'Task not found', code: 'NOT_FOUND' }, false)), {});
@@ -90,4 +90,39 @@ test('a task is named by its key and title through its own endpoint; refused, fa
   const many = Array.from({ length: 60 }, (_, i) => ({ kind: 'tasks' as const, id: `${String(i).padStart(8, '0')}-3333-4333-8333-333333333333` })), asked: string[] = [];
   await loadTaskReviewLabels({ key: 'k', targets: many, current: () => true, request: async (path) => { asked.push(path); return response(null, false); }, publish: () => undefined }).finished;
   assert.equal(asked.length, 50);
+});
+
+test('every task an action names by its key is found, each once, and not what a connected tool or an App calls a task', () => {
+  const found = (action: string, params: Record<string, unknown>) => taskKeyFields({ action, params }).map((field) => `${field.key} ${field.id}`);
+  assert.deepEqual(found('set_priority', { task_identifier: 'BCN-17', priority: 'p1' }), ['task_identifier BCN-17']);
+  assert.deepEqual(found('delete_task', { id: 'BCN-17' }), ['id BCN-17']);
+  assert.deepEqual(found('bulk_update_tasks', { task_identifiers: ['BCN-1', 'R9G-2', 'BCN-1', task], updates: { status: 'done' } }), ['task_identifiers BCN-1', 'task_identifiers R9G-2']);
+  assert.deepEqual(found('add_dependency', { source_task_identifier: 'BCN-1', target_task_identifier: 'BCN-2' }), ['source_task_identifier BCN-1', 'target_task_identifier BCN-2']);
+  assert.deepEqual(found('create_task', { title: 'BCN-3', description: 'After BCN-4' }), [], 'words are not a field that names a task');
+  assert.deepEqual(found('module_record_update', { patch: { task_id: 'BCN-1' } }), []);
+  assert.deepEqual(found('mcp__tracker__comment', { task_id: 'BCN-1' }), []);
+  assert.deepEqual(taskKeyFields({ action: 'comment_on_task', content_withheld: true, params: { task_identifier: 'BCN-1' } }), []);
+});
+
+test('tasks named by key are read in one request; one that is not in the answer has no name', async () => {
+  const load = async (answer: ReturnType<typeof response>) => {
+    const seen: TaskReviewLabels[] = [], paths: string[] = [];
+    await loadTaskReviewLabels({ key: 'k', targets: ['BCN-17', 'BCN-18', 'BCN-17'].map((id) => ({ kind: 'tasks' as const, id })), current: () => true,
+      request: async (path) => { paths.push(path); return answer; }, publish: (value) => seen.push(value) }).finished;
+    return { names: seen[0]?.names, paths };
+  };
+  const row = { id: task, number: 17, project_prefix: 'BCN', title: 'Test C' };
+  assert.deepEqual(await load(response([row, { ...row, number: 99, title: 'Never asked for' }])), { names: { 'tasks:BCN-17': 'BCN-17 "Test C"' }, paths: ['/api/tasks/by-key?keys=BCN-17%2CBCN-18'] });
+  for (const value of [response([]), response({ error: 'No' }, false), response(null)]) assert.deepEqual((await load(value)).names, {});
+});
+
+test('a key that starts with a digit, or is written in small letters, is looked up and named like any other', async () => {
+  const params = { task_identifiers: ['9RC-1', 'bcn-17'] };
+  assert.deepEqual(taskKeyFields({ action: 'bulk_update_tasks', params }).map(({ id }) => id), ['9RC-1', 'bcn-17']);
+  assert.deepEqual(taskKeyFields({ action: 'set_priority', params: { task_identifier: '2026-12' } }), []);
+  const paths: string[] = [], seen: TaskReviewLabels[] = [];
+  await loadTaskReviewLabels({ key: 'k', targets: ['9RC-1', 'bcn-17'].map((id) => ({ kind: 'tasks' as const, id })), current: () => true, publish: (value) => seen.push(value),
+    request: async (path) => { paths.push(path); return response([{ number: 1, project_prefix: '9RC', title: 'Badges' }, { number: 17, project_prefix: 'BCN', title: 'Test C' }]); } }).finished;
+  assert.deepEqual(paths, ['/api/tasks/by-key?keys=9RC-1%2Cbcn-17']);
+  assert.deepEqual(seen[0]?.names, { 'tasks:9RC-1': '9RC-1 "Badges"', 'tasks:bcn-17': 'BCN-17 "Test C"' });
 });

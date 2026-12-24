@@ -3,7 +3,7 @@ import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-
 import { formatDueDate } from '@/lib/due-date';
 import type { AgentActionReceipt } from '@/lib/agent-action-undo';
 import type { ApprovalReviewLevel, ApprovalTarget } from '@/lib/approval-action';
-import { isRawId } from '@/lib/agent-task-review-labels';
+import { isRawId, shortTaskName, TASK_KEY } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 
 export type AgentActionForPresentation = {
@@ -649,7 +649,6 @@ export function getAgentActionProposerName(action: AgentActionForPresentation): 
   return 'An agent';
 }
 
-const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 const TOOL_VERBS = new Set(['add', 'archive', 'assign', 'book', 'cancel', 'change', 'close', 'comment', 'create', 'delete', 'find', 'get', 'invite',
   'list', 'move', 'open', 'pay', 'post', 'publish', 'read', 'refund', 'remove', 'reply', 'run', 'save', 'schedule', 'search', 'send', 'set', 'share', 'start', 'update', 'upload', 'write']);
 const sentenceCase = (words: string) => words ? words[0]!.toUpperCase() + words.slice(1) : words;
@@ -686,7 +685,7 @@ function taskActedOn(params: Record<string, any>): string {
 }
 
 const SAYS_THE_TASK = new Set(['task_update', 'update_task', 'task_transition', 'update_task_status', 'assign_task', 'comment_on_task', 'add_task_comment',
-  'set_due_date', 'set_priority', 'add_label', 'close_task', 'reopen_task']);
+  'set_due_date', 'set_priority', 'add_label', 'close_task', 'reopen_task', 'delete_task']);
 
 /** The raw ids of the tasks that the first line of the card already speaks of, by name or as "a task". */
 export function taskIdsInHeadline({ action, params }: Pick<AgentActionForPresentation, 'action' | 'params'>): string[] {
@@ -706,15 +705,24 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
   const name = action.action;
   const place = cleanText(target?.name);
   const into = (preposition: string, fallback = '') => place ? ` ${preposition} ${place}` : fallback ? ` ${preposition} ${fallback}` : '';
-  // "BCN-11, Press embargo list," : the comma closes the title inside a sentence, and goes at the end of one (`ended`).
-  const called = (id: string) => {
-    if (!isRawId(id) || !action.names) return '';
-    const known = action.names[`tasks:${id}`];
-    return known ? `${truncateApprovalText(known, 120)},` : `task ${wholeIds ? id : `${id.slice(0, 8)}…`}`;
+  // `BCN-11 "Press embargo list"`, or without a title this reader may see: the key, or the id. Nothing before an id is looked up.
+  const called = (ref: string) => {
+    const known = action.names?.[`tasks:${ref}`];
+    if (known) return shortTaskName(known);
+    if (TASK_KEY.test(ref)) return ref;
+    return isRawId(ref) && action.names ? `task ${wholeIds ? ref : `${ref.slice(0, 8)}…`}` : '';
   };
-  const ended = (words: string, ...tasks: string[]) => tasks.some((one) => one.endsWith(',') && words.endsWith(one)) ? words.slice(0, -1) : words;
-  const key = taskActedOn(params);
-  const task = TASK_KEY.test(key) ? key : called(key) || 'a task';
+  // The task the server settled on is the one that changes, so its name goes first.
+  const settled = getStringParam(params, ['resolved_task_id']);
+  const task = called(settled && action.names?.[`tasks:${settled}`] ? settled : taskActedOn(params)) || 'a task';
+  /** The first two of several tasks, and how many more there are. */
+  const listed = (refs: unknown) => {
+    const all: unknown[] = Array.isArray(refs) ? refs : [];
+    const first = all.slice(0, 2).map((ref) => called(cleanText(ref)) || cleanText(ref));
+    // A settled card looks nothing up: a key says which task it is, an id does not.
+    if (!action.names && first.some(isRawId)) return '';
+    return all.length > 2 ? `${first.join(', ')} and ${all.length - 2} more` : first.join(' and ');
+  };
 
   if (action.connected_tool || name.startsWith('mcp__')) {
     const { tool, connection } = humanizeToolName(name);
@@ -737,25 +745,29 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     case 'create_task': case 'task_create':
       return [`create a task${into('in', getNestedStringParam(params, target === undefined ? ['project_name'] : []))}`, 'Create task'];
     case 'task_update': case 'update_task': case 'task_transition':
-      return commentsOnly(action) ? [ended(`comment on ${task}${into('in')}`, task), 'Post comment'] : [ended(`change ${task}${into('in')}`, task), 'Update task'];
-    case 'bulk_update_tasks': return [`change ${plural(Array.isArray(params.task_identifiers) ? params.task_identifiers.length : 0, 'task')}`, 'Update tasks'];
-    case 'update_task_status': return [ended(`move ${task}`, task), 'Update task'];
-    case 'assign_task': return [ended(params.assignee_name ? `assign ${task}` : `clear who has ${task}`, task), params.assignee_name ? 'Assign task' : 'Clear assignee'];
-    case 'comment_on_task': case 'add_task_comment': return [ended(`comment on ${task}${into('in')}`, task), 'Post comment'];
+      return commentsOnly(action) ? [`comment on ${task}${into('in')}`, 'Post comment'] : [`change ${task}${into('in')}`, 'Update task'];
+    case 'bulk_update_tasks': {
+      const which = listed(params.task_identifiers);
+      return [`change ${plural(Array.isArray(params.task_identifiers) ? params.task_identifiers.length : 0, 'task')}${which ? `: ${which}` : ''}`, 'Update tasks'];
+    }
+    case 'delete_task': return [`delete ${task}`, 'Delete task'];
+    case 'update_task_status': return [`move ${task}`, 'Update task'];
+    case 'assign_task': return [params.assignee_name ? `assign ${task}` : `clear who has ${task}`, params.assignee_name ? 'Assign task' : 'Clear assignee'];
+    case 'comment_on_task': case 'add_task_comment': return [`comment on ${task}${into('in')}`, 'Post comment'];
     case 'set_due_date': return [params.due_date ? `set when ${task} is due` : `clear when ${task} is due`, params.due_date ? 'Set due date' : 'Clear due date'];
-    case 'set_priority': return [ended(`set the priority of ${task}`, task), 'Set priority'];
-    case 'add_label': return [ended(`label ${task}`, task), 'Add label'];
-    case 'close_task': return [ended(`close ${task}`, task), 'Close task'];
-    case 'reopen_task': return [ended(`reopen ${task}`, task), 'Reopen task'];
+    case 'set_priority': return [`set the priority of ${task}`, 'Set priority'];
+    case 'add_label': return [`label ${task}`, 'Add label'];
+    case 'close_task': return [`close ${task}`, 'Close task'];
+    case 'reopen_task': return [`reopen ${task}`, 'Reopen task'];
     case 'add_dependency': case 'remove_dependency': {
       const [source, target] = bothEnds(params);
-      const one = isRawId(source) ? called(source) || 'one task' : source || 'one task';
-      const other = isRawId(target) ? called(target) || 'another task' : target || 'another task';
-      if (name === 'remove_dependency') return [ended(`unlink ${one} and ${other}`, other), 'Remove dependency'];
+      const one = called(source) || (isRawId(source) ? '' : source) || 'one task';
+      const other = called(target) || (isRawId(target) ? '' : target) || 'another task';
+      if (name === 'remove_dependency') return [`unlink ${one} and ${other}`, 'Remove dependency'];
       // "blocks": the first has to be finished before the other.
       const words = params.type === 'blocks' ? `make ${other} wait for ${one}` : params.type === 'blocked_by' ? `make ${one} wait for ${other}`
         : params.type === 'duplicates' ? `mark ${one} as a duplicate of ${other}` : `link ${one} with ${other}`;
-      return [ended(words, one, other), 'Add dependency'];
+      return [words, 'Add dependency'];
     }
     case 'workspace_plan_import': return [`import a plan${into('into')}`, 'Import plan'];
     case 'wiki_create': case 'wiki_write': case 'add_knowledge': {
@@ -765,7 +777,7 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
     }
     case 'wiki_update': case 'memory_update': return ['change a page in Knowledge', 'Update page'];
     case 'note_to_wiki': return ['publish a document', 'Publish to workspace'];
-    case 'link_decision_to_tasks': return ['link a decision to tasks', 'Link decision'];
+    case 'link_decision_to_tasks': return [`link a decision to ${listed(params.task_ids) || 'tasks'}`, 'Link decision'];
     case 'mark_decision_implemented': return ['mark a decision as done', 'Mark as done'];
     case 'create_note': return [`save a note${target?.kind === 'space' && place ? ` in #${place}` : into('in')}`, 'Save note'];
     case 'create_document': return [`create a ${params.kind === 'spreadsheet' ? 'sheet' : 'document'}${into('in')}`, params.kind === 'spreadsheet' ? 'Create sheet' : 'Create document'];

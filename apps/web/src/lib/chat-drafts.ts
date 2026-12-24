@@ -2,9 +2,10 @@
 // (sessionStorage) across channel switches and reloads, and is gone when the
 // tab closes. Keyed by workspace, person, channel and thread root, so a draft
 // only comes back in the composer it was typed in. Never sent to the server.
-// Cleared on send, and all of them on sign-out or any session end
-// (api.clearTokens, the session cache scope). Storage that throws, is full or
-// is off means nothing is kept; typing and sending work as before.
+// Cleared on send, and all of them on sign-out. A session that ends by itself
+// keeps them in the tab for that person: nobody else is shown one, and the
+// next person's sign-in removes them. Storage that throws, is full or is off
+// means nothing is kept; typing and sending work as before.
 import type { JSONContent } from '@tiptap/core';
 
 const PREFIX = 'deft-chat-draft:v1:';
@@ -51,8 +52,33 @@ export function readChatDraft(key: string | null): JSONContent | null {
 }
 
 // Whose drafts this tab may write ("<prefix><org>:<user>:"): set when /me confirms a
-// session, null after any sign-out. A save still pending for anyone else is refused.
+// session, null once it is over. A save still pending for anyone else is refused.
 let owner: string | null = null;
+// Whose session ended by itself in this tab: their last words may still be kept, never sent.
+let ended: string | null = null;
+// The same for every tab of this browser: who was confirmed last, removed by a sign-out.
+const LAST_OWNER_KEY = 'deft-chat-drafts-of';
+// localStorage did not take the name (full, blocked): this tab goes by its own session alone, and keeps nothing after it.
+let unshared = false;
+
+function lastOwner(): string | null {
+  try { return window.localStorage.getItem(LAST_OWNER_KEY); } catch { return null; }
+}
+
+function setLastOwner(value: string | null): void {
+  try {
+    if (value) window.localStorage.setItem(LAST_OWNER_KEY, value);
+    else window.localStorage.removeItem(LAST_OWNER_KEY);
+  } catch {
+    // Unknown to the tabs: nothing is kept past the session, and the name before does not stay either.
+    try { window.localStorage.removeItem(LAST_OWNER_KEY); } catch { /* storage unavailable */ }
+  }
+}
+
+function removeDrafts(gone: (key: string) => boolean): void {
+  const store = tabStorage();
+  try { if (store) draftKeys(store).filter(gone).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
+}
 
 /** Whether this draft belongs to the person whose session is confirmed now. */
 export function mayWriteChatDraft(key: string): boolean {
@@ -62,7 +88,12 @@ export function mayWriteChatDraft(key: string): boolean {
 /** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
 export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): void {
   const store = tabStorage();
-  if (!key || !store || (doc && !mayWriteChatDraft(key))) return;
+  if (!key || !store) return;
+  if (doc) {
+    const whose = owner ?? ended;
+    // Read again: another tab may have signed out, or someone else in, before this one hears of it.
+    if (!whose || !key.startsWith(whose) || (!unshared && lastOwner() !== whose)) return;
+  }
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
     if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) return store.removeItem(key);
@@ -82,13 +113,31 @@ export function writeChatDraft(key: string | null, doc: JSONContent | null, maxB
 export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): void {
   const mine = PREFIX + [who.orgId, who.userId].map(encodeURIComponent).join(':') + ':';
   owner = mine;
-  const store = tabStorage();
-  try { if (store) draftKeys(store).filter((k) => !k.startsWith(mine)).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
+  ended = null;
+  setLastOwner(mine);
+  unshared = lastOwner() !== mine;
+  removeDrafts((k) => !k.startsWith(mine));
 }
 
-/** Removes every kept draft in this tab, and writes none until /me confirms a session: sign-out, sign-in and any session end. */
-export function clearAllChatDrafts(): void {
+/**
+ * The session is over without a sign-out here (expired, ended by the server, another tab, a sign-in under way): the
+ * drafts of the person confirmed last in this browser stay, and any other goes. After a sign-out there is no such
+ * person, in any tab, so nothing stays. None is written for sending until /me confirms a session.
+ */
+export function endChatDrafts(): void {
+  const last = unshared ? null : lastOwner();
   owner = null;
-  const store = tabStorage();
-  try { if (store) draftKeys(store).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
+  ended = last;
+  removeDrafts((k) => !last || !k.startsWith(last));
+}
+
+/** Removes every kept draft in this tab, and tells the other tabs nobody's may stay: sign-out, or a new account. */
+export function clearAllChatDrafts(): void {
+  forgetChatDraftOwner();
+  endChatDrafts();
+}
+
+/** The part of a sign-out the other tabs go by. */
+export function forgetChatDraftOwner(): void {
+  setLastOwner(null);
 }

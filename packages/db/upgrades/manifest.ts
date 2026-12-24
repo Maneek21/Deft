@@ -345,6 +345,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.168',file:'0.3.0-preview.168-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
     {version:'0.3.0-preview.170',file:'0.3.0-preview.170-user-appearance.sql',description:'Remember the mode and highlight colour each person chose, on their account'},
     {version:'0.3.0-preview.170.1',file:'0.3.0-preview.170.1-chat-folder-links.sql',description:'Add the folder linked to a chat, giving its members a role on that folder and everything under it, with org-qualified drive and folder keys and the chat principal check'},
+    {version:'0.3.0-preview.171.3',file:'0.3.0-preview.171.3-web-session-renewal-retry.sql',description:'Remember when each web session last replaced its refresh token, so a renewal whose answer was lost can be repeated for a short time'},
   ] satisfies UpgradeMigration[],
 } as const;
 
