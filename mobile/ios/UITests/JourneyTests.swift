@@ -171,6 +171,7 @@ final class JourneyTests: XCTestCase {
         push("Shown before signing out", url: "/", tag: "last")
         XCUIDevice.shared.press(.home)
         find(notification("Shown before signing out"), 20)
+        Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
         app.activate()
         find(app.webViews.buttons["Open navigation"], 30).tap()
         find(app.webViews.buttons["More options"]).tap()

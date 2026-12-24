@@ -193,6 +193,7 @@ class JourneyTest {
     @Test fun a13_signOut() {
         device.pressHome()
         push("Robin Example", "Shown before signing out", "/", "last")
+        Thread.sleep(10_000) // While it pops up it lies over the page's own buttons.
         start()
         named("Open navigation").click()
         Thread.sleep(1000)
