@@ -62,7 +62,7 @@ const NOTIFICATION_CHANNELS: Array<{
   { key: 'chat', label: 'Chat', description: 'Messages, mentions, and replies in spaces you follow.' },
   { key: 'tasks', label: 'Tasks', description: 'Assignments, status changes, comments, and due-date updates.' },
   { key: 'approvals', label: 'Approvals', description: 'Agent actions and governance items waiting on review.' },
-  { key: 'calendar', label: 'Calendar', description: 'Meeting reminders, prep, and connected calendar changes.' },
+  { key: 'calendar', label: 'Calendar', description: 'Invitations, meeting prep, and connected calendar changes. A reminder you set always comes.' },
   { key: 'agents', label: 'Agents', description: 'Agent activity, handoffs, health, and completion receipts.' },
 ];
 
