@@ -33,7 +33,8 @@ function pushServer() {
   const requests: string[] = [];
   const preferences = new Map<string, Record<string, unknown>>();
   const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail', configured: true,
-    me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void> };
+    me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
+    holdSubscribe: null as null | Array<() => void> };
   let made = 0;
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const fetch = async (input: unknown, init: RequestInit = {}) => {
@@ -64,6 +65,7 @@ function pushServer() {
     }
     if (pathname === '/api/push/test') return reply(200, { sent: 1 });
     if (pathname === '/api/push/subscribe') {
+      if (state.holdSubscribe) await new Promise<void>((resolve) => state.holdSubscribe!.push(resolve));
       if (state.subscribe === 'fail') return reply(500, { error: 'Something broke', code: 'INTERNAL' });
       const existing = rows.find((row) => row.endpoint === sent.endpoint);
       if (existing && existing.user !== user) return reply(409, { error: 'belongs to another account', code: 'SUBSCRIPTION_CONFLICT' });
@@ -291,14 +293,18 @@ test('Remove on this phone\'s own row also makes the app forget its keys; on ano
   assert.ok(f.button('Enable'));
 });
 
-test('sign-out removes this device, then the app\'s keys, then ends the session', async (t) => {
+test('sign-out makes the app forget its keys, then removes this device, then ends the session', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
   await f.click('Enable');
-  f.server.requests.length = 0;
+  const steps: string[] = f.server.requests;
+  steps.length = 0;
+  const answer = app.call;
+  app.call = (method, params) => { steps.push(method); return answer(method, params); };
   await f.run(() => f.seen.auth.logout());
-  assert.deepEqual(f.server.requests, ['DELETE /api/push/device-1', 'POST /api/auth/logout']);
+  assert.deepEqual(steps.slice(0, 3), ['push.disable', 'DELETE /api/push/device-1', 'POST /api/auth/logout']);
+  assert.equal(steps.filter((step) => step === 'push.disable').length, 1);
   assert.deepEqual(f.server.rows, []);
   assert.equal(app.subscription, null);
   assert.equal(f.places.at(-1), '/login');
@@ -338,6 +344,33 @@ for (const failure of ['fail', 'offline', 'hang'] as const) {
     assert.ok(f.button('Enable'));
   });
 }
+
+for (const waits of ['its own', 'an earlier one']) test(`sign-out while the server does not answer (${waits}): the app has already forgotten its keys`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  let done!: Promise<void>;
+  const held: Array<() => void> = [];
+  if (waits === 'an earlier one') {
+    // A renewal that has the new keys and waits for the server.
+    f.server.state.holdSubscribe = held;
+    app.tokenChanged();
+    await f.changed();
+    assert.equal(held.length, 1);
+    assert.ok(app.subscription);
+  }
+  f.server.state.delete = 'hang';
+  await act(async () => { done = f.seen.auth.logout(); await settled(); });
+  assert.equal(app.subscription, null);
+  assert.equal(f.server.requests.includes('POST /api/auth/logout'), false, 'the requests are not through');
+  f.server.state.holdSubscribe = null;
+  const asked = f.server.requests.length;
+  held.forEach((answer) => answer());
+  await act(async () => { await done; });
+  assert.equal(app.subscription, null);
+  assert.equal(f.server.requests.slice(asked).includes('GET /api/push/status'), false, 'nothing is asked without a session');
+});
 
 test('sign-out when the app does not answer still ends', async (t) => {
   const app = fakeApp();

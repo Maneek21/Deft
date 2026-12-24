@@ -38,7 +38,7 @@ interface DeftApp {
 
 The app dispatches `deft-app:push-changed` on `window` when the device token changed. `push.state` then gives `subscription: null`, and the page calls `push.enable` for a new one and saves it, if this account had turned notifications on here.
 
-Signing out: the page deletes this device with `DELETE /api/push/:id`, then calls `push.disable`, also when the delete fails. Notifications stay off until somebody turns them on.
+Signing out: the page calls `push.disable` at once, then deletes this device with `DELETE /api/push/:id`; a device that could not be deleted is deleted when its person signs in here again. Notifications stay off until somebody turns them on.
 
 A session that ends without Sign out (refused by the server, or signed out in another tab): the page calls `push.disable` on its way to the sign-in page and waits for it for one second at most; it calls it again when it starts signed out. `push.disable` must therefore be safe to call at any time and more than once. The page remembers whose device it was: when the same account signs in again and `push.state` still says `granted`, the page calls `push.enable` and saves the new subscription, without asking the person.
 

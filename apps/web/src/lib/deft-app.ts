@@ -221,6 +221,7 @@ async function claimOrDrop(app: DeftApp, account: string, signedIn: () => boolea
 
 async function bringUpToDate(app: DeftApp, account: string, session: string | null): Promise<void> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
+  if (!signedIn()) return;
   const own = readOwnDevice();
   if (!own) return claimOrDrop(app, account, signedIn);
   if (own.account !== account) {
@@ -280,7 +281,7 @@ export function keepAppPushCurrent(account: string | null): (() => void) | undef
 }
 
 /**
- * Signing out: removes this device from the account, then makes the app forget its keys, also when the removal fails.
+ * Signing out: the app forgets its keys at once, which needs no network; then this device is removed from the account.
  * The page's session is already gone, so this uses the one it had. Never rejects, and settles within SIGN_OUT_MS; what
  * is not done by then goes on without anyone waiting.
  */
@@ -299,11 +300,14 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
     return Boolean(response && (response.ok || response.status === 404));
   };
 
+  // Not in turn: what is still going on before it may wait for the network.
+  const off = pushDisable(app);
+  off.catch(() => undefined);
   const forgotten = inTurn(async () => {
     const own = readOwnDevice();
     if (own && session.account && own.account !== session.account) {
       // Left by someone before: it stays remembered for them.
-      await pushDisable(app);
+      await off;
       writeOwnDevice({ ...own, hash: null });
       return;
     }
@@ -314,7 +318,7 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
       writeOwnDevice(null);
       if (own.account === session.account && await removeWithOldSession(own.id).catch(() => false)) forgetRow(own.id);
     }
-    await pushDisable(app);
+    await off;
   });
   await within(forgotten, SIGN_OUT_MS).catch(() => undefined);
 }
