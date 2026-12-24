@@ -70,7 +70,7 @@ export async function run({ open, photo, video, step, check, seen, company }) {
 | `step(page, 'text')` | Starts a step. The number is added. In a video the caption shows 2 seconds before anything happens. |
 | `check('what is true', fn)` | Fails when `fn` throws or returns `false`. The story goes on. Every step needs at least one. |
 | `photo(page, 'name', { whole: true })` | A PNG once the page is still. `whole` makes the window as tall as the longest list in the page. |
-| `video('name', people, fn)` | One journey as an mp4. `fn` gets one page per person. A person is a name, or `{ person: 'visitor', phone: true, theme, name: 'Ines, invited' }`. |
+| `video('name', people, fn)` | One journey as an mp4. `fn` gets one page per person. A person is a name, or `{ person: 'visitor', phone: true, theme, name: 'Ines, invited' }`, or `{ windowOf: 0, name: 'Priya, second window' }`: another window of the browser of the first person in the list. |
 | `mail()` | Every email the fake hosting service was asked to send, oldest first. Hosted only. |
 | `mailApp(page, mail, { subject, link, button })` | Shows a stand-in for a mail app with this email, or an empty one without `mail`. |
 | `clock.due(table, id, column)` | Makes one row due now, with the background jobs that name it. |

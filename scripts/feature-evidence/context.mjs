@@ -74,6 +74,12 @@ export function createContext({ result, folder, work, install, sessions, company
     last = made;
     return made;
   }
+  /** Another window of the same browser: the same sign-in and the same list of errors. */
+  async function secondWindow(first, { name: called }) {
+    const made = { ...first, label: called ?? `${first.label}, second window`, problems: [], page: await first.context.newPage() };
+    seats.add(made);
+    return made;
+  }
   const close = async (entry) => { await entry.context.close(); seats.delete(entry); };
 
   const ctx = {
@@ -139,8 +145,8 @@ export function createContext({ result, folder, work, install, sessions, company
       console.log(`Video: ${title}`);
       try {
         for (const who of people) {
-          const { person, ...options } = typeof who === 'string' ? { person: who } : who;
-          own.seats.push(await seat(slow, person, options, true));
+          const { person, windowOf, ...options } = typeof who === 'string' ? { person: who } : who;
+          own.seats.push(windowOf === undefined ? await seat(slow, person, options, true) : await secondWindow(own.seats[windowOf], options));
         }
         film = own;
         for (const [n, entry] of own.seats.entries()) tapes.push(await record(entry, path.join(raw, String(n))));
