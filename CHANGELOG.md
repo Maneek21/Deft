@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Uploaded files are written to disk before the upload is confirmed.
+
 ## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)
 
 A small update: Knowledge pages stay where they are, projects and drives get their settings, and AI apps read times as you mean them.
