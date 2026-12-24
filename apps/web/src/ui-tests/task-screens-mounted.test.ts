@@ -943,6 +943,22 @@ test('coming back to Tasks shows the last board at once and reads it again behin
   }
 });
 
+test('a remembered board that cannot be read again gives way to the error with Retry', async (t) => {
+  for (const [at, path] of [['/tasks?project=p1&view=board', '/api/projects/p1/tasks'], ['/tasks?view=my', '/api/tasks/my']]) {
+    const { page } = await open(t, { at, tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+    await card(page, 't4').waitFor();
+    await page.waitForTimeout(300);
+    await comeBack(page, () => page.evaluate((read: string) => { (window as any).__deftTestData.failing = [read]; }, `GET ${path}`));
+    assert.equal(await card(page, 't4').count(), 1, 'shown while it is read');
+    await answer(page);
+    await page.getByRole('alert').getByText('Tasks could not load').waitFor();
+    assert.equal(await page.locator('[data-task-card]').count(), 0);
+    await works(page);
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await card(page, 't4').waitFor();
+  }
+});
+
 test('a board that opens or changes its address while the connection is lost is read again once it is back', async (t) => {
   const { page } = await open(t);
   await card(page, 't4').waitFor();

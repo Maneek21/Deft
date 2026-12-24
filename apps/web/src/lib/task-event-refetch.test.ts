@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, taskEventTouches, taskOnlyMoved } from './task-event-refetch';
+import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved } from './task-event-refetch';
 
 const scope = (overrides: Partial<Parameters<typeof taskEventConcernsList>[1]> = {}) => ({
   projectId: 'project-a',
@@ -41,6 +41,17 @@ test('My Tasks follows the subtasks of a parent it shows: their status where it 
   assert.deepEqual([concerns(['project-b'], { ...done, project_id: 'project-b' }), concerns(['project-b'], done)], [true, true]);
   assert.deepEqual([concerns(['project-a'], { ...done, project_id: 'project-b' }), concerns([], done), concerns(['project-b'], { project_id: 'project-b', changed_fields: ['title'] })], [false, false, false]);
   assert.equal(concerns([], { project_id: 'project-b', changed_fields: ['metadata'] }), true);
+});
+
+test('the whole list is read for another parent, for a hidden subtask of a shown parent, and when many change hands', () => {
+  const whole = (payload: object, subtaskProjects = ['project-a']) => taskEventNeedsWholeList({ project_id: 'project-a', ...payload }, scope({ subtaskProjects: new Set(subtaskProjects) }));
+  const fields = (...changed_fields: string[]) => ({ changed_fields });
+  assert.deepEqual([whole({}), whole({ id: 'shown', ...fields('parent_task_id') })], [true, true]);
+  for (const field of ['metadata', 'assignee_id']) {
+    assert.deepEqual([whole({ id: 'child', ...fields(field) }), whole({ id: 'shown', ...fields(field) }), whole({ id: 'child', ...fields(field) }, [])], [true, false, false], field);
+    assert.equal(whole({ task_ids: ['shown'], ...fields(field) }, []), true, 'the rest of the change may be hidden from a guest');
+  }
+  assert.deepEqual([whole({ id: 'child', ...fields('status') }), whole({ task_ids: ['shown', 'child'], ...fields('status') }), whole({ id: 'child' })], [false, false, false]);
 });
 
 test('what an event may have changed: the fields it names, or any when it names none', () => {

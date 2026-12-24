@@ -49,6 +49,11 @@ export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boo
   return Array.isArray(changed) && changed.length > 0 && changed.every((field) => field === 'sort_order');
 }
 
+/** Whether a shown task counts subtasks in the project of the event. */
+function countsSubtasks(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
+  return typeof payload?.project_id === 'string' ? scope.subtaskProjects.has(payload.project_id) : scope.subtaskProjects.size > 0;
+}
+
 /** Whether a task event may change what the list shows. Unknown shapes answer true. */
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   const ids = taskEventIds(payload);
@@ -57,10 +62,23 @@ export function taskEventConcernsList(payload: TaskEventPayload | null | undefin
   if (scope.dependsOnTaskFields) {
     // The metadata says who may see a task: a subtask hidden or shown since counts otherwise in its parent.
     return taskEventTouches(payload, ['assignee_id', 'parent_task_id', 'metadata'])
-      || (taskEventTouches(payload, ['status']) && (projectId === null ? scope.subtaskProjects.size > 0 : scope.subtaskProjects.has(projectId)));
+      || (taskEventTouches(payload, ['status']) && countsSubtasks(payload, scope));
   }
   if (scope.projectId === null) return false;
   return projectId === null || projectId === scope.projectId;
+}
+
+/**
+ * Whether the rows of the tasks an event names are not enough. Another parent changes the rows of both parents, and the
+ * event names neither. The metadata and the assignee say who may see a task: one that this person may not see any more
+ * does not lead to its parent, which still counts it, and a guest is not told of it in a change of many.
+ */
+export function taskEventNeedsWholeList(payload: TaskEventPayload, scope: TaskListScope): boolean {
+  const ids = taskEventIds(payload);
+  const fields: unknown[] = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
+  if (ids.length === 0 || fields.includes('parent_task_id')) return true;
+  if (!fields.includes('metadata') && !fields.includes('assignee_id')) return false;
+  return Array.isArray(payload.task_ids) || (countsSubtasks(payload, scope) && ids.some((id) => !scope.shownIds.has(id)));
 }
 
 /**
