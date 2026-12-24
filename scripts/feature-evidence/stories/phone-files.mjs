@@ -9,6 +9,7 @@ export const hosted = false;
 export const phones = true;
 
 const made = {};
+const toggle = { type: 'details', content: [{ type: 'detailsSummary', content: [{ type: 'text', text: 'What to bring' }] }, { type: 'detailsContent', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A coat, and small change for the stalls.' }] }] }] };
 const text = (value) => ({ type: 'paragraph', content: value ? [{ type: 'text', text: value }] : [] });
 
 export async function setup({ api, company }) {
@@ -23,7 +24,7 @@ export async function setup({ api, company }) {
   for (const device of ['pixel', 'iphone']) {
     const doc = async (name, json, kind) => (await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: name, ...(kind ? { kind } : { json: { type: 'doc', content: json } }) })).document.id;
     made[device] = {
-      doc: await doc(`For our visitors, ${device}`, [text('The doors open at ten. Take tram 4 to Mill Lane.'), text('')]),
+      doc: await doc(`For our visitors, ${device}`, [text('The doors open at ten. Take tram 4 to Mill Lane.'), toggle, text('')]),
       sheet: await doc(`Budget, ${device}`, null, 'spreadsheet'),
     };
   }
@@ -64,6 +65,11 @@ export async function run({ open, visitor, photo, check, seen, until, company })
     await check(`The stranger reads the doc, ${device}`, () => seen(ines, 'The doors open at ten.'));
     await fits(ines, `The doc of a stranger, ${device}`);
     await photo(ines, 'The doc as a stranger reads it');
+    const line = ines.locator('summary').filter({ hasText: 'What to bring' });
+    await check(`The line that folds out is 44 px high, ${device}`, async () => (await line.boundingBox()).height >= 44);
+    await line.tap();
+    await check(`The stranger folds it out, ${device}`, () => seen(ines, 'A coat, and small change for the stalls.'));
+    await photo(ines, 'A toggle block, folded out by a stranger');
 
     // A video in the doc. Nothing is loaded from another site.
     await page.goto(`/d/${doc}`);
@@ -115,6 +121,9 @@ export async function run({ open, visitor, photo, check, seen, until, company })
     await page.goto('/dashboard');
     await page.getByRole('button', { name: /^Search/ }).filter({ visible: true }).first().tap();
     const field = page.getByPlaceholder('Search anything...');
+    await check(`Search is closed with a ×, ${device}`, async () => { await page.getByRole('button', { name: 'Close', exact: true }).waitFor(); return !await page.getByText('ESC', { exact: true }).isVisible(); });
+    await fits(page, `Search, ${device}`);
+    await photo(page, 'Search');
     await keyboard(page, async () => {
       await field.fill('stall');
       await page.locator('[data-index]').filter({ hasText: 'Stall list.csv' }).first().waitFor();

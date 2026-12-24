@@ -105,7 +105,6 @@ export async function run({ open, photo, check, seen, until, company }) {
     await photo(page, 'Hours');
     await page.goto('/tasks?view=my');
     const out = page.getByRole('button', { name: 'Export CSV' });
-    await out.scrollIntoViewIfNeeded();
     await check(`The tasks come as a file, ${device}`, async () => /\.csv$/.test((await Promise.all([page.waitForEvent('download'), out.tap()]))[0].suggestedFilename()));
 
     // A rule with a web address, and who is late.

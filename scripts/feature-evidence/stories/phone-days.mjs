@@ -99,6 +99,21 @@ export async function run({ open, photo, check, seen, until, company }) {
     await fits(page, `Your own Claude, ${device}`);
     await photo(page, 'Your own Claude');
     const owner = await open('owner', { device, theme });
+    // A long page: only the page scrolls, not the app with its bar.
+    await owner.goto(`/settings/agent-employees/${agent.id}/access`);
+    const last = owner.getByRole('group', { name: 'What this agent can do' });
+    await last.waitFor();
+    await check(`The app is as tall as the screen, ${device}`, () => owner.evaluate(() => document.documentElement.scrollHeight === innerHeight));
+    await last.scrollIntoViewIfNeeded();
+    // The whole choice takes a press, its two lines of text too; the circle is at the top of it.
+    await check(`Each choice takes a press on its words, ${device}`, async () => {
+      for (const words of ['Post messages only', 'Everything its trust level allows']) {
+        await last.getByText(words, { exact: true }).tap();
+        await until(() => last.getByRole('radio', { name: words }).isChecked(), words);
+      }
+    });
+    await fits(owner, `What an agent has access to, ${device}`, ['Everything its trust level allows', 'Post messages only']);
+    await photo(owner, 'What an agent has access to');
     await owner.goto(`/settings/agent-employees/${agent.id}/developer`);
     await owner.getByRole('button', { name: 'Add schedule' }).tap();
     const plan = owner.getByRole('dialog', { name: 'Add schedule' });

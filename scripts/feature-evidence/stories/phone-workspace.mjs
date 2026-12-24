@@ -29,6 +29,19 @@ export async function run({ open, photo, check, seen, until, company }) {
     await fits(owner, `Usage, ${device}`);
     await photo(owner, 'Usage');
 
+    // The name of a channel is changed where it stands, as large as it is.
+    await owner.goto(`/chat?space=${company.spaces.launch}`);
+    await sideways(owner, async () => {
+      await owner.locator('h2.deft-place-title').filter({ hasText: 'launch' }).dblclick();
+      const field = owner.locator('input.deft-place-title');
+      await field.waitFor();
+      await check(`The name keeps its size while it is changed, sideways, ${device}`, () => field.evaluate((el) => getComputedStyle(el).fontSize === '23px'));
+      // The name of a sender is a link in the text and as high as its line.
+      await fits(owner, `A channel is renamed, sideways, ${device}`, Object.values(company.people).map((person) => person.name));
+      await photo(owner, 'A channel is renamed, sideways');
+      await field.press('Escape');
+    });
+
     const page = await open(who, { device, theme });
     await page.goto('/settings');
     await page.getByRole('link', { name: 'Download your data' }).filter({ visible: true }).first().tap().catch(() => page.goto('/settings/your-data'));
