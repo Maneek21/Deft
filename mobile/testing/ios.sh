@@ -67,6 +67,8 @@ case "$STEP" in
     id=$(simulator); start_simulator "$id"
     mkdir -p "$OUT/results/screens"
     SIMULATOR="$id" PICTURES="$OUT/results/screens" DELIVER=ios mobile/testing/stack.sh start
+    # The browser's first start takes a simulator half a minute; have it behind us.
+    xcrun simctl launch "$id" com.apple.mobilesafari > /dev/null && sleep 40; xcrun simctl terminate "$id" com.apple.mobilesafari || true
     xcrun simctl io "$id" recordVideo --codec h264 --force "$OUT/results/ios.mp4" > /dev/null 2>&1 &
     recorder=$!
     status=0
