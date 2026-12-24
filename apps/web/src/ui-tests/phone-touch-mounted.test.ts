@@ -29,6 +29,7 @@ import { AppHeaderProvider } from './src/components/app-header-context';
 import { HoursPage } from './src/components/hours-page';
 import { ModuleWorkspace } from './src/components/modules/module-workspace';
 import { DocumentImportDialog } from './src/components/documents/document-import-dialog';
+import { OutsideDocument } from './src/components/documents/outside-document';
 import { PersonalAgentsCard } from './src/components/personal-agents-card';
 import { TaskImportDialog } from './src/components/task-import-dialog';
 import { TemplateEditorDialog } from './src/components/template-editor-dialog';
@@ -45,6 +46,7 @@ const VIEWS = {
   hours: inApp(HoursPage),
   records: inApp(ModuleWorkspace),
   documents: () => createElement(DocumentImportDialog, { open: true, defaultDriveId: 'd1', scope: 'phone', onClose: nothing, onImported: nothing }),
+  outside: () => createElement(OutsideDocument, { page: window.__data.page, load: async () => null }),
   profile: () => createElement(Profile),
   rules: () => createElement(Rules),
   tasks: () => createElement(TaskImportDialog, { projects: [{ id: 'p1', name: 'Fair', prefix: 'FAIR' }], projectId: 'p1', canCreateProject: true, onClose: nothing, onChanged: nothing, onShow: nothing }),
@@ -183,6 +185,45 @@ for (const [what, view, data, words] of FOLDS) {
     }
   });
 }
+
+test('Personal AI connections: the lines that fold out are 44 px on a phone, 20 with a mouse', async (t) => {
+  const grant = { ...TOKEN, id: 'g1', app_name: 'Claude', connector_profile: 'Claude' };
+  for (const [screen, tall] of [[PHONE, 44], [LAPTOP, 20]] as const) {
+    const page = await open(t, 'connections', { '/api/mcp-access/tokens': { is_guest: false, tokens: [TOKEN] }, '/api/oauth/grants': { grants: [grant] }, '/api/oauth/readiness': { https_ready: true, scopes: ['read:workspace'] }, '/api/personal-agents': PERSONAL }, screen);
+    const line = async (words: string | RegExp) => assert.equal(await height(page.locator('summary').filter({ hasText: words, visible: true }).first()), tall, String(words));
+    await page.locator('summary').filter({ hasText: 'My laptop' }).click();
+    await line(/^View 1 permissions/);
+    await page.getByRole('button', { name: /^Details/ }).click();
+    await line('Memory context');
+    await page.getByRole('button', { name: 'Add connection' }).click();
+    await page.getByRole('button', { name: /^ChatGPT web/ }).click();
+    for (const next of ['Review access', 'Continue to connect', 'Check connection']) await page.getByRole('button', { name: next }).click();
+    await line('Still not connecting?');
+  }
+});
+
+test('a toggle block in a doc is 44 px to press on a phone, for a stranger and in the editor, and as it was with a mouse', async (t) => {
+  const words = (text: string) => ({ type: 'text', text });
+  const toggle = { type: 'details', content: [{ type: 'detailsSummary', content: [words('Opening hours')] }, { type: 'detailsContent', content: [{ type: 'paragraph', content: [words('From ten to six')] }] }] };
+  const doc = { workspace_name: 'Northwind', title: 'For our visitors', expires_at: '2026-12-31T00:00:00.000Z', content: { type: 'doc', content: [toggle] } };
+  // The editor draws the same line inside boxes of its own.
+  const editor = '<div class="deft-toggle" data-type="details"><button type="button"></button><div><summary class="deft-toggle-summary">In the editor</summary></div></div>';
+  for (const [screen, tall] of [[PHONE, 44], [{ ...PHONE, viewport: { width: 844, height: 390 } }, 44], [LAPTOP, null]] as const) {
+    const page = await open(t, 'outside', { page: doc }, screen);
+    const line = page.locator('summary').filter({ hasText: 'Opening hours' });
+    await line.waitFor();
+    await page.locator('.deft-toggle').evaluate((el: Element, html: string) => el.insertAdjacentHTML('afterend', html), editor);
+    for (const one of [line, page.locator('summary').filter({ hasText: 'In the editor' })]) {
+      const [box, text] = await one.evaluate((el: Element) => [el.getBoundingClientRect().height, Number.parseFloat(getComputedStyle(el).lineHeight)]);
+      // Four pixels above and below the words.
+      assert.equal(box, tall ?? text + 8);
+    }
+    if (tall === null) continue;
+    const box = (await line.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + 2);
+    await page.getByText('From ten to six').waitFor();
+  }
+});
 
 test('Profile: a password manager is told which password is the old one and which the new one', async (t) => {
   const page = await open(t, 'profile', { '/api/auth/sign-ins': { sign_ins: [] } });

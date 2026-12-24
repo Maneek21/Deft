@@ -1780,6 +1780,9 @@ textarea.deft-input { padding-block: 7px; }
   align-items: center;
   gap: 6px;
 }
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-toggle-summary { min-height: 44px; }
+}
 .deft-toggle-summary::before {
   content: '▶';
   font-size: 11px;
