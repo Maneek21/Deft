@@ -349,8 +349,8 @@ export default function TasksPage() {
     failed: null as TablePageAt | null,
   });
   const pasteOpen = pasteProjectId !== null && pasteProjectId === selectedProject?.id;
-  // Another project was chosen: the window is closed for good, and does not open by itself when the person comes back.
-  useEffect(() => setPasteProjectId(null), [selectedProject?.id]);
+  // Another project was chosen: a window opened for the one before is closed for good, and does not open by itself when the person comes back.
+  useEffect(() => { setPasteProjectId(null); setSaveTemplateOpen(false); }, [selectedProject?.id]);
   const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
   const pasteBox = usePasteBox(pasteKey);
   const pastedTaskTitles = useMemo(() => pastedLines(pasteBox.text), [pasteBox.text]);
