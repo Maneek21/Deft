@@ -1,11 +1,14 @@
 import { createServer } from 'node:http';
 
-export const title = 'Defty names the task on a card, and the steps that have no card';
+export const title = 'Defty names the task on a card, and the steps it may have missed';
 export const hosted = false;
 
 const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
 const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
+const DUPLICATE = 'Duplicate Print the posters and move it to In progress';
+const NOWHERE = `Move ${BADGES} to In progress and post a summary in #nowhere`;
+const REMINDER = 'Remind me to post the announcement in #general tomorrow';
 const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 
 // A stand-in for the model, on this machine. It answers each request with the calls below, and once they are answered, with a sentence.
@@ -15,6 +18,9 @@ const ANSWERS = [
   [THREE, [priority]],
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
   [`Move ${BADGES} to In progress`, [review]],
+  [DUPLICATE, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
+  [NOWHERE, [review, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
+  [REMINDER, [{ name: 'create_reminder', arguments: { content: 'Post the announcement in #general', remind_at: new Date(Date.now() + 86_400_000).toISOString() } }]],
   [`Comment on ${LONG}`, [{ name: 'comment_on_task', arguments: { task_identifier: 'FAIR-7', content: 'Leo has the last twelve forms.' } }]],
 ];
 const model = createServer((request, response) => {
@@ -59,7 +65,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   };
   const named = (page, words) => card(page).getByText(words, { exact: true }).waitFor();
   const badges = async (person) => (await api(person, 'GET', `/api/tasks/${company.tasks[BADGES]}`));
-  const NOTE = ['These steps are not on a card yet:', 'move it to In progress', 'post a summary in #general', 'Ask me for them again, one at a time.'];
+  const NOTE = ['I may have missed these:', 'move it to In progress', 'post a summary in #general', 'If there is no card for one of them, ask me for it again on its own.'];
   const noteShows = async (page) => { for (const words of NOTE) await page.getByText(words, { exact: true }).last().waitFor(); };
 
   await video('Three steps asked, one card, and the others by name', ['owner'], async (nadia) => {
@@ -73,7 +79,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await step(nadia, 'The card names the task by its key and its title');
     await check('The first line says which task it is', () => named(nadia, `Defty wants to set the priority of FAIR-2 "${BADGES}"`));
 
-    await step(nadia, 'The answer names the two steps that have no card');
+    await step(nadia, 'The answer names the two steps it may have missed');
     await check('Both steps are there, with how to go on', () => noteShows(nadia));
     await check('Nothing has run yet', async () => { const task = await badges('owner'); return task.priority === 'p2' && task.status === 'todo'; });
 
@@ -102,7 +108,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await leo.goto(room('admin'));
   await ask(leo, THREE);
   await check('The card names the task, and the answer the two other steps', async () => { await named(leo, `Defty wants to set the priority of FAIR-2 "${BADGES}"`); await noteShows(leo); });
-  await photo(leo, 'Two steps without a card are named');
+  await photo(leo, 'Two steps it may have missed');
 
   const phone = await open('admin', { phone: true });
   await phone.goto(room('admin'));
@@ -111,7 +117,29 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await noteShows(phone);
     return phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   });
-  await photo(phone, 'Two steps without a card are named');
+  await photo(phone, 'Two steps it may have missed');
+
+  // One card does not answer for two steps, the reason of a refusal stays, and the words of a reminder are no steps.
+  const nadia = await open('owner');
+  await nadia.goto(room('owner'));
+  await ask(nadia, DUPLICATE);
+  await check('The step that the card does not answer for is named', async () => {
+    await named(nadia, 'Defty wants to move FAIR-1 "Print the posters"');
+    for (const words of ['I may have missed this:', 'Duplicate Print the posters', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+  });
+  await photo(nadia, 'One card, one step');
+  await ask(nadia, NOWHERE);
+  await check('The reason of the refusal stays above the step', async () => {
+    await nadia.getByText(/nowhere.* was not found/).last().waitFor();
+    for (const words of ['This step is not on a card yet:', 'post a summary in #nowhere', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+  });
+  await photo(nadia, 'A refused step and its reason');
+  await ask(nadia, REMINDER);
+  await check('A reminder gets its card, and nothing is said about its words', async () => {
+    await card(nadia).getByText(/^Defty wants to set a reminder/).waitFor();
+    return await nadia.getByText('post the announcement in #general tomorrow', { exact: true }).count() === 0;
+  });
+  await photo(nadia, 'A reminder is one step');
 
   // A long title, and several tasks on one card.
   const priya = await open('member');
@@ -136,6 +164,11 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await api('owner', 'PATCH', `/api/tasks/${company.tasks[BADGES]}`, { title: 'Order the badges and lanyards' });
   await check('The waiting card says the present title without a reload', () => leo.getByText('Defty wants to set the priority of FAIR-2 "Order the badges and lanyards"', { exact: true }).waitFor({ timeout: 45_000 }));
   await photo(leo, 'The present title on a waiting card');
+
+  // Its receipt keeps the title it had.
+  await leo.getByRole('button', { name: 'Set priority', exact: true }).last().click();
+  await check('The receipt names the task', () => leo.getByText(/^Defty set the priority of FAIR-2 "Order the badges and lanyards"/).last().waitFor());
+  await photo(leo, 'The receipt keeps the title');
 
   await check('Titles are not given to people who cannot see the task', async () => {
     const forGuest = await api('guest', 'GET', '/api/tasks/by-key?keys=FAIR-2');
