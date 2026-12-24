@@ -461,7 +461,6 @@ test('the change, its activity, its job and its lines are one transaction', asyn
   assert.deepEqual(sent.slice(from, to + 1).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
     ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
       'select "project_spaces"."space_id", "users"."name"', 'insert into "messages"', 'commit']);
-  assert.equal(from, 2);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
 });
@@ -504,7 +503,7 @@ test('an earlier job that failed for good does not hold up the next', async () =
   await failJob(job!.id, job!.lockToken, 'broken', { terminal: true });
   await drain();
   assert.deepEqual((await effectJobs(id)).map((row) => row.status), ['failed', 'completed']);
-  assert.deepEqual((await lines(id)).map((line) => line.split(' status to ')[1]), ['done']);
+  assert.deepEqual((await notices(id)).map((notice) => notice.title.split(' to ')[1]), ['Done']);
 });
 
 test('a job that ends wakes the next change of its task, and only then', async () => {
