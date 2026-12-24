@@ -367,6 +367,8 @@ test('on again cancels more waiting work than one call takes', options, async ()
   // 20 batches of 500 are one call.
   await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status)
     SELECT gen_random_uuid()::text, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${dm}, ${mei}, '{}', 'many-' || n || ${ws.orgId}, 'pending' FROM generate_series(1, 10600) n`);
+  // As Postgres does by itself when a table has grown.
+  await ws.run(sql`ANALYZE agent_channel_events`);
   assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
   assert.deepEqual([await enabled(), await ended(work[0]!)], [true, true]);
   assert.equal((await rows(sql`SELECT count(*)::int AS n FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'pending'`))[0].n, 0);
