@@ -218,8 +218,11 @@ export function applyCellBatchToYDocIfUnchanged(
   return res.ok ? res : { ...res, changed: false };
 }
 
-/** The last cut: its own undo step, and whether anybody has written to its cells since. `stop` ends the watch, as does anything that makes the cut final. */
-export type CutStep = { step: Y.UndoManager['undoStack'][number]; held: Record<string, CellRawValue | null>; touched: boolean; stop: () => void };
+/**
+ * The last cut: its own undo step, and whether its watch is `over`. A change to its cells, any other undo step coming,
+ * growing or going, and `stop` all end the watch, and from then on the cut is final.
+ */
+export type CutStep = { step: Y.UndoManager['undoStack'][number]; held: Record<string, CellRawValue | null>; over: boolean; stop: () => void };
 const emptied = (held: Record<string, CellRawValue | null>) => Object.fromEntries(Object.keys(held).map((key) => [key, null]));
 
 /** Empties the cut cells while they still hold what was copied. The cut is an undo step of its own. `onStop` runs once, when its watch ends. */
@@ -233,30 +236,33 @@ export function cutCellsInYDoc(ydoc: Y.Doc, um: Y.UndoManager, held: Record<stri
   const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
   const watch = (event: Y.YMapEvent<CellRawValue>) => {
     if (!Object.keys(held).some((key) => event.keysChanged.has(key))) return;
-    cut.touched = true;
     stop();
   };
-  let watching = true;
   const stop = () => {
-    if (!watching) return;
-    watching = false;
+    if (cut.over) return;
+    cut.over = true;
     cells.unobserve(watch);
     um.off('stack-item-added', stop);
+    um.off('stack-item-updated', stop);
     um.off('stack-item-popped', stop);
+    um.off('stack-cleared', stop);
     onStop?.();
   };
-  const cut: CutStep = { step, held, touched: false, stop };
-  // The cut's own step is there by now, so the next one to come or go is another change, an undo or a redo.
+  const cut: CutStep = { step, held, over: false, stop };
+  // The cut's own step is there by now, so what the undo manager tells next is another change, an undo, a redo or a clearing.
   cells.observe(watch);
   um.on('stack-item-added', stop);
+  um.on('stack-item-updated', stop);
   um.on('stack-item-popped', stop);
+  um.on('stack-cleared', stop);
   return { res, cut };
 }
 
-/** Undoes a cut, but only while it is the last step and its cells are still there, blank and untouched. Otherwise nothing changes. */
+/** Undoes a cut, but only while its watch is not over and its cells are still there and blank. Otherwise nothing changes. Either way the cut is final afterwards. */
 export function takeCutBackInYDoc(ydoc: Y.Doc, um: Y.UndoManager, cut: CutStep): boolean {
+  const { over } = cut;
   cut.stop();
-  if (cut.touched || um.undoStack.at(-1) !== cut.step || sheetChanged(ydoc, emptied(cut.held))) return false;
+  if (over || um.undoStack.at(-1) !== cut.step || sheetChanged(ydoc, emptied(cut.held))) return false;
   if (cellBatchRefusal(ydoc, cut.held) !== null) return false;
   um.undo();
   return true;
@@ -628,8 +634,11 @@ export function useSheetModel(args: {
   const takeCutBack = useCallback(() => {
     const um = undoManagerRef.current;
     const cut = lastCutRef.current;
-    cut?.stop();
-    if (!canEdit || !ydoc || !um || !cut) return false;
+    if (!cut) return false;
+    if (!canEdit || !ydoc || !um) {
+      cut.stop();
+      return false;
+    }
     return takeCutBackInYDoc(ydoc, um, cut);
   }, [canEdit, ydoc]);
 
