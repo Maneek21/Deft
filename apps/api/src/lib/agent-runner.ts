@@ -417,8 +417,6 @@ export async function runAgentQuery(params: {
   sharedConversationRefused?: true;
   pendingActions: any[];
   executedActions: any[];
-  /** The writes the model asked for that were turned down before they could be proposed. */
-  refusedWrites?: Array<{ action: string; params: unknown }>;
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
   // Phase 2 — last assistant API response, exposed so agent-reply can
@@ -702,7 +700,6 @@ export async function runAgentQuery(params: {
   let allCitations: any[] = [];
   let pendingActions: any[] = [];
   let executedActions: any[] = [];
-  const refusedWrites: Array<{ action: string; params: unknown }> = [];
   /** What the document tools left out of this shared conversation (lib/document-audience.ts). */
   const withheldDocuments: WithheldRef[] = [];
   /** What the document tools showed the model, for the reply's check at write time. */
@@ -952,7 +949,6 @@ export async function runAgentQuery(params: {
         callApprovalTier = 'full';
       }
       if (requestedSourceGrounding && (callIsAction || incidentalWrites.has(tool.name))) {
-        if (callIsAction) refusedWrites.push({ action: tool.name, params: tool.input });
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'READ_ONLY_REQUEST', error: 'Source verification permits reads only.' }) });
         continue;
       }
@@ -966,7 +962,6 @@ export async function runAgentQuery(params: {
       if (isAction) {
         const referenceError = await validateNativeAgentMentionWrite(tool.name, tool.input as Record<string, unknown>, orgId, userId, params.agentEmployeeId);
         if (referenceError) {
-          refusedWrites.push({ action: tool.name, params: tool.input });
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ error: referenceError }) });
           continue;
         }
@@ -1352,7 +1347,6 @@ export async function runAgentQuery(params: {
     ...(sharedRefusalReply ? { sharedConversationRefused: true as const } : {}),
     pendingActions,
     executedActions,
-    ...(refusedWrites.length ? { refusedWrites } : {}),
     ...(withheld ? { withheld: true } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,
