@@ -80,6 +80,8 @@ before(async () => {
         export * from ${JSON.stringify(path.join(web, 'src/lib/api.ts'))};
         const answer = (method) => async (path) => {
           const at = path.split('?')[0];
+          (window.__calls ??= []).push(method + ' ' + at);
+          if (method !== 'GET') await new Promise((done) => setTimeout(done, 100));
           const body = window.__data[method + ' ' + at] ?? window.__data[at] ?? [];
           return { ok: true, status: 200, headers: new Headers(), json: async () => body, text: async () => JSON.stringify(body) };
         };
@@ -230,6 +232,30 @@ test('Profile: a password manager is told which password is the old one and whic
   const page = await open(t, 'profile', { '/api/auth/sign-ins': { sign_ins: [] } });
   await page.getByRole('tab', { name: 'Security' }).click();
   assert.deepEqual(await Promise.all(['Current password', 'New password'].map((name) => page.getByPlaceholder(name).getAttribute('autocomplete'))), ['current-password', 'new-password']);
+});
+
+test('Profile: the Go key of a phone changes the password, once, and only when both are filled in', async (t) => {
+  const page = await open(t, 'profile', { '/api/auth/sign-ins': { sign_ins: [] } });
+  await page.getByRole('tab', { name: 'Security' }).click();
+  const [current, next, button] = [page.getByPlaceholder('Current password'), page.getByPlaceholder('New password'), page.getByRole('button', { name: 'Change password' })];
+  const sent = () => page.evaluate(() => (window as any).__calls.filter((call: string) => call === 'PATCH /api/auth/password').length);
+  await current.fill('the-old-one');
+  await next.fill('short');
+  await next.press('Enter');
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await sent(), 0, 'too short');
+  await next.fill('long-enough-2026');
+  await next.press('Enter');
+  await next.press('Enter');
+  await page.getByText('Password changed. Sign in again with your new password.').waitFor();
+  assert.equal(await sent(), 1, 'the key sends once');
+  await current.fill('the-old-one');
+  await next.fill('long-enough-2027');
+  await button.dblclick();
+  await page.waitForFunction(() => (window as any).__calls.filter((call: string) => call === 'PATCH /api/auth/password').length > 1);
+  await page.waitForTimeout(200);
+  assert.equal(await sent(), 2, 'a press sends once');
+  assert.equal(new URL(page.url()).search, '', 'nothing of it is in the address');
 });
 
 test('fields have 16 px text on a phone held upright or sideways, so that an iPhone does not zoom in; nowhere else', async (t) => {
