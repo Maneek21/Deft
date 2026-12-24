@@ -305,7 +305,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       continue;
     }
     // Which page or task is changed is not something the change empties.
-    add(key === 'id' && isRawId(value) && ofTask ? 'task_id' : key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
+    add(key === 'id' && nameable(value) && ofTask ? 'task_id' : key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
   }
 
   function addPlanProject(project: unknown) {
