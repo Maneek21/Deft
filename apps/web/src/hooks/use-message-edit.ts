@@ -1,11 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { tryChatWrite } from '@/lib/chat-write';
 
 /** The one message being edited in a room or a thread, its text, and saving it. */
 export function useMessageEdit(sayFailed: (message: string) => void) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState('');
+  const [editContent, setContent] = useState('');
+  // The words as they are now, also before the page has drawn them: a save sends these.
+  const contentNow = useRef('');
+  const setEditContent = useCallback((content: string) => {
+    contentNow.current = content;
+    setContent(content);
+  }, []);
   const [editError, setEditError] = useState<string | null>(null);
   // Which save the open edit box is waiting for. Saving again, cancelling or
   // opening another edit moves it on, so a late answer says nothing there.
@@ -23,10 +29,11 @@ export function useMessageEdit(sayFailed: (message: string) => void) {
 
   /** True once it is saved and the box is closed. */
   const saveEdit = async (id: string): Promise<boolean> => {
-    if (!editContent.trim()) return false;
+    const content = contentNow.current;
+    if (!content.trim()) return false;
     const attempt = ++editAttempt.current;
     setEditError(null);
-    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
+    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content }));
     if (attempt !== editAttempt.current) {
       if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
       return false;
