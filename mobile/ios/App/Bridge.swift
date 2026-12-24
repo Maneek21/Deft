@@ -77,6 +77,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
           // A web view has no printing of its own. A browser stops the page while its panel is open; here the page runs
           // on, and hears `afterprint` when the panel is closed.
           let printing = false;
+          // WebKit sends both of its own while it lays out the pages, long before the panel is closed: the page hears ours.
+          for (const name of ['beforeprint', 'afterprint']) {
+            window.addEventListener(name, (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+          }
           window.print = () => {
             if (printing) return;
             printing = true;

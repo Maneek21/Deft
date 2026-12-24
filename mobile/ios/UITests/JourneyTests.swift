@@ -176,6 +176,7 @@ final class JourneyTests: XCTestCase {
     func test13Print() {
         app.activate()
         openPage("/dashboard")
+        findOnPage("Nothing due today.")
         find(app.webViews.buttons["Test print"], 30).tap()
         waitForPage("beforeprint") { $0["printed"] as? [String] == ["beforeprint"] }
         find(text(app, "Printer"), 30)
@@ -428,6 +429,8 @@ final class JourneyTests: XCTestCase {
     private func seen() -> [String: Any] { helper("/__test/seen") }
 
     private func openPage(_ path: String) {
+        // Going to the page it is on would load it again at any moment of the next step.
+        if self.path(page()).hasPrefix(path) { return }
         helper("/__test/go", ["path": path])
         waitForPage(path) { self.path($0).hasPrefix(path) }
     }
