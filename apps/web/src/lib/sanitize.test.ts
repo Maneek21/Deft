@@ -494,7 +494,7 @@ test('in an answer a picture inside a link leaves its words in that link', () =>
 });
 
 test('in an answer a picture whose address cannot be a link leaves its words', () => {
-  for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png', 'https://pics.test\\1.png', '']) {
+  for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'blob:https://pics.test/1', 'blob:https://deft.example/1', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png', 'https://pics.test\\1.png', '']) {
     assert.equal(answer(`<img src="${address}" alt="a cat"> <img src="${address}">`), '[Image] a cat [Image]', address);
   }
   assert.equal(answer('<img alt="a cat">'), '[Image] a cat');

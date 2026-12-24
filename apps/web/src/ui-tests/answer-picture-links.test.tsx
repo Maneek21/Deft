@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { onlyKnownAddresses } from '../../../api/src/lib/web-answer-links.js';
 import { NativeMentionMarkdown } from '../components/native-mention-markdown';
 import { resolveAgentCitationLink } from '../lib/agent-citations';
-import { pictureLink } from '../lib/own-pictures';
+import { isOwnPicture, pictureLink } from '../lib/own-pictures';
 
 /** Without the hint for its own pictures that React puts before the markup. */
 const markup = (html: string) => html.replace(/<link rel="preload"[^>]*>/g, '');
@@ -36,7 +36,7 @@ for (const [surface, draw] of [['chat', chat], ['thread', thread]] as const) {
   });
 
   test(`${surface}: an address that cannot be a link leaves the words`, () => {
-    for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png']) {
+    for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'blob:https://pics.test/1', 'blob:http://localhost/1', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png']) {
       assert.equal(draw(`![a cat](${address}) ![](${address})`), '<p>[Image] a cat [Image]</p>', address);
     }
   });
@@ -83,6 +83,14 @@ test('a description that names another site is followed by the site of the link'
     for (const draw of [chat, thread]) assert.equal(draw(`![${words}](https://www.pics.test/1.png)`), `<p>${link('https://www.pics.test/1.png', `[Image] ${words}${site}`)}</p>`);
   }
   assert.equal(pictureLink('https://pics.test/1.png', 'pics.test', () => 'https://other.test/2')?.words, '[Image] pics.test (other.test)', 'the site the link leads to');
+});
+
+test('addresses made on the page or written out in full are no pictures of this Deft', () => {
+  for (const address of ['data:image/png;base64,AAAA', 'blob:https://deft.example/1', 'blob:https://pics.test/1', 'https://pics.test/1.png', '//pics.test/1.png', '', null]) {
+    assert.equal(isOwnPicture(address, 'https://deft.example'), false, String(address));
+  }
+  for (const address of ['data:image/png;base64,AAAA', 'blob:https://pics.test/1']) assert.equal(pictureLink(address, 'a cat'), null, address);
+  assert.equal(isOwnPicture('/api/files/1.png', 'https://deft.example'), true);
 });
 
 test('in the channel only the link of a picture follows the rule for the links of an answer', () => {

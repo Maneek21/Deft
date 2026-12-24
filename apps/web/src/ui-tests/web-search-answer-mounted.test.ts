@@ -55,6 +55,7 @@ import { api } from '@/lib/api';
 import { AuthContext, useAuth } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 import { SpaceChat } from ${file('src/components/space-chat.tsx')};
+import { PublicSpacePreview } from ${file('src/components/public-space-preview.tsx')};
 import { ThreadPanel } from ${file('src/components/thread-panel.tsx')};
 const { messages, surface } = window.__page;
 window.__deftApiOverride = (_method, bare) => {
@@ -72,6 +73,7 @@ const context = { spaces: [{ id: 's1', name: 'launch', type: 'public', descripti
   huddleError: null, clearHuddleError() {}, activeHuddles: new Map() };
 createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: useAuth() }, createElement(ChatContext.Provider, { value: context },
   surface === 'thread' ? createElement(ThreadPanel, { parentMessage: messages[0], spaceId: 's1', spaceName: 'launch', isDm: false, broadcasts: false, onClose() {} })
+    : surface === 'preview' ? createElement(PublicSpacePreview, { spaceId: 's1', ready: true })
     : createElement(SpaceChat, { spaceId: 's1', spaceName: 'launch', spaceType: 'public' }))));
 `;
 
@@ -110,7 +112,7 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 /** The page with these messages, every request it and the tabs it opens make, and those for another site. */
-async function open(surface: 'channel' | 'thread', messages: object[], last: string, recap = '') {
+async function open(surface: 'channel' | 'thread' | 'preview', messages: object[], last: string, recap = '') {
   const page = await browser.newPage();
   const asked: string[] = [];
   // The whole context, so that the tab a link opens counts too.
@@ -143,7 +145,7 @@ async function open(surface: 'channel' | 'thread', messages: object[], last: str
 const outside = (href: string, words: string) => [href, words, '_blank', 'noopener noreferrer'];
 const linksOf = (page: any): Promise<string[][]> => page.evaluate(() => [...document.querySelectorAll('.message-content a')].map((link) => [(link as HTMLAnchorElement).href, link.textContent!, (link as HTMLAnchorElement).target, (link as HTMLAnchorElement).rel]));
 
-for (const surface of ['channel', 'thread'] as const) {
+for (const surface of ['channel', 'thread', 'preview'] as const) {
   test(`${surface}: a picture of another site is a link and is asked for only when it is pressed, and links and the line about the web are there for everybody`, async () => {
     const { page, asked, outsideAsked, press } = await open(surface, MESSAGES, 'Another answer.');
     await page.waitForFunction(() => performance.getEntriesByType('resource').some((entry) => entry.name.includes('ours2.png')), undefined, { timeout: 5_000 });
