@@ -149,6 +149,7 @@ import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
+import { finishedValues } from '../lib/sheet-values.js';
 import { contentDispositionAttachment } from '../lib/impex-image.js';
 import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCsvAsNewSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
 import { SHEET_LIMITS, type SheetSnapshotV1, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
@@ -689,6 +690,8 @@ documentRoutes.get('/:id/sheet', async (c) => {
       return { role, sheet };
     }, READ_SNAPSHOT);
     if (!state) return c.json(NOT_FOUND, 404);
+    // Values cut off by the clock are finished first; when no worker is free they go out with their mark.
+    const computed = await finishedValues(state.sheet.snapshot, state.sheet.computed, c.req.raw.signal).catch(() => state.sheet.computed);
     const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
     if (!roleNow) return c.json(NOT_FOUND, 404);
     return c.json({
@@ -700,7 +703,7 @@ documentRoutes.get('/:id/sheet', async (c) => {
         col_count: state.sheet.colCount,
         populated_cell_count: state.sheet.populatedCellCount,
         snapshot: state.sheet.snapshot,
-        computed: state.sheet.computed,
+        computed,
       },
     });
   } catch (error) {
@@ -1088,6 +1091,8 @@ documentRoutes.get('/:id/compare', async (c) => {
     const result = await compareVersionsDetailed({
       orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
     });
+    // A sheet may have been calculated since the check.
+    if (result.sheetDiff) await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
     return c.json({ changes: result.changes, ...(result.sheetDiff ? { sheet_diff: result.sheetDiff } : {}) });
   } catch (error) {
     return failed(c, error, 'compare the versions');

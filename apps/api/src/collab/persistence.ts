@@ -36,6 +36,7 @@ import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/doc
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
+import { finishStoredValuesSoon } from '../lib/sheet-values.js';
 import { writeBackBlockIds } from './block-ids.js';
 import {
   applySpreadsheetSnapshotToDoc,
@@ -407,6 +408,8 @@ export async function writeStore(writer: Writer, i: {
         const { snapshot } = sheet;
         sheetSet.snapshot_json = sheet.stored?.snapshot ?? snapshot;
         sheetSet.computed_json = sheet.stored ? sheet.stored.computed : sheet.computed;
+        // A store never waits for a long calculation: its values are finished after it.
+        if (!sheet.stored && sheet.computed.incomplete === 'time') finishStoredValuesSoon(i.orgId, i.documentId);
         sheetSet.row_count = snapshot.rows.length;
         sheetSet.col_count = snapshot.cols.length;
         sheetSet.populated_cell_count = Object.keys(snapshot.cells).length;

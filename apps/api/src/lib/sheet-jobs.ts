@@ -121,7 +121,7 @@ function finished<T extends { incomplete?: SheetComputedV1['incomplete'] }>(comp
 }
 
 /** Stored values say '#LIMIT!' both for a cell a cut-off calculation left out and for a formula's own result. */
-const mayBeCutOff = (computed: SheetComputedV1) => computed.incomplete !== undefined
+export const mayBeCutOff = (computed: SheetComputedV1) => computed.incomplete !== undefined
   || Object.values(computed.values).some((value) => value.t === 'error' && value.e === '#LIMIT!');
 
 function readSheet(source: SheetSource, limits: SheetJobLimits): { snapshot: SheetSnapshotV1; computed: SheetComputedV1 } {

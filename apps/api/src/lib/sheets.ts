@@ -57,7 +57,10 @@ export type CurrentSheetState = {
  *   evaluates in-process without mutating `revision`.
  * - When idle and `computed_revision === documents.revision`, serves
  *   `computed_json` directly unless the sheet contains volatile formulas
- *   (`TODAY`/`NOW`).
+ *   (`TODAY`/`NOW`) or its calculation was cut off by the clock.
+ *
+ * The values may be cut off again: `computed.incomplete` says so, and
+ * finishedValues (sheet-values.ts) finishes them.
  *
  * Returns null if spreadsheets are disabled, the document does not exist,
  * is deleted, or is not a spreadsheet. Caller must enforce access checks.
@@ -154,7 +157,8 @@ export async function readCurrentSheet(
 
   const snapshot = row.snapshot_json as SheetSnapshotV1;
   let computed = row.computed_json as SheetComputedV1;
-  if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile) {
+  if (!computed || typeof computed !== 'object' || computed.formatVersion !== 1 || computed.hasVolatile
+    || computed.incomplete === 'time') {
     computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   }
 

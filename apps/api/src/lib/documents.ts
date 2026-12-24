@@ -90,6 +90,7 @@ import {
 } from '@deft/sheet-schema';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
 import { newSheetContent, SheetJobRefusal, type NewSheet, type SheetSize } from './sheet-jobs.js';
+import { finishStoredValuesSoon } from './sheet-values.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
 import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
@@ -485,6 +486,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   return {
     document,
     finish: async () => {
+      if (sheetInit && 'incomplete' in sheetInit.computed && sheetInit.computed.incomplete === 'time') finishStoredValuesSoon(orgId, document.id);
       emitDocumentEvent({ type: 'created', orgId, documentIds: [document.id], toDriveId: document.drive_id, actorId: userId });
       await emitDocumentUpdated(orgId, [document.id]);
     },

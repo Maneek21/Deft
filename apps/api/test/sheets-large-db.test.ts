@@ -9,12 +9,15 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
-import { cellKey, createEmptySnapshot, evaluateSheet, planRowSort, SHEET_YDOC_KEYS, sheetToCsv, yDocToSnapshot, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { cellKey, createEmptySnapshot, evaluateSheet, planRowSort, SHEET_LIMITS, SHEET_YDOC_KEYS, sheetToCsv, yDocToSnapshot, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
 import { collabTestSeams } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
 import { createDocument } from '../src/lib/documents.js';
 import { _getImpexAdmissionStatsForTest } from '../src/lib/impex-admission.js';
+import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
+import { applySheetOpsToSnapshot } from '../src/lib/sheet-edit.js';
+import { finishStoredValues } from '../src/lib/sheet-values.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import { connectCollab, startCollabTestServer, tokenFor, type CollabTestServer } from './fixtures/collab-client.js';
@@ -224,4 +227,71 @@ test('access lost while a file is made gives no file', options, async () => {
   assert.equal(res.status, 404);
   assert.equal(((await res.json()) as { code: string }).code, 'NOT_FOUND');
   assert.equal(_getImpexAdmissionStatsForTest().activeProcessingWeight, 0);
+});
+
+test('values cut off by the clock are stored with a mark, then finished; versions and agents get finished ones', options, async () => {
+  const limits = SHEET_LIMITS as { maxServerEvalMs: number };
+  const normal = limits.maxServerEvalMs;
+  const result = cellKey(full.rows[4_000]!, full.cols[3]!);
+  const want = values.values[result]!.d;
+  try {
+    // No time at all on this thread: every calculation here stops at once.
+    limits.maxServerEvalMs = -1;
+    const id = await make(full);
+    const cut = await stored(id);
+    assert.equal(cut.computed_json.incomplete, 'time');
+    assert.equal(cut.computed_json.values[result]?.d, '#LIMIT!');
+
+    const sheet = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet`);
+    const { sheet: read } = (await sheet.json()) as { sheet: { computed: SheetComputedV1 } };
+    assert.equal(read.computed.incomplete, undefined);
+    assert.equal(read.computed.values[result]?.d, want);
+
+    const agent = (await readSheetRangeForAgent(fx.orgId, fx.people.member, { document_id: id, range: 'D4001' })).result as unknown as { incomplete?: string; rows: Array<{ cells: Record<string, { display: string }> }> };
+    assert.equal(agent.incomplete, undefined);
+    assert.equal(agent.rows[0]!.cells.D!.display, want);
+
+    const named = await fx.request(fx.people.member, 'POST', `/api/documents/${id}/versions`, { name: 'Kept' });
+    assert.equal(named.status, 201, await named.clone().text());
+    const versionId = ((await named.json()) as { version: { id: string } }).version.id;
+    const version = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/versions/${versionId}`);
+    const { version: { content_json } } = (await version.json()) as { version: { content_json: { computed: SheetComputedV1 } } };
+    assert.equal(content_json.computed.values[result]?.d, want);
+    const compared = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/compare?from=${versionId}&to=current`);
+    assert.deepEqual(((await compared.json()) as { changes: unknown[] }).changes, []);
+
+    // An agent's proposal can't wait for a long calculation: it says that it has no result.
+    const { suggestionPayload } = applySheetOpsToSnapshot(full, [{ op: 'set_cells', cells: [{ cell: 'D2', raw: '=B2' }] }], 'test');
+    assert.deepEqual(Object.values(suggestionPayload.entries).map((entry) => entry.kind === 'cell' && [entry.beforeDisplay, entry.afterDisplay]), [['not calculated', 'not calculated']]);
+
+    // The store asked for the rest itself; done here at once.
+    await finishStoredValues(fx.orgId, id);
+    const done = await stored(id);
+    assert.equal(done.computed_json.incomplete, undefined);
+    assert.deepEqual(done.computed_json.values, values.values);
+    assert.equal(done.revision, cut.revision, 'the content is the same, and so is its revision');
+    assert.ok(!cut.content_text.includes(` ${want} `) && done.content_text.includes(` ${values.values[cellKey(full.rows[9]!, full.cols[3]!)]!.d} `), 'search finds the results');
+  } finally {
+    limits.maxServerEvalMs = normal;
+  }
+});
+
+test('a calculation that can’t finish is refused as a file, and says so to an agent', options, async () => {
+  const heavy = createEmptySnapshot(1_000, 2);
+  const [a, b] = heavy.cols as [string, string];
+  for (const row of heavy.rows) {
+    heavy.cells[cellKey(row, a)] = 1;
+    heavy.cells[cellKey(row, b)] = `=SUM(#{${heavy.rows[0]}:${a}}:#{${heavy.rows[999]}:${a}})`;
+  }
+  const id = await make(heavy);
+  assert.equal((await stored(id)).computed_json.incomplete, 'steps');
+  for (const kind of ['csv', 'xlsx']) {
+    const res = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet/export.${kind}`);
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), {
+      error: 'Deft could not finish calculating this sheet, so it was not exported. Use fewer formulas or smaller ranges, then try again.', code: 'CALCULATION_INCOMPLETE',
+    });
+  }
+  const agent = (await readSheetRangeForAgent(fx.orgId, fx.people.member, { document_id: id, range: 'A1:B2' })).result;
+  assert.match((agent as { incomplete?: string }).incomplete ?? '', /could not finish calculating/);
 });

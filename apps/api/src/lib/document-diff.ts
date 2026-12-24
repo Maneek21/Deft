@@ -49,6 +49,7 @@ import { documentBlockAuthors, documents, documentVersions } from '@deft/db/docu
 import { blockHash, jsonToText } from '@deft/doc-schema';
 import {
   diffSheetSnapshots,
+  evaluateSheet,
   SHEET_LIMITS,
   type SheetSnapshotDiff,
   type SheetSnapshotV1,
@@ -58,6 +59,7 @@ import type { JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
 import { longestIncreasing, matchingRanges } from './document-sequence.js';
 import { DocumentRefusal } from './documents.js';
+import { finishedValues } from './sheet-values.js';
 import { currentDocumentJson, type VersionKind } from './document-versions.js';
 
 export type BlockChange = {
@@ -274,7 +276,8 @@ export async function compareVersionsDetailed(i: {
 }): Promise<CompareVersionsResult> {
   // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
   // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
-  return db.transaction(async (tx): Promise<CompareVersionsResult> => {
+  // A spreadsheet's values are compared after the read, so a long calculation holds no connection.
+  const compared = await db.transaction(async (tx): Promise<CompareVersionsResult | (() => Promise<CompareVersionsResult>)> => {
     const [docKindRow] = await tx.select({ kind: documents.kind }).from(documents)
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
     const isSpreadsheet = docKindRow?.kind === 'spreadsheet';
@@ -354,26 +357,31 @@ export async function compareVersionsDetailed(i: {
       }
       if (!endSheet) throw versionNotFound();
 
-      const fullDiff = diffSheetSnapshots(startSheet, endSheet, {
-        maxDurationMs: SHEET_LIMITS.maxServerEvalMs,
-        ...(i.agentsOnly
-          ? { filterCellKey: (key: string) => (sheetCredits.get(key)?.some((c) => c.kind === 'agent') ?? false) }
-          : {}),
-      });
-      const changes: BlockChange[] = [];
-      for (const cell of fullDiff.cellChanges) {
-        const all = sheetCredits.get(cell.cellKey) ?? [];
-        const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
-        if (i.agentsOnly && credited.length === 0) continue;
-        changes.push({
-          block_id: cell.cellKey,
-          change: cell.change,
-          ...(cell.change !== 'added' ? { before_text: `${cell.cellRef}: ${cell.beforeDisplay}` } : {}),
-          ...(cell.change !== 'removed' ? { after_text: `${cell.cellRef}: ${cell.afterDisplay}` } : {}),
-          credited,
+      const lastSheet = endSheet;
+      return async () => {
+        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs }));
+        const fullDiff = diffSheetSnapshots(startSheet, lastSheet, {
+          fromComputed: await valuesOf(startSheet),
+          toComputed: await valuesOf(lastSheet),
+          ...(i.agentsOnly
+            ? { filterCellKey: (key: string) => (sheetCredits.get(key)?.some((c) => c.kind === 'agent') ?? false) }
+            : {}),
         });
-      }
-      return { changes, sheetDiff: fullDiff };
+        const changes: BlockChange[] = [];
+        for (const cell of fullDiff.cellChanges) {
+          const all = sheetCredits.get(cell.cellKey) ?? [];
+          const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
+          if (i.agentsOnly && credited.length === 0) continue;
+          changes.push({
+            block_id: cell.cellKey,
+            change: cell.change,
+            ...(cell.change !== 'added' ? { before_text: `${cell.cellRef}: ${cell.beforeDisplay}` } : {}),
+            ...(cell.change !== 'removed' ? { after_text: `${cell.cellRef}: ${cell.afterDisplay}` } : {}),
+            credited,
+          });
+        }
+        return { changes, sheetDiff: fullDiff };
+      };
     }
 
     const credits = new Map<string, Credit[]>();
@@ -434,6 +442,7 @@ export async function compareVersionsDetailed(i: {
     }
     return { changes };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  return typeof compared === 'function' ? compared() : compared;
 }
 
 export async function compareVersions(i: {
