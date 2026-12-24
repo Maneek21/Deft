@@ -180,13 +180,16 @@ export function calendarRange(from: string, to: string, tz: string) {
   return { from: first.day, to: last.day, start: midnight(first.day, 0), end: midnight(last.day, 1) };
 }
 
+/** An all-day event stored at midnight UTC: it stands for that date in every time zone. */
+export const dateOnlyEventSql: SQL = sql`(coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') = 'true' and ${events.timestamp}::time = '00:00')`;
+
 /**
  * Calendar events on the days `from` to `to` (calendarDayInZone), which start
  * and end at the instants `start` and `end` (getDayBoundaries). An all-day
  * event is stored at midnight UTC and stands for that date in every time zone.
  */
 export function eventOnDaysSql(days: { start: Date; end: Date; from: string; to: string }): SQL {
-  const dateOnly = sql`(coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') = 'true' and ${events.timestamp}::time = '00:00')`;
+  const dateOnly = dateOnlyEventSql;
   // ICS DTEND is exclusive. A span may start long before this window.
   // Validate the ISO date and compare as text so malformed metadata cannot
   // throw a cast error. Missing or invalid ends leave just the start day.
@@ -294,9 +297,13 @@ export async function resolveViewerTimezone(opts: {
   userId?: string | null;
   orgId?: string | null;
 }): Promise<string> {
-  const requested = opts.requestedTz;
-  if (isValidTimezone(requested)) return requested;
+  return isValidTimezone(opts.requestedTz) ? opts.requestedTz : (await savedTimezone(opts)).time_zone;
+}
 
+export type SavedTimezone = { time_zone: string; time_zone_source: 'profile' | 'workspace' | 'default' };
+
+/** The saved zone of resolveViewerTimezone, and where it comes from: 'default' is UTC because nobody chose one. */
+export async function savedTimezone(opts: { userId?: string | null; orgId?: string | null }): Promise<SavedTimezone> {
   if (opts.userId) {
     try {
       const [row] = await db
@@ -305,12 +312,12 @@ export async function resolveViewerTimezone(opts: {
         .where(eq(users.id, opts.userId))
         .limit(1);
       const userTz = row?.tz;
-      if (userTz !== DEFAULT_TZ && isValidTimezone(userTz)) return userTz;
+      if (userTz !== DEFAULT_TZ && isValidTimezone(userTz)) return { time_zone: userTz, time_zone_source: 'profile' };
     } catch {
       // fall through to the org timezone
     }
   }
 
-  if (opts.orgId) return getOrgTimezone(opts.orgId);
-  return DEFAULT_TZ;
+  const orgTz = opts.orgId ? await getOrgTimezone(opts.orgId) : DEFAULT_TZ;
+  return { time_zone: orgTz, time_zone_source: orgTz === DEFAULT_TZ ? 'default' : 'workspace' };
 }

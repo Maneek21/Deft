@@ -1,6 +1,7 @@
 import type { HTMLAttributes, ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { Logo } from '@/components/brand/logo';
+import { PersonAvatar } from '@/components/person-avatar';
 
 // The frame of the pages outside the workspace (sign-in, sign-up, invite, passwords, two-step setup, welcome, the
 // access page): the logo over one card on the window ground. Those pages are always in the default highlight
@@ -26,6 +27,20 @@ export const LINK_TARGET = 'max-[720px]:inline-flex max-[720px]:min-h-11 max-[72
 /** The one floating card. */
 export function AuthCard({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <div className={`deft-soft-card flex w-full flex-col gap-5 p-6 sm:p-8${className ? ` ${className}` : ''}`}>{children}</div>;
+}
+
+/** Which workspace this is about: its logo, or its first letter, with its name and who is signed in. */
+export function AuthWorkspace({ name, logoUrl, person }: { name: string; logoUrl?: string | null; person?: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      {/* A square, so it does not read as a person. */}
+      <PersonAvatar name={name} avatarUrl={logoUrl} size={40} className="rounded-lg!" />
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <p className="deft-section-title text-[var(--on-surface)]"><span className="sr-only">Workspace: </span><bdi>{name}</bdi></p>
+        {person && <p className="text-[13px] leading-[18px] text-[var(--on-surface-variant)]">Signed in as <bdi>{person}</bdi></p>}
+      </div>
+    </div>
+  );
 }
 
 const TONES = {

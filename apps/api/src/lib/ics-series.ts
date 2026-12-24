@@ -56,7 +56,7 @@ export const isCancelled = (event: FeedEvent): boolean => /^cancell?ed$/i.test(S
 
 const formats = new Map<string, Intl.DateTimeFormat | null>();
 /** The time zone's formatter, or null when the zone is not a known one. No zone is the host's, as for node-ical. */
-function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | null {
+export function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | null {
   const key = zone ?? '';
   let format = formats.get(key);
   if (format === undefined) {
@@ -75,14 +75,14 @@ function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | null {
 }
 
 /** The wall clock at an instant, written as if it were UTC. */
-function wallClock(instant: number, zone: string | undefined): number {
+export function wallClock(instant: number, zone: string | undefined): number {
   const part: Record<string, number> = {};
   for (const { type, value } of (zoneFormat(zone) ?? zoneFormat(undefined))!.formatToParts(instant)) part[type] = Number(value);
   return Date.UTC(part.year!, part.month! - 1, part.day!, part.hour!, part.minute!, part.second!);
 }
 
 /** The instant of a wall clock: the first one when it happens twice, the later side when it is skipped. */
-function instantOf(wall: number, zone: string | undefined): number {
+export function instantOf(wall: number, zone: string | undefined): number {
   const before = wall - (wallClock(wall - DAY, zone) - (wall - DAY));
   const after = wall - (wallClock(wall + DAY, zone) - (wall + DAY));
   const real = [before, after].filter((instant) => wallClock(instant, zone) === wall);
