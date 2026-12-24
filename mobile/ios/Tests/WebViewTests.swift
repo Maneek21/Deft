@@ -32,7 +32,7 @@ final class WebViewTests: XCTestCase {
     }
 
     @discardableResult
-    private func wait<T>(_ what: @autoclosure () -> String, _ seconds: TimeInterval = 15, line: UInt = #line, _ look: () async throws -> T?) async throws -> T {
+    private func wait<T>(_ what: @autoclosure () -> String, _ seconds: TimeInterval = 40, line: UInt = #line, _ look: () async throws -> T?) async throws -> T {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if let found = try await look() { return found }

@@ -33,7 +33,7 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         let loaded = expectation(description: address)
         self.loaded = loaded
         web.loadHTMLString(html, baseURL: URL(string: address))
-        await fulfillment(of: [loaded], timeout: 20)
+        await fulfillment(of: [loaded], timeout: 90) // The first web view of a new simulator is slow.
         return web
     }
 
