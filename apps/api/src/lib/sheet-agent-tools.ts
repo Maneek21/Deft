@@ -43,6 +43,7 @@ import {
 } from './document-access.js';
 import { ASKER_INACTIVE_ERROR } from './agent-document-tools.js';
 import { readCurrentSheet } from './sheets.js';
+import { finishedValues } from './sheet-values.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 
 export const READ_SHEET_RANGE_TOOL = 'read_sheet_range';
@@ -87,6 +88,8 @@ export type AgentSheetRangeRead = {
     cells: Record<string, AgentSheetCell>;
   }>;
   truncated: boolean;
+  /** Set when the calculation could not finish. */
+  incomplete?: string;
   url: string;
 };
 
@@ -159,6 +162,9 @@ export async function readSheetRangeForAgent(
   if (!current) {
     return { result: toolError('DOCUMENT_NOT_FOUND', 'Spreadsheet not found, or you can\'t open it'), citations: [] };
   }
+  // Not current.computed: values stored cut off, before a mark said so, are worked out again.
+  const calculated = evaluateSheet(current.snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const computed = await finishedValues(current.snapshot, calculated).catch(() => calculated);
   // M8 post-live-read access recheck: access lost while loading reads as not found.
   const role = await documentRoleFor(askerId, orgId, row.id);
   if (!role) {
@@ -171,7 +177,6 @@ export async function readSheetRangeForAgent(
   const driveName = drive?.name ?? null;
 
   const { snapshot, revision } = current;
-  const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   const rowCount = snapshot.rows.length;
   const colCount = snapshot.cols.length;
 
@@ -247,6 +252,7 @@ export async function readSheetRangeForAgent(
     range: actualRange,
     rows: returnedRows,
     truncated,
+    ...(computed.incomplete ? { incomplete: 'Deft could not finish calculating this sheet. A formula cell that shows #LIMIT! may have no result yet.' } : {}),
     url: `/d/${row.id}`,
   };
   return {

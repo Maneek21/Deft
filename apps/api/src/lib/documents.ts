@@ -85,11 +85,12 @@ import {
   normalizeJson, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
-  createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
-  SheetValidationError, SPREADSHEET_SHELL_CONTENT, validateSheetSnapshot,
-  type SheetSnapshotV1,
+  createEmptySheetSnapshot, SHEET_LIMITS, SheetValidationError, SPREADSHEET_SHELL_CONTENT,
+  type SheetComputedV1, type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
+import { newSheetContent, SheetJobRefusal, type NewSheet, type SheetSize } from './sheet-jobs.js';
+import { finishStoredValuesSoon } from './sheet-values.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
 import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
@@ -344,35 +345,22 @@ export type CreateDocumentInput = {
   /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
   id?: string;
   orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1;
+  /** In place of `sheet`: a new sheet's content, worked out before (readCsvAsNewSheet, lib/sheets.ts). */
+  sheetContent?: NewSheet;
+  isTemplate?: boolean; useInKnowledge?: boolean | null;
 };
 
-function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
-  let snapshot: SheetSnapshotV1;
+type StoredNewSheet = SheetSize & { snapshot: SheetSnapshotV1 | SQL; computed: SheetComputedV1 | SQL; text: string; sizeBytes: number };
+
+function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined): StoredNewSheet {
   try {
-    snapshot = sheet ? validateSheetSnapshot(sheet) : createEmptySheetSnapshot();
+    return newSheetContent(sheet ?? createEmptySheetSnapshot(), { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   } catch (error) {
     if (error instanceof SheetValidationError) throw invalid(error.message);
+    if (error instanceof SheetJobRefusal) throw new DocumentRefusal(error.status, error.code, error.message);
     throw error;
   }
-  const ydoc = sheetToYDoc(snapshot);
-  const sizeBytes = encodedStateBytes(ydoc);
-  ydoc.destroy();
-  if (!withinSizeCap(0, sizeBytes)) throw new DocumentRefusal(413, 'TOO_LARGE', 'The spreadsheet is too large');
-  const populatedCellCount = Object.keys(snapshot.cells).length;
-  const computed = populatedCellCount > 0
-    ? evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs })
-    : createEmptySheetComputed();
-  const contentText = sheetToSearchText(snapshot, computed, SHEET_LIMITS.maxSearchTextChars);
-  return {
-    snapshot,
-    computed,
-    contentText,
-    rowCount: snapshot.rows.length,
-    colCount: snapshot.cols.length,
-    populatedCellCount,
-    sizeBytes,
-  };
 }
 
 /**
@@ -430,12 +418,15 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
     if (input.parentDocumentId) throw wrongKind('Spreadsheets cannot be nested as sub-pages');
     if (input.isTemplate) throw wrongKind('Spreadsheets cannot be saved as document templates');
     if (input.json !== undefined) throw wrongKind('Spreadsheets do not accept rich-text content');
-  } else if (input.sheet !== undefined) {
+  } else if (input.sheet !== undefined || input.sheetContent !== undefined) {
     throw wrongKind('Documents do not accept spreadsheet content');
   }
-  const sheetInit = kind === 'spreadsheet' ? initialSpreadsheetContent(input.sheet) : null;
+  const { sheetContent } = input;
+  const sheetInit: StoredNewSheet | null = kind !== 'spreadsheet' ? null : sheetContent
+    ? { ...sheetContent, snapshot: sql`${sheetContent.snapshotJson}::jsonb`, computed: sql`${sheetContent.computedJson}::jsonb` }
+    : initialSpreadsheetContent(input.sheet);
   const content = kind === 'spreadsheet'
-    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.contentText, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
+    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.text, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
     : initialContent(input.json);
   const { orgId, userId } = input;
   const actor = actorOf(orgId, userId);
@@ -494,6 +485,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   return {
     document,
     finish: async () => {
+      if (sheetInit && 'incomplete' in sheetInit.computed && sheetInit.computed.incomplete === 'time') finishStoredValuesSoon(orgId, document.id);
       emitDocumentEvent({ type: 'created', orgId, documentIds: [document.id], toDriveId: document.drive_id, actorId: userId });
       await emitDocumentUpdated(orgId, [document.id]);
     },

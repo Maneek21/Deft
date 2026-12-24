@@ -154,6 +154,32 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     assert.deepEqual(denseRes.values[cellKey(dense.rows[0]!, dc)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
   });
 
+  it('says when a calculation stopped at a limit, and not when a formula itself gives #LIMIT!', () => {
+    const cut = evaluateSheet(makeSmallSheet(), { deadlineMs: Date.now() - 1 });
+    assert.equal(cut.incomplete, 'time');
+    assert.equal(evaluateSheet(makeSmallSheet(), { maxSteps: 2 }).incomplete, 'steps');
+    assert.ok(!('incomplete' in evaluateSheet(makeSmallSheet())), 'a finished calculation has no mark');
+
+    // The range is too large for one formula; everything else is calculated.
+    const own = createEmptySnapshot(5_000, 12);
+    const big = cellKey(own.rows[0]!, own.cols[0]!);
+    const next = cellKey(own.rows[1]!, own.cols[0]!);
+    own.cells[big] = `=SUM(#{${own.rows[0]!}:${own.cols[1]!}}:#{${own.rows[4999]!}:${own.cols[11]!}})`;
+    own.cells[next] = '=1+2';
+    const res = evaluateSheet(own, { maxDurationMs: 60_000 });
+    assert.deepEqual(res.values[big], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+    assert.equal(res.values[next]?.d, '3');
+    assert.equal(res.incomplete, undefined);
+
+    // A change to one cell leaves the cells that were not reached as they are; a full calculation clears the mark.
+    const snap = makeSmallSheet();
+    const ev = new SheetEvaluator(snap);
+    assert.equal(ev.evaluateAll({ deadlineMs: Date.now() - 1 }).incomplete, 'time');
+    ev.applyCellChanges({ [cellKey(snap.rows[5]!, snap.cols[3]!)]: 1 });
+    assert.equal(ev.toSheetComputed().incomplete, 'time');
+    assert.equal(ev.evaluateAll().incomplete, undefined);
+  });
+
   it('evaluates a 5,000-row formula chain without overflowing the JS call stack', () => {
     const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, 1);
     const col = snap.cols[0]!;

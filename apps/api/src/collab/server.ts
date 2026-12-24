@@ -186,6 +186,7 @@ import {
 import { withinSheetCellCap } from './format-adapter.js';
 import { deriveDue, markDerived, trackLiveChange, type DeriveSchedule } from './derive-schedule.js';
 import { boundFor, chargeFor, SizeAccount, type DecodedUpdate } from './size-account.js';
+import { changeFits, derivedOf, type PreparedSheetWrite } from './prepared-sheet-change.js';
 import { hasTaken, holdsOrdinaryStructs, sheetCellsAfter } from './sheet-update-check.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -232,6 +233,8 @@ type WriteInput = {
   orgId: string;
   actor: CollabActor;
   mutate: (doc: Y.Doc) => void;
+  /** Stored in place of running `mutate` when it fits the sheet as it is (writeDocument's `prepared`). */
+  prepared?: PreparedSheetWrite;
   /** Runs in the write's transaction with the document row locked FOR UPDATE; throws DocumentWriteRefused to refuse. */
   check: (tx: Tx, row: DocumentStateRow) => Promise<void>;
   /** Runs in the same transaction after the store, right before it commits; throws DocumentWriteRefused to refuse. */
@@ -367,8 +370,8 @@ type DocSlot = DeriveSchedule & {
  * derives again.
  */
 type StoreOutcome = 'ok' | 'failed' | 'underived';
-/** `auto`: derived copies when due; `flush` and `final`: derived copies now if they're behind. */
-type StoreMode = 'auto' | 'flush' | 'final';
+/** `auto`: derived copies when due; `flush` and `final`: derived copies now if they're behind; `state`: none. */
+type StoreMode = 'auto' | 'flush' | 'state' | 'final';
 
 /** Thrown from beforeUnloadDocument to keep a document loaded. No message, so Hocuspocus logs nothing. */
 const KEEP_LOADED = Object.freeze({ keep: true });
@@ -1108,7 +1111,7 @@ function createCollabServer(): CollabServer {
    * retry. Never throws.
    */
   async function storeLocked(slot: DocSlot, document: Y.Doc, mode: StoreMode): Promise<StoreOutcome> {
-    const due = deriveDue(slot, mode === 'auto', collabTestSeams.derivedEveryMs);
+    const due = mode !== 'state' && deriveDue(slot, mode === 'auto', collabTestSeams.derivedEveryMs);
     if (!slot.stateDirty && !due) {
       if (mode !== 'final' || !slot.derivedDirty) return 'ok';
       testState.underivedFinals += 1;
@@ -1673,10 +1676,11 @@ function createCollabServer(): CollabServer {
    * upper bound on the result's normalized size (its size when exact).
    */
   async function changeInTx(tx: Tx, i: WriteInput, working: Y.Doc | ((row: DocumentStateRow) => Y.Doc),
-    reserve?: (delta: Uint8Array) => void) {
+    reserve?: (delta: Uint8Array) => void, live: Y.Doc | null = null) {
     const row = await lockDocumentState(tx, i.documentId, i.orgId);
     if (!row || row.isDeleted) throw new DocumentWriteRefused('FORBIDDEN');
     await i.check(tx, row);
+    if (i.prepared && changeFits(i.prepared, row, live)) return storePrepared(tx, i, row, i.prepared.change, reserve, live);
     const doc = typeof working === 'function' ? working(row) : working;
     const vector = Y.encodeStateVector(doc);
     const beforeBytes = normalizedBytes(doc, row.kind).bytes;
@@ -1737,6 +1741,26 @@ function createCollabServer(): CollabServer {
     return { row, derived, state, revision, delta, bound, writeBlockIds, writeMentions: Object.keys(resolveMentionCredits(writerMentions)) };
   }
 
+  /** changeInTx for a sheet change that was worked out before, from exactly this state: size, content and values come with it. */
+  async function storePrepared(tx: Tx, i: WriteInput, row: DocumentStateRow, change: PreparedSheetWrite['change'],
+    reserve: ((delta: Uint8Array) => void) | undefined, live: Y.Doc | null) {
+    const { delta, state } = change;
+    const bound = live && !heldBackNothing(live) ? boundFor(live, state.byteLength) : state.byteLength;
+    reserve?.(delta);
+    // Other requests get their turn between the two longest steps.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const derived = derivedOf(change);
+    const revision = await writeStore(tx, {
+      documentId: i.documentId, orgId: i.orgId, kind: row.kind, state, derived, editedBy: editorOf(i.actor), editedAt: new Date(),
+    });
+    if (revision === null) throw new DocumentWriteRefused('FORBIDDEN');
+    await i.inTransaction?.(tx, {
+      beforeJson: null, afterJson: derived.json, beforeSheet: JSON.parse(change.beforeJson) as SheetSnapshotV1, afterSheet: derived.sheet!.snapshot,
+    });
+    await i.beforeCommit(tx);
+    return { row, derived, state, revision, delta, bound, writeBlockIds: [], writeMentions: [] };
+  }
+
   /**
    * A loaded document. The caller holds the document's writer lock, so socket
    * updates wait (beforeHandleMessage) until this has applied: the live state
@@ -1750,7 +1774,8 @@ function createCollabServer(): CollabServer {
     cancelUnload(slot);
     try {
       const result = await document.saveMutex.runExclusive(async () => {
-        if ((await storeLocked(slot, document, 'flush')) === 'failed') throw new Error('the live changes could not be stored');
+        // A prepared change brings the derived copies of the state after it, so the ones before it aren't made.
+        if ((await storeLocked(slot, document, i.prepared ? 'state' : 'flush')) === 'failed') throw new Error('the live changes could not be stored');
         await collabTestSeams.afterWriteFlush?.({
           documentId: slot.documentId,
           edit: (userId, change) => {
@@ -1790,7 +1815,7 @@ function createCollabServer(): CollabServer {
             }, (delta) => {
               reservation.seq = account.admit(chargeFor(delta, document));
               reservation.covered = account.covered(reservation.seq);
-            }));
+            }, document));
           } catch (error) {
             if (reservation.seq > 0) account.settle(reservation.seq, false);
             if (snapshot.credits) {
@@ -2227,6 +2252,10 @@ export function liveBlockCreditsOf(documentId: string, orgId: string): Record<st
  * `mutate` runs (an agent edit's "was this action already applied", M4).
  * Whatever it throws rolls the write back, before anything is changed or
  * measured, and is thrown from writeDocument as it is.
+ *
+ * `prepared` is a sheet change worked out before the write (lib/sheet-jobs.ts,
+ * often in a worker thread). It is stored when the sheet, pending live edits
+ * included, is exactly the state it was made from; otherwise `mutate` runs.
  */
 export async function writeDocument(i: {
   orgId: string;
@@ -2236,6 +2265,7 @@ export async function writeDocument(i: {
   /** Default `edit`; a system actor passes null, with its reason. */
   requiredRole?: DocRole | null;
   mutate: (doc: Y.Doc) => void;
+  prepared?: PreparedSheetWrite;
   reason: DocumentWriteReason;
   beforeMutate?: (tx: Tx) => Promise<void>;
   inTransaction?: DocumentWriteInTransaction;
@@ -2260,6 +2290,7 @@ export async function writeDocument(i: {
     orgId: i.orgId,
     actor: i.actor,
     mutate: i.mutate,
+    prepared: i.prepared,
     inTransaction: i.inTransaction,
     check: async (tx, row) => {
       if (row.kind === 'spreadsheet' && !sheetsEnabled() && i.actor.kind !== 'system') {
