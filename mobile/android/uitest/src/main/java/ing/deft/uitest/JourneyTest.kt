@@ -271,7 +271,10 @@ class JourneyTest {
         find(By.text("Take photo"))
         picture("14f-photo-or-file")
         find(By.text("Choose file")).click()
-        waitFor("the list of files, without a question about the camera") { device.currentPackageName.takeIf { "documentsui" in it.orEmpty() } }
+        // For pictures Android shows its own photo picker instead of the list of files.
+        waitFor("the files, without a question about the camera") {
+            device.currentPackageName.orEmpty().takeIf { "documentsui" in it || "providers.media" in it || "photopicker" in it }
+        }
         waitFor("the page again") {
             device.pressBack()
             device.wait(Until.findObject(By.text("Test photo").pkg(APP)), 2000)
@@ -284,10 +287,28 @@ class JourneyTest {
         val allow = find(By.res(Pattern.compile(".*:id/permission_allow_foreground_only_button")))
         picture("14f-camera-permission")
         allow.click()
-        find(By.res(Pattern.compile(".*:id/shutter_button")).enabled(true), 40).click()
-        find(By.res(Pattern.compile(".*:id/done_button")), 40).click()
-        val photo = waitForPage("the photo") { it.optJSONObject("chosen") != null }.getJSONObject("chosen")
-        assertTrue("$photo", photo.getInt("size") > 0 && photo.getString("type") == "image/jpeg")
+        camera { }
+        assertPhoto()
+    }
+
+    @Test fun a12fb_aPhotoOutlivesTheApp() {
+        start()
+        openPage("/settings/profile")
+        openPage("/dashboard")
+        find(By.text("Test photo")).click()
+        find(By.text("Take photo")).click()
+        // The system ends the app behind the camera, as it does when memory is short.
+        camera {
+            waitFor("the process to end") {
+                shell("am kill $APP")
+                shell("pidof $APP").isBlank().takeIf { it }
+            }
+        }
+        find(By.text("Test photo").pkg(APP), 40).click()
+        find(By.text("Use the photo just taken"))
+        picture("14f-photo-kept")
+        find(By.text("Use the photo just taken")).click()
+        assertPhoto()
     }
 
     @Test fun a12g_turnedAndWithLargeText() {
@@ -411,6 +432,18 @@ class JourneyTest {
     }
 
     // ---- Tools
+    private fun camera(meanwhile: () -> Unit) {
+        val shutter = find(By.res(Pattern.compile(".*:id/shutter_button")).enabled(true), 40)
+        meanwhile()
+        shutter.click()
+        find(By.res(Pattern.compile(".*:id/done_button")), 40).click()
+    }
+
+    private fun assertPhoto() {
+        val photo = waitForPage("the photo") { it.optJSONObject("chosen") != null }.getJSONObject("chosen")
+        assertTrue("$photo", photo.getInt("size") > 0 && photo.getString("type") == "image/jpeg")
+    }
+
     /** Turns the phone and sets the size of its text; without arguments as it was at first. */
     private fun look(landscape: Boolean = false, text: String = "1.0") {
         shell("settings put system font_scale $text")
