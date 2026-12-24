@@ -358,6 +358,7 @@ class JourneyTest {
         waitForPage("sign-in page, no subscription") {
             it.getString("path").startsWith("/login") && it.optJSONObject("push")?.isNull("subscription") == true
         }
+        content("Sign in to your workspace")
         picture("15-signed-out")
         device.openNotification()
         Thread.sleep(1500)
@@ -574,6 +575,7 @@ class JourneyTest {
     }
 
     private fun picture(name: String) {
+        Thread.sleep(800) // What a test can find is not always drawn yet.
         device.takeScreenshot(File(pictures, "$name.png"))
     }
 
