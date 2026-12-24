@@ -7,6 +7,7 @@
  *  1. PATCH /api/decisions/:id with { is_reversed: true } sets confidence=0.2 and
  *     appends 'reversed' to tags on the wiki_pages row.
  *  2. PATCH with { is_reversed: false } restores confidence=0.9 and removes 'reversed'.
+ *  3. The tag alone says that a decision is reversed, at any confidence.
  *
  * Uses a real Postgres DB (defaults to postgres://postgres:postgres@localhost:5432/deft).
  * All inserted rows are cleaned up in finally blocks.
@@ -86,6 +87,8 @@ before(async () => {
     await next();
   });
   testApp.route('/api/decisions', decisionRoutes);
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  testApp.route('/api/wiki', wikiRoutes);
 });
 
 after(async () => {
@@ -182,6 +185,55 @@ test('GET /api/decisions returns decisions from wiki_pages type=decision', async
   const found = body.decisions.find((d: any) => d.id === wikiPageId);
   assert.ok(found, 'seeded wiki_pages decision should appear in GET /api/decisions');
   assert.ok(found.decision_text, 'decision_text field should be present');
+});
+
+test('only the tag makes a decision reversed, whatever its confidence', async () => {
+  const read = async () => {
+    const one = await (await app().request(`/api/decisions/${wikiPageId}`)).json();
+    const { decisions } = await (await app().request('/api/decisions?limit=100')).json();
+    const listed = decisions.find((d: any) => d.id === wikiPageId);
+    assert.equal(listed.is_reversed, one.is_reversed);
+    assert.equal(listed.confidence, one.confidence);
+    return [one.is_reversed, Number(one.confidence.toFixed(2))];
+  };
+  const store = (confidence: number, tags: string[] | null) =>
+    withClient((c) => c.query('UPDATE wiki_pages SET confidence = $2, tags = $3 WHERE id = $1', [wikiPageId, confidence, tags]));
+  const patch = async (body: unknown) => {
+    const res = await app().request(`/api/decisions/${wikiPageId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  for (const tags of [null, [], ['infra']]) {
+    await store(0.2, tags);
+    assert.deepEqual(await read(), [false, 0.2], `not reversed with the tags ${JSON.stringify(tags)}`);
+  }
+  const tagged = await patch({ tags: ['billing'] });
+  assert.equal(tagged.is_reversed, false, 'the answer to a change says the same');
+  assert.ok(Math.abs(tagged.confidence - 0.2) < 1e-6);
+  for (const confidence of [0.2, 0.9, 1]) {
+    await store(confidence, ['infra', 'reversed']);
+    assert.deepEqual(await read(), [true, confidence]);
+  }
+
+  // Reversing one with a low confidence, and making it active again.
+  await store(0.4, []);
+  await patch({ is_reversed: true });
+  assert.deepEqual(await read(), [true, 0.2]);
+  await patch({ is_reversed: false });
+  assert.deepEqual(await read(), [false, 0.9]);
+});
+
+test('the list of Knowledge pages gives the tags, by which its page shows a decision as reversed', async () => {
+  for (const tags of [['infra'], ['infra', 'reversed']]) {
+    await withClient((c) => c.query('UPDATE wiki_pages SET confidence = 0.2, tags = $2 WHERE id = $1', [wikiPageId, tags]));
+    for (const search of ['', '&q=monorepo']) {
+      const { pages } = await (await app().request(`/api/wiki?type=decision&limit=100${search}`)).json();
+      assert.deepEqual(pages.find((page: any) => page.id === wikiPageId)?.tags, tags);
+    }
+  }
 });
 
 test('PATCH /api/decisions/:id returns 404 for unknown id', async () => {

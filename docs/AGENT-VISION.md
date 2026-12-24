@@ -48,7 +48,7 @@ One shared knowledge graph, multiple scoped views.
 
 **Auto-population:** Every chat message is classified. Facts and decisions are extracted by a classifier (Haiku), then an LLM decides whether to create a new wiki page or update an existing one. Related pages are cascade-updated for consistency.
 
-**Self-maintenance:** A daily linter detects orphaned pages, decays confidence on stale pages, auto-deletes pages below 0.3 confidence, and uses an LLM to detect contradictions between linked pages.
+**Self-maintenance:** A daily linter notes orphaned pages, stale pages and pages with low confidence, and uses an LLM to detect contradictions between linked pages. It notes them for review and never changes or removes a page.
 
 **Seven knowledge types:** concept, entity, decision, resource, procedure, preference, fact.
 

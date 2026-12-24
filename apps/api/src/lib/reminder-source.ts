@@ -6,6 +6,8 @@ import { toPlainText, truncatePlainText } from './plain-text.js';
 export type VisibleReminderSource = {
   messageId: string;
   spaceId: string;
+  /** The message whose thread it is a reply in, if it is one. */
+  parentId: string | null;
   preview: string;
 };
 
@@ -42,6 +44,7 @@ export async function loadVisibleReminderSources(params: {
     .select({
       id: messages.id,
       space_id: messages.space_id,
+      parent_id: messages.parent_id,
       content: messages.content,
     })
     .from(messages)
@@ -63,6 +66,7 @@ export async function loadVisibleReminderSources(params: {
   return new Map(rows.map((source) => [source.id, {
     messageId: source.id,
     spaceId: source.space_id,
+    parentId: source.parent_id,
     preview: truncatePlainText(toPlainText(source.content), 4000) || 'Message reminder',
   }]));
 }

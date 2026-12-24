@@ -45,6 +45,8 @@ type Project = {
   name: string;
   prefix: string;
   color: string | null;
+  description: string | null;
+  lead_id: string | null;
   task_counter: number;
   total_tasks: number;
   done_tasks: number;

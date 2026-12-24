@@ -1,0 +1,69 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { Check, X } from 'lucide-react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import { NativeMention } from '@/lib/editor/native-mention-extension';
+
+/** A message's own editor, in its place in the room or the thread. */
+export function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
+  // The editor keeps the key handler it was given, maybe from an earlier drawing: it calls what is right now.
+  const actions = useRef({ onSave, onCancel });
+  actions.current = { onSave, onCancel };
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions: [
+      StarterKit.configure({ heading: false, link: false }),
+      Link.configure({ openOnClick: false }),
+      // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
+      NativeMention.extend({ addProseMirrorPlugins: () => [] }),
+    ],
+    content,
+    onUpdate: ({ editor: e }) => onChange(e.getHTML()),
+    editorProps: {
+      attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
+      handleKeyDown(_view, event) {
+        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); actions.current.onSave(); return true; }
+        if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); actions.current.onCancel(); return true; }
+        return false;
+      },
+    },
+  });
+
+  useEffect(() => { editor?.commands.focus('end'); }, [editor]);
+
+  // Escape is for the box, also from its buttons: it never closes the thread. The page's own Escape
+  // listens on document, and so may React: the key is stopped here, before either has it.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = box.current;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      // While a word is being composed, Escape belongs to the input method.
+      if (!event.defaultPrevented && !event.isComposing) actions.current.onCancel();
+    };
+    element?.addEventListener('keydown', onKeyDown);
+    return () => element?.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div ref={box} className="mt-1">
+      <div className="text-[12px] mb-1 font-semibold" style={{ color: 'var(--primary)' }}>Editing</div>
+      <div className="flex gap-2 items-start">
+        <div
+          className="min-w-0 flex-1 rounded-[var(--radius-md)] px-3 py-2 text-[14px] leading-[21px] focus-within:outline-2 focus-within:outline-[var(--primary-container)]"
+          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' }}
+        >
+          <EditorContent editor={editor} />
+        </div>
+        <button type="button" onClick={onSave} aria-label="Save message" className="deft-icon-button" style={{ color: 'var(--primary)' }}><Check size={16} /></button>
+        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="deft-icon-button"><X size={16} /></button>
+      </div>
+      {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
+      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save</div>
+    </div>
+  );
+}

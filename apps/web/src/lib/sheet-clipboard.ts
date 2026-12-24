@@ -3,6 +3,8 @@ import {
   a1ToCanonical,
   canonicalToA1,
   cellKey,
+  generateColId,
+  generateRowId,
   parseUserInputToRaw,
   SHEET_LIMITS,
   shiftFormulaRefs,
@@ -146,17 +148,40 @@ export type PastePlanResult =
       updates: Record<string, CellRawValue | null>;
       endVisibleRow: number;
       endCol: number;
-      clipped: boolean;
+      /** New rows and columns the paste needs at the end of the sheet, by id. */
+      grow: { rows: string[]; cols: string[] };
     }
   | {
       ok: false;
-      reason: 'CELL_LIMIT_EXCEEDED' | 'FORMULA_TOO_LONG' | 'CELL_TOO_LONG';
+      reason: 'CELL_LIMIT_EXCEEDED' | 'FORMULA_TOO_LONG' | 'CELL_TOO_LONG' | 'NO_ROOM';
       message: string;
     };
+
+/** "3 rows and 1 column", without the part that is nothing. */
+export function countRowsAndCols(rows: number, cols: number): string {
+  const count = (n: number, one: string) => (n > 0 ? [`${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`] : []);
+  return [...count(rows, 'row'), ...count(cols, 'column')].join(' and ');
+}
+
+function noRoomMessage(rows: number, cols: number, filteredOrSorted: boolean): string {
+  const doNotFit = (r: number, c: number) => `${countRowsAndCols(r, c)} ${r + c === 1 ? 'does' : 'do'} not fit`;
+  if (rows > 0 && filteredOrSorted) {
+    return [
+      `Nothing was pasted: ${doNotFit(rows, 0)} below the rows shown${cols > 0 ? `, and ${doNotFit(0, cols)}` : ''}.`,
+      'Reset the view to see every row in its own order, then paste again.',
+      ...(cols > 0 ? [`A sheet has at most ${SHEET_LIMITS.maxCols} columns. Copy fewer cells, or paste further left.`] : []),
+    ].join(' ');
+  }
+  const limits = countRowsAndCols(rows > 0 ? SHEET_LIMITS.maxRows : 0, cols > 0 ? SHEET_LIMITS.maxCols : 0);
+  const where = [...(rows > 0 ? ['higher up'] : []), ...(cols > 0 ? ['further left'] : [])].join(' or ');
+  return `Nothing was pasted: ${doNotFit(rows, cols)}. A sheet has at most ${limits}. Copy fewer cells, or paste ${where}.`;
+}
 
 /**
  * Computes the cell mutations for pasting either an internal formula-carrying
  * payload or external TSV text starting at `(targetVisibleRow, targetCol)`.
+ * Every cell that holds something is written, on new rows and columns where the
+ * sheet ends too early, or the paste is refused: it is never written in part.
  */
 export function buildPastePlan(args: {
   snapshot: SheetSnapshotV1;
@@ -166,43 +191,66 @@ export function buildPastePlan(args: {
   targetMembers?: SheetSelection['members'];
   text: string;
   internal?: InternalClipboardPayload | null;
+  /** A new row has no place of its own in a filtered or sorted view, so none is added there. */
+  filteredOrSorted?: boolean;
 }): PastePlanResult {
-  const { snapshot, visibleRowIndices, targetVisibleRow, targetCol, text, internal } = args;
+  const { targetVisibleRow, targetCol, targetMembers, text, internal, filteredOrSorted = false } = args;
   const matrix: Array<Array<CellRawValue | null>> = internal
     ? internal.matrix
     : parseTsvMatrix(text).map((row) => row.map((s) => s));
 
   if (matrix.length === 0) {
-    return { ok: true, updates: {}, endVisibleRow: targetVisibleRow, endCol: targetCol, clipped: false };
+    return { ok: true, updates: {}, endVisibleRow: targetVisibleRow, endCol: targetCol, grow: { rows: [], cols: [] } };
   }
 
+  // Blank cells past the end of the sheet need no room.
+  let height = 0;
+  let width = 0;
+  matrix.forEach((row, dr) => row.forEach((value, dc) => {
+    if (value === null || value === undefined || value === '') return;
+    height = dr + 1;
+    width = Math.max(width, dc + 1);
+  }));
+  const { rows: oldRows, cols: oldCols } = args.snapshot;
+  const grow: { rows: string[]; cols: string[] } = { rows: [], cols: [] };
+  if (targetMembers) {
+    if (matrix.length > targetMembers.rows.length || matrix.some((row) => row.length > targetMembers.cols.length)) {
+      return { ok: false, reason: 'NO_ROOM', message: 'The selection changed. Select where to paste again.' };
+    }
+  } else {
+    const moreRows = Math.max(0, targetVisibleRow + height - args.visibleRowIndices.length);
+    const moreCols = Math.max(0, targetCol + width - oldCols.length);
+    const overRows = filteredOrSorted ? moreRows : Math.max(0, oldRows.length + moreRows - SHEET_LIMITS.maxRows);
+    const overCols = Math.max(0, oldCols.length + moreCols - SHEET_LIMITS.maxCols);
+    if (overRows > 0 || overCols > 0) {
+      return { ok: false, reason: 'NO_ROOM', message: noRoomMessage(overRows, overCols, filteredOrSorted) };
+    }
+    const rowIds = new Set(oldRows);
+    const colIds = new Set(oldCols);
+    while (grow.rows.length < moreRows) { const id = generateRowId(rowIds); rowIds.add(id); grow.rows.push(id); }
+    while (grow.cols.length < moreCols) { const id = generateColId(colIds); colIds.add(id); grow.cols.push(id); }
+  }
+  // The sheet as it will be, so that formulas can name the new cells too.
+  const snapshot = { ...args.snapshot, rows: [...oldRows, ...grow.rows], cols: [...oldCols, ...grow.cols] };
+  const visibleRowIndices = [...args.visibleRowIndices, ...grow.rows.map((_, i) => oldRows.length + i)];
+
   const updates: Record<string, CellRawValue | null> = {};
-  let clipped = false;
   let maxVR = targetVisibleRow;
   let maxC = targetCol;
 
   let existingPopulated = Object.keys(snapshot.cells).length;
 
   for (let dr = 0; dr < matrix.length; dr += 1) {
-    const vr = args.targetMembers ? args.targetMembers.rows[dr] : targetVisibleRow + dr;
-    if (vr === undefined) {
-      clipped = true;
-      continue;
-    }
+    const vr = targetMembers ? targetMembers.rows[dr]! : targetVisibleRow + dr;
     const srcRow = visibleRowIndices[vr];
-    if (srcRow === undefined || srcRow >= snapshot.rows.length) {
-      clipped = true;
-      continue;
-    }
+    // Only blank rows are left past the end.
+    if (srcRow === undefined || srcRow >= snapshot.rows.length) continue;
     const rowId = snapshot.rows[srcRow]!;
     const srcMatrixRow = matrix[dr]!;
 
     for (let dc = 0; dc < srcMatrixRow.length; dc += 1) {
-      const c = args.targetMembers ? args.targetMembers.cols[dc] : targetCol + dc;
-      if (c === undefined || c >= snapshot.cols.length) {
-        clipped = true;
-        continue;
-      }
+      const c = targetMembers ? targetMembers.cols[dc]! : targetCol + dc;
+      if (c >= snapshot.cols.length) continue;
       const colId = snapshot.cols[c]!;
       const colMeta = snapshot.colMeta[colId];
       const key = cellKey(rowId, colId);
@@ -263,5 +311,5 @@ export function buildPastePlan(args: {
     };
   }
 
-  return { ok: true, updates, endVisibleRow: maxVR, endCol: maxC, clipped };
+  return { ok: true, updates, endVisibleRow: maxVR, endCol: maxC, grow };
 }

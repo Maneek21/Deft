@@ -93,6 +93,7 @@ async function pendingAction(t, action, { agentOwner = false } = {}) {
     '@/lib/auth-context': { useAuth: () => ({ user: { id: 'viewer', role: 'owner' } }) },
     '@/lib/bulk-invite': {},
     '@/lib/buy-seats': {}, '@/components/bulk-invite-panel': {}, './personal-drive-note': {},
+    './general-guests-notice': { GeneralGuestsNotice: () => null },
     '@/components/person-avatar': { PersonAvatar: () => null }, '@/components/ai-badge': { AIBadge: () => null },
     '@/hooks/use-agent-states': { useAgentStates: () => new Map(), useOthersPersonalAgents: () => new Map() }, '@/lib/agent-state': { currentAgentState: () => null },
     '@/lib/settings-request': component('lib/settings-request.ts', {}), '@/components/load-failed': { LoadFailed: () => null },

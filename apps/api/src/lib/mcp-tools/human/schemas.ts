@@ -53,6 +53,11 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
             + ' Use comment_on_task for comments. Keeping the same assignee does not queue work again.';
         next.description = action + ' Assigning an agent employee attempts dispatch. Assignment does not prove completion.';
       }
+      if (next.name === 'events_query') {
+        next.description = 'Read the calendar and connected-tool events you can see that are nearest to now, latest first: 50 unless limit says otherwise. It has no filter by type, source or time. With read:calendar, use calendar_list for a time range.';
+        const input = next.inputSchema;
+        if (isRecordValue(input) && isRecordValue(input.properties)) input.properties = { limit: input.properties.limit };
+      }
       if (next.name === 'message_post') {
         next.description = 'Post to a space or thread as the connected person. Prefer send_message.';
       }

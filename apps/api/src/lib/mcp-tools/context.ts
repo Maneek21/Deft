@@ -48,7 +48,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { calendarDayInZone } from '../task-dates.js';
+import { calendarDayInZone, isValidTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -471,14 +471,17 @@ export async function mergeFreshEmployeeDiscovery(
   return { ...cachedPayload, ...await load(ctx) };
 }
 
-/** The workspace's name and today's date there, read on every call: an owner can change the name and the time zone at any time. */
-async function workspaceNow(orgId: string) {
+/** The workspace's name, its time zone and today's date there, read on every call: an owner can change the name and the time zone at any time. */
+async function workspaceNow(orgId: string, now = new Date()) {
   const [org] = await db
     .select({ id: orgs.id, name: orgs.name, timezone: orgs.timezone })
     .from(orgs)
     .where(eq(orgs.id, orgId))
     .limit(1);
-  return org ? { date: calendarDayInZone(org.timezone), org: { id: org.id, name: org.name } } : null;
+  if (!org) return null;
+  // events_query reads a time without an offset in this zone too.
+  const timeZone = isValidTimezone(org.timezone) ? org.timezone : 'UTC';
+  return { date: calendarDayInZone(timeZone, 0, now), time_zone: timeZone, org: { id: org.id, name: org.name } };
 }
 
 // ─── Main handler ─────────────────────────────────────────────────────────
@@ -626,7 +629,8 @@ export async function platformContext(
 
   try {
     // ─── org + employee + teammates ──────────────────────────────
-    const current = await workspaceNow(ctx.org_id);
+    const now = new Date();
+    const current = await workspaceNow(ctx.org_id, now);
     if (!current) {
       return errorResult(`Org ${ctx.org_id} not found`);
     }
@@ -945,7 +949,6 @@ export async function platformContext(
       ? { installed_modules: [], installed_apps: [], module_discovery: { status: 'unavailable' as const, message: ctx.room?.personal ? PERSONAL_TOOL_REFUSAL : ROOM_GUEST_REFUSAL } }
       : await readEmployeeModuleDiscovery(ctx);
 
-    const now = new Date();
     const payload = {
       generated_at: now.toISOString(),
       ...current,

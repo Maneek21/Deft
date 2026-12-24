@@ -7,7 +7,7 @@ import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
-import { avatarColumn } from '../lib/avatar-address.js';
+import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import {
   users,
@@ -36,6 +36,7 @@ import { env } from '../lib/env.js';
 import { employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
+import { generalGuestsFor, keepGeneralGuests } from '../lib/general-guests.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
@@ -72,6 +73,7 @@ import { readableSpaceSql } from '../lib/space-membership.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { jsonBody } from '../lib/request-body.js';
 import { AssigneeRefusedError, assertStillAssignable } from '../lib/resolve-assignee.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
@@ -1256,6 +1258,47 @@ memberRoutes.get('/invites/email-status', async (c) => {
   } catch (err) {
     console.error('Failed to fetch invite email status:');
     return c.json({ error: 'Failed to fetch invite email status', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/members/general-guests - guests in the workspace's general room nobody decided on yet.
+memberRoutes.get('/general-guests', async (c) => {
+  try {
+    const user = c.get('user');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+    const { guests, ...answer } = await generalGuestsFor(user.org_id, user.id);
+    return c.json({ ...answer, guests: guests.map((guest) => ({ ...guest, avatar_url: avatarFor(c, guest.id, guest.avatar_url) })) });
+  } catch (err) {
+    console.error('Failed to fetch guests in the general room:');
+    return c.json({ error: 'Failed to fetch guests', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// POST /api/members/general-guests/keep - these guests stay, for the whole workspace.
+const keepGuestsSchema = z.object({
+  room_id: z.string().min(1).max(200),
+  guest_ids: z.array(z.string().min(1).max(200)).min(1).max(10_000),
+}).strict();
+memberRoutes.post('/general-guests/keep', async (c) => {
+  try {
+    const user = c.get('user');
+    try {
+      await requireOrgAdminOrOwner(user.org_id, user.id);
+    } catch (err) {
+      return adminForbidden(c, err);
+    }
+    const parsed = keepGuestsSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    const kept = await keepGeneralGuests({ orgId: user.org_id, actorId: user.id, roomId: parsed.data.room_id, guestIds: parsed.data.guest_ids });
+    if (!kept) return c.json({ error: 'The general room has changed. Reload the page.', code: 'ROOM_CHANGED' }, 409);
+    return c.json({ success: true });
+  } catch (err) {
+    console.error('Failed to keep guests in the general room:');
+    return c.json({ error: 'Failed to save your choice', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 

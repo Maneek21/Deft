@@ -29,6 +29,7 @@ import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
 import { emailedFrom, INVITE_VALIDATION_GUIDANCE, isValidInviteEmail } from '@/lib/bulk-invite';
 import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
+import { GeneralGuestsNotice } from './general-guests-notice';
 import { PersonAvatar } from '@/components/person-avatar';
 import { AIBadge } from '@/components/ai-badge';
 import { useAgentStates, useOthersPersonalAgents } from '@/hooks/use-agent-states';
@@ -978,6 +979,9 @@ export default function MembersPage() {
             <BuySeatsLink href={buySeatsHref(seatStatus.buy_seats_url)} />
           </p>
         )}
+
+        {/* The person beside the list may be the one who left the room. */}
+        {isAdmin && (members.length > 0 || directoryFailed) && <GeneralGuestsNotice people={members} onRemoved={(id) => void fetchDetail(id)} />}
 
         {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel

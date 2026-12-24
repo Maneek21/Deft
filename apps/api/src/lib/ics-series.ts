@@ -56,7 +56,7 @@ export const isCancelled = (event: FeedEvent): boolean => /^cancell?ed$/i.test(S
 
 const formats = new Map<string, Intl.DateTimeFormat | null>();
 /** The time zone's formatter, or null when the zone is not a known one. No zone is the host's, as for node-ical. */
-function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | null {
+export function zoneFormat(zone: string | undefined): Intl.DateTimeFormat | null {
   const key = zone ?? '';
   let format = formats.get(key);
   if (format === undefined) {
