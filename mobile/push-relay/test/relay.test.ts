@@ -273,6 +273,29 @@ test('an Apple token that Apple calls expired is made again once', async (t) => 
   assert.equal((await f.push(path, vapid(key))).status, 502);
 });
 
+test('two messages whose Apple token expired at the same moment both arrive, with one new token', async (t) => {
+  let now = Date.now();
+  const f = await start(t, {}, { now: () => now });
+  const key = serverKey();
+  const path = await f.endpoint(key);
+  await f.push(path, vapid(key));
+  const old = f.apple.received[0]!.headers.authorization;
+  now += 25 * 60_000;
+  // Both are with Apple before either has its answer; the second answer comes when the token is already new.
+  let release!: () => void;
+  const expired = { status: 403, body: { reason: 'ExpiredProviderToken' } };
+  f.apple.answers.push(expired, { ...expired, after: new Promise<void>((resolve) => { release = resolve; }) });
+  const second = [f.push(path, vapid(key)), f.push(path, vapid(key))];
+  assert.equal((await Promise.race(second)).status, 201);
+  release();
+  assert.deepEqual((await Promise.all(second)).map((reply) => reply.status), [201, 201]);
+  const used = f.apple.received.slice(1).map((got) => got.headers.authorization);
+  assert.deepEqual(used.slice(0, 2), [old, old]);
+  assert.equal(used.length, 4);
+  assert.notEqual(used[2], old);
+  assert.equal(used[3], used[2], 'the second message uses the token the first one made');
+});
+
 test('2,800 bytes pass and stay within the providers\' 4,096; one more does not, before anything else is looked at', async (t) => {
   const f = await start(t);
   const key = serverKey();
@@ -373,6 +396,21 @@ test('stopping lets a message under way finish and takes no new ones', async (t)
   assert.equal((await pending).status, 503, 'the message got its answer');
   await stopped;
   assert.ok(Date.now() - started < 2000, 'stopping does not wait for idle connections');
+  await assert.rejects(fetch(`${f.base}/health`));
+});
+
+test('stopping does not wait longer than the grace time for a message still under way', async (t) => {
+  const f = await start(t, {}, { providerTimeoutMs: 1500 });
+  const key = serverKey();
+  const path = await f.endpoint(key);
+  f.apple.answers.push({ status: 200, hang: true });
+  const cut = assert.rejects(f.push(path, vapid(key)), 'its connection is closed');
+  while (f.apple.received.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  const started = Date.now();
+  await f.relay.stop(150);
+  const took = Date.now() - started;
+  assert.ok(took >= 140 && took < 1000, `stopped after ${took} ms`);
+  await cut;
   await assert.rejects(fetch(`${f.base}/health`));
 });
 

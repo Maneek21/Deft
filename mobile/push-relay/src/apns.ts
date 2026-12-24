@@ -59,7 +59,7 @@ export class ApnsProvider implements Provider {
     return session;
   }
 
-  private request(message: Outgoing): Promise<Answer> {
+  private request(message: Outgoing, providerToken: string): Promise<Answer> {
     const session = this.session(message.sandbox ? this.options.origins.sandbox : this.options.origins.production);
     const payload = JSON.stringify({
       aps: { alert: { title: 'Deft', body: 'Open Deft to review.' }, 'mutable-content': 1, sound: 'default' },
@@ -69,7 +69,7 @@ export class ApnsProvider implements Provider {
       const stream = session.request({
         [constants.HTTP2_HEADER_METHOD]: 'POST',
         [constants.HTTP2_HEADER_PATH]: `/3/device/${message.token}`,
-        authorization: `bearer ${this.providerToken()}`,
+        authorization: `bearer ${providerToken}`,
         'apns-topic': this.config.topic,
         'apns-push-type': 'alert',
         'apns-priority': '10',
@@ -104,11 +104,12 @@ export class ApnsProvider implements Provider {
 
   async send(message: Outgoing): Promise<Outcome> {
     try {
-      let answer = await this.request(message);
-      if (answer.status === 403 && answer.reason === 'ExpiredProviderToken'
-        && this.token && this.options.now() - this.token.madeAt >= TOKEN_MIN_AGE_MS) {
-        this.token = null;
-        answer = await this.request(message);
+      const used = this.providerToken();
+      let answer = await this.request(message, used);
+      if (answer.status === 403 && answer.reason === 'ExpiredProviderToken') {
+        // Another message may have made a new token while this one was under way; then that one is used.
+        if (this.token?.value === used && this.options.now() - this.token.madeAt >= TOKEN_MIN_AGE_MS) this.token = null;
+        if (this.token?.value !== used) answer = await this.request(message, this.providerToken());
       }
       return outcome(answer);
     } catch (error) {

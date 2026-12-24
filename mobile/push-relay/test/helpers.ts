@@ -33,7 +33,7 @@ export const listen = (server: Server | Http2Server) => new Promise<string>((res
 });
 
 export type Received = { path: string; headers: Record<string, unknown>; body: Record<string, any> };
-export type FakeAnswer = { status: number; body?: object; headers?: Record<string, string>; hang?: boolean };
+export type FakeAnswer = { status: number; body?: object; headers?: Record<string, string>; hang?: boolean; after?: Promise<void> };
 
 /** Apple over cleartext HTTP/2: checks the relay's own token like Apple does, then gives the queued answer. */
 export async function fakeApple(t: TestContext) {
@@ -46,12 +46,13 @@ export async function fakeApple(t: TestContext) {
     let text = '';
     stream.on('error', () => {});
     stream.on('data', (chunk) => { text += chunk; });
-    stream.on('end', () => {
+    stream.on('end', async () => {
       received.push({ path: String(headers[':path']), headers, body: JSON.parse(text) });
       const [head, claims, signature] = String(headers.authorization).replace(/^bearer /, '').split('.');
       const good = verify('sha256', Buffer.from(`${head}.${claims}`), { key: appleKeys.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature!, 'base64url'));
       const answer = good ? answers.shift() ?? { status: 200 } : { status: 403, body: { reason: 'InvalidProviderToken' } };
       if (answer.hang) return;
+      await answer.after;
       stream.respond({ ':status': answer.status, ...answer.headers });
       stream.end(answer.body ? JSON.stringify(answer.body) : '');
     });
