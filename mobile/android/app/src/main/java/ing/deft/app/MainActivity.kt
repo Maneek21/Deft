@@ -416,6 +416,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Another app answers the question for a file. It must not be able to name one of this app's own. */
+    private fun isAnotherAppsFile(file: Uri) = file.scheme == "content" && file.authority?.substringAfterLast('@')?.startsWith(packageName) == false
+
     private var chosenFiles: ValueCallback<Array<Uri>>? = null
     private var photo: Uri? = null
     private val fileRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -423,8 +426,8 @@ class MainActivity : ComponentActivity() {
         val several = data?.clipData
         val files = when {
             result.resultCode != RESULT_OK -> null
-            several != null -> Array(several.itemCount) { several.getItemAt(it).uri }
-            data?.data != null -> arrayOf(data.data!!)
+            several != null -> (0 until several.itemCount).mapNotNull { several.getItemAt(it).uri }.filter(::isAnotherAppsFile).toTypedArray()
+            data?.data != null -> listOfNotNull(data.data).filter(::isAnotherAppsFile).toTypedArray()
             else -> photo?.let { arrayOf(it) }
         }
         chosenFiles?.onReceiveValue(files)
