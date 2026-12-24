@@ -22,10 +22,12 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         Server.saved = before
     }
 
-    private func page(_ address: String, _ html: String = "<p>page</p>") async -> WKWebView {
+    private func page(_ address: String, _ html: String = "<p>page</p>", print: (() async -> Void)? = nil) async -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        Bridge(origin: saved).attach(to: configuration)
+        let bridge = Bridge(origin: saved)
+        bridge.onPrint = print
+        bridge.attach(to: configuration)
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = self
         let loaded = expectation(description: address)
@@ -95,6 +97,38 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         }
     }
 
+    // ---- Printing
+
+    func testPrintOpensThePanelBetweenThePagesEvents() async throws {
+        var panels = 0
+        let web = await page("https://acme.deft.ing/", print: {
+            panels += 1
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        })
+        let events = try await run(web, """
+            const seen = [];
+            window.onbeforeprint = () => seen.push('before');
+            const after = new Promise((resolve) => addEventListener('afterprint', () => { seen.push('after'); resolve(); }));
+            window.print(); window.print(); seen.push('open');
+            await after;
+            return seen.join(' ')
+            """)
+        XCTAssertEqual(events, "before open after")
+        XCTAssertEqual(panels, 1)
+    }
+
+    func testOnlyThePageOfTheSavedServerCanPrint() async throws {
+        var panels = 0
+        let elsewhere = await page("https://deft.ing/", print: { panels += 1 })
+        let web = await page("https://acme.deft.ing/", "<iframe srcdoc='<p>frame</p>'></iframe>", print: { panels += 1 })
+        let send = "try { await webkit.messageHandlers.deftNative.postMessage({ print: true }); return 'printed' } catch (error) { return 'refused' }"
+        let other = try await run(elsewhere, send)
+        XCTAssertEqual(other, "refused")
+        let frame = try await run(web, "return await document.querySelector('iframe').contentWindow.eval(\"(async () => { \(send) })()\")")
+        XCTAssertEqual(frame, "refused")
+        XCTAssertEqual(panels, 0)
+    }
+
     // ---- Keys and notifications
 
     private var record: PushRecord {
@@ -137,6 +171,52 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         XCTAssertNil(readContent(received, record: record))
     }
 
+    func testATapOpensOnlyAnAddressThatWasEncrypted() throws {
+        let record = record, start = "\(saved)\(defaultPage)"
+        let received = UNMutableNotificationContent()
+        received.userInfo = ["d": try encrypt(#"{"url":"/chat/1"}"#, for: record.keys)]
+        let info = try XCTUnwrap(readContent(received, record: record)).userInfo
+        XCTAssertEqual(tappedPage(info, record: record, saved: saved), "\(saved)/chat/1")
+        XCTAssertEqual(tappedPage(info, record: nil, saved: saved), start, "signed out")
+        XCTAssertEqual(tappedPage(info, record: record, saved: Origin("https://other.deft.ing")!), "https://other.deft.ing\(defaultPage)")
+        // The same server, but the address stands outside the encryption, with or without somebody's proof.
+        XCTAssertEqual(tappedPage([NotificationKey.url: "/chat/2", NotificationKey.origin: saved.description], record: record, saved: saved), start)
+        var changed = info
+        changed[NotificationKey.url] = "/chat/2"
+        XCTAssertEqual(tappedPage(changed, record: record, saved: saved), start)
+        // Encrypted, but somewhere else.
+        received.userInfo = ["d": try encrypt(#"{"url":"https://example.org/"}"#, for: record.keys)]
+        XCTAssertEqual(tappedPage(try XCTUnwrap(readContent(received, record: record)).userInfo, record: record, saved: saved), start)
+    }
+
+    func testTheExtensionAnswersOnce() async throws {
+        let record = record
+        try PushStore.save(record)
+        let received = UNMutableNotificationContent()
+        received.body = "Open Deft to review."
+        received.userInfo = ["d": try encrypt(#"{"body":"Bread is ready"}"#, for: record.keys), NotificationKey.url: "/put-there-by-someone-else"]
+        for _ in 1...50 {
+            let service = NotificationService()
+            let lock = NSLock()
+            nonisolated(unsafe) var answers: [UNNotificationContent] = []
+            let out = expectation(description: "time is out")
+            out.expectedFulfillmentCount = 4
+            for _ in 1...4 {
+                DispatchQueue.global().async {
+                    service.serviceExtensionTimeWillExpire()
+                    out.fulfill()
+                }
+            }
+            service.didReceive(UNNotificationRequest(identifier: "1", content: received, trigger: nil)) { content in lock.withLock { answers.append(content) } }
+            service.serviceExtensionTimeWillExpire()
+            await fulfillment(of: [out], timeout: 10)
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let all = lock.withLock { answers }
+            XCTAssertEqual(all.count, 1)
+            XCTAssertNil(all.first?.userInfo[NotificationKey.url], "whatever it had time for")
+        }
+    }
+
     /// The sender's side of RFC 8291, to have a message for these keys.
     private func encrypt(_ text: String, for keys: PushKeys) throws -> String {
         let sender = P256.KeyAgreement.PrivateKey(), salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
@@ -177,8 +257,10 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         let message = try encrypt(#"{"title":"Robin Example","body":"Bread is ready"}"#, for: PushKeys())
         let without = await throughTheExtension(message)
         XCTAssertEqual(without.body, "Open Deft to review.")
+        XCTAssertTrue(without.userInfo.isEmpty)
         try PushStore.save(record)
         let other = await throughTheExtension(message)
         XCTAssertEqual(other.body, "Open Deft to review.")
+        XCTAssertTrue(other.userInfo.isEmpty)
     }
 }

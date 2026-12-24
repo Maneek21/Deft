@@ -28,7 +28,7 @@ const shim = readFileSync(fileURLToPath(new URL('./page-shim.js', import.meta.ur
 const vapid = webpush.generateVAPIDKeys();
 webpush.setVapidDetails('mailto:robin@example.org', vapid.publicKey, vapid.privateKey);
 
-const seen = { devices: [], subscriptions: [], page: null, frame: null, deliveries: [] };
+const seen = { devices: [], subscriptions: [], page: null, frame: null, deliveries: [], documents: [] };
 let offline = false;
 let goTo = null; // where a test wants the page to go next
 
@@ -112,6 +112,7 @@ const front = createServer(async (request, response) => {
         response.writeHead(answer.statusCode, answer.headers);
         return answer.pipe(response);
       }
+      seen.documents.push(pathname);
       const parts = [];
       answer.on('data', (part) => parts.push(part));
       answer.on('end', () => {

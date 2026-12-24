@@ -57,29 +57,54 @@ case "$STEP" in
     ;;
   release)
     build release build -project mobile/ios/Deft.xcodeproj -scheme Deft -configuration Release -destination 'generic/platform=iOS' \
-      -derivedDataPath "$OUT/derived" CODE_SIGNING_ALLOWED=NO
+      -derivedDataPath "$OUT/derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual AD_HOC_CODE_SIGNING_ALLOWED=YES \
+      AppIdentifierPrefix=TEAM123456.
     app="$OUT/derived/Build/Products/Release-iphoneos/Deft.app"
     [ -d "$app/PlugIns/NotificationService.appex" ] && [ -f "$app/PrivacyInfo.xcprivacy" ] || { echo "::error title=Release::a part is missing"; exit 1; }
     if plutil -p "$app/Info.plist" | grep -E "NSAppTransportSecurity|ui-test-token|localhost"; then echo "::error title=Release::a test setting is in it"; exit 1; fi
+    # Signed for nobody, to see the entitlements as Xcode makes them out of the settings.
+    for part in "$app" "$app/PlugIns/NotificationService.appex"; do
+      codesign -d --entitlements - --xml "$part" 2> /dev/null > "$OUT/entitlements.plist"
+      python3 - "$OUT/entitlements.plist" "$part" <<'PY'
+import plistlib, sys
+found = plistlib.load(open(sys.argv[1], 'rb'))
+app = sys.argv[2].endswith('.app')
+print(sys.argv[2].rsplit('/', 1)[1], found)
+# One group, so it is the default for the Keychain in both. Only the app registers with Apple.
+wanted = {'keychain-access-groups': ['TEAM123456.ing.deft.app.shared'], 'aps-environment': 'production' if app else None}
+for name, value in wanted.items():
+    if found.get(name) != value:
+        sys.exit(f'::error title=Release::{name} is {found.get(name)}, not {value}')
+PY
+    done
+    if grep -rl DeftKeychainGroup "$app"; then echo "::error title=Release::the Keychain group is named in it"; exit 1; fi
     plutil -p "$app/Info.plist" | grep -E "Deft|Bundle(Identifier|ShortVersion)"
     ;;
   ui)
     id=$(simulator); start_simulator "$id"
     SIMULATOR="$id" DELIVER=ios mobile/testing/stack.sh start
+    # The browser's first start takes a minute or more; the journey is not about that.
+    xcrun simctl launch "$id" com.apple.mobilesafari > /dev/null; sleep 45
+    xcrun simctl terminate "$id" com.apple.mobilesafari || true
     xcrun simctl io "$id" recordVideo --codec h264 --force "$OUT/results/ios.mp4" > /dev/null 2>&1 &
     recorder=$!
     status=0
     # Which test runs and how far it is, while it runs; and an end before the job's own, so there are always results.
     touch "$OUT/results/ui.log"
     tail -f "$OUT/results/ui.log" | grep --line-buffered -E "^Test Case|error: |    t = .*(Tap|Type|Wait|Open|Activate|Launch|Terminate|idle|Swipe|Press)" | cut -c1-220 &
-    (sleep 1140; pkill -INT xcodebuild) &
+    # Its output goes nowhere: whatever holds a step's output open keeps the step from ending.
+    (for _ in $(seq 360); do sleep 5; done; pkill -INT xcodebuild) > /dev/null 2>&1 < /dev/null &
+    watchdog=$!
+    trap 'kill "$watchdog" 2> /dev/null || true' EXIT
     build ui test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
-      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 180 -resultBundlePath "$OUT/ui.xcresult" || status=1
+      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 -resultBundlePath "$OUT/ui.xcresult" || status=1
+    kill "$watchdog" 2> /dev/null || true
     pkill -f "tail -f $OUT/results/ui.log" || true
     kill -INT "$recorder"; wait "$recorder" 2>/dev/null || true
     xcrun xcresulttool export attachments --path "$OUT/ui.xcresult" --output-path "$OUT/attachments" > /dev/null || true
     report "$OUT/ui.xcresult" "iPhone UI tests" || status=1
     python3 mobile/testing/ios-results.py --pictures "$OUT/attachments" "$OUT/results/screens" || true
+    python3 mobile/testing/ios-results.py --print "$OUT/results/screens" || true
     echo "Lines the notification extension wrote to the simulator's log (0: the system never started it):" \
       "$(xcrun simctl spawn "$id" log show --last 25m --style compact --predicate 'process == "NotificationService"' 2>/dev/null | grep -c NotificationService || true)"
     cp -R "$LOGS" "$OUT/results/server-logs" || true

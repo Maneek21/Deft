@@ -1,9 +1,24 @@
 """Counts and failures of an Xcode result bundle as annotations, or its pictures under their own names."""
+import base64
 import json
 import pathlib
 import shutil
 import subprocess
 import sys
+
+if sys.argv[1] == '--print':
+    # Small copies in the job's log, for whoever can read that and not the artifacts. The person in them is made up.
+    for path in sorted(pathlib.Path(sys.argv[2]).glob('*.png')):
+        small = path.with_suffix('.jpg')
+        subprocess.run(['sips', '-Z', '1000', '-s', 'format', 'jpeg', '-s', 'formatOptions', '55', path, '--out', small],
+                       check=True, stdout=subprocess.DEVNULL)
+        text = base64.b64encode(small.read_bytes()).decode()
+        small.unlink()
+        print(f'::group::picture {path.stem}')
+        for at in range(0, len(text), 4000):
+            print(f'picture {path.stem} {text[at:at + 4000]}')
+        print('::endgroup::')
+    sys.exit()
 
 if sys.argv[1] == '--pictures':
     source, target = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
@@ -37,6 +52,7 @@ def walk(node):
             for text in messages(node):
                 line = text[:900].replace('\n', ' ')
                 print(f"::error title={title} {node['name']}::{line}")
+                print(text)
         return
     for child in node.get('children', []):
         walk(child)

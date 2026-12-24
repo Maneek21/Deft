@@ -40,6 +40,30 @@
     document.body.appendChild(element);
     return element;
   };
+  // Files and printing as the web app does them. The iPhone's journey uses these.
+  const printed = [];
+  for (const name of ['beforeprint', 'afterprint']) addEventListener(name, () => printed.push(name));
+  const moreButtons = () => [
+    button('Test file', 300, () => {
+      const url = URL.createObjectURL(new Blob(['2 loaves of rye\n1 sourdough\n'], { type: 'text/plain' }));
+      const link = Object.assign(document.createElement('a'), { href: url, download: 'Shopping list.txt', rel: 'noopener' });
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }),
+    button('Test print', 340, () => window.print()),
+    linkFrame(380),
+  ];
+  // The person's own tap on a link in a frame.
+  const linkFrame = (top) => {
+    const frame = document.createElement('iframe');
+    frame.title = 'Test frame';
+    frame.style.cssText = `position:fixed;right:4px;top:${top}px;z-index:99999;width:130px;height:44px;border:1px solid #000;background:#fff`;
+    frame.srcdoc = '<body style="margin:0"><a href="https://localhost:4020/" target="_blank" style="display:block;padding:12px;font:12px sans-serif">Test frame link</a>';
+    document.body.appendChild(frame);
+    return frame;
+  };
   let shown = [];
   const drawButtons = () => {
     // Only while signed in, on the start page, so they are never over the message box.
@@ -50,6 +74,7 @@
         button('Test bad key', 220, () => run(() => window.deftApp.call('push.enable', { applicationServerKey: 'AAAA' }))),
         button('Test other site', 260, () => { location.href = '/__test/away'; }),
       ];
+      if (window.deftApp.platform === 'ios') shown.push(...moreButtons());
     } else if (!wanted) {
       shown.forEach((element) => element.remove());
       shown = [];
@@ -89,6 +114,7 @@
       visible: view ? { top: Math.round(view.offsetTop), height: Math.round(view.height) } : null,
       composer: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
       push: pushState,
+      printed,
       error,
     };
     const text = JSON.stringify(now);

@@ -96,16 +96,20 @@ final class JourneyTests: XCTestCase {
         picture("08-notification")
         shown.tap()
         waitForPage("the inbox") { self.path($0).hasPrefix("/inbox") }
+        findOnPage("Nothing is waiting on you.")
         picture("09-after-the-tap")
     }
 
     func test07TapANotificationFromAColdStart() {
         app.activate()
         push("Order for Saturday", url: "/settings/profile", tag: "cold")
+        let before = documents().count
         app.terminate()
         XCTAssertEqual(app.state, .notRunning)
         find(notification("Order for Saturday"), 20).tap()
         waitForPage("the profile page") { self.path($0).hasPrefix("/settings/profile") }
+        findOnPage("Work identity")
+        XCTAssertEqual(Array(documents().dropFirst(before)), ["/settings/profile"], "no other page was loaded first")
         picture("10-after-a-cold-start")
         XCTAssertNotNil(subscription(page()), "still signed in and subscribed")
     }
@@ -138,25 +142,66 @@ final class JourneyTests: XCTestCase {
         picture("12-another-site")
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
+        // From a frame it takes the person's own tap.
+        find(app.webViews.links["Test frame link"], 30).tap()
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue)")
+        app.activate()
+        XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
     }
 
     func test11DarkAndLight() {
         app.activate()
-        let dark = page()["dark"] as? Bool ?? false
-        helper("/__test/dark", ["dark": !dark])
-        waitForPage("the other mode") { $0["dark"] as? Bool == !dark }
-        Thread.sleep(forTimeInterval: 1.5)
-        picture(dark ? "13-light" : "13-dark")
-        helper("/__test/dark", ["dark": dark])
-        waitForPage("the first mode again") { $0["dark"] as? Bool == dark }
+        picture("13-light")
+        setDark(true)
+        picture("14-dark")
+        XCTAssertLessThan(brightnessBehindTheClock(), 0.25, "the strip is dark, as the page")
+        setDark(false)
+        XCTAssertGreaterThan(brightnessBehindTheClock(), 0.75, "the strip is light, as the page")
     }
 
-    func test12OfflineAndTryAgain() {
+    func test12DownloadAFile() {
+        app.activate()
+        openPage("/dashboard")
+        find(app.webViews.buttons["Test file"], 30).tap()
+        find(text(app, "2 loaves of rye"), 30)
+        find(text(app, "Shopping list"))
+        picture("15-file-in-quick-look")
+        close()
+        find(app.webViews.buttons["Test file"])
+        XCTAssertTrue(path(page()).hasPrefix("/dashboard"), "the page stayed")
+    }
+
+    func test13Print() {
+        app.activate()
+        openPage("/dashboard")
+        find(app.webViews.buttons["Test print"], 30).tap()
+        waitForPage("beforeprint") { $0["printed"] as? [String] == ["beforeprint"] }
+        find(text(app, "Printer"), 30)
+        Thread.sleep(forTimeInterval: 3) // The small pages are drawn.
+        picture("16-print-panel")
+        close()
+        waitForPage("afterprint") { $0["printed"] as? [String] == ["beforeprint", "afterprint"] }
+    }
+
+    func test14Landscape() {
+        app.activate()
+        openPage("/inbox")
+        findOnPage("Nothing is waiting on you.")
+        turn(.landscapeLeft)
+        picture("17-landscape")
+        turn(.portrait)
+    }
+
+    func test15OfflineAndTryAgain() {
         app.activate()
         helper("/__test/offline", ["offline": true])
         helper("/__test/go", ["path": "/inbox"])
         find(app.staticTexts["Deft can’t be reached"], 40)
-        picture("14-offline")
+        picture("18-offline")
+        turn(.landscapeLeft)
+        reach(app.buttons["Change address"])
+        picture("19-offline-landscape")
+        turn(.portrait)
         app.buttons["Try again"].tap()
         Thread.sleep(forTimeInterval: 1.5)
         find(app.staticTexts["Deft can’t be reached"], 40)
@@ -166,7 +211,23 @@ final class JourneyTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Deft can’t be reached"].exists)
     }
 
-    func test13SignOut() {
+    func test16OfflineWithTheLargestText() {
+        helper("/__test/offline", ["offline": true])
+        launchWithTheLargestText()
+        find(app.staticTexts["Deft can’t be reached"], 40)
+        picture("20-offline-largest-text")
+        turn(.landscapeLeft)
+        reach(app.buttons["Change address"])
+        picture("21-offline-largest-text-landscape")
+        turn(.portrait)
+        helper("/__test/offline", ["offline": false])
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        waitForPage("the start page") { self.path($0).hasPrefix("/dashboard") }
+    }
+
+    func test17SignOut() {
         app.activate()
         push("Shown before signing out", url: "/", tag: "last")
         XCUIDevice.shared.press(.home)
@@ -179,7 +240,11 @@ final class JourneyTests: XCTestCase {
         waitForPage("sign-in page, no subscription") {
             self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil
         }
-        picture("15-signed-out")
+        picture("22-signed-out")
+        setDark(true)
+        picture("23-sign-in-dark")
+        XCTAssertLessThan(brightnessBehindTheClock(), 0.25, "the strip is dark, as the page")
+        setDark(false)
         openNotificationCentre()
         XCTAssertFalse(notification("Shown before signing out").waitForExistence(timeout: 3), "shown notifications are gone")
         // The server may not know yet. iOS shows what Apple still delivers, but without keys nobody can read it.
@@ -189,7 +254,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 12))
     }
 
-    func test14NewKeysAfterSigningInAgainAndANewAddressClearsAll() {
+    func test18NewKeysAfterSigningInAgain() {
         app.activate()
         find(text(app, "Sign in to your workspace"), 30)
         signIn()
@@ -201,24 +266,91 @@ final class JourneyTests: XCTestCase {
         let first = all.first?["keys"] as? [String: String], last = all.last?["keys"] as? [String: String]
         XCTAssertNotEqual(first?["p256dh"], last?["p256dh"])
         XCTAssertNotEqual(first?["auth"], last?["auth"])
+    }
 
+    func test19ANewAddressClearsAll() {
         // The way a person finds it: hold the app's icon.
         XCUIDevice.shared.press(.home)
         let icon = phone.icons["Deft"].firstMatch
         find(icon).press(forDuration: 1.5)
         find(phone.buttons["Change address"]).tap()
         find(app.staticTexts["Change workspace address?"])
-        picture("16-change-address")
+        picture("24-change-address")
         app.alerts.buttons["Change"].tap()
         find(app.staticTexts["Welcome to Deft"])
         connect(server)
         // The old session is gone: the same server asks to sign in again.
         find(text(app, "Sign in to your workspace"), 60)
         waitForPage("no subscription") { self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil }
-        picture("17-signed-out-by-the-change")
+        picture("25-signed-out-by-the-change")
+    }
+
+    func test20TheFirstScreenWithTheLargestText() {
+        app.activate()
+        find(app.buttons["Change address"], 30).tap()
+        find(app.staticTexts["Change workspace address?"])
+        app.alerts.buttons["Change"].tap()
+        find(app.staticTexts["Welcome to Deft"])
+        turn(.landscapeLeft)
+        reach(app.buttons["Continue"])
+        picture("26-first-screen-landscape")
+        turn(.portrait)
+        launchWithTheLargestText()
+        find(app.staticTexts["Welcome to Deft"])
+        picture("27-first-screen-largest-text")
+        reach(app.buttons["Continue"])
+        picture("28-first-screen-largest-text-end")
     }
 
     // ---- Tools
+
+    private func documents() -> [String] { seen()["documents"] as? [String] ?? [] }
+
+    /// Something the page shows once it is loaded, and a moment for it to be drawn.
+    private func findOnPage(_ part: String, line: UInt = #line) {
+        find(text(app.webViews.firstMatch, part), 40, line: line)
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// The button in the corner of a screen of iOS itself.
+    private func close(line: UInt = #line) {
+        let names = NSPredicate(format: "label IN {'Done', 'Close', 'Cancel'}")
+        find(app.buttons.matching(names).firstMatch, line: line).tap()
+    }
+
+    private func turn(_ way: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = way
+        Thread.sleep(forTimeInterval: 2)
+    }
+
+    /// Swipes until it can be tapped: it need not fit on the screen, but the screen must scroll to it.
+    private func reach(_ element: XCUIElement, line: UInt = #line) {
+        find(element, line: line)
+        for _ in 1...5 where !(element.isHittable && app.frame.contains(element.frame)) { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(element.isHittable && app.frame.contains(element.frame), "\(element) at \(element.frame) in \(app.frame)", line: line)
+    }
+
+    private func launchWithTheLargestText() {
+        app.terminate()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+    }
+
+    private func setDark(_ dark: Bool) {
+        helper("/__test/dark", ["dark": dark])
+        waitForPage(dark ? "dark" : "light") { $0["dark"] as? Bool == dark }
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// 0 is black, 1 is white: a point left of the clock, where the page does not reach.
+    private func brightnessBehindTheClock() -> CGFloat {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
+        var point: [UInt8] = [0]
+        let one = CGContext(data: &point, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+        guard let part = image.cropping(to: CGRect(x: image.width / 30, y: image.height / 30, width: 1, height: 1)) else { return -1 }
+        one?.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return CGFloat(point[0]) / 255
+    }
 
     private var messageBox: XCUIElement {
         app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Message #' AND elementType IN %@",
@@ -239,7 +371,7 @@ final class JourneyTests: XCTestCase {
 
     @discardableResult
     private func find(_ element: XCUIElement, _ seconds: TimeInterval = 15, line: UInt = #line) -> XCUIElement {
-        if !element.waitForExistence(timeout: seconds) { XCTFail("not on the screen: \(element); page: \(page())", line: line) }
+        if !element.waitForExistence(timeout: seconds) { XCTFail("not on the screen: \(element); page: \(page()); app: \(app.debugDescription.prefix(6000))", line: line) }
         return element
     }
 

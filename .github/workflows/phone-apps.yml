@@ -193,7 +193,7 @@ jobs:
     if: ${{ !endsWith(github.ref_name, '-android') }}
     needs: [deft, ios-build]
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       DATABASE_URL: postgres://postgres@localhost:5432/deft_phone
       LOGS: /tmp/deft-phone-logs
