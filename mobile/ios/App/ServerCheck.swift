@@ -5,8 +5,8 @@ enum ServerAnswer: Equatable {
     case moved(Origin)
 }
 
-/// Asks an address whether a Deft server is there.
-final class ServerCheck: NSObject, URLSessionTaskDelegate {
+/// Asks an address whether a Deft server is there. Where it leads is told to the person, not chosen for them.
+final class ServerCheck: NoRedirects {
     private enum Page {
         case found(Data), elsewhere(Origin), missing
     }
@@ -51,12 +51,6 @@ final class ServerCheck: NSObject, URLSessionTaskDelegate {
     private static func isHealth(_ data: Data) -> Bool {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return json["status"] as? String == "ok" && json["release"] != nil && json["schema_head"] != nil
-    }
-
-    /// Never followed: where an address leads is told to the person, not chosen for them.
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }
 

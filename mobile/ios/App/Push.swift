@@ -8,6 +8,7 @@ struct BridgeError: Error, Equatable {
 
     static let unavailable = BridgeError(code: "PUSH_UNAVAILABLE", message: "This app was built without notifications.")
     static let noToken = BridgeError(code: "PUSH_UNAVAILABLE", message: "This phone could not be registered for notifications.")
+    static let stopped = BridgeError(code: "PUSH_UNAVAILABLE", message: "Notifications were turned off, or the server changed, before this was done.")
     static let denied = BridgeError(code: "PERMISSION_DENIED", message: "Notifications are not allowed for Deft on this phone.")
     static let relay = BridgeError(code: "RELAY_FAILED", message: "The notification service did not answer as expected. Try again later.")
     static let badKey = BridgeError(code: "BAD_PARAMS", message: "applicationServerKey must be a P-256 public key in base64url.")
@@ -48,7 +49,16 @@ final class Push {
         set { UserDefaults.standard.set(newValue, forKey: "push_changed") }
     }
 
+    /// Asks the person and asks the relay. The unit tests put their own answers here.
+    var ask: () async -> Bool = {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) == true
+    }
+    var register = Relay.register
+
     private var waiting: [UUID: CheckedContinuation<String?, Never>] = [:]
+    /// The calls of `enable` that have no answer yet, and the work of the last one: the next waits for it.
+    private var calls: [UUID: CheckedContinuation<[String: Any], Error>] = [:]
+    private var last: Task<Void, Never>?
     /// Goes up with every `disable`, so a subscription that was still being made is thrown away.
     private var generation = 0
 
@@ -68,20 +78,38 @@ final class Push {
         PushStore.load().flatMap { $0.origin == origin.description ? $0 : nil }
     }
 
+    /// One at a time, in the order of the calls. `disable` ends all of them at once.
     func enable(_ applicationServerKey: String, for origin: Origin) async throws -> [String: Any] {
         guard WebPush.isPublicKey(Data(base64URL: applicationServerKey)) else { throw BridgeError.badKey }
         guard let relay = BuildSetting.relay else { throw BridgeError.unavailable }
-        let started = generation
-        let center = UNUserNotificationCenter.current()
-        guard (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) == true else { throw BridgeError.denied }
-        guard let token = await deviceToken() else { throw BridgeError.noToken }
+        let id = UUID(), started = generation, before = last
+        return try await withCheckedThrowingContinuation { continuation in
+            calls[id] = continuation
+            last = Task {
+                await before?.value
+                let result: Result<[String: Any], Error>
+                do { result = .success(try await subscribe(applicationServerKey, for: origin, at: relay, started)) } catch { result = .failure(error) }
+                calls.removeValue(forKey: id)?.resume(with: result)
+            }
+        }
+    }
+
+    private func subscribe(_ applicationServerKey: String, for origin: Origin, at relay: Origin, _ started: Int) async throws -> [String: Any] {
+        // The person may sign out or choose another server during each wait.
+        func goOn() throws { guard started == generation, Server.saved == origin else { throw BridgeError.stopped } }
+        try goOn()
+        let allowed = await ask()
+        try goOn()
+        guard allowed else { throw BridgeError.denied }
+        let token = await deviceToken()
+        try goOn()
+        guard let token else { throw BridgeError.noToken }
         if let record = record(for: origin), record.token == token, record.applicationServerKey == applicationServerKey {
             return record.subscription
         }
         let keys = PushKeys()
-        let endpoint = try await register(token, applicationServerKey, at: relay)
-        // The person may have signed out or chosen another server while the relay answered.
-        guard started == generation, Server.saved == origin else { throw BridgeError.noToken }
+        let endpoint = try await register(token, applicationServerKey, relay)
+        try goOn()
         let record = PushRecord(origin: origin.description, endpoint: endpoint, token: token, applicationServerKey: applicationServerKey, keys: keys)
         do { try PushStore.save(record) } catch {
             NSLog("The push keys could not be kept: %ld", (error as NSError).code)
@@ -91,23 +119,15 @@ final class Push {
         return record.subscription
     }
 
-    private func register(_ token: String, _ applicationServerKey: String, at relay: Origin) async throws -> String {
-        var request = URLRequest(url: URL(string: "\(relay)/v1/devices")!, timeoutInterval: 15)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "platform": "apns", "token": token, "sandbox": BuildSetting.sandbox, "application_server_key": applicationServerKey,
-        ] as [String: Any])
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 201,
-              let endpoint = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["endpoint"] as? String,
-              Origin(endpoint) == relay, endpoint.hasPrefix("\(relay)/v1/push/") else { throw BridgeError.relay }
-        return endpoint
-    }
-
     /// Forgets everything on this phone.
     func disable() {
         generation += 1
+        last?.cancel()
+        last = nil
+        let (stopped, untold) = (calls.values, waiting.values)
+        (calls, waiting) = ([:], [:])
+        stopped.forEach { $0.resume(throwing: BridgeError.stopped) }
+        untold.forEach { $0.resume(returning: nil) }
         PushStore.clear()
         changed = false
         UIApplication.shared.unregisterForRemoteNotifications()

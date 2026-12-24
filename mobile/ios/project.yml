@@ -52,7 +52,6 @@ targets:
         DeftPushRelay: $(DEFT_PUSH_RELAY)
         DeftTestDeviceToken: $(DEFT_TEST_DEVICE_TOKEN)
         DeftApsEnvironment: $(DEFT_APS_ENVIRONMENT)
-        DeftKeychainGroup: $(AppIdentifierPrefix)ing.deft.app.shared
     entitlements:
       path: Generated/App.entitlements
       properties:
@@ -80,7 +79,6 @@ targets:
         CFBundleDisplayName: Deft
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        DeftKeychainGroup: $(AppIdentifierPrefix)ing.deft.app.shared
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

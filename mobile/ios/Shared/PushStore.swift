@@ -15,15 +15,15 @@ struct PushRecord: Codable, Equatable {
     }
 }
 
-/// The record in the Keychain, in the group the app shares with its notification extension. It is readable once the
-/// phone was unlocked after a restart, because notifications arrive while it is locked, and it never leaves this phone.
+/// The record in the Keychain. The one group in the entitlements is the default for the app and its notification
+/// extension, so no group is named here. The record is readable once the phone was unlocked after a restart, because
+/// notifications arrive while it is locked, and it never leaves this phone.
 enum PushStore {
     private static var item: [CFString: Any] {
         [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: "ing.deft.app.push",
             kSecAttrAccount: "subscription",
-            kSecAttrAccessGroup: Bundle.main.object(forInfoDictionaryKey: "DeftKeychainGroup") as? String ?? "",
             kSecUseDataProtectionKeychain: true,
         ]
     }
