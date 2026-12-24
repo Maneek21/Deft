@@ -40,6 +40,42 @@
     document.body.appendChild(element);
     return element;
   };
+  // What the Android app adds to its web view: files the page made, printing, and choosing a picture.
+  const prints = { before: 0, after: 0 };
+  addEventListener('beforeprint', () => { prints.before += 1; });
+  addEventListener('afterprint', () => { prints.after += 1; });
+  let chosen = null;
+  const madeFile = (text, set) => { // As Deft does it: a link that is never in the page, withdrawn at once.
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    Object.assign(link, set);
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+  const onThenOff = async () => {
+    const { applicationServerKey } = await (await fetch('/__test/setup')).json();
+    const on = window.deftApp.call('push.enable', { applicationServerKey });
+    await window.deftApp.call('push.disable');
+    await on;
+  };
+  const androidButtons = () => [
+    button('Test on then off', 300, () => run(onThenOff)),
+    button('Test download', 340, () => madeFile('One loaf of bread.\n'.repeat(50_000), { download: 'prices:may.txt' })),
+    button('Test open file', 380, () => madeFile('A note to look at.', { target: '_blank' })),
+    button('Test print', 420, () => window.print()),
+    button('Test other form', 460, () => {
+      const form = Object.assign(document.createElement('form'), { method: 'post', action: 'http://localhost:4020/form' });
+      form.append(Object.assign(document.createElement('input'), { name: 'secret', value: 'bread' }));
+      document.body.append(form);
+      form.submit();
+    }),
+    button('Test photo', 500, () => {
+      const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
+      input.onchange = () => { chosen = { type: input.files[0]?.type, size: input.files[0]?.size }; };
+      input.click();
+    }),
+  ];
+
   let shown = [];
   const drawButtons = () => {
     // Only while signed in, on the start page, so they are never over the message box.
@@ -49,6 +85,7 @@
         button('Test alerts on', 180, () => run(subscribe)),
         button('Test bad key', 220, () => run(() => window.deftApp.call('push.enable', { applicationServerKey: 'AAAA' }))),
         button('Test other site', 260, () => { location.href = '/__test/away'; }),
+        ...(window.deftApp.platform === 'android' ? androidButtons() : []),
       ];
     } else if (!wanted) {
       shown.forEach((element) => element.remove());
@@ -90,6 +127,7 @@
       composer: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
       push: pushState,
       error,
+      ...(window.deftApp?.platform === 'android' ? { prints, chosen, loaded: performance.timeOrigin } : {}),
     };
     const text = JSON.stringify(now);
     if (text !== last) { last = text; void post('/__test/page', now); }

@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -24,6 +25,7 @@ import org.junit.runners.MethodSorters
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.regex.Pattern
 
 /** One person's way through the app against a real Deft (mobile/testing). The steps build on each other, in order. */
@@ -78,14 +80,20 @@ class JourneyTest {
         assertTrue("answer: ${frame.getString("answer")}", frame.getString("answer") in setOf("no native side", "silence"))
     }
 
+    @Test fun a03b_offWinsWhileThePermissionQuestionIsOpen() {
+        find(By.text("Test on then off")).click()
+        val allow = find(By.res(Pattern.compile(".*:id/permission_allow_button")))
+        picture("05-permission")
+        allow.click()
+        val state = waitForPage("a refusal") { it.optJSONObject("error")?.optString("code") == "PUSH_UNAVAILABLE" }
+        assertTrue("nothing saved", state.getJSONObject("push").isNull("subscription"))
+        assertEquals("nothing sent to the relay", 0, seen().getJSONArray("devices").length())
+    }
+
     @Test fun a04_turnOnNotifications() {
         find(By.text("Test bad key")).click()
         waitForPage("BAD_PARAMS") { it.optJSONObject("error")?.optString("code") == "BAD_PARAMS" }
         find(By.text("Test alerts on")).click()
-        device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_button"))), 10_000)?.let {
-            picture("05-permission")
-            it.click()
-        }
         val state = waitForPage("a subscription") { it.optJSONObject("push")?.optJSONObject("subscription") != null }
         assertEquals("granted", state.getJSONObject("push").getString("permission"))
         val device = seen().getJSONArray("devices").let { it.getJSONObject(it.length() - 1) }
@@ -122,6 +130,7 @@ class JourneyTest {
         picture("08-notification")
         find(By.text("The oven is ready")).click()
         waitForPage("the inbox") { it.getString("path").startsWith("/inbox") }
+        content("Needs you")
         picture("09-after-the-tap")
     }
 
@@ -132,6 +141,7 @@ class JourneyTest {
         device.openNotification()
         find(By.text("Order for Saturday")).click()
         waitForPage("the profile page") { it.getString("path").startsWith("/settings/profile") }
+        content("Shape how teammates understand")
         picture("10-after-a-cold-start")
         assertTrue("still signed in and subscribed", page().getJSONObject("push").optJSONObject("subscription") != null)
     }
@@ -190,6 +200,110 @@ class JourneyTest {
         assertFalse(device.hasObject(By.text("Deft can’t be reached")))
     }
 
+    @Test fun a12b_downloadAFile() {
+        openPage("/dashboard")
+        find(By.text("Test download"), 30).click()
+        val save = find(By.res("android", "button1"))
+        find(By.text("prices_may.txt"))
+        picture("14b-where-to-save")
+        assertNotEquals(APP, device.currentPackageName)
+        save.click()
+        val bytes = "One loaf of bread.\n".repeat(50_000).toByteArray()
+        val sum = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        waitFor("the whole file") { shell("sha256sum /sdcard/Download/prices_may.txt").startsWith(sum).takeIf { it } }
+        find(By.text("Test download"))
+        picture("14b-saved")
+        waitFor("no copy left in the app") { shell("run-as $APP ls cache/files").isBlank().takeIf { it } }
+        assertTrue(page().getString("path").startsWith("/dashboard"))
+    }
+
+    @Test fun a12c_lookAtAFileInAnotherApp() {
+        find(By.text("Test open file")).click()
+        find(By.textContains("A note to look at."))
+        assertNotEquals(APP, device.currentPackageName)
+        picture("14c-in-another-app")
+        device.pressBack()
+        find(By.text("Test open file"))
+    }
+
+    @Test fun a12d_print() {
+        find(By.text("Test print")).click()
+        waitFor("the print panel") { device.findObject(By.pkg("com.android.printspooler")) }
+        waitFor("a preview") { seen().getJSONObject("page").getJSONObject("prints").takeIf { it.getInt("before") > 0 && it.getInt("after") > 0 } }
+        Thread.sleep(3000)
+        picture("14d-print-panel")
+        waitFor("the page again") {
+            device.pressBack()
+            device.wait(Until.findObject(By.text("Test print").pkg(APP)), 2000)
+        }
+    }
+
+    @Test fun a12e_aFormForAnotherSiteStaysOnThePhone() {
+        val loaded = page().getDouble("loaded")
+        find(By.text("Test other form")).click()
+        Thread.sleep(3000)
+        val visits = seen().getJSONArray("visits")
+        assertFalse("visits: $visits", (0 until visits.length()).any { visits.getString(it).startsWith("POST") })
+        assertEquals("the page is still there", loaded, page().getDouble("loaded"), 0.0)
+        assertTrue(device.hasObject(By.text("Test other form").pkg(APP)))
+    }
+
+    @Test fun a12f_chooseAFileOrTakeAPhoto() {
+        find(By.text("Test photo")).click()
+        find(By.text("Take photo"))
+        picture("14f-photo-or-file")
+        find(By.text("Choose file")).click()
+        waitFor("the list of files, without a question about the camera") { device.currentPackageName.takeIf { "documentsui" in it.orEmpty() } }
+        waitFor("the page again") {
+            device.pressBack()
+            device.wait(Until.findObject(By.text("Test photo").pkg(APP)), 2000)
+        }
+        // Whatever the phone's camera app asks at its first start is not this app's.
+        shell("pm grant com.android.camera2 android.permission.ACCESS_FINE_LOCATION")
+        shell("pm grant com.android.camera2 android.permission.CAMERA")
+        find(By.text("Test photo")).click()
+        find(By.text("Take photo")).click()
+        val allow = find(By.res(Pattern.compile(".*:id/permission_allow_foreground_only_button")))
+        picture("14f-camera-permission")
+        allow.click()
+        find(By.res(Pattern.compile(".*:id/shutter_button")).enabled(true), 40).click()
+        find(By.res(Pattern.compile(".*:id/done_button")), 40).click()
+        val photo = waitForPage("the photo") { it.optJSONObject("chosen") != null }.getJSONObject("chosen")
+        assertTrue("$photo", photo.getInt("size") > 0 && photo.getString("type") == "image/jpeg")
+    }
+
+    @Test fun a12g_turnedAndWithLargeText() {
+        openPage("/settings/profile")
+        content("Shape how teammates understand")
+        val loaded = page().getDouble("loaded")
+        look(landscape = true)
+        picture("14g-landscape")
+        look(landscape = false, text = "2.0")
+        picture("14g-large-text")
+        assertEquals("the page was not loaded again", loaded, page().getDouble("loaded"), 0.0)
+        look()
+    }
+
+    @Test fun a12h_offlineTurnedAndWithLargeText() {
+        helper("/__test/offline", """{"offline":true}""")
+        openPage("/inbox", wait = false)
+        find(By.text("Deft can’t be reached"), 30)
+        look(landscape = true)
+        reach("Change address")
+        picture("14h-offline-landscape")
+        look(landscape = false, text = "2.0")
+        picture("14h-offline-large-text")
+        look(landscape = true, text = "2.0")
+        picture("14h-offline-landscape-large-text")
+        reach("Change address")
+        picture("14h-offline-landscape-large-text-end")
+        reach("Try again", Direction.UP)
+        helper("/__test/offline", """{"offline":false}""")
+        find(By.text("Try again")).click()
+        waitForPage("the page it wanted") { it.getString("path").startsWith("/inbox") }
+        look()
+    }
+
     @Test fun a13_signOut() {
         device.pressHome()
         push("Robin Example", "Shown before signing out", "/", "last")
@@ -243,7 +357,69 @@ class JourneyTest {
         picture("17-signed-out-by-the-change")
     }
 
+    @Test fun a15_signInAndAddressTurnedAndWithLargeText() {
+        val dark = page().getBoolean("dark")
+        look(text = "2.0")
+        find(By.text("Change address"))
+        picture("18-sign-in-large-text")
+        shell("cmd uimode night ${if (dark) "no" else "yes"}")
+        waitForPage("the other mode") { it.getBoolean("dark") != dark }
+        Thread.sleep(1500)
+        picture("19-sign-in-large-text-${if (dark) "light" else "dark"}")
+        look(landscape = true)
+        picture("20-sign-in-landscape")
+        find(By.text("Change address")).click()
+        find(By.res("android", "button1")).click()
+        find(By.res(APP, "continue_button").enabled(true))
+        find(By.res(APP, "address")).text = "somewhere"
+        hideKeyboard()
+        reach("Continue")
+        picture("21-address-landscape")
+        look(landscape = true, text = "2.0")
+        reach("Continue")
+        picture("22-address-landscape-large-text")
+        look(landscape = false, text = "2.0")
+        assertEquals("somewhere", find(By.res(APP, "address")).text)
+        reach("Continue")
+        find(By.text("Continue")).click()
+        find(By.textContains("That is not a web address."))
+        picture("23-address-large-text")
+        shell("cmd uimode night ${if (dark) "yes" else "no"}")
+        look()
+        find(By.textContains("That is not a web address."))
+        picture("24-address-first-mode-again")
+    }
+
     // ---- Tools
+    /** Turns the phone and sets the size of its text; without arguments as it was at first. */
+    private fun look(landscape: Boolean = false, text: String = "1.0") {
+        shell("settings put system font_scale $text")
+        if (landscape) device.setOrientationLandscape() else device.setOrientationPortrait()
+        waitFor("the turned screen") { (device.displayWidth > device.displayHeight == landscape).takeIf { it } }
+        Thread.sleep(2500)
+    }
+
+    /** Scrolls the app's own screen until the whole of a button can be seen. */
+    private fun reach(label: String, way: Direction = Direction.DOWN) {
+        waitFor("$label within reach") {
+            val seen = device.findObject(By.text(label).pkg(APP))
+            val whole = seen != null && device.findObject(By.clazz("android.widget.ScrollView").pkg(APP)).visibleBounds.let {
+                seen.visibleBounds.bottom < it.bottom && seen.visibleBounds.top > it.top
+            }
+            if (!whole) device.findObject(By.clazz("android.widget.ScrollView").pkg(APP))?.scroll(way, 0.5f)
+            whole.takeIf { it }
+        }
+    }
+
+    /** The page's own words, not the logo it shows while it loads. */
+    private fun content(text: String) {
+        waitFor("the words $text") {
+            val there = device.hasObject(By.textContains(text).pkg(APP)) || device.hasObject(By.descContains(text).pkg(APP))
+            (there && !device.hasObject(By.text("Loading…").pkg(APP))).takeIf { it }
+        }
+        Thread.sleep(1000)
+    }
+
     /** A button of the page. The web view gives its name as text or as a description, by what kind of button it is. */
     private fun named(name: String): UiObject2 = try {
         waitFor("the button $name") { device.findObject(By.text(name).pkg(APP)) ?: device.findObject(By.desc(name).pkg(APP)) }
@@ -259,7 +435,7 @@ class JourneyTest {
 
     private fun start() {
         shell("am start -n $APP/.MainActivity")
-        check(device.wait(Until.hasObject(By.pkg(APP)), 15_000)) { "the app did not start; in front: ${device.currentPackageName}, ${shell("dumpsys window displays").lines().filter { "mCurrentFocus" in it }}" }
+        check(device.wait(Until.hasObject(By.pkg(APP)), 30_000)) { "the app did not start; in front: ${device.currentPackageName}, ${shell("dumpsys window displays").lines().filter { "mCurrentFocus" in it }}" }
     }
 
     /** Ends the process as the system does when it needs memory: notifications stay. */
@@ -287,9 +463,11 @@ class JourneyTest {
         waitFor(what, 60) { seen().optJSONObject("page")?.takeIf(matches) }
 
     private fun connectTo(address: String) {
+        // After a change of address nothing can be entered until the last server's data is gone.
+        find(By.res(APP, "continue_button").enabled(true))
         val field = find(By.res(APP, "address"))
         field.text = address
-        find(By.res(APP, "continue_button")).click()
+        find(By.res(APP, "continue_button").enabled(true)).click()
     }
 
     private fun type(field: UiObject2, text: String) {

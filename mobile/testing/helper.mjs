@@ -28,7 +28,7 @@ const shim = readFileSync(fileURLToPath(new URL('./page-shim.js', import.meta.ur
 const vapid = webpush.generateVAPIDKeys();
 webpush.setVapidDetails('mailto:robin@example.org', vapid.publicKey, vapid.privateKey);
 
-const seen = { devices: [], subscriptions: [], page: null, frame: null, deliveries: [] };
+const seen = { devices: [], subscriptions: [], page: null, frame: null, deliveries: [], visits: [] };
 let offline = false;
 let goTo = null; // where a test wants the page to go next
 
@@ -153,6 +153,7 @@ createServer(async (request, response) => {
       ? json(response, 201, { endpoint: `http://localhost:${RELAY}/v1/push/${randomUUID()}` })
       : json(response, 400, { error: 'malformed' });
   }
+  seen.visits.push(`${request.method} ${request.url}`);
   // Another origin with a page of its own: it must open in the phone's browser and never get the bridge.
   response.writeHead(200, { 'content-type': 'text/html' });
   return response.end('<!doctype html><title>Another site</title><h1>Another site</h1>');
