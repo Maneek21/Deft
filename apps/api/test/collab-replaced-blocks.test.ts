@@ -925,3 +925,16 @@ test('an empty item put before one of a replaced list, whose element the editor 
   assert.match(doc.shown(), /paragraph#a\(one\)/);
   assert.equal(doc.shown().split('one').length, 2);
 });
+
+test('what somebody deleted in a block stays deleted when somebody who didn\'t know joins it to the one before', () => {
+  const doc = open([p('a', 'Alpha '), p('b', 'one two three'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  const late = change(ben, () => run(ben, 'b').insert(13, ' four'));
+  doc.take(change(ben, () => run(ben, 'b').delete(3, 4)), ben);
+  doc.take(change(ana, () => {
+    ana.getXmlFragment('default').delete(1, 1);
+    run(ana, 'a').insert(6, 'one two three');
+  }), ana);
+  doc.take(late, ben);
+  assert.equal(doc.shown(), 'paragraph#a(Alpha one three four) | paragraph#z(end)');
+});

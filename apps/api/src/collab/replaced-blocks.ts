@@ -11,14 +11,14 @@
 //
 // Only ids say what happened; two texts being alike never does. An element
 // replaces another one when the frame deletes the element of block `a` and
-// brings a new one for `a`, the only one. When two people replace a block at
-// once, both new blocks stay.
-// What the sender knew of the old text is what the frame deletes; live text
-// that it doesn't delete moves. Each unit of the old text is linked to the
-// unit it became, which gives moved text its place and carries later
-// deletions over. A replacement whose text is a plain copy also shows what
-// the sender couldn't know was deleted; that is deleted again. A sync reply
+// brings the only new one for `a`. What the sender knew of the old text is
+// what the frame deletes; live text that it doesn't delete moves. Each unit of
+// the old text is linked to the unit it became, which gives moved text its
+// place and carries later deletions over. A plain copy also shows what the
+// sender couldn't know was deleted; that is deleted again. A sync reply
 // deletes everything its page ever saw deleted, so it proves less.
+// When two people replace a block at once, both new blocks stay. An element
+// that the editor uses for another block is that block from then on.
 //
 // An undo is a frame that brings back, in its old place (Yjs writes the new
 // element right before the old one), an earlier version that the same page
@@ -26,12 +26,10 @@
 // the text the page knew it with. Then what others typed since stays, though
 // the sender knew it, and what they deleted since goes again.
 //
-// `after` first plans everything and then writes, in one transaction: first
-// what is added, then what is deleted, and nothing more after an error. All
-// planning counts its steps, those of writing too, and gives up past
-// MAX_STEPS, which leaves the document as Yjs made it. Copies of replaced
-// blocks are kept in memory only, up to REMEMBERED_BYTES, the oldest dropped
-// first.
+// `after` plans everything and then writes, in one transaction. All planning
+// counts its steps, those of writing too, and gives up past MAX_STEPS, which
+// leaves the document as Yjs made it. Copies are kept in memory only, up to
+// REMEMBERED_BYTES, the oldest dropped first.
 import { randomInt } from 'node:crypto';
 import * as Y from 'yjs';
 import { getDocumentSchema } from '@deft/doc-schema/extensions';
@@ -190,25 +188,19 @@ function joinRanges(sets: Array<DecodedUpdate['ds']>): Map<number, Range[]> {
   return all;
 }
 
-/** The parts of `ranges` within `len` units from `clock`, as [start, end). */
-function* overlap(ranges: Ranges, client: number, clock: number, len: number): Generator<[number, number]> {
-  const list = ranges.get(client);
-  if (!list) return;
+/** The parts of `list`, which is in order, within `len` units from `clock`, as [part, start, end). */
+function* partsWithin<T extends Range>(list: readonly T[], clock: number, len: number): Generator<[T, number, number]> {
   for (let i = placeOf(list, clock); i < list.length && list[i]!.clock < clock + len; i += 1) {
-    yield [Math.max(clock, list[i]!.clock), Math.min(clock + len, list[i]!.clock + list[i]!.len)];
+    yield [list[i]!, Math.max(clock, list[i]!.clock), Math.min(clock + len, list[i]!.clock + list[i]!.len)];
   }
 }
 
-const holds = (ranges: Ranges, id: Id) => !overlap(ranges, id.client, id.clock, 1).next().done;
+const overlap = (ranges: Ranges, { client, clock }: Id, len: number) => partsWithin(ranges.get(client) ?? [], clock, len);
+const holds = (ranges: Ranges, id: Id) => !overlap(ranges, id, 1).next().done;
 
-/** The parts of `list`, which is in order, within `len` units from `at`, as [part, start, end). */
-function* partsWithin<T extends Part>(list: readonly T[], at: number, len: number): Generator<[T, number, number]> {
-  let low = 0;
-  for (let high = list.length; low < high;) {
-    const middle = (low + high) >> 1;
-    if (list[middle]!.at + list[middle]!.len <= at) low = middle + 1; else high = middle;
-  }
-  for (let i = low; i < list.length && list[i]!.at < at + len; i += 1) yield [list[i]!, Math.max(at, list[i]!.at), Math.min(at + len, list[i]!.at + list[i]!.len)];
+/** The ids of `len` units of `content` from `at` on, each part with its place in it. */
+function idsIn(content: Content, at: number, len: number): Array<Range & { id: Id }> {
+  return [...partsWithin(content.parts, at, len)].map(([part, start, end]) => ({ clock: start, len: end - start, id: plus(part.id, start - part.clock) }));
 }
 
 /** Puts `run` behind `prev` in its block (first when null). */
@@ -253,10 +245,7 @@ class RunIndex {
   }
 
   within(client: number, clock: number, len: number): Run[] {
-    const list = this.runs.get(client);
-    const out: Run[] = [];
-    if (list) for (let i = placeOf(list, clock); i < list.length && list[i]!.clock < clock + len; i += 1) out.push(list[i]!);
-    return out;
+    return [...partsWithin(this.runs.get(client) ?? [], clock, len)].map(([run]) => run);
   }
 
   remove(gone: ReadonlySet<Run>): void {
@@ -267,10 +256,8 @@ class RunIndex {
   }
 }
 
-/** A part of a text: from `at`, `len` units long. */
-type Part = { readonly at: number; readonly len: number };
-/** What a text block holds, each mention or line break as one private character, and the ids of its parts. `first`: it was written from left to right, as a new block is, and not put before something. */
-type Content = { text: string; parts: Array<Part & { id: Id; first: boolean }> };
+/** What a text block holds, each mention or line break as one private character, and the ids of its parts, whose `clock` is the place in it. `first`: it was written from left to right, as a new block is, and not put before something. */
+type Content = { text: string; parts: Array<Range & { id: Id; first: boolean }> };
 /** Where something goes: in a Y.XmlText, or among an element's children. */
 type Place = { text: Y.XmlText; index: number } | { parent: Parent; index: number };
 type Built = { block: Block; element: Y.XmlElement; children: Built[] };
@@ -305,7 +292,7 @@ class Work extends Budget {
   made = new Map<string, Y.XmlElement | null>();
   /** The ids of those, and of replaced blocks that are still there, when children move. */
   present: Set<string> | null = null;
-  readonly deletes: Array<Id & Range> = [];
+  readonly deletes: Array<{ id: Id; len: number; by: Author | null }> = [];
   readonly moves: Move[] = [];
   readonly children: Run[] = [];
   readonly done: Repair = { texts: [], mentions: [], error: null };
@@ -416,9 +403,7 @@ export class ReplacedBlocks {
     for (const { item, from, to } of texts) {
       if (bytes > NOTES_BYTES) break;
       if (!goesAlone(item)) continue;
-      const inline = inlineOf(item);
-      const text = inline ? null : (item.content as Y.ContentString).str.slice(from, to);
-      const run = new Run(null, item.id.client, item.id.clock + from, to - from, 0, inline ? 'child' : 'text', false, text, null, inline ? copyInline(inline, item.id, null) : null, deleter);
+      const run = noteOf(item, from, to, deleter);
       frame.deleted.push(run);
       bytes += sizeOf(run);
     }
@@ -426,14 +411,10 @@ export class ReplacedBlocks {
 
   private authorsWithin(client: number, clock: number, len: number): Array<Range & { author: Author | null }> {
     const out: Array<Range & { author: Author | null }> = [];
-    const list = this.authors.get(client) ?? [];
     let from = clock;
-    for (let i = placeOf(list, clock); i < list.length && list[i]!.clock < clock + len; i += 1) {
-      const part = list[i]!;
-      if (part.clock > from) out.push({ clock: from, len: part.clock - from, author: null });
-      from = Math.max(from, part.clock);
-      const end = Math.min(clock + len, part.clock + part.len);
-      out.push({ clock: from, len: end - from, author: part.author });
+    for (const [{ author }, start, end] of partsWithin(this.authors.get(client) ?? [], clock, len)) {
+      if (start > from) out.push({ clock: from, len: start - from, author: null });
+      out.push({ clock: start, len: end - start, author });
       from = end;
     }
     if (from < clock + len) out.push({ clock: from, len: clock + len - from, author: null });
@@ -603,7 +584,7 @@ export class ReplacedBlocks {
       // One that its sender never saw went with what it stood in; they replaced an earlier one.
       if (old && holds(frame.deletes, old.id)) this.settle(work, element, old);
     }
-    if (frame.joining && gone.length === 1 && work.settled.size === 0) this.join(work, gone[0]!, frame.joining);
+    if (frame.joining && gone.length === 1 && work.settled.size === 0 && !frame.sender.whole && this.isLive(frame.joining)) this.settle(work, frame.joining, gone[0]!, true);
     const kept = new Set(gone.filter((root) => [...blocksOf(root)].some((block) => work.settled.has(block))));
     this.forget(gone.filter((root) => !kept.has(root)));
     for (const root of kept) this.keepChildren(work, root);
@@ -647,7 +628,7 @@ export class ReplacedBlocks {
    * Where `len` units from `id` of a copy live now, following links: in the document, or, with `owner`, in its runs. A
    * mention that became text is all its letters in the document. `dead`: the deleted run that a part without a place led to.
    */
-  private* trace(id: Id | null, len: number, owner: Block | null, work?: Work): Generator<Part & { id: Id | null; dead: Run | null }> {
+  private* trace(id: Id | null, len: number, owner: Block | null, work?: Work): Generator<Range & { id: Id | null; dead: Run | null }> {
     for (let at = 0; at < len;) {
       let to = id && plus(id, at);
       let left = len - at;
@@ -675,8 +656,8 @@ export class ReplacedBlocks {
           break;
         }
       }
-      if (to && span > 1) for (const part of this.trace(to, span, null, work)) yield { ...part, at };
-      else yield { at, len: left, id: to, dead: to ? null : dead };
+      if (to && span > 1) for (const part of this.trace(to, span, null, work)) yield { ...part, clock: at };
+      else yield { clock: at, len: left, id: to, dead: to ? null : dead };
       at += left;
     }
   }
@@ -791,7 +772,7 @@ export class ReplacedBlocks {
       });
     }
     for (const run of [...work.arrived]) {
-      for (const [from, to] of [...overlap(frame.deletes, run.client, run.clock, run.len)]) for (const part of this.cut(run.client, from, to)) part.live = false;
+      for (const [, from, to] of [...overlap(frame.deletes, run, run.len)]) for (const part of this.cut(run.client, from, to)) part.live = false;
     }
   }
 
@@ -862,27 +843,27 @@ export class ReplacedBlocks {
     const stillHasIt = (block: Block): boolean => !holds(deletes, block.idItem ?? block.id) && !holds(deletes, block.id) && (!block.parent || stillHasIt(block.parent));
     for (const [client, ranges] of deletes) {
       for (const { clock, len } of ranges) {
-        for (const run of this.index.within(client, clock, len)) {
+        for (const run of this.cut(client, clock, clock + len)) {
           work.spend(1);
           if (!run.live || work.isFresh(run) || !isContent(run)) continue;
           const isHad = stillHasIt(run.owner!);
           if (!isHad && sender.whole) continue;
-          for (const part of this.cut(client, Math.max(clock, run.clock), Math.min(clock + len, run.clock + run.len))) {
-            if (isHad) part.live = false;
-            for (const { id, len: count } of [...this.trace(part, part.len, null, work)]) {
-              // The block went too, or is another one: text that had only been moved into the new one is where its page has put it.
-              if (id && (isHad || part.moved)) this.planDelete(work, id, count);
-            }
-          }
+          if (isHad) run.live = false;
+          // When the block went too, or is another one, text that had only been moved into the new one is where its page has put it.
+          else if (!run.moved) continue;
+          for (const { id, len: count } of [...this.trace(run, run.len, null, work)]) if (id) this.planDelete(work, [{ id, len: count }], { user: sender.user, client: 0 });
         }
       }
     }
   }
 
-  private planDelete(work: Work, id: Id, len: number): void {
-    work.deletes.push({ ...id, len });
-    work.bytes += 40;
-    this.spendOn(work, this.itemAt(id)!.parent as Parent);
+  /** Plans to delete `parts` again, which `by` deleted first. */
+  private planDelete(work: Work, parts: Array<{ id: Id; len: number }>, by: Author | null): void {
+    for (const { id, len } of parts) {
+      work.deletes.push({ id, len, by });
+      work.bytes += 40;
+      this.spendOn(work, this.itemAt(id)!.parent as Parent);
+    }
   }
 
   /** Finding a place in `type` means walking its items, and those that are written before. */
@@ -957,7 +938,7 @@ export class ReplacedBlocks {
         const text = item.content instanceof Y.ContentString ? item.content.str
           : child && work ? this.signOf(work, child.nodeName, Object.entries(child.getAttributes())) : '\uf8ff'.repeat(item.length);
         texts.push(text);
-        content.parts.push({ at, len: text.length, id: item.id, first: item.rightOrigin === null });
+        content.parts.push({ clock: at, len: text.length, id: item.id, first: item.rightOrigin === null });
         at += text.length;
       }
     };
@@ -967,9 +948,9 @@ export class ReplacedBlocks {
   }
 
   /** What `runs` hold; `blind` when the text of one isn't known. */
-  private textOf(work: Work | null, runs: Iterable<Run>): { text: string; parts: Array<Part & { run: Run }>; blind: boolean } {
+  private textOf(work: Work | null, runs: Iterable<Run>): { text: string; parts: Array<Range & { run: Run }>; blind: boolean } {
     const texts: string[] = [];
-    const parts: Array<Part & { run: Run }> = [];
+    const parts: Array<Range & { run: Run }> = [];
     let [at, blind] = [0, false];
     for (const run of runs) {
       work?.spend(1);
@@ -978,7 +959,7 @@ export class ReplacedBlocks {
         blind = true;
         continue;
       }
-      parts.push({ at, len: run.len, run });
+      parts.push({ clock: at, len: run.len, run });
       texts.push(run.text ?? (work ? this.signOf(work, run.block!.name, run.block!.attrs) : '\uf8ff'));
       at += run.len;
     }
@@ -987,70 +968,68 @@ export class ReplacedBlocks {
 
   /** Cuts the runs of `block` so that each is wholly deleted by the frame or wholly not; returns those that are. */
   private knownRuns(work: Work, block: Block): Run[] {
-    const known: Run[] = [];
-    for (let run = block.first; run; run = run.next) {
+    const { deletes } = work.frame;
+    return [...runsOf(block)].flatMap((run) => {
       work.spend(1);
-      const [part] = overlap(work.frame.deletes, run.client, run.clock, run.len);
-      if (!part) continue;
-      if (part[0] > run.clock) {
-        this.split(run, part[0] - run.clock);
-        continue;
-      }
-      if (part[1] < run.clock + run.len) this.split(run, part[1] - run.clock);
-      known.push(run);
-    }
-    return known;
+      return [...overlap(deletes, run, run.len)].flatMap(([, from, to]) => this.cut(run.client, from, to));
+    });
   }
 
-  /** `element` replaces `old`: plans to put into it what its sender didn't know. */
-  private settle(work: Work, element: Y.XmlElement, old: Block): void {
+  /**
+   * `element` replaces `old`, or got its text at its end when it `isJoined`: plans to put into it what its sender didn't
+   * know.
+   */
+  private settle(work: Work, element: Y.XmlElement, old: Block, isJoined = false): void {
     const { frame } = work;
     const by: Author = { user: frame.sender.user, client: element._item!.id.client };
     const known = this.knownRuns(work, old).filter((run) => run.live || !frame.sender.whole);
     for (const run of known) run.known = true;
-    const version = frame.sender.whole ? null : this.versionBefore(frame, element, old, by);
+    const version = frame.sender.whole || isJoined ? null : this.versionBefore(frame, element, old, by);
     if (version && this.takeBack(work, version, old, element, by)) work.undone.add(old);
-    else this.merge(work, known, old, element);
+    else if (!this.merge(work, known, old, element, isJoined)) return;
     [old.next, old.by] = [element._item!.id, by];
     work.settled.add(old);
   }
 
-  /** Links `known`, what the sender of `element` had of `old`, to what it became there; the rest of `old` moves. */
-  private merge(work: Work, known: Run[], old: Block, element: Y.XmlElement): void {
+  /**
+   * Links `known`, what the sender of `element` had of `old`, to what it became there; the rest of `old` moves. False when
+   * the text of a joined block isn't there.
+   */
+  private merge(work: Work, known: Run[], old: Block, element: Y.XmlElement, isJoined: boolean): boolean {
+    const { clocks } = work.frame;
     const now = this.contentOf(element, work);
     const all = this.textOf(work, known);
+    const isNew = ({ id }: { id: Id }) => id.clock >= (clocks.get(id.client) ?? Infinity);
+    let added = now.parts.length;
+    while (added > 0 && isNew(now.parts[added - 1]!)) added -= 1;
     // What its sender went on to type in the same update came after the copy was made.
-    const first = now.parts.filter((part) => part.first);
-    const copied = all.blind ? null : all.text === now.text ? now.parts : all.text === first.map(({ at, len }) => now.text.slice(at, at + len)).join('') ? first : null;
+    const copied = all.blind ? undefined : (isJoined ? [now.parts.slice(added)] : [now.parts, now.parts.filter((part) => part.first)])
+      .find((parts) => parts.map(({ clock, len }) => now.text.slice(clock, clock + len)).join('') === all.text);
+    if (isJoined && !copied?.length) return false;
     // Without a plain copy only what the sender surely had says where things are.
     const isTheirs = (run: Run) => run.live || work.isFresh(run);
     const had = copied ? all : this.textOf(work, known.filter(isTheirs));
     let end = 0;
-    const same = copied ? copied.map(({ at, len }) => ({ at: (end += len) - len, len, to: at })) : align(had.text, now.text);
-    for (const { at, len, run } of had.parts) {
+    const same = copied ? copied.map(({ clock, len }) => ({ clock: (end += len) - len, len, to: clock })) : align(had.text, now.text);
+    for (const { clock, len, run } of had.parts) {
       const id: Id = { client: run.client, clock: run.clock };
-      const isDeleted = !isTheirs(run);
-      for (const [match, from, to] of partsWithin(same, at, len)) {
-        for (const [there, start, stop] of partsWithin(now.parts, match.to + from - match.at, to - from)) {
-          const target = plus(there.id, start - there.at);
-          if (isDeleted) this.planDelete(work, target, stop - start);
-          else this.link(plus(id, start - match.to + match.at - at), stop - start, target);
-        }
+      const isKept = isTheirs(run);
+      for (const [match, from, to] of partsWithin(same, clock, len)) {
+        const at = match.to + from - match.clock;
+        if (isKept) this.linkTo(plus(id, from - clock), now, at, to - from);
+        else this.planDelete(work, idsIn(now, at, to - from), run.author);
       }
     }
     this.planMoves(work, old, element, (run) => run.live && !run.known && !run.link);
-  }
-
-  private link(id: Id, len: number, to: Id): void {
-    for (const run of this.cut(id.client, id.clock, id.clock + len)) {
-      run.link = plus(to, run.clock - id.clock);
-      run.known = true;
-    }
+    return true;
   }
 
   /** Links `len` units from `id` to those of `content` from `at` on. */
   private linkTo(id: Id, content: Content, at: number, len: number): void {
-    for (const [part, start, end] of partsWithin(content.parts, at, len)) this.link(plus(id, start - at), end - start, plus(part.id, start - part.at));
+    for (const { clock, len: count, id: to } of idsIn(content, at, len)) {
+      const from = id.clock + clock - at;
+      for (const run of this.cut(id.client, from, from + count)) [run.link, run.known] = [plus(to, run.clock - from), true];
+    }
   }
 
   // --- Undo ---
@@ -1076,36 +1055,14 @@ export class ReplacedBlocks {
     const had = this.textOf(work, [...runsOf(version)].filter((run) => run.known));
     const now = this.contentOf(element, work);
     if (had.blind || had.text !== now.text) return false;
-    for (const { at, len, run } of had.parts) {
+    for (const { clock, len, run } of had.parts) {
       for (const part of [...this.trace(run, len, old, work)]) {
-        if (part.id) this.linkTo(part.id, now, at + part.at, part.len);
-        else if (part.dead?.author && part.dead.author.user !== by.user) {
-          for (const [there, start, end] of partsWithin(now.parts, at + part.at, part.len)) this.planDelete(work, plus(there.id, start - there.at), end - start);
-        }
+        if (part.id) this.linkTo(part.id, now, clock + part.clock, part.len);
+        else if (part.dead?.author && part.dead.author.user !== by.user) this.planDelete(work, idsIn(now, clock + part.clock, part.len), part.dead.author);
       }
     }
     this.planMoves(work, old, element, (run) => run.live && !run.link && (!run.known || (run.author !== null && !isSame(run.author, by))));
     return true;
-  }
-
-  // --- Joined blocks ---
-
-  /** The only deleted block stood right behind `element`, which got exactly its text, as the sender knew it, at its end. */
-  private join(work: Work, old: Block, element: Y.XmlElement): void {
-    const { clocks, sender } = work.frame;
-    if (sender.whole || !this.isLive(element)) return;
-    const known = this.knownRuns(work, old);
-    const had = this.textOf(work, known);
-    const now = this.contentOf(element, work);
-    const isNew = ({ id }: { id: Id }) => id.clock >= (clocks.get(id.client) ?? Infinity);
-    const first = now.parts.findIndex(isNew);
-    const from = now.parts[first]?.at ?? 0;
-    if (had.blind || first < 0 || !now.parts.slice(first).every(isNew) || had.text !== now.text.slice(from)) return;
-    for (const run of known) run.known = true;
-    for (const { at, len, run } of had.parts) if (run.live) this.linkTo(run, now, from + at, len);
-    this.planMoves(work, old, element, (run) => run.live && !run.known);
-    old.next = element._item!.id;
-    work.settled.add(old);
   }
 
   // --- New children of replaced lists, quotes and other containers ---
@@ -1149,7 +1106,7 @@ export class ReplacedBlocks {
     // Building it, and linking what was built.
     work.spend(count * 5);
     work.items += count;
-    for (const sibling of runsOf(run.owner!)) work.spend(sibling.block ? 2 : 1);
+    for (const _ of blocksOf(run.owner!)) work.spend(2);
     this.spendOn(work, this.fragment);
   }
 
@@ -1210,12 +1167,11 @@ export class ReplacedBlocks {
   private write(work: Work): void {
     for (const move of work.moves) if (this.isLive(move.to)) this.move(work, move);
     for (const run of work.children) this.placeChild(work, run);
-    const author = { user: work.frame.sender.user, client: 0 };
     // Where it is by now: a mention may have cut its text in two.
-    for (const range of work.deletes) for (const { id, len } of [...this.trace(range, range.len, null)]) if (id) this.deleteLive(id, len, author);
+    for (const { id: from, len: all, by } of work.deletes) for (const { id, len } of [...this.trace(from, all, null)]) if (id) this.deleteLive(id, len, by);
   }
 
-  private deleteLive(id: Id, len: number, author: Author): void {
+  private deleteLive(id: Id, len: number, by: Author | null): void {
     for (let clock = id.clock; clock < id.clock + len;) {
       const item = this.itemAt({ client: id.client, clock });
       if (!item) return;
@@ -1223,7 +1179,7 @@ export class ReplacedBlocks {
       const count = Math.min(item.length - offset, id.clock + len - clock);
       const { parent } = item;
       if (!item.deleted && this.isLive(parent)) {
-        if (item.content instanceof Y.ContentString) this.noteDeleted([new Run(null, id.client, clock, count, 0, 'text', false, item.content.str.slice(offset, offset + count), null, null, author)]);
+        this.noteDeleted([noteOf(item, offset, offset + count, by)]);
         parent.delete(lengthBefore(item) + offset, count);
       }
       clock += count;
@@ -1250,13 +1206,11 @@ export class ReplacedBlocks {
   private move(work: Work, { runs, marks, to }: Move): void {
     const [first] = runs as [Run];
     const place = this.placeBeside(first, to, true) ?? this.placeBeside(runs.at(-1)!, to, false) ?? { parent: to, index: to.length };
-    const start = Y.getState(this.doc.store, this.doc.clientID);
     let id = first.block ? this.insertInline(work, place, to, first) : this.insertText(place, to, runs.map((run) => run.text).join(''), marks);
     if (!id) return;
-    if (first.block) this.noteAuthor(this.doc.clientID, start, Y.getState(this.doc.store, this.doc.clientID) - start, first.author);
     for (const run of runs) {
       [run.link, run.moved] = [id, true];
-      if (!run.block) this.noteAuthor(id.client, id.clock, run.len, run.author);
+      this.noteAuthor(id.client, id.clock, run.block ? run.span : run.len, run.author);
       id = plus(id, run.len);
       work.done.texts.push({ element: to, user: run.author?.user ?? null });
     }
@@ -1326,15 +1280,15 @@ export class ReplacedBlocks {
 
   /** Remembers that what `text` holds from `index` on is in `made` now. */
   private linkRest(text: Y.XmlText, index: number, made: Y.XmlText): void {
-    const { parts } = this.contentOf(made);
-    const block = new Block({ client: -1, clock: this.frames }, 'paragraph', null, '');
-    block.attrs.set('from', keyOf(made._item!.id));
-    for (const [part, start, end] of partsWithin(this.contentOf(text).parts, index, text.length - index)) {
-      for (const [there, from, to] of partsWithin(parts, start - index, end - start)) {
-        const run = new Run(block, part.id.client, part.id.clock + from + index - part.at, to - from, 1, 'text', true);
-        run.link = plus(there.id, from - there.at);
+    const [before, now] = [this.contentOf(text), this.contentOf(made)];
+    // No element has a negative client.
+    const block = new Block({ client: -made._item!.id.client, clock: made._item!.id.clock }, 'paragraph', null, '');
+    for (const { clock, len, id } of idsIn(before, index, text.length - index)) {
+      for (const there of idsIn(now, clock - index, len)) {
+        const run = new Run(block, id.client, id.clock + there.clock + index - clock, there.len, 1, 'text', true);
+        run.link = there.id;
         insertRun(block, run, block.last);
-        for (const { clock, len, author } of this.authorsWithin(run.client, run.clock, run.len)) this.noteAuthor(run.link.client, run.link.clock + clock - run.clock, len, author);
+        for (const { clock: from, len: count, author } of this.authorsWithin(run.client, run.clock, run.len)) this.noteAuthor(there.id.client, there.id.clock + from - run.clock, count, author);
       }
     }
     this.remember([block]);
@@ -1409,13 +1363,20 @@ export class ReplacedBlocks {
     if (block.kind === 'text') {
       const runs = [...runsOf(block)].filter((run) => run.live && isContent(run));
       const content = this.contentOf(element);
-      for (const { at, len, run } of this.textOf(null, runs).parts) this.linkTo(run, content, at, len);
+      for (const { clock, len, run } of this.textOf(null, runs).parts) this.linkTo(run, content, clock, len);
       const inline = element.toArray().filter((one): one is Y.XmlElement => one instanceof Y.XmlElement);
       for (const run of runs) if (run.block) work.done.mentions.push({ from: run.block.element, to: inline.shift()!, user: run.author?.user ?? user });
       work.done.texts.push({ element, user });
     }
     for (const child of children) this.linkBuilt(work, child, user);
   }
+}
+
+/** What is kept of the units from `from` to `to` of `item`, text or a mention or line break, that `by` deleted. */
+function noteOf(item: Y.Item, from: number, to: number, by: Author | null): Run {
+  const inline = inlineOf(item);
+  const text = item.content instanceof Y.ContentString ? item.content.str.slice(from, to) : null;
+  return new Run(null, item.id.client, item.id.clock + from, to - from, 0, inline ? 'child' : 'text', false, text, null, inline && copyInline(inline, item.id, null), by);
 }
 
 const sizeOf = (run: Run) => RUN_BYTES + (run.text?.length ?? 0) * 2 + (run.mark ? JSON.stringify(run.mark).length * 2 : 0) + (run.block?.kind === 'inline' ? BLOCK_BYTES + JSON.stringify([...run.block.attrs]).length * 2 : 0);
@@ -1521,8 +1482,8 @@ function build(block: Block, isElsewhere: (block: Block) => boolean, name = bloc
   return [{ block, element, children }];
 }
 
-/** The parts that `a` and `b` begin and end with: `at` in `a` and `to` in `b`. */
-function align(a: string, b: string): Array<Part & { to: number }> {
+/** The parts that `a` and `b` begin and end with: from `clock` in `a` and `to` in `b`. */
+function align(a: string, b: string): Array<Range & { to: number }> {
   let start = 0;
   let [endA, endB] = [a.length, b.length];
   while (start < endA && start < endB && a.charCodeAt(start) === b.charCodeAt(start)) start += 1;
@@ -1530,5 +1491,5 @@ function align(a: string, b: string): Array<Part & { to: number }> {
     endA -= 1;
     endB -= 1;
   }
-  return [{ at: 0, len: start, to: 0 }, { at: endA, len: a.length - endA, to: endB }].filter(({ len }) => len > 0);
+  return [{ clock: 0, len: start, to: 0 }, { clock: endA, len: a.length - endA, to: endB }].filter(({ len }) => len > 0);
 }
