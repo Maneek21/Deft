@@ -2486,7 +2486,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
     // A step that was asked for and has no card is named. Without any card the reply already asks for what is missing.
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
-    const notProposed = [...(result.refusedWrites ?? []), ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly ? [String(action.action)] : [])];
+    const proposedNames = new Set(pendingActions.map((action: any) => action.action));
+    const turnedDown = rawPendingActions.flatMap((action: any) => proposedNames.has(action.action) ? [] : [String(action.action)]);
+    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly ? [String(action.action)] : [])];
     // An answer to Defty's question can also take a part of the request back.
     const takesBack = Boolean(pendingDraft) && /\b(?:no|not|don['’]?t|only|just|instead|skip|forget|never ?mind|without|cancel)\b/i.test(toPlainText(cleanContent));
     const agentReplyContent = readOnlyRequest || takesBack || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent

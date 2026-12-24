@@ -115,3 +115,14 @@ test('tasks named by key are read in one request; one that is not in the answer 
   assert.deepEqual(await load(response([row, { ...row, number: 99, title: 'Never asked for' }])), { names: { 'tasks:BCN-17': 'BCN-17 "Test C"' }, paths: ['/api/tasks/by-key?keys=BCN-17%2CBCN-18'] });
   for (const value of [response([]), response({ error: 'No' }, false), response(null)]) assert.deepEqual((await load(value)).names, {});
 });
+
+test('a key that starts with a digit, or is written in small letters, is looked up and named like any other', async () => {
+  const params = { task_identifiers: ['9RC-1', 'bcn-17'] };
+  assert.deepEqual(taskKeyFields({ action: 'bulk_update_tasks', params }).map(({ id }) => id), ['9RC-1', 'bcn-17']);
+  assert.deepEqual(taskKeyFields({ action: 'set_priority', params: { task_identifier: '2026-12' } }), []);
+  const paths: string[] = [], seen: TaskReviewLabels[] = [];
+  await loadTaskReviewLabels({ key: 'k', targets: ['9RC-1', 'bcn-17'].map((id) => ({ kind: 'tasks' as const, id })), current: () => true, publish: (value) => seen.push(value),
+    request: async (path) => { paths.push(path); return response([{ number: 1, project_prefix: '9RC', title: 'Badges' }, { number: 17, project_prefix: 'BCN', title: 'Test C' }]); } }).finished;
+  assert.deepEqual(paths, ['/api/tasks/by-key?keys=9RC-1%2Cbcn-17']);
+  assert.deepEqual(seen[0]?.names, { 'tasks:9RC-1': '9RC-1 "Badges"', 'tasks:bcn-17': 'BCN-17 "Test C"' });
+});

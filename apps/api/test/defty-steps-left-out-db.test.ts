@@ -43,7 +43,22 @@ before(async () => {
 });
 
 after(async () => {
-  await client?.end();
+  if (client) {
+    // The workspace of this file goes, whatever the handler wrote in it.
+    await client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[roomId, dmId]]);
+    const { rows } = await client.query("SELECT c.table_name AS name FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name) WHERE c.table_schema = 'public' AND c.column_name = 'org_id' AND t.table_type = 'BASE TABLE'");
+    let left: string[] = rows.map((row) => row.name);
+    // One table can hold what another points at, so those that refuse are tried again.
+    for (let before = -1; left.length && left.length !== before;) {
+      before = left.length;
+      const refused: string[] = [];
+      for (const table of left) await client.query(`DELETE FROM "${table}" WHERE org_id = $1`, [orgId]).catch(() => { refused.push(table); });
+      left = refused;
+    }
+    await client.query('DELETE FROM orgs WHERE id = $1', [orgId]);
+    await client.query('DELETE FROM users WHERE id = $1', [ownerId]);
+    await client.end();
+  }
   await closeDb();
 });
 
@@ -51,7 +66,7 @@ const THREE = 'Set the priority of Test C to p1, move it to To do, then post a s
 const priority = { name: 'set_priority', input: { task_identifier: 'BCN-17', priority: 'p1' } };
 const status = { name: 'update_task_status', input: { task_identifier: 'BCN-17', new_status: 'todo' } };
 const post = { name: 'post_message', input: { space_name: 'random', content: 'Test C is up next.' } };
-const NOTE = /not on a card yet/;
+const NOTE = /not on a card yet|I may have missed/;
 
 async function ask(content: string, script: typeof turns): Promise<{ text: string; cards: Array<{ action: string; approval_status: string }> }> {
   turns = script;
@@ -72,13 +87,13 @@ const text = 'I set that up. The approval card is below this message.';
 test('three steps asked, one card: the other two are named, with how to go on', skip, async () => {
   const { text: reply, cards } = await ask(THREE, [{ calls: [priority] }, { text }]);
   assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
-  assert.ok(reply.endsWith('These steps are not on a card yet:\n- move it to To do\n- post a summary in #random\n\nAsk me for them again, one at a time.'), reply);
+  assert.ok(reply.endsWith('I may have missed these:\n- move it to To do\n- post a summary in #random\n\nIf there is no card for one of them, ask me for it again on its own.'), reply);
 });
 
 test('three steps asked, two cards: the third is named', skip, async () => {
   const { text: reply, cards } = await ask(THREE, [{ calls: [priority, status] }, { text }]);
   assert.deepEqual(cards.map((card) => card.action), ['set_priority', 'update_task_status']);
-  assert.ok(reply.endsWith('This step is not on a card yet:\n- post a summary in #random\n\nAsk me for it again on its own.'), reply);
+  assert.ok(reply.endsWith('I may have missed this:\n- post a summary in #random\n\nIf there is no card for it, ask me for it again on its own.'), reply);
 });
 
 test('three steps asked, three cards: nothing is added', skip, async () => {
@@ -93,6 +108,13 @@ test('a step that a rule refuses is named, with the reason', skip, async () => {
   assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
   assert.match(reply, /nowhere" was not found/);
   assert.match(reply, /This step is not on a card yet:\n- post a summary in #nowhere\n/);
+});
+
+test('the words of a comment are no steps', skip, async () => {
+  const comment = { name: 'comment_on_task', input: { task_identifier: 'BCN-17', content: 'Move it to To do.' } };
+  const { text: reply, cards } = await ask('Comment on BCN-17 saying move it to To do and post it in #random', [{ calls: [comment] }, { text }]);
+  assert.deepEqual(cards.map((card) => card.action), ['comment_on_task']);
+  assert.doesNotMatch(reply, NOTE);
 });
 
 test('one plain step is answered as before', skip, async () => {
