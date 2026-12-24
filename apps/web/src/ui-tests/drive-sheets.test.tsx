@@ -1621,6 +1621,43 @@ test('a cut is watched only while a refused paste can still take it back', async
   other.destroy();
 });
 
+/** A sheet with its first cell cut, and the undo manager that holds the cut. */
+function cutSheet() {
+  const { snapshot, ydoc, at } = sheet();
+  const key = (row: number, col: number) => cellKey(snapshot.rows[row]!, snapshot.cols[col]!);
+  const count = watchers(ydoc);
+  const um = new Y.UndoManager(ydoc.getMap(SHEET_YDOC_KEYS.cells), { trackedOrigins: new Set([LOCAL_UNDO_ORIGIN]) });
+  const { cut } = cutCellsInYDoc(ydoc, um, { [key(0, 0)]: 'Tea' });
+  assert.ok(cut);
+  assert.equal(at(0, 0), null);
+  return { ydoc, at, key, count, um, cut };
+}
+
+test('a cut stays final once another edit came after it, also when that edit is undone', () => {
+  const { ydoc, at, key, um, cut } = cutSheet();
+  applyCellBatchToYDoc(ydoc, { [key(2, 2)]: 'Honey' });
+  applyCellBatchToYDoc(ydoc, { [key(0, 0)]: 'Theirs' }, 'remote');
+  applyCellBatchToYDoc(ydoc, { [key(0, 0)]: null }, 'remote');
+  um.undo();
+  assert.equal(at(2, 2), null);
+  assert.equal(takeCutBackInYDoc(ydoc, um, cut), false);
+  assert.equal(at(0, 0), null, 'the cell stays as the other person left it');
+  um.destroy();
+  ydoc.destroy();
+});
+
+test('a cut is no longer watched once the undo steps are cleared', () => {
+  const { ydoc, at, key, count, um, cut } = cutSheet();
+  applyCellBatchToYDoc(ydoc, { [key(2, 2)]: 'Theirs' }, 'remote');
+  assert.equal(count(), 1, 'a change to another cell by somebody else');
+  um.clear();
+  assert.equal(count(), 0);
+  assert.equal(takeCutBackInYDoc(ydoc, um, cut), false);
+  assert.equal(at(0, 0), null);
+  um.destroy();
+  ydoc.destroy();
+});
+
 test('300 random orders of changes by two people, with cuts, undo, redo and refused pastes, change only what each step names', () => {
   const COUNT = 300;
   let taken = 0;
