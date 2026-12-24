@@ -6,7 +6,7 @@
 // permits fallback only within that set. The Host header and TLS server name
 // keep the original hostname. In hosted mode the endpoint must also belong to one of
 // the known browser push services below, or to the push relay of the phone apps
-// that this server's PUSH_RELAY_HOST names (mobile/CONTRACT.md).
+// that this server's PUSH_RELAY_HOST names, there only on its push path (mobile/CONTRACT.md).
 import { Agent } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
 import { isHostedMode } from './hosted-mode.js';
@@ -52,9 +52,11 @@ export function validatePushRelayEnvironment(source: NodeJS.ProcessEnv = process
   }
 }
 
-function isPushRelay(hostname: string): boolean {
+/** The relay's own `/v1/push/{sealed}`, with nothing after it. */
+function isPushRelay(url: URL): boolean {
   const relay = pushRelayHost();
-  return relay !== null && hostname.toLowerCase().replace(/\.$/u, '') === relay;
+  return relay !== null && url.hostname.toLowerCase().replace(/\.$/u, '') === relay
+    && /^\/v1\/push\/./u.test(url.pathname) && url.href === url.origin + url.pathname;
 }
 
 /** Shape checks that need no network: returns the parsed URL or throws. */
@@ -67,7 +69,7 @@ export function checkPushEndpointShape(endpoint: string): URL {
   }
   if (url.protocol !== 'https:' || url.username || url.password) throw new PushEndpointRefusedError();
   if (url.port && url.port !== '443') throw new PushEndpointRefusedError();
-  if (isHostedMode() && !isKnownPushService(url.hostname) && !isPushRelay(url.hostname)) {
+  if (isHostedMode() && !isKnownPushService(url.hostname) && !isPushRelay(url)) {
     throw new PushEndpointRefusedError('Only browser push services are allowed');
   }
   return url;

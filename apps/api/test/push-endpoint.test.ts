@@ -135,6 +135,17 @@ test('hosted: PUSH_RELAY_HOST allows exactly that host, beside the known service
   ]) await refuses(endpoint);
 });
 
+test('hosted: on the relay only its push addresses are allowed', async (t) => {
+  setHosted(t, true);
+  setRelay(t, 'relay.example.test');
+  fakeDns(t, RELAY_DNS);
+  await resolvePushEndpoint('https://relay.example.test:443/v1/push/k1.abc_-');
+  for (const rest of ['', '/', '/v1/devices', '/health', '/v1/push', '/v1/push/', '/v1/pushed/k1.abc', '/V1/push/k1.abc', '//v1/push/k1.abc',
+    '/x/v1/push/k1.abc', '/v1/push/../devices', '/v1/push/%2e%2e/devices', '/v1/push/k1.abc?to=1', '/v1/push/k1.abc?', '/v1/push/?k1.abc', '/v1/push/k1.abc#1']) {
+    await refuses(`https://relay.example.test${rest}`);
+  }
+});
+
 test('hosted: the relay too must resolve to a public address', async (t) => {
   setHosted(t, true);
   setRelay(t, 'relay.example.test');
