@@ -20,11 +20,11 @@
 // however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
 export { StoredFileChangedError as DriveFileChangedError } from './file-store.js';
-import { syncDirectory } from './sync-directory.js';
+import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 /** Forces a folder's entries to disk; replaced in tests. */
@@ -165,15 +165,6 @@ export type StreamedSizeLimit = {
   reserve: number;
 };
 
-let makingPartsFolder: Promise<void> | null = null;
-/** Makes the folder for part files and has it on disk. Uploads that start together wait for the same making. */
-function partsFolder(): Promise<void> {
-  return makingPartsFolder ??= (async () => {
-    const firstMade = await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
-    if (firstMade) await driveFileDisk.syncDirectory(dirname(firstMade));
-  })().finally(() => { makingPartsFolder = null; });
-}
-
 /**
  * Writes `body` to the uploads folder under `key` (a new file; an existing
  * one is never overwritten), holding only ATTACHMENT_HEAD_BYTES of it. It
@@ -191,7 +182,8 @@ export async function writeDriveFileStream(
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
-  await partsFolder();
+  await makeDirectory(localFileStore.rootDir);
+  await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
   const release = await reserveStorage(localFileStore.rootDir, reserve);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;

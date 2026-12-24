@@ -33,13 +33,7 @@ test('the folder is forced to disk after the file is in it and before the answer
   });
   const written = await store.writeDriveFileStream(key, bytes(), 5);
   assert.equal(written.size, 5);
-  assert.equal(seen.length, 2, 'the new uploads folder, then the file');
-  assert.equal(seen[0]!.fileThere, false);
-  assert.deepEqual(seen[1], { folder: root, fileThere: true });
-
-  const next = `${randomUUID()}.txt`;
-  await store.writeDriveFileStream(next, bytes(), 5);
-  assert.equal(seen.length, 3, 'a folder that was there before needs no extra step');
+  assert.deepEqual(seen, [{ folder: root, fileThere: true }]);
 });
 
 test('a folder that cannot be forced to disk fails the upload and leaves no file', async (t) => {

@@ -31,7 +31,7 @@
 import { mkdir, open, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { localFileStore } from './file-store.js';
-import { syncDirectory } from './sync-directory.js';
+import { syncDirectoryStrict } from './sync-directory.js';
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
@@ -108,8 +108,8 @@ export async function markSetupTokenUsed(hashHex: string, now: Date = new Date()
     }
     // The marker's entry in its directory, and the directory's own entry in
     // the uploads root (the first signup creates it), must both reach disk.
-    await syncDirectory(setupTokenUseStore.dir);
-    await syncDirectory(dirname(setupTokenUseStore.dir));
+    await syncDirectoryStrict(setupTokenUseStore.dir);
+    await syncDirectoryStrict(dirname(setupTokenUseStore.dir));
   } catch {
     await unlink(path).catch(() => undefined);
     throw new SetupTokenUseError('storage');
