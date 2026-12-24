@@ -2,6 +2,7 @@ import { calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
 import { clearSessionLocalData } from './session-local-data';
+import { forgetChatDraftOwner } from './chat-drafts';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
@@ -235,7 +236,14 @@ export async function refreshAccessToken(): Promise<string | null> {
       const j = await r.json();
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
       // Logout or a new login during the request must not resurrect this session.
-      if (localStorage.getItem('deft-refresh-token') !== refresh) return null;
+      const stored = localStorage.getItem('deft-refresh-token');
+      if (stored !== refresh) {
+        // Another window renewed this same session first: what it stored counts.
+        const access = readStoredAccessToken();
+        if (!stored || !access || !isSameWebSession(refresh, stored)) return null;
+        api.setTokens(access, stored);
+        return access;
+      }
       // Mirror into the singleton instance and localStorage.
       // `api` is initialised before this closure ever runs (module-level const).
       api.setTokens(j.accessToken, j.refreshToken);
@@ -279,13 +287,16 @@ class ApiClient {
     localStorage.setItem('deft-refresh-token', refresh);
   }
 
-  clearTokens() {
+  /** `keepDrafts`: the session ended by itself, so chat drafts wait for the same person. Otherwise it is a sign-out. */
+  clearTokens({ keepDrafts = false }: { keepDrafts?: boolean } = {}) {
+    // Before the tokens: another tab that hears of the sign-out must already see that no draft may stay.
+    if (!keepDrafts) forgetChatDraftOwner();
     this.accessToken = null;
     this.refreshToken = null;
     localStorage.removeItem('deft-access-token');
     localStorage.removeItem('deft-refresh-token');
     // Every sign-out, sign-in and session end passes here: what was kept for that person goes too.
-    clearSessionLocalData();
+    clearSessionLocalData({ keepDrafts });
   }
 
   getAccessToken() {
@@ -371,7 +382,7 @@ class ApiClient {
         if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
           return response;
         }
-        this.clearTokens();
+        this.clearTokens({ keepDrafts: true });
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
@@ -471,7 +482,7 @@ class ApiClient {
         if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
           return response;
         }
-        this.clearTokens();
+        this.clearTokens({ keepDrafts: true });
         if (typeof window !== 'undefined') sendToLoginAfterExpiry();
       }
     }

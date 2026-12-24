@@ -111,6 +111,10 @@ test('a .131 head applies the tail once and the second run is a no-op',
           WHERE table_name='app_integration_capture_policies'
             AND column_name IN ('retired_at','retired_reason','last_error')`);
       assert.equal(columns.rows[0].count, 3, 'retirement columns exist after upgrade');
+      const renewal = await client.query(`SELECT data_type, is_nullable, column_default FROM information_schema.columns
+          WHERE table_name='web_sessions' AND column_name='refresh_rotated_at'`);
+      assert.deepEqual(renewal.rows, [{ data_type: 'timestamp with time zone', is_nullable: 'YES', column_default: null }],
+        'the .171.3 renewal time exists after upgrade, optional and without a default');
       const review = await client.query("SELECT to_regclass('app_restore_access_reviews') AS present");
       assert.ok(review.rows[0].present, 'restore review table exists after upgrade');
       const late = await client.query(`SELECT to_regclass('note_files') IS NOT NULL AS note_files,

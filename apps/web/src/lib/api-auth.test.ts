@@ -599,3 +599,27 @@ test('a late successful upload from an old session does not refresh, retry, or c
   assert.equal(browser.local.getItem('deft-access-token'), newAccess);
   assert.equal(browser.local.getItem('deft-refresh-token'), newRefresh);
 });
+
+/** Two windows without a shared lock: the other one stores its answer while this one waits for its own. */
+test('a window that renewed at the same time as another stays signed in when its own answer comes late', async (t) => {
+  const browser = installBrowserGlobals(t, '/chat');
+  const token = (jti: string) => `header.${btoa(JSON.stringify({ id: 'user', org_id: 'org', sid: 'session', jti }))}.signature`;
+  const originalFetch = globalThis.fetch;
+  let finish!: (response: Response) => void;
+  let sent = 0;
+  globalThis.fetch = ((input) => {
+    if (String(input).endsWith('/api/auth/refresh')) return new Promise<Response>((resolve) => { finish = resolve; });
+    sent += 1;
+    return Promise.resolve(new Response(null, { status: sent === 1 ? 401 : 200 }));
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  api.setTokens(token('access-old'), token('refresh-old'));
+  const pending = api.get('/api/tasks');
+  await new Promise((resolve) => setImmediate(resolve));
+  browser.local.setItem('deft-access-token', token('access-other'));
+  browser.local.setItem('deft-refresh-token', token('refresh-new'));
+  finish(new Response(JSON.stringify({ accessToken: token('access-late'), refreshToken: token('refresh-new') })));
+  assert.equal((await pending).status, 200);
+  assert.equal(browser.location.href, '/chat', 'nobody is sent to the sign-in page');
+  assert.equal(browser.local.getItem('deft-refresh-token'), token('refresh-new'));
+});

@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- You stay signed in, in every window, when the connection drops while Deft renews your sign-in.
+- If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
+- **Run `pnpm db:upgrade` before starting the new app.** One add-only upgrade, `0.3.0-preview.171.3`, adds a column to `web_sessions`.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.

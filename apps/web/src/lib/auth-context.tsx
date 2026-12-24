@@ -261,8 +261,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearSessionCacheScope = useCallback(() => {
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
-    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
-    clearSessionLocalData();
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens. A sign-out, here or in
+    // another tab, has already said that no draft may stay.
+    clearSessionLocalData({ keepDrafts: true });
     setSessionCacheScope(null);
     if (!hadSession) return;
     cacheDropped.current = true;
@@ -400,7 +401,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setConnectionInterrupted(false);
         authGeneration.current.advance();
         sessionCacheEpoch.current += 1;
-        api.clearTokens();
+        api.clearTokens({ keepDrafts: true });
         disconnectSocket();
         clearSessionCacheScope();
         setUser(null);
@@ -436,7 +437,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearEnrolToken();
     const generation = authGeneration.current.advance();
     sessionCacheEpoch.current += 1;
-    api.clearTokens();
+    // Drafts wait: /me says whose they are (fetchMe).
+    api.clearTokens({ keepDrafts: true });
     disconnectSocket();
     clearSessionCacheScope();
     setUser(null);

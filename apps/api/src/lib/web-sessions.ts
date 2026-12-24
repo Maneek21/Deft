@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
+import { webSessionRenewals } from '@deft/db/web-session-renewals';
 import { db } from './db.js';
 import { env } from './env.js';
 import { OrgMembershipError, requireActiveOrgMembership } from './org-membership.js';
@@ -36,8 +37,31 @@ function tokens(identity: Identity, sid: string, expiresAt: Date) {
   if (remaining <= 0) throw new Error('Session expired');
   return {
     accessToken: jwt.sign({ ...identity, sid, jti: randomUUID(), purpose: 'web-access' }, env.JWT_SECRET, { algorithm: 'HS256', expiresIn: Math.min(900, remaining) }),
-    refreshToken: jwt.sign({ ...identity, sid, jti: randomUUID(), purpose: 'web-refresh' }, env.JWT_REFRESH_SECRET, { algorithm: 'HS256', expiresIn: remaining }),
+    refreshToken: refreshTokenFor(identity, sid, randomUUID(), expiresAt),
   };
+}
+
+/** Carries no issue time, so the same claims always give the same token. */
+function refreshTokenFor(identity: Identity, sid: string, jti: string, expiresAt: Date) {
+  return jwt.sign({ ...identity, sid, jti, purpose: 'web-refresh', exp: Math.floor(expiresAt.getTime() / 1000) }, env.JWT_REFRESH_SECRET, { algorithm: 'HS256', noTimestamp: true });
+}
+
+/** How long the refresh token that was replaced last is still answered. */
+const RENEWAL_RETRY_MS = 60_000;
+
+/**
+ * The replacement of a refresh token is worked out from that token with the
+ * server's secret, so a retry with the token before gets the very same
+ * replacement and nothing but the current token's hash and the time it was
+ * set (refresh_rotated_at) is stored. Only the token replaced last leads to
+ * the current hash, so any older token, or that one after RENEWAL_RETRY_MS,
+ * still ends the session.
+ */
+function replacementFor(token: string, identity: Identity, sid: string, expiresAt: Date) {
+  const digest = createHmac('sha256', env.JWT_REFRESH_SECRET).update(`deft-refresh-replacement:${token}`).digest('hex');
+  // Part of the digest, in the shape of a random UUID.
+  const jti = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+  return refreshTokenFor(identity, sid, jti, expiresAt);
 }
 
 /**
@@ -95,12 +119,23 @@ export async function verifyWebAccess(token: string) {
   return { ...payload, role: membership.role };
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** Whether this session's token was replaced within RENEWAL_RETRY_MS. A time ahead of the clock counts by its distance. */
+async function replacedJustNow(tx: Tx, session: { id: string; org_id: string }): Promise<boolean> {
+  const [row] = await tx.select({ at: webSessionRenewals.refresh_rotated_at }).from(webSessionRenewals)
+    .where(and(eq(webSessionRenewals.id, session.id), eq(webSessionRenewals.org_id, session.org_id))).limit(1);
+  return Boolean(row?.at) && Math.abs(Date.now() - row!.at!.getTime()) <= RENEWAL_RETRY_MS;
+}
+
 export async function rotateWebSession(token: string) {
   const payload = claims(token, 'web-refresh');
   const result = await db.transaction(async (tx) => {
     const [session] = await tx.select().from(webSessions).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id))).for('update');
     if (!session || session.revoked_at || session.expires_at.getTime() <= Date.now()) return null;
-    if (session.refresh_token_hash !== hash(token)) {
+    const identity = { id: payload.id, email: payload.email, org_id: payload.org_id };
+    const replacement = replacementFor(token, identity, session.id, session.expires_at);
+    const isCurrent = session.refresh_token_hash === hash(token);
+    if (!isCurrent && !(session.refresh_token_hash === hash(replacement) && await replacedJustNow(tx, session))) {
       // Return rather than throw so revocation commits before the denial.
       await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
       return null;
@@ -122,8 +157,12 @@ export async function rotateWebSession(token: string) {
       await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
       return { secondStep: policy.requirement === 'code' ? 'code' as const : 'enrolment' as const };
     }
-    const pair = tokens({ id: payload.id, email: payload.email, org_id: payload.org_id }, session.id, session.expires_at);
-    await tx.update(webSessions).set({ refresh_token_hash: hash(pair.refreshToken) }).where(eq(webSessions.id, session.id));
+    const pair = { ...tokens(identity, session.id, session.expires_at), refreshToken: replacement };
+    // A retry changes nothing: its minute runs from the replacement itself.
+    if (isCurrent) {
+      await tx.update(webSessionRenewals).set({ refresh_token_hash: hash(replacement), refresh_rotated_at: new Date() })
+        .where(and(eq(webSessionRenewals.id, session.id), eq(webSessionRenewals.org_id, session.org_id)));
+    }
     return pair;
   });
   if (!result) {
