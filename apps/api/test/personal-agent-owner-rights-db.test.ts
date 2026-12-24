@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { getTableName, sql } from 'drizzle-orm';
 import { closeDb, db } from '../src/lib/db.js';
 import { createAgentDocument } from '../src/lib/agent-document-write-tools.js';
+import { verifyDocumentCommentReplyAnchor } from '../src/lib/agent-document-comment-dispatch.js';
 import { issueAgentChannelToken } from '../src/lib/agent-channel.js';
 import { publishAgentComment, replyToComment } from '../src/lib/document-comments.js';
 import { connectPersonalAgent } from '../src/lib/personal-agents.js';
@@ -316,6 +317,34 @@ test('its answer to a comment needs its owner’s right to comment, also when th
       await ws.run(sql`UPDATE agent_channel_events SET status = 'completed', completed_at = now(), lease_expires_at = NULL WHERE id = ${event}`);
     }
   }
+});
+
+test('a document its owner cannot open is not found, whatever right the agent has', options, async () => {
+  const body = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Answer' }] }] } as never;
+  const [own, shared] = [await ownAgent(), await sharedAgent()];
+  /** What a comment, an answer, the answer through the connection and an approved comment say. */
+  const answers = async (agent: Agent, right: Role, ownerRight: Role) => {
+    const at = await place(agent, 'full');
+    const args = calls(at)[3]!;
+    const id = await proposed(agent, args[1], args[2]);
+    await allow(at.driveId, mei, ownerRight);
+    await allow(at.driveId, agent.userId, right);
+    const comment = await tool(agent, 'document_comment', { ...args[2], idempotency_key: randomUUID() });
+    const reply = await replyToComment(agent.userId, ws.orgId, at.documentId, at.commentId, body).then(() => 'done', (error) => error.message);
+    const checked = await verifyDocumentCommentReplyAnchor({ orgId: ws.orgId, documentId: at.documentId, commentId: at.commentId, employeeUserId: agent.userId, requiredRole: 'comment' });
+    const published = await publishAgentComment({ orgId: ws.orgId, actionId: id, params: (await actionOf(id)).params });
+    return [comment.error ? comment.text : 'done', reply, checked.ok ? 'done' : checked.detail, published.success ? 'done' : published.error];
+  };
+  const missing = 'Document not found', viewOnly = 'You can only view this document';
+  for (const right of [null, 'view', 'edit'] as const) {
+    const said = await answers(own, right, null);
+    assert.ok(said[0]!.includes(missing), `${right}: ${said[0]}`);
+    assert.deepEqual(said.slice(1), [missing, missing, missing], String(right));
+  }
+  assert.deepEqual((await answers(own, 'view', 'edit')).slice(1), [viewOnly, 'Employee document role "view" does not meet required role "comment"', viewOnly]);
+  // Only its own right counts for an agent that is not somebody's own.
+  assert.deepEqual((await answers(shared, 'view', null)).slice(1), [viewOnly, 'Employee document role "view" does not meet required role "comment"', viewOnly]);
+  assert.deepEqual((await answers(shared, 'edit', null)).slice(1), ['done', 'done', 'done']);
 });
 
 test('its edit of a document or a sheet needs the edit right of the person who asked', options, async () => {

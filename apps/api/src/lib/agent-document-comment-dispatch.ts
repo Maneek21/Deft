@@ -483,6 +483,14 @@ export async function verifyDocumentCommentReplyAnchor(
   const loadLiveState = deps.loadLiveDocumentState ?? liveDocumentState;
 
   const requiredRole = params.requiredRole ?? 'view';
+  // A member's own agent writes only where its owner may. Asked first, so a document its owner cannot open is not found whatever its own right is.
+  const ownerId = await (deps.getPersonalOwner ?? ownerOfPersonalAccount)(params.executor ?? db, params.orgId, params.employeeUserId);
+  if (ownerId !== undefined) {
+    const ownerRole = ownerId && await getRole(ownerId, params.orgId, params.documentId, params.executor);
+    if (!ownerRole || !roleAtLeast(ownerRole, requiredRole)) {
+      return { ok: false, reason: 'access_revoked', detail: ownerRole ? 'You can only view this document' : 'Document not found' };
+    }
+  }
   const role = await getRole(params.employeeUserId, params.orgId, params.documentId, params.executor);
   if (!role || !roleAtLeast(role, requiredRole)) {
     return {
@@ -492,14 +500,6 @@ export async function verifyDocumentCommentReplyAnchor(
         ? `Employee document role "${role}" does not meet required role "${requiredRole}"`
         : 'Employee no longer has access to this document',
     };
-  }
-  // A member's own agent writes only where its owner may.
-  const ownerId = await (deps.getPersonalOwner ?? ownerOfPersonalAccount)(params.executor ?? db, params.orgId, params.employeeUserId);
-  if (ownerId !== undefined) {
-    const ownerRole = ownerId && await getRole(ownerId, params.orgId, params.documentId, params.executor);
-    if (!ownerRole || !roleAtLeast(ownerRole, requiredRole)) {
-      return { ok: false, reason: 'access_revoked', detail: ownerRole ? 'You can only view this document' : 'Document not found' };
-    }
   }
 
   const thread = await loadThread(params.orgId, params.documentId, params.commentId, params.executor);

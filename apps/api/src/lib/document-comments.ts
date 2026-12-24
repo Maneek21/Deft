@@ -171,7 +171,7 @@ async function requireRole(tx: Tx | typeof db, userId: string, orgId: string, do
   return role;
 }
 
-/** For an agent's comment or reply: when `agentUserId` is a member's own agent, its owner must be able to comment there too. */
+/** For an agent's comment or reply: when `agentUserId` is a member's own agent, its owner must be able to comment there too. Asked first, so its answer does not depend on the agent's own right. */
 async function requireOwnersRole(tx: Tx | typeof db, agentUserId: string, orgId: string, documentId: string): Promise<void> {
   const ownerId = await ownerOfPersonalAccount(tx, orgId, agentUserId);
   if (ownerId === null) throw notFound();
@@ -412,8 +412,8 @@ export async function replyToComment(
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
-    await requireRole(tx, userId, orgId, documentId, 'comment');
     await requireOwnersRole(tx, userId, orgId, documentId);
+    await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (options?.channelEventId) {
       const inserted = await tx.execute<{ id: string }>(sql`
@@ -828,10 +828,10 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       if (thread.body_text === '') throw commentNotFound();
       // Before the role, which reads as none for a spreadsheet while spreadsheets are off, and before any write.
       if (await commentWaitsForSpreadsheets(i.orgId, i.actionId, tx)) return 'spreadsheets_off' as const;
+      await requireOwnersRole(tx, thread.author_user_id, i.orgId, thread.document_id);
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
-      await requireOwnersRole(tx, thread.author_user_id, i.orgId, thread.document_id);
       const [live] = await tx.select({ id: documents.id }).from(documents).where(and(
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
