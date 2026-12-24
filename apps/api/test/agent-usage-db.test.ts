@@ -169,6 +169,21 @@ test('a member’s own agent shows what the list of agents shows, also to the wo
   }
 });
 
+test('while the workspace has members’ own agents off, they are paused, also on their own usage', options, async () => {
+  const states = async () => {
+    const all = await agentsOf('owner'), its = await get('member', `/api/agent-employees/${own}/usage`);
+    return [all.get(own)!.state, its.body.agent?.state ?? its.status, all.get(shared)!.state];
+  };
+  assert.deepEqual(await states(), [null, 200, null]);
+  await q(`UPDATE orgs SET ai_config = '{"personal_agents":false}' WHERE id = $1`, [fx.orgId]);
+  try {
+    assert.deepEqual(await states(), ['paused', 'paused', null]);
+  } finally {
+    await q(`UPDATE orgs SET ai_config = '{"personal_agents":true}' WHERE id = $1`, [fx.orgId]);
+  }
+  assert.deepEqual(await states(), [null, 200, null]);
+});
+
 test('the numbers of an agent that is or was an admin are for the workspace owner', options, async () => {
   assert.deepEqual((await agentsOf('admin')).get(guarded), {
     id: guarded, name: 'Guarded', avatar_url: null, personal: false, state: 'paused', owner_only: true,

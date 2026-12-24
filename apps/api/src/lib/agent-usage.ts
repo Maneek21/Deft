@@ -8,7 +8,7 @@ import { currentDailyUsage } from './agent-daily-limit.js';
 import { managementFor, ownerOnlyAgentUsers } from './agent-management.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { db } from './db.js';
-import { personalAgentRowSql } from './personal-agent-rule.js';
+import { personalAgentRowSql, personalAgentsOnSql } from './personal-agent-rule.js';
 import { calendarDayInZone, getOrgTimezone } from './task-dates.js';
 
 /** Work queued for a connected agent, not something an agent did. */
@@ -77,6 +77,7 @@ export type AgentUsage = {
   avatar_url: string | null;
   /** A member's own Claude or Codex. */
   personal: boolean;
+  /** 'paused': also a member's own agent while the workspace has those switched off. */
   state: 'paused' | 'stopped' | null;
   /** The count the daily limit is held to, and the limit. */
   today: { actions: number; limit: number } | null;
@@ -91,6 +92,7 @@ async function readAgents(orgId: string, employeeId?: string) {
   const agents = await db.select({
     id: agentEmployees.id, name: agentEmployees.name, avatar_url: agentEmployees.avatar_url, user_id: agentEmployees.user_id,
     active: agentEmployees.is_active, stopped: agentEmployees.unhealthy, personal: personalAgentRowSql,
+    switched_off: sql<boolean>`(${personalAgentRowSql} and not ${personalAgentsOnSql(agentEmployees.org_id)})`,
     used: currentDailyUsage.daily_action_count, limit: agentEmployees.max_daily_actions,
     called_at: isoUtc(sql`${agentEmployees.last_mcp_call_at}`),
     // A tool call writes this one together with last_mcp_call_at. Later than that, the channel wrote it: from the app, in UTC.
@@ -103,10 +105,10 @@ async function readAgents(orgId: string, employeeId?: string) {
     employeeId === undefined ? undefined : eq(agentEmployees.id, employeeId),
   )).orderBy(asc(sql`lower(${agentEmployees.name})`), asc(agentEmployees.id));
   const counts = await agentActionCounts(orgId, employeeId);
-  return agents.map(({ user_id, active, stopped, used, limit, called_at, worked_at, seen_at, ...agent }) => {
+  return agents.map(({ user_id, active, stopped, switched_off, used, limit, called_at, worked_at, seen_at, ...agent }) => {
     const { last_action_at, ...periods } = counts.get(agent.id) ?? NO_ACTIONS;
     const usage: AgentUsage = {
-      ...agent, ...periods, state: stopped ? 'stopped' : active ? null : 'paused', today: { actions: used, limit }, owner_only: false,
+      ...agent, ...periods, state: stopped ? 'stopped' : active && !switched_off ? null : 'paused', today: { actions: used, limit }, owner_only: false,
       last_active_at: [last_action_at, called_at, worked_at].filter((at) => at !== null).sort().at(-1) ?? null,
     };
     return { usage, userId: user_id, seenAt: seen_at };
