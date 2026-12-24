@@ -1,20 +1,26 @@
 /** Uploaded files are written to disk before the upload is confirmed. */
 import assert from 'node:assert/strict';
-import { basename, join } from 'node:path';
-import { beforeEach, mock, test } from 'node:test';
+import { basename, join, resolve } from 'node:path';
+import { beforeEach, mock, test as nodeTest } from 'node:test';
+
+// A folder is not synced on Windows (lib/sync-directory.ts).
+const test = process.platform === 'win32' ? nodeTest.skip : nodeTest;
 
 // Stand-ins for the file handles that record every step. No disk I/O.
 const files = new Map<string, string>();
 const steps: string[] = [];
-/** Paths whose sync fails; 'file' is any written file. */
-const failing = new Set<string>();
+/** Paths whose sync fails, and with which code; 'file' is any written file. */
+const failing = new Map<string, string>();
+/** Folders that cannot be opened, and with which code. */
+const closed = new Map<string, string>();
+let openFolders = 0;
 let held: { path: string; reached: () => void; until: Promise<void> } | null = null;
 
 const failure = (code: string) => Object.assign(new Error(`stand-in ${code}`), { code });
 async function sync(label: string, path: string) {
   steps.push(`sync ${label}`);
   if (held?.path === path) { held.reached(); await held.until; }
-  if (failing.has(path)) throw failure('EIO');
+  if (failing.has(path)) throw failure(failing.get(path)!);
   steps.push(`synced ${label}`);
 }
 type Handle = { path: string };
@@ -26,7 +32,11 @@ mock.module('node:fs/promises', { namedExports: {
   ...await import('node:fs/promises'),
   mkdir: async (path: string) => { steps.push(`mkdir ${basename(path)}`); },
   open: async (path: string, flags: string) => {
-    if (flags === 'r') return { sync: () => sync(basename(path), path), close: async () => undefined };
+    if (flags === 'r') {
+      if (closed.has(path)) throw failure(closed.get(path)!);
+      openFolders += 1;
+      return { sync: () => sync(basename(path), path), close: async () => { openFolders -= 1; } };
+    }
     assert.equal(flags, 'wx');
     if (files.has(path)) throw failure('EEXIST');
     files.set(path, '');
@@ -58,6 +68,7 @@ mock.module('node:fs/promises', { namedExports: {
   },
 } });
 
+const { syncDirectory } = await import('../src/lib/sync-directory.js');
 const { LocalFileStore, localFileStore } = await import('../src/lib/file-store.js');
 const { writeDriveFileStream } = await import('../src/lib/drive-file-store.js');
 const { LocalAppAttachmentObjectStore } = await import('../src/lib/app-attachment-object-store.js');
@@ -86,6 +97,7 @@ const places = [
 beforeEach(async () => {
   held = null;
   failing.clear();
+  closed.clear();
   files.clear();
   // The folders' own entries are synced by the first write; the tests below start after it.
   for (const place of places) await place.write();
@@ -118,23 +130,71 @@ for (const { name, key, dir, write, order } of places) {
   });
 
   test(`${name}: a failed file sync is an error`, async () => {
-    failing.add('file');
+    failing.set('file', 'EIO');
     await assert.rejects(write(), { code: 'EIO' });
     // An app attachment's object stays in place, as after any failed write.
     assert.deepEqual([...files.keys()], name === 'putExclusive' ? [path] : []);
   });
 
   test(`${name}: a failed folder sync is an error`, async () => {
-    failing.add(dir);
+    failing.set(dir, 'EIO');
     await assert.rejects(write(), { code: 'EIO' });
     assert.deepEqual([...files], name === 'writeDriveFileStream' ? [] : [[path, 'new']]);
+    failing.set(dir, 'ENOSPC');
+    files.clear();
+    await assert.rejects(write());
+  });
+
+  test(`${name}: a folder that cannot be opened or synced does not refuse the file`, async () => {
+    closed.set(dir, 'EACCES');
+    await write();
+    assert.deepEqual([...files], [[path, 'new']]);
+    closed.clear();
+    files.clear();
+    failing.set(dir, 'EINVAL');
+    await write();
+    assert.deepEqual([...files], [[path, 'new']]);
+  });
+
+  test(`${name}: every folder above a new one is synced once, before the file is written`, async (t) => {
+    const root = resolve(`/new-${name}/uploads/clips`);
+    const { rootDir } = localFileStore;
+    t.after(() => { Object.assign(localFileStore, { rootDir }); });
+    Object.assign(localFileStore, { rootDir: root });
+    const writeNew = {
+      put: () => localFileStore.put('a', bytes),
+      writeDriveFileStream: () => writeDriveFileStream('a', new Response(bytes).body!, bytes.length),
+      putExclusive: () => new LocalAppAttachmentObjectStore(root).putExclusive(objectId, bytes, new AbortController().signal),
+    }[name]!;
+    await writeNew();
+    assert.deepEqual(steps.slice(0, steps.indexOf('write')).filter((step) => step.startsWith('sync')),
+      ['sync uploads', 'synced uploads', `sync new-${name}`, `synced new-${name}`, 'sync ', 'synced ']);
+    files.clear();
+    steps.length = 0;
+    await writeNew();
+    assert.deepEqual(steps.filter((step) => step.startsWith('sync ')), ['sync file', 'sync clips']);
   });
 }
+
+test('syncDirectory: a refusal is skipped, any other failure is an error, the handle is closed', async () => {
+  for (const at of [closed, failing]) {
+    for (const code of ['EACCES', 'EPERM', 'EROFS', 'EISDIR', 'EINVAL', 'EBADF', 'ENOTSUP', 'EOPNOTSUPP']) {
+      at.set('/folder', code);
+      await syncDirectory('/folder');
+    }
+    for (const code of ['EIO', 'ENOSPC', 'EDQUOT', 'ENOENT']) {
+      at.set('/folder', code);
+      await assert.rejects(syncDirectory('/folder'), { code });
+    }
+    at.clear();
+  }
+  assert.equal(openFolders, 0);
+});
 
 test('put: a failed file sync keeps the bytes that were there', async () => {
   const path = join('/stand-in/put', 'report.txt');
   files.set(path, 'old');
-  failing.add('file');
+  failing.set('file', 'EIO');
   await assert.rejects(places[0]!.write(), { code: 'EIO' });
   assert.deepEqual([...files], [[path, 'old']]);
 });
@@ -163,7 +223,7 @@ test('a new folder: its parent is synced once, also for two uploads at once', as
 
 test('a new folder: a failed sync of its parent is tried again', async () => {
   const store = new LocalFileStore('/new-retry/clips');
-  failing.add('/new-retry');
+  failing.set('/new-retry', 'EIO');
   await assert.rejects(store.put('a', bytes), { code: 'EIO' });
   assert.equal(files.size, 0);
   failing.clear();

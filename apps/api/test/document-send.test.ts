@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { open } from 'node:fs/promises';
+import { mkdir, open } from 'node:fs/promises';
 import pg from 'pg';
 import { Hono } from 'hono';
 import {
@@ -509,7 +509,7 @@ test('rejecting a document scrubs draft content, creates no file, and posts one 
   assert.doesNotMatch(JSON.stringify(afterState.rejection_result_metadata ?? {}), /This draft must be discarded\.|rejected\.txt/i);
 });
 
-test('a document send is confirmed only once its file and folder are synced, also on a retry', async (t) => {
+test('a document send is confirmed only once its file and folder are synced, also on a retry', { skip: process.platform === 'win32' }, async (t) => {
   const content = 'Synced before the answer.\n';
   const { action_id: actionId } = payload(await documentSend({
     caller_employee_slug: context().employee_slug,
@@ -523,6 +523,7 @@ test('a document send is confirmed only once its file and folder are synced, als
   const [action] = await sql<{ params: Record<string, unknown> }>('SELECT params FROM agent_actions WHERE id = $1');
   const send = () => executeDocumentSend({ actionId, actionParams: action!.params, orgId, actorUserId: agentUserId, employeeId });
 
+  await mkdir(localFileStore.rootDir, { recursive: true });
   const folder = await open(localFileStore.rootDir, 'r');
   const handles = Object.getPrototypeOf(folder);
   await folder.close();
