@@ -1,10 +1,10 @@
 import { renamePersonalAgents } from '../lib/personal-agents.js';
 import { isDatabaseFailure } from '../lib/database-connection-errors.js';
+import { comparePassword, hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { KEYWORD_TAG_ERROR, notificationKeywordsSchema } from '../lib/keyword-text.js';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { eq, and } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -37,6 +37,7 @@ import { pausedNotice } from '../lib/paused-start.js';
 import { ownMailSettings } from '../lib/account-mail.js';
 import { mailTarget } from '../lib/hosted-mail.js';
 import { readPasswordResetLink, requestPasswordReset, resetPasswordByLink } from '../lib/password-reset-mail.js';
+import { avatarColumn, isOwnAvatarAddress } from '../lib/avatar-address.js';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { workspaceTimezoneSchema } from '../lib/workspace-identity.js';
 import { reschedulePersonZone } from '../lib/event-reminders.js';
@@ -152,7 +153,13 @@ authRoutes.post('/signup', async (c) => {
     return c.json(SINGLE_ORG_ERROR, 403);
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  let passwordHash: string;
+  try {
+    passwordHash = await hashPassword(password);
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
+    throw error;
+  }
 
   // One transaction, under the first-workspace lock: confirm no workspace
   // exists, then create the first user, the org and the owner membership.
@@ -293,7 +300,13 @@ authRoutes.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
 
-  const valid = await bcrypt.compare(password, user.password_hash);
+  let valid: boolean;
+  try {
+    valid = await comparePassword(password, user.password_hash);
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
+    throw error;
+  }
   if (!valid) {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
@@ -382,55 +395,54 @@ authRoutes.get('/me', async (c) => {
   try {
     const payload = await verifyWebAccess(token);
 
-    const [user] = await db.select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      avatar_url: users.avatar_url,
-      title: users.title,
-      profile_summary: users.profile_summary,
-      expertise_tags: users.expertise_tags,
-      timezone: users.timezone,
-      status_emoji: users.status_emoji,
-      status_text: users.status_text,
-      status_expires_at: users.status_expires_at,
-      notification_keywords: users.notification_keywords,
-      notification_preferences: users.notification_preferences,
-      show_read_receipts: users.show_read_receipts,
-    }).from(users).where(eq(users.id, payload.id)).limit(1);
+    const [[user], [org], [defty], appearance, mail] = await Promise.all([
+      db.select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        // The short address for a client that asks for it, the stored photo for any other.
+        avatar_url: avatarColumn(c, payload.org_id),
+        title: users.title,
+        profile_summary: users.profile_summary,
+        expertise_tags: users.expertise_tags,
+        timezone: users.timezone,
+        status_emoji: users.status_emoji,
+        status_text: users.status_text,
+        status_expires_at: users.status_expires_at,
+        notification_keywords: users.notification_keywords,
+        notification_preferences: users.notification_preferences,
+        show_read_receipts: users.show_read_receipts,
+      }).from(users).where(eq(users.id, payload.id)).limit(1),
+      db.select({
+        id: orgs.id,
+        name: orgs.name,
+        slug: orgs.slug,
+        logo_url: orgs.logo_url,
+      }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1),
+      // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
+      // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides
+      // it (the M4 ruling). Found by its system email plus agent kind, as document-versions.ts does.
+      db.select({ id: users.id }).from(users)
+        .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1),
+      // A look that cannot be read is no reason to fail the sign-in check.
+      loadAppearance(payload.id).catch((error: unknown) => {
+        // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
+        console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
+        // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
+        return undefined;
+      }),
+      // Hosted only: the person's own email settings. Left out when they cannot be read.
+      mailTarget() ? ownMailSettings(payload.id).catch(() => undefined) : undefined,
+    ]);
 
     if (!user) {
       return c.json({ error: 'User not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
-
-    const [org] = await db.select({
-      id: orgs.id,
-      name: orgs.name,
-      slug: orgs.slug,
-      logo_url: orgs.logo_url,
-    }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1);
-    // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
-    // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides
-    // it (the M4 ruling). Found by its system email plus agent kind, as document-versions.ts does.
-    const [defty] = await db.select({ id: users.id }).from(users)
-      .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
-
-    // A look that cannot be read is no reason to fail the sign-in check.
-    const appearance = await loadAppearance(user.id).catch((error: unknown) => {
-      // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
-      console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
-      // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
-      return undefined;
-    });
-
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
-    // Hosted only: the person's own email settings. Left out when they cannot be read.
-    const mail = mailTarget() ? await ownMailSettings(user.id).catch(() => undefined) : undefined;
     return c.json({
-      user: { ...user, role: membership.role, appearance },
+      user: { ...user, role: payload.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
       ...(mail ? { mail } : {}),
@@ -610,16 +622,17 @@ authRoutes.post('/reset-password', async (c) => {
     // Such a link exists only where this workspace sends email.
     const mailed = mailTarget() ? readPasswordResetLink(token) : null;
     if (mailed) {
-      await resetPasswordByLink(mailed, await bcrypt.hash(password, 12));
+      await resetPasswordByLink(mailed, await hashPassword(password));
       return c.json({ success: true, message: 'Password has been reset. You can now log in.' });
     }
     const payload = z.object({ id: z.string().min(1), org_id: z.string().min(1), purpose: z.literal('password-reset'), password_version: z.number().int().nonnegative(), issued_by: z.string().min(1).max(256).optional() }).parse(jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }));
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
     await changeWebPassword(payload.id, passwordHash, { resetToken: token, passwordVersion: payload.password_version, orgId: payload.org_id, issuedBy: payload.issued_by ?? null });
 
     return c.json({ success: true, message: 'Password has been reset. You can now log in.' });
-  } catch {
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
     return c.json({ error: 'Reset token is invalid or expired', code: 'INVALID_TOKEN' }, 400);
   }
 });
@@ -635,7 +648,6 @@ authRoutes.patch('/password', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    await requireActiveOrgMembership(payload.org_id, payload.id);
     const body = await c.req.json().catch(() => null);
     const parsed = passwordChangeSchema.safeParse(body);
     if (!parsed.success) {
@@ -651,16 +663,17 @@ authRoutes.patch('/password', async (c) => {
       return c.json({ error: 'Password sign-in is not configured for this account', code: 'PASSWORD_UNAVAILABLE' }, 400);
     }
 
-    const valid = await bcrypt.compare(parsed.data.current_password, user.password_hash);
+    const valid = await comparePassword(parsed.data.current_password, user.password_hash);
     if (!valid) {
       return c.json({ error: 'Current password is incorrect', code: 'INVALID_PASSWORD' }, 403);
     }
 
-    const passwordHash = await bcrypt.hash(parsed.data.new_password, 12);
+    const passwordHash = await hashPassword(parsed.data.new_password);
     await changeWebPassword(payload.id, passwordHash, { expectedPasswordHash: user.password_hash });
 
     return c.json({ success: true });
   } catch (err) {
+    if (err instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {
       return c.json({ error: err.message, code: err.code }, err.status as 403);
@@ -677,7 +690,6 @@ authRoutes.get('/onboarding', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    await requireActiveOrgMembership(payload.org_id, payload.id);
     let [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     if (!state) {
       // First load sends several onboarding requests together; the unique
@@ -750,8 +762,9 @@ authRoutes.patch('/me', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
     const body = await c.req.json().catch(() => null);
+    // The web page may send back the short address it was given: the photo stays as it is.
+    if (isOwnAvatarAddress(payload.id, body?.avatar_url)) delete body.avatar_url;
     const parsed = profileUpdateSchema.safeParse(body);
     if (!parsed.success) {
       const error = parsed.error.issues.some(issue => issue.message === KEYWORD_TAG_ERROR) ? KEYWORD_TAG_ERROR : 'Invalid input';
@@ -819,7 +832,7 @@ authRoutes.patch('/me', async (c) => {
 
     if (parsed.data.name !== undefined) await renamePersonalAgents(payload.id);
 
-    return c.json({ success: true, user: { ...updated, role: membership.role } });
+    return c.json({ success: true, user: { ...updated, role: payload.role } });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {

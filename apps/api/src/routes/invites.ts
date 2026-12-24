@@ -2,7 +2,7 @@ import { logNumber } from '../lib/log-metadata.js';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import bcrypt from 'bcryptjs';
+import { hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
 import jwt from 'jsonwebtoken';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -205,7 +205,13 @@ inviteRoutes.post('/accept', async (c) => {
     return c.json({ error: 'invalid', code: 'INVITE_INVALID' }, 400);
   }
 
-  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  let passwordHash: string;
+  try {
+    passwordHash = await hashPassword(parsed.data.password);
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
+    throw error;
+  }
   const updates: Record<string, unknown> = {
     password_hash: passwordHash,
     email_verified: true,

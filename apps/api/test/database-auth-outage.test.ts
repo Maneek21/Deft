@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import pg from 'pg';
 import { db, closeDb } from '../src/lib/db.js';
 import { authenticateWebRequest } from '../src/middleware/auth.js';
 import { env } from '../src/lib/env.js';
@@ -7,11 +8,12 @@ import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
 
 test('storage failures do not deny access or refresh credentials', async t => {
-  const originalSelect = db.select;
   const originalTransaction = db.transaction;
-  t.after(async () => { db.select = originalSelect; db.transaction = originalTransaction; await closeDb(); });
-  const offline = () => { throw new Error('Failed query: rollback', { cause: new Error('Client has encountered a connection error and is not queryable') }); };
-  db.select = offline;
+  t.after(async () => { query.mock.restore(); db.transaction = originalTransaction; await closeDb(); });
+  const lost = () => new Error('Client has encountered a connection error and is not queryable');
+  const offline = () => { throw new Error('Failed query: rollback', { cause: lost() }); };
+  // The session check's statement is built once, so its reads fail at the driver.
+  const query = t.mock.method(pg.Pool.prototype, 'query', async () => { throw lost(); });
   db.transaction = offline;
   const identity = { id: 'user', org_id: 'org', email: 'user@example.test', sid: randomUUID(), jti: randomUUID() };
   const access = jwt.sign({ ...identity, purpose: 'web-access' }, env.JWT_SECRET, { expiresIn: 60 });

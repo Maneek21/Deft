@@ -304,3 +304,37 @@ test('the answer to a post carries the address; a changed photo has a new one at
   await get('/api/auth/me', author, undefined, { method: 'PATCH', body: JSON.stringify({ avatar_url: null }) });
   assert.equal(await shown(), null);
 });
+
+test('the signed-in person: the address when asked for, the stored photo otherwise, and saving the address keeps the photo', { skip }, async () => {
+  const me = async (accept?: string) => {
+    const response = await get('/api/auth/me', linked, accept);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('Vary') ?? '', /(?:^|, *)accept(?:,|$)/i);
+    return (await response.json() as any).user.avatar_url;
+  };
+  const save = (avatar_url: unknown) => get('/api/auth/me', linked, ACCEPT, { method: 'PATCH', body: JSON.stringify({ name: 'Saved', avatar_url }) });
+  const inDatabase = async () => (await client.query('SELECT avatar_url FROM users WHERE id = $1', [linked])).rows[0].avatar_url;
+  const before = await inDatabase();
+  try {
+    // A linked picture has no address of its own.
+    assert.equal(await me(ACCEPT), before);
+    const own = photo('own');
+    assert.equal((await save(own)).status, 200);
+    for (const accept of [undefined, '*/*', 'application/json']) assert.equal(await me(accept), own);
+    const address = await me(ACCEPT);
+    assert.equal(address, addressOf(linked, own));
+    const shown = await get(address, linked);
+    assert.deepEqual([shown.status, Buffer.from(await shown.arrayBuffer())], [200, Buffer.from(own.slice(own.indexOf(',') + 1), 'base64')]);
+
+    assert.equal((await save(address)).status, 200);
+    assert.equal(await inDatabase(), own, 'the photo stays');
+    for (const other of [addressOf(author, own), `${address}x`, `/api/avatars/${linked}/`, '/api/avatars/../x']) {
+      assert.equal((await save(other)).status, 400, other);
+    }
+    assert.equal(await inDatabase(), own);
+    assert.equal((await save(null)).status, 200);
+    assert.equal(await me(ACCEPT), null);
+  } finally {
+    await client.query('UPDATE users SET avatar_url = $2, name = $3 WHERE id = $1', [linked, before, `P-${linked}`]);
+  }
+});

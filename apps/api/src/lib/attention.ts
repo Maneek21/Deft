@@ -1559,6 +1559,48 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   }
 }
 
+/** How long the badge's reads rest on one back-fill, and how many people's are remembered. */
+export const BADGE_BACKFILL_MS = 60_000;
+const MAX_BADGE_BACKFILLS = 5_000;
+type BadgeBackfill = { role: string; startedAt: number; run: Promise<void>; running: boolean };
+const badgeBackfills = new Map<string, BadgeBackfill>();
+
+/**
+ * The back-fill for a read of the badge's number alone: at most once a minute
+ * for a person in a workspace, at once when their role changed. Reads at the
+ * same moment share one run, and a failed run is not remembered. What has its
+ * item already counts at once; only an item that still has to be made waits.
+ */
+export async function ensureAttentionBackfillForBadge(
+  params: { orgId: string; userId: string; role: string },
+  backfill: typeof ensureAttentionBackfillForUser = ensureAttentionBackfillForUser,
+  now: number = performance.now(),
+): Promise<void> {
+  const key = JSON.stringify([params.orgId, params.userId]);
+  const last = badgeBackfills.get(key);
+  if (last && last.role === params.role && (last.running || now - last.startedAt < BADGE_BACKFILL_MS)) return last.run;
+  const entry: BadgeBackfill = { role: params.role, startedAt: now, run: backfill(params), running: true };
+  // The map's first entry is always the oldest run.
+  badgeBackfills.delete(key);
+  badgeBackfills.set(key, entry);
+  if (badgeBackfills.size > MAX_BADGE_BACKFILLS) badgeBackfills.delete(badgeBackfills.keys().next().value!);
+  try {
+    await entry.run;
+  } catch (error) {
+    if (badgeBackfills.get(key) === entry) badgeBackfills.delete(key);
+    throw error;
+  } finally {
+    entry.running = false;
+  }
+}
+
+/** Tests only: the next read of the badge runs the back-fill. */
+export function _forgetBadgeBackfillsForTest(): number {
+  const size = badgeBackfills.size;
+  badgeBackfills.clear();
+  return size;
+}
+
 export async function transitionAttentionItem(params: {
   orgId: string;
   userId: string;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import bcrypt from 'bcryptjs';
+import { keyHashing } from '../src/lib/password-hashing.js';
 import pg from 'pg';
 import {
   firstClassMcpAuthentication, mcpTokenVerificationCacheForTests as cache,
@@ -97,7 +98,7 @@ for (const warm of [false, true]) {
         promoteOnPrefix = true;
       } else {
         const compare = bcrypt.compare;
-        t.mock.method(bcrypt, 'compare', async (value: string, stored: string) => {
+        t.mock.method(keyHashing, 'compare', async (value: string, stored: string) => {
           const matched = await compare(value, stored);
           promoted = true;
           return matched;
@@ -173,7 +174,7 @@ for (const kind of ['human', 'agent'] as const) {
       const comparing = new Promise<void>(resolve => { entered = resolve; });
       const resume = new Promise<void>(resolve => { release = resolve; });
       const compare = bcrypt.compare;
-      t.mock.method(bcrypt, 'compare', async (value: string, stored: string) => {
+      t.mock.method(keyHashing, 'compare', async (value: string, stored: string) => {
         entered();
         await resume;
         return compare(value, stored);

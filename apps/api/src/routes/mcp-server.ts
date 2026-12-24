@@ -1,7 +1,7 @@
 import { runChargedTool } from '../lib/agent-daily-limit.js';
 import { Hono } from 'hono';
 import { eq, and, inArray, or, sql } from 'drizzle-orm';
-import bcrypt from 'bcryptjs';
+import { keyHashing } from '../lib/password-hashing.js';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { apiKeys, agentEmployees, agentActions, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
@@ -75,7 +75,7 @@ async function authenticateApiKey(authorization: string | undefined): Promise<Ap
 
   if (!keyRecord) return null;
 
-  const valid = await bcrypt.compare(token, keyRecord.key_hash);
+  const valid = await keyHashing.compare(token, keyRecord.key_hash);
   if (!valid) return null;
 
   // Check expiry
