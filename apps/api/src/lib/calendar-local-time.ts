@@ -1,37 +1,51 @@
 // The times an AI app or an agent sends to the calendar tools, and the times it gets back.
 //
 // A time without an offset ("2026-12-25T10:00") is a wall clock in the reader's
-// saved time zone, never the server's. A time with an offset or Z is exact. An
-// all-day event is stored at midnight UTC of its date (task-dates.ts), so its
-// dates are never moved by a zone.
+// saved time zone, never the server's; an unknown or empty zone is UTC. A time
+// with an offset or Z is exact. An all-day event is stored at midnight UTC of
+// its date (task-dates.ts), so its dates are never moved by a zone.
 import { and, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
-import { instantOf, wallClock } from './ics-series.js';
+import { instantOf, wallClock, zoneFormat } from './ics-series.js';
 import { dateOnlyEventSql, type SavedTimezone } from './task-dates.js';
 
 const DAY = 86_400_000;
 const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?))?$/;
 const EXACT_TIME = /\d{1,2}:\d{2}.*?(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i;
+const YEAR_1000 = Date.UTC(1000, 0, 1);
+const YEAR_10000 = Date.UTC(10_000, 0, 1);
+
+const knownZone = (zone: string | null | undefined) => zone && zoneFormat(zone) ? zone : 'UTC';
+const fourDigits = (time: number) => time >= YEAR_1000 && time < YEAR_10000;
+/** Only years 1000 to 9999, in UTC and on the reader's clock: they are written with four digits. */
+const inYears = (instant: number, zone: string) => fourDigits(instant) && fourDigits(wallClock(instant, zone));
+
+/** Date.parse rolls February 30 into March; the day as written, at noon, shows it. */
+function dayExists(text: string): boolean {
+  const noon = new Date(text.replace(/\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?/, '12:00').replace(/(?:(?:GMT|UTC)?[+-]\d{2}:?\d{2}|GMT|UTC|Z)$/i, 'Z'));
+  return !(noon.getUTCDate() <= 3 && /(?<!\d)(?:29|30|31)(?!\d)/.test(text.replace(/\d{1,2}:\d{2}.*$/, '')));
+}
 
 /** `wall` is the clock as written, as if it were UTC; null when the text named an exact moment. */
 export type CalendarTime = { instant: Date; wall: number | null };
 
-export function readCalendarTime(value: unknown, zone: string): CalendarTime | null {
+export function readCalendarTime(value: unknown, savedZone: string): CalendarTime | null {
   if (typeof value !== 'string') return null;
+  const zone = knownZone(savedZone);
   const text = value.trim();
   if (text.length > 64) return null;
   const local = LOCAL_TIME.exec(text);
   if (!local) {
-    const instant = new Date(EXACT_TIME.test(text) ? text : NaN);
-    return Number.isNaN(instant.getTime()) ? null : { instant, wall: null };
+    const instant = new Date(EXACT_TIME.test(text) && dayExists(text) ? text : NaN);
+    return Number.isNaN(instant.getTime()) || !inYears(instant.getTime(), zone) ? null : { instant, wall: null };
   }
   const day = Date.parse(local[1]!);
-  // Date.parse rolls February 30 into March; such a date is refused.
   if (Number.isNaN(day) || !new Date(day).toISOString().startsWith(local[1]!)) return null;
   const wall = Date.parse(`${local[1]}T${local[2] ?? '00:00'}Z`);
-  if (Number.isNaN(wall)) return null;
+  if (Number.isNaN(wall) || wall < YEAR_1000) return null;
   const seconds = Math.floor(wall / 1000) * 1000;
-  return { instant: new Date(instantOf(seconds, zone) + (wall - seconds)), wall };
+  const instant = instantOf(seconds, zone) + (wall - seconds);
+  return inYears(instant, zone) ? { instant: new Date(instant), wall } : null;
 }
 
 /** One end of an event. All day, a time without an offset is its date, and an end during a day includes that day. */
@@ -39,16 +53,22 @@ export function readEventTime(value: unknown, zone: string, side: 'start' | 'end
   const time = readCalendarTime(value, zone);
   if (!time || !allDay || time.wall === null) return time?.instant ?? null;
   const day = Math.floor(time.wall / DAY) * DAY;
-  return new Date(side === 'end' && time.wall > day ? day + DAY : day);
+  const date = side === 'end' && time.wall > day ? day + DAY : day;
+  return inYears(date, 'UTC') ? new Date(date) : null;
 }
 
-/** Events that start in a range. An all-day event is compared by its date where the range is a local time. */
+/**
+ * Events that start in a range. An all-day event is compared by its date where
+ * the range is a local time; the same local time twice includes that date.
+ */
 export function eventsStartingInSql(from: CalendarTime | null, until: CalendarTime | null): SQL {
   const firstDay = from && (from.wall === null ? from.instant : new Date(Math.floor(from.wall / DAY) * DAY));
   return or(
     and(sql`${dateOnlyEventSql} is true`,
       firstDay ? gte(events.timestamp, firstDay) : undefined,
-      until ? until.wall === null ? lte(events.timestamp, until.instant) : lt(events.timestamp, new Date(until.wall)) : undefined),
+      !until ? undefined
+        : until.wall === null ? lte(events.timestamp, until.instant)
+          : (until.wall === from?.wall ? lte : lt)(events.timestamp, new Date(until.wall))),
     and(sql`${dateOnlyEventSql} is not true`,
       from ? gte(events.timestamp, from.instant) : undefined,
       until ? lte(events.timestamp, until.instant) : undefined),
@@ -56,7 +76,8 @@ export function eventsStartingInSql(from: CalendarTime | null, until: CalendarTi
 }
 
 /** `2026-12-25T10:00:00+05:30` */
-export function localIso(instant: Date, zone: string): string {
+export function localIso(instant: Date, savedZone: string): string {
+  const zone = knownZone(savedZone);
   const ms = Math.floor(instant.getTime() / 1000) * 1000;
   const wall = wallClock(ms, zone);
   const minutes = Math.round((wall - ms) / 60_000);
@@ -70,7 +91,8 @@ const dayWords = (wall: number) => new Intl.DateTimeFormat('en-GB', {
 }).format(wall);
 
 /** The time zone a tool used, and a sentence when it is not the person's own. */
-export function timeZoneFacts(used: SavedTimezone) {
+export function timeZoneFacts(saved: SavedTimezone) {
+  const used: SavedTimezone = knownZone(saved.time_zone) === saved.time_zone ? saved : { time_zone: 'UTC', time_zone_source: 'default' };
   if (used.time_zone_source === 'profile') return used;
   return { ...used, time_zone_note: used.time_zone_source === 'workspace'
     ? 'The person has no time zone in their profile, so the workspace time zone was used.'
@@ -80,11 +102,14 @@ export function timeZoneFacts(used: SavedTimezone) {
 /** When an event is, on the reader's clock. A stored time without an offset is UTC, as the column is. */
 export function eventWhen(event: { timestamp?: Date | string | null; metadata?: unknown }, used: SavedTimezone) {
   const metadata = (event.metadata && typeof event.metadata === 'object' ? event.metadata : {}) as Record<string, unknown>;
-  const stored = (value: unknown) => value instanceof Date ? value : readCalendarTime(value, 'UTC')?.instant ?? null;
+  const zone = knownZone(used.time_zone);
+  const stored = (value: unknown) => {
+    const time = value instanceof Date ? value : readCalendarTime(value, 'UTC')?.instant;
+    return time && inYears(time.getTime(), zone) ? time : null;
+  };
   const start = stored(metadata.start) ?? stored(event.timestamp);
   if (!start) return null;
   const end = stored(metadata.end);
-  const zone = used.time_zone;
   if ((metadata.allDay === true || metadata.all_day === true) && start.getTime() % DAY === 0) {
     // The stored end is the day after the last one.
     const last = Math.max(start.getTime(), (end?.getTime() ?? 0) - 1);

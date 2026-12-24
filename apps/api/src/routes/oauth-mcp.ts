@@ -98,15 +98,15 @@ const approveSchema = authorizeSchema.extend({
 });
 
 /** The workspace and the person a grant made with this session is for. */
-async function consentIdentity(user: { id: string; org_id: string }) {
+async function consentIdentity(user: { id: string; org_id: string; role?: string }) {
   const [[workspace], [person], [other]] = await Promise.all([
     db.select({ id: orgs.id, name: orgs.name, logo_url: orgs.logo_url }).from(orgs).where(eq(orgs.id, user.org_id)).limit(1),
-    db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, user.id)).limit(1),
+    db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, user.id)).limit(1),
     // Only whether there is another one: it is not named here.
     db.select({ id: orgMembers.id }).from(orgMembers)
       .where(and(eq(orgMembers.user_id, user.id), ne(orgMembers.org_id, user.org_id), eq(orgMembers.is_active, true))).limit(1),
   ]);
-  return { workspace: workspace ?? null, person: person ?? null, has_other_workspaces: Boolean(other) };
+  return { workspace: workspace ?? null, person: person ? { ...person, role: user.role ?? 'guest' } : null, has_other_workspaces: Boolean(other) };
 }
 
 async function requestBody(c: any): Promise<Record<string, any>> {

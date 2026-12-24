@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Check, Eye, Loader2, Pencil, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -20,7 +20,7 @@ type Preview = {
   };
   /** What the server connects, from the session: a server from before this field leaves the three out. */
   workspace?: { id: string; name: string; logo_url: string | null } | null;
-  person?: { id: string; name: string } | null;
+  person?: { id: string; name: string; email?: string; role?: string } | null;
   has_other_workspaces?: boolean;
   resource: string;
   scopes: string[];
@@ -49,6 +49,9 @@ const SCOPE_LABELS: Record<string, string> = {
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
+/** An app chooses its own name: marks that change the direction of text are left out of it. */
+const withoutDirectionMarks = (name: string) => name.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+
 export default function OAuthAuthorizePage() {
   return (
     <Suspense>
@@ -63,10 +66,14 @@ function OAuthAuthorizeContent() {
   const { user, loading } = useAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [chosenScopes, setSelectedScopes] = useState<string[]>([]);
-  const guest = user?.role !== 'owner' && user?.role !== 'admin' && user?.role !== 'member';
+  // The server's answer says who the session is; the sign-in kept in this window can be an older one.
+  const role = preview?.person?.role ?? user?.role;
+  const guest = role !== 'owner' && role !== 'admin' && role !== 'member';
   const selectable = (scope: string) => !guest || scope !== 'approve:actions';
   const selectedScopes = chosenScopes.filter(selectable);
   const [error, setError] = useState<string | null>(null);
+  const [sessionChanged, setSessionChanged] = useState<string | null>(null);
+  const sessionNotice = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
 
   const authorizeParams = useMemo(() => {
@@ -88,35 +95,42 @@ function OAuthAuthorizeContent() {
     }
   }, [loading, router, user]);
 
-  const loadPreview = useCallback(async (isCancelled: () => boolean = () => false) => {
-    const query = new URLSearchParams(authorizeParams).toString();
-    const res = await api.get(`/api/oauth/authorize/preview?${query}`);
-    if (isCancelled()) return;
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      setError(body.error_description ?? body.error ?? `Authorization preview failed: ${res.status}`);
-      return;
+  const loads = useRef(0);
+  /** Takes what is shown off the page, then shows the session as it is now. Only the last load counts. */
+  const loadPreview = useCallback(async () => {
+    const load = ++loads.current;
+    setPreview(null);
+    setError(null);
+    try {
+      const query = new URLSearchParams(authorizeParams).toString();
+      const res = await api.get(`/api/oauth/authorize/preview?${query}`);
+      const body = res.ok ? await res.json() : await res.json().catch(() => ({}));
+      if (load !== loads.current) return;
+      if (!res.ok) {
+        setError(body.error_description ?? body.error ?? `Authorization preview failed: ${res.status}`);
+        return;
+      }
+      setPreview(body as Preview);
+      setSelectedScopes((body as Preview).scopes);
+    } catch (err) {
+      if (load === loads.current) setError((err as Error).message);
     }
-    const nextPreview = await res.json() as Preview;
-    if (isCancelled()) return;
-    setPreview(nextPreview);
-    setSelectedScopes(nextPreview.scopes);
   }, [authorizeParams]);
 
   useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    setError(null);
-    loadPreview(() => cancelled).catch((err) => {
-      if (!cancelled) setError((err as Error).message);
-    });
-    return () => { cancelled = true; };
+    if (user) void loadPreview();
+    else setPreview(null);
+    return () => { loads.current += 1; };
   }, [loadPreview, user]);
+
+  // The button that was pressed is gone: the keyboard goes on from the message.
+  useEffect(() => { if (sessionChanged) sessionNotice.current?.focus(); }, [sessionChanged]);
 
   async function approve() {
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
+    setSessionChanged(null);
     try {
       const res = await api.post('/api/oauth/authorize', {
         ...authorizeParams,
@@ -128,7 +142,11 @@ function OAuthAuthorizeContent() {
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         // Another window switched the session: show what it is now, and let the person choose again.
-        if (body.code === 'SESSION_CHANGED') await loadPreview();
+        if (body.code === 'SESSION_CHANGED') {
+          setSessionChanged(body.error);
+          await loadPreview();
+          return;
+        }
         throw new Error(body.error_description ?? body.error ?? `Authorization failed: ${res.status}`);
       }
       const body = await res.json();
@@ -199,21 +217,28 @@ function OAuthAuthorizeContent() {
   const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(checkedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
+  const appName = withoutDirectionMarks(preview?.client.client_name ?? '') || 'this AI app';
 
   return (
     <AuthScreen width="xl" align="top">
       <AuthCard>
         {/* First, so it stays where it is while the request is checked. */}
         <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
-          Connect Deft to {preview?.client.client_name ?? 'this AI app'}?
+          Connect Deft to <bdi>{appName}</bdi>?
         </h1>
+
+        {sessionChanged && (
+          <div ref={sessionNotice} tabIndex={-1}>
+            <AuthAlert role="alert">{sessionChanged}</AuthAlert>
+          </div>
+        )}
 
         {preview?.workspace && (
           <div className="flex flex-col gap-2">
             <AuthWorkspace name={preview.workspace.name} logoUrl={preview.workspace.logo_url} person={preview.person?.name} />
             {preview.has_other_workspaces && (
               <p className="text-[13px] leading-[18px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                You belong to more than one workspace. This connects only {preview.workspace.name}. To connect another one, cancel, open Deft in that workspace, then start again from the app.
+                You belong to more than one workspace. This connects only <bdi>{preview.workspace.name}</bdi>. To connect another one, cancel, open Deft in that workspace, then start again from the app.
               </p>
             )}
           </div>
@@ -228,7 +253,7 @@ function OAuthAuthorizeContent() {
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
               {inactiveOnly
                 ? guest ? 'These selections provide no access for your current role.' : 'The selected App permissions cannot be used on their own.'
-                : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
+                : accessSummary(apps.effective, preview.person?.email ?? user?.email ?? 'your Deft user')}
               {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
           </div>
@@ -265,7 +290,7 @@ function OAuthAuthorizeContent() {
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
+                  <strong className="text-[var(--on-surface)]"><bdi>{appName}</bdi> lets you choose permissions here.</strong>{' '}
                   When the app requests no permissions, Deft starts read-only. Your plan and workspace rules still apply.
                 </div>
               )}
@@ -293,9 +318,11 @@ function OAuthAuthorizeContent() {
                 </ScopeGroup>
                 <ScopeGroup id="scopes-read" icon={<Eye size={16} aria-hidden="true" />} title="Can only read" help="The app can look at these and change nothing."
                   on={checkedInGroup(groups.read)} total={groups.read.length}>
-                  {groups.read.map((scope) => (
+                  {groups.read.length > 0 ? groups.read.map((scope) => (
                     <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
-                  ))}
+                  )) : (
+                    <p className="text-[12px] text-[var(--on-surface-variant)]">This app requested no read permissions.</p>
+                  )}
                 </ScopeGroup>
               </div>
               {groups.session.map((scope) => (
@@ -342,7 +369,7 @@ function OAuthAuthorizeContent() {
                       <Can>Manage your native Deft calendar events</Can>
                     )}
                     {canWriteModules ? (
-                      user?.role === 'guest' ? (
+                      guest ? (
                         <Cannot>Use App records as a guest</Cannot>
                       ) : (
                         <Can>Create, update and archive App records. Bulk record creation needs approval in Deft.</Can>
@@ -383,7 +410,7 @@ function OAuthAuthorizeContent() {
 
             {preview.workspace && (
               <p id="connect-target" className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                This connects {preview.client.client_name} to <strong className="text-[var(--on-surface)]">{preview.workspace.name}</strong>{preview.person && ` as ${preview.person.name}`}.
+                This connects <bdi>{appName}</bdi> to <strong className="text-[var(--on-surface)]"><bdi>{preview.workspace.name}</bdi></strong>{preview.person && <> as <bdi>{preview.person.name}</bdi></>}.
               </p>
             )}
 

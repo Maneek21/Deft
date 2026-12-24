@@ -372,10 +372,11 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
   }
 
   const timeZone = await savedTimezone({ userId: ctx.user_id, orgId: ctx.org_id });
+  const now = new Date();
   return textResult({
-    generated_at: new Date().toISOString(),
+    generated_at: now.toISOString(),
     // Today where the person is, and the zone the calendar tools read a time without an offset in.
-    date: calendarDayInZone(timeZone.time_zone),
+    date: calendarDayInZone(timeZone.time_zone, 0, now),
     ...timeZoneFacts(timeZone),
     org,
     user: { ...me, role: ctx.role },
