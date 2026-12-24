@@ -400,14 +400,17 @@ class JourneyTest {
         device.pressHome()
         waitForPage("a page that knows it is not seen") { it.getString("seen") == "hidden" }
         val loaded = page().getDouble("loaded")
+        val loads = loads()
         endPageProcess()
         Thread.sleep(5000)
-        assertEquals("no page has loaded behind another app", loaded, page().getDouble("loaded"), 0.0)
+        assertEquals("no page has loaded behind another app", loads, loads())
         val back = System.currentTimeMillis()
         start()
         val state = waitForPage("the page again") { it.getDouble("loaded") != loaded }
         assertTrue("it began to load only in front: ${state.getDouble("loaded")}, $back", state.getDouble("loaded") >= back)
         assertTrue(state.getString("path"), state.getString("path").startsWith("/inbox"))
+        Thread.sleep(3000)
+        assertEquals("it loaded once", loads + 1, loads())
     }
 
     @Test fun a12j_theWebViewsProcessEndsAgainAndAgain() {
@@ -559,6 +562,9 @@ class JourneyTest {
 
     /** How many messages Google got from the relay. */
     private fun messages() = seen().getJSONArray("messages").length()
+
+    /** How many times a page began to load, as the pages themselves say. */
+    private fun loads() = seen().getJSONArray("loads").length()
 
     /** How many devices Deft itself knows for this person. */
     private fun devices() = JSONObject(helper("/__test/account", null)).getJSONArray("devices").length()

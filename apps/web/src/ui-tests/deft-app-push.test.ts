@@ -12,7 +12,7 @@ import { BrowserNotificationSettings } from '@/components/browser-notification-s
 import { IosInstallHint } from '@/components/ios-install-hint';
 import { api } from '@/lib/api';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
-import { appPushAccount, keepAppPushCurrent } from '@/lib/deft-app';
+import { appPushAccount, endAppSession, keepAppPushCurrent } from '@/lib/deft-app';
 
 type Row = { id: string; user: string; endpoint: string; endpoint_hash: string; device_name: string };
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -449,12 +449,16 @@ test('an app that does not answer holds the way to the sign-in page up for a sec
   await f.start('ana');
   Object.assign(f.server.state, { me: 401, refresh: 'refused' });
   const answer = app.call;
-  app.call = (method, params) => (method === 'push.disable' ? new Promise(() => {}) : answer(method, params));
+  const asked: Array<(value: unknown) => void> = [];
+  app.call = (method, params) => (method === 'push.disable' ? new Promise((resolve) => { asked.push(resolve); }) : answer(method, params));
   const started = Date.now();
   await act(async () => { await f.seen.auth.refreshUser(); });
   const took = Date.now() - started;
   assert.match(f.page.window.location.href, EXPIRED_PAGE);
   assert.ok(took > 500 && took < 1700, `${took} ms`);
+  // Whoever comes next waits for these.
+  app.call = answer;
+  await f.run(() => asked.forEach((resolve) => resolve({})));
 });
 
 test('in a browser the way to the sign-in page waits for nothing', async (t) => {
@@ -463,6 +467,57 @@ test('in a browser the way to the sign-in page waits for nothing', async (t) => 
   Object.assign(f.server.state, { me: 401, refresh: 'refused' });
   await f.run(() => f.seen.auth.refreshUser());
   assert.match(f.page.window.location.href, EXPIRED_PAGE);
+});
+
+test('two sessions end and the app answers the first last: the next person waits for both', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const answer = app.call;
+  let asked = 0;
+  let answerFirst = () => {};
+  app.call = async (method, params) => {
+    if (method === 'push.disable' && ++asked === 1) await new Promise<void>((resolve) => { answerFirst = resolve; });
+    return answer(method, params);
+  };
+  await ENDINGS['another tab signed out']!(f);
+  await f.run(() => { void endAppSession(); });
+  await f.signIn('ana');
+  assert.equal(app.subscription, null, 'no new keys while an old request to forget them is still open');
+  await f.run(() => answerFirst());
+  assert.ok(app.subscription);
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()]);
+});
+
+test('Sign out while Deft cannot say who is signed in still removes this phone', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await f.close();
+  f.server.state.me = 500;
+  await f.open();
+  assert.equal(f.seen.auth.user, null);
+  await f.run(() => f.seen.auth.logout());
+  assert.deepEqual(f.server.rows, []);
+  assert.equal(app.subscription, null);
+  f.server.state.me = 200;
+  await f.signIn('ana');
+  assert.equal(app.subscription, null, 'an explicit Sign out keeps them off');
+});
+
+test('leaving a page with nobody signed in does not count as the last person\'s Sign out', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await ENDINGS['the refresh is refused']!(f);
+  Object.assign(f.server.state, { me: 200, refresh: 'ok' });
+  // As an invitation does before it sets up a second step.
+  await f.run(() => f.seen.auth.logout({ revokeServer: false, destination: '/two-step-setup' }));
+  await f.signIn('ana');
+  assert.deepEqual(f.server.rows.map((row) => [row.user, row.endpoint]), [['ana', app.endpoint()]]);
 });
 
 test('a phone that starts signed out has no keys left, whatever happened before', async (t) => {

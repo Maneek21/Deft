@@ -42,7 +42,7 @@ export const callApp = async <T>(app: DeftApp, method: string, params?: object, 
 
 let ending: Promise<unknown> = Promise.resolve();
 
-/** Settles once the app has heard of the last session that ended. */
+/** Settles once the app has heard of every session that ended so far. */
 export const appSessionEnded = () => ending;
 
 /**
@@ -54,6 +54,6 @@ export function endAppSession(): Promise<void> | null {
   const app = deftApp();
   if (!app) return null;
   const forgotten = callApp(app, 'push.disable').then(() => undefined, () => undefined);
-  ending = forgotten;
+  ending = Promise.all([ending, forgotten]);
   return within(forgotten, SESSION_END_MS).catch(() => undefined);
 }

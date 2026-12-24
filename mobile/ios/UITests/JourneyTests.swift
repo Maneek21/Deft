@@ -7,6 +7,7 @@ final class JourneyTests: XCTestCase {
     private let phone = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     private let server = "http://localhost:4010"
     private let otherSite = "http://localhost:4020"
+    private var askedBefore = 0
 
     override func setUp() { continueAfterFailure = false }
 
@@ -70,7 +71,7 @@ final class JourneyTests: XCTestCase {
         openCard()
         XCTAssertEqual(devices(), 0, "off at first")
         picture("04b-card-before")
-        reachOnPage(app.webViews.buttons["Enable"]).tap()
+        pressEnable()
         let allow = phone.buttons["Allow"]
         if allow.waitForExistence(timeout: 10) {
             picture("05-permission")
@@ -94,7 +95,7 @@ final class JourneyTests: XCTestCase {
         reachOnPage(app.webViews.buttons["Remove device"]).tap()
         waitForPage("no subscription") { $0["push"] is [String: Any] && self.subscription($0) == nil }
         wait("Deft to forget this phone") { self.devices() == 0 ? true : nil }
-        reachOnPage(app.webViews.buttons["Enable"], up: true).tap()
+        pressEnable(up: true)
         let second = subscription(waitForSubscription())
         wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
         assertNewKeys(first, second)
@@ -331,7 +332,7 @@ final class JourneyTests: XCTestCase {
         signIn()
         let first = (seen()["subscriptions"] as? [[String: Any]])?.last
         openCard()
-        reachOnPage(app.webViews.buttons["Enable"]).tap()
+        pressEnable()
         assertNewKeys(first, subscription(waitForSubscription()))
         wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
         say("Back at the counter")
@@ -447,15 +448,24 @@ final class JourneyTests: XCTestCase {
         }
     }
 
+    private func pressEnable(up: Bool = false) {
+        askedBefore = registrations()
+        reachOnPage(app.webViews.buttons["Enable"], up: up).tap()
+    }
+
+    /// How often a phone has asked the relay for an endpoint.
+    private func registrations() -> Int { (seen()["devices"] as? [Any])?.count ?? -1 }
+
     /// After Enable. The simulator loses the relay's made-up name now and then; the card then says to try again in a
-    /// moment, and that is what the person does.
+    /// moment, and that is what the person does. Only then: a relay that was reached has to be enough the first time.
     private func waitForSubscription(line: UInt = #line) -> [String: Any] {
         let refused = text(app.webViews.firstMatch, "Could not reach the notification service")
         for _ in 1...5 {
             wait("a subscription, or word that there is none", 60, line: line) { self.subscription(self.page()) != nil || refused.exists ? true : nil }
             guard subscription(page()) == nil else { break }
+            XCTAssertEqual(registrations(), askedBefore, "the relay was asked, and still there is no subscription", line: line)
             Thread.sleep(forTimeInterval: 5)
-            reachOnPage(app.webViews.buttons["Enable"]).tap()
+            pressEnable()
             Thread.sleep(forTimeInterval: 2) // The old words go when it is pressed.
         }
         return waitForPage("a subscription", line: line) { self.subscription($0) != nil }

@@ -606,13 +606,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const refreshToken = localStorage.getItem('deft-refresh-token');
     const app = deftApp();
     const accessToken = app ? readStoredAccessToken() : null;
+    // Before the identity check has answered, the stored session says whose it is.
+    const account = app ? appPushAccount(user, org) ?? storedSessionIdentity()?.split(':').slice(0, 2).join(':') ?? null : null;
     authGeneration.current.advance();
     api.clearTokens();
     leaveSession(true);
     router.replace(options.destination ?? '/login');
     // The page is signed out by now. In the phone app the session's last request removes this device, for a few
     // seconds at most, before the server ends the session.
-    if (app) await forgetAppDevice(app, { account: appPushAccount(user, org), accessToken, refreshToken });
+    if (app) await forgetAppDevice(app, { account, accessToken, refreshToken });
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
     }

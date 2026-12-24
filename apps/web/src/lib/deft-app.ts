@@ -307,8 +307,8 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
   off.catch(() => undefined);
   const forgotten = inTurn(async () => {
     const own = readOwnDevice();
-    if (own && session.account && own.account !== session.account) {
-      // Left by someone before: it stays remembered for them.
+    if (own && own.account !== session.account) {
+      // Left by someone before, also when nobody was signed in here: it stays remembered for them.
       await off;
       writeOwnDevice({ ...own, hash: null });
       return;
@@ -318,7 +318,7 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
       // when its person signs in here again.
       removeLater(own);
       writeOwnDevice(null);
-      if (own.account === session.account && await removeWithOldSession(own.id).catch(() => false)) forgetRow(own.id);
+      if (await removeWithOldSession(own.id).catch(() => false)) forgetRow(own.id);
     }
     await off;
   });

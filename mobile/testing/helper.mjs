@@ -38,7 +38,7 @@ const printItem = buildSync({
 }).outputFiles[0].text;
 
 // `subscriptions` are the ones the app had, in order; `messages` is what Apple or Google got from the relay.
-const seen = { devices: [], subscriptions: [], page: null, frame: null, messages: [], deliveries: [], documents: [], visits: [], relay: [] };
+const seen = { devices: [], subscriptions: [], page: null, frame: null, messages: [], deliveries: [], documents: [], visits: [], relay: [], loads: [] };
 const held = []; // Messages Apple keeps until the test asks for them.
 let offline = false;
 let goTo = null; // where a test wants the page to go next
@@ -151,6 +151,8 @@ async function testRoute(request, response, pathname) {
   }
   if (pathname === '/__test/page') {
     seen.page = JSON.parse(await readBody(request));
+    const { loaded } = seen.page; // When this page began to load, so one entry for each time.
+    if (loaded && !seen.loads.includes(loaded)) seen.loads.push(loaded);
     const subscription = seen.page.push?.subscription;
     if (subscription && subscription.endpoint !== seen.subscriptions.at(-1)?.endpoint) seen.subscriptions.push(subscription);
     return json(response, 200, {});
