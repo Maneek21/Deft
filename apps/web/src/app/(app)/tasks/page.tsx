@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { api, isSameWebSession } from '@/lib/api';
 import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -128,6 +130,9 @@ type Project = {
   can_add_tasks?: boolean;
 };
 
+type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
+const NO_MEMBERS: Member[] = [];
+
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
 };
@@ -194,6 +199,9 @@ type OwnChanges = { row: Task; adds: Array<Partial<Task>>; last: Promise<unknown
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
 const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
 
+/** The longest a list waits for the task of a link to be drawn. */
+const LINKED_TASK_FIRST_MS = 2_000;
+
 const PROJECT_MENU_ITEM = 'deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px]';
 
 /** The shape of what is on its way, until the first answer. */
@@ -226,6 +234,8 @@ export default function TasksPage() {
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
+  /** The page was opened by a link to a task: that task is drawn before the list, which can take much longer. */
+  const [taskFirst, setTaskFirst] = useState(() => Boolean(searchParams.get('task')));
 
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
@@ -280,12 +290,17 @@ export default function TasksPage() {
     router.replace(taskSurfaceHref(searchParams, patch, addressProjectId));
   }, [searchParams, router, addressProjectId]);
 
+  // What opened the task: the keyboard goes back there when it closes.
+  const taskOpenerRef = useRef<{ taskId: string; element: HTMLElement | null } | null>(null);
   const closeTaskDetail = useCallback(() => {
     const moduleReturnHref = moduleRecordReturnHrefFromTask(searchParams);
     if (moduleReturnHref) {
       router.push(moduleReturnHref, { scroll: false });
       return;
     }
+    // A task that a link opened has no opener: the keyboard goes to its card.
+    if (selectedTaskRef.current) taskOpenerRef.current ??= { taskId: selectedTaskRef.current.id, element: null };
+    setTaskFirst(false);
     setSelectedTask(null);
     router.push(taskSurfaceHref(searchParams, { task: null, module_return: null }, addressProjectId), { scroll: false });
   }, [router, searchParams, addressProjectId]);
@@ -332,7 +347,8 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
+  // The list the app around this page reads too, so it is asked for once.
+  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -365,17 +381,30 @@ export default function TasksPage() {
   const [linkNotice, setLinkNotice] = useState<{ address: string; kind: 'missing' | 'failed' } | null>(null);
   const [linkAttempt, setLinkAttempt] = useState(0);
   const linkProblem = linkNotice?.address === linkAddress ? linkNotice.kind : null;
-  // What opened the task: the keyboard goes back there when it closes.
-  const taskOpenerRef = useRef<{ taskId: string; element: HTMLElement | null } | null>(null);
   useEffect(() => {
     if (selectedTask) return;
     const opener = taskOpenerRef.current;
     taskOpenerRef.current = null;
     if (!opener || (document.activeElement && document.activeElement !== document.body)) return;
     const element = opener.element?.isConnected ? opener.element
-      : document.querySelector<HTMLElement>(`[data-task-card="${CSS.escape(opener.taskId)}"] button[aria-label^="Open"]`);
+      : [document.querySelector<HTMLElement>(`[data-task-card="${CSS.escape(opener.taskId)}"] button[aria-label^="Open"]`), projectButtonRef.current,
+        viewMenuButtonRef.current, document.getElementById(segmentedTabId(TASK_VIEW_PANEL_ID, view))].find((control) => control && control.getClientRects().length > 0);
     element?.focus({ preventScroll: true });
-  }, [selectedTask]);
+  }, [selectedTask]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const listWaits = taskFirst && Boolean(searchParams.get('task')) && linkProblem === null;
+  const listReady = tasks.length > 0 || taskLoad !== 'loading';
+  useEffect(() => {
+    if (!taskFirst) return;
+    if (!listWaits) { setTaskFirst(false); return; }
+    if (!listReady) return;
+    const limit = setTimeout(() => setTaskFirst(false), LINKED_TASK_FIRST_MS);
+    return () => clearTimeout(limit);
+  }, [taskFirst, listWaits, listReady]);
+  /** The linked task is there, or says why not. The list follows once that is on the screen. */
+  const handleTaskShown = useCallback(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTaskFirst(false)));
+  }, []);
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
     check();
@@ -728,18 +757,6 @@ export default function TasksPage() {
       socket.off('task:deleted', onDeleted);
     };
   }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
-
-  // Load org members for assignee dropdown in bulk actions
-  useEffect(() => {
-    if (!user) return;
-    api.get('/api/members').then(async (res) => {
-      if (res.ok) {
-        const data = await res.json();
-        const list = data.members || data || [];
-        setOrgMembers(list);
-      }
-    });
-  }, [user]);
 
   const readLabels = useCallback(async () => {
     const res = await api.get('/api/tasks/labels');
@@ -1625,9 +1642,9 @@ export default function TasksPage() {
                 action={{ label: 'Retry', onClick: () => { changeList(() => ({ load: 'loading' })); void loadTasks(); } }}
               />
             </div>
-          ) : taskLoad === 'loading' && tasks.length === 0 ? (
+          ) : listWaits || (taskLoad === 'loading' && tasks.length === 0) ? (
             // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
-            <TasksLoading board={view === 'board'} />
+            <div className="h-full" aria-busy="true"><TasksLoading board={view === 'board'} /></div>
           ) : isMyTasksView ? (
             /* My Tasks: grouped by project */
             <div className="h-full overflow-y-auto">
@@ -1771,6 +1788,7 @@ export default function TasksPage() {
           taskId={selectedTask.id}
           projectPrefix={isMyTasksView ? selectedTask.project_prefix : selectedProject?.prefix || ''}
           unlisted={tasks.some((task) => task.id === selectedTask.id) ? undefined : tasks}
+          onShown={taskFirst ? handleTaskShown : undefined}
           onClose={closeTaskDetail}
           onUpdated={handleTaskUpdated}
           onDuplicate={handleDuplicate}

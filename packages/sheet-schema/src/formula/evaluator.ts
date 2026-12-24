@@ -112,6 +112,8 @@ export class SheetEvaluator {
   private directDependents = new Map<string, Set<string>>();
   /** Range subscriptions per formulaKey (in current row/col coordinates). */
   private rangeDeps = new Map<string, RangeBox[]>();
+  /** Columns covered by all of `rangeDeps`, one count per range. */
+  private rangeColumnCount = 0;
   /** Formula keys that evaluated TODAY() or NOW(). */
   private volatileCells = new Set<string>();
   /** Evaluated scalar cache per populated cell key. */
@@ -122,6 +124,8 @@ export class SheetEvaluator {
   private loadTimedOut = false;
   /** Set when a pass stopped at a limit; stays until everything is evaluated again. */
   private incomplete: SheetComputedV1['incomplete'];
+  /** At most this many steps are needed to evaluate every loaded cell in one pass. Infinity: not known, or too many. */
+  private stepsForAll = Infinity;
 
   constructor(snapshot?: SheetSnapshotV1, opts?: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'>) {
     if (snapshot) {
@@ -141,10 +145,12 @@ export class SheetEvaluator {
     this.directDeps.clear();
     this.directDependents.clear();
     this.rangeDeps.clear();
+    this.rangeColumnCount = 0;
     this.volatileCells.clear();
     this.scalars.clear();
     this.computed.clear();
     this.loadTimedOut = false;
+    this.stepsForAll = Infinity;
 
     let scanned = 0;
     for (const key in this.cells) {
@@ -170,7 +176,7 @@ export class SheetEvaluator {
     this.incomplete = undefined;
 
     const dirty = new Set<string>(Object.keys(this.cells));
-    this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
+    this.stepsForAll = this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
     return this.toSheetComputed(opts.now ?? new Date());
   }
 
@@ -187,6 +193,7 @@ export class SheetEvaluator {
     const deadlineMs = resolveDeadlineMs(opts);
     this.loadTimedOut = false;
     const roots = new Set<string>();
+    let newEdgeSteps = 0;
     let processed = 0;
     for (const [key, raw] of Object.entries(changes)) {
       processed += 1;
@@ -203,6 +210,8 @@ export class SheetEvaluator {
           } else {
             this.indexFormula(key, raw);
           }
+          // In a pass over every cell, this formula is also compared with the formulas that are not evaluated now.
+          newEdgeSteps += this.rangeColumnCount + 2 * this.parsedFormulas.size * (1 + this.columnsInRanges(key));
         }
       }
       roots.add(key);
@@ -229,8 +238,16 @@ export class SheetEvaluator {
       }
     }
 
-    this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
+    this.stepsForAll += newEdgeSteps + this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
     return dirty;
+  }
+
+  /**
+   * Whether every value is certain to be the one `evaluateAll` would give. False once a limit was reached, or once
+   * evaluating every cell in one pass might reach the step limit: which cells become #LIMIT! then depends on the order.
+   */
+  matchesFullEvaluation(maxSteps: number = SHEET_LIMITS.maxEvalSteps): boolean {
+    return this.stepsForAll <= maxSteps;
   }
 
   /** Updates column metadata (e.g. number/currency/date format) and reformats affected cells. */
@@ -298,6 +315,7 @@ export class SheetEvaluator {
   private removeFormulaIndex(key: string): void {
     this.parsedFormulas.delete(key);
     this.volatileCells.delete(key);
+    this.rangeColumnCount -= this.columnsInRanges(key);
     this.rangeDeps.delete(key);
     const prev = this.directDeps.get(key);
     if (prev) {
@@ -378,7 +396,14 @@ export class SheetEvaluator {
     }
     if (ranges.length > 0) {
       this.rangeDeps.set(key, ranges);
+      this.rangeColumnCount += this.columnsInRanges(key);
     }
+  }
+
+  private columnsInRanges(key: string): number {
+    let columns = 0;
+    for (const box of this.rangeDeps.get(key) ?? []) columns += box.maxCol - box.minCol + 1;
+    return columns;
   }
 
   private collectAffected(roots: ReadonlySet<string>, deadlineMs?: number): Set<string> {
@@ -388,6 +413,10 @@ export class SheetEvaluator {
       affected.add(r);
       queue.push(r);
     }
+
+    // A formula with ranges is looked at until it is affected, and not again for every further cell.
+    const waiting = new Map(this.rangeDeps);
+    for (const r of roots) waiting.delete(r);
 
     let head = 0;
     let ops = 0;
@@ -407,18 +436,22 @@ export class SheetEvaluator {
           }
         }
       }
-      if (this.rangeDeps.size > 0) {
+      if (waiting.size > 0) {
         const parsed = parseCellKey(curr);
         if (parsed) {
           const rIdx = this.rowIndex.get(parsed.rowId);
           const cIdx = this.colIndex.get(parsed.colId);
           if (rIdx !== undefined && cIdx !== undefined) {
-            for (const [formulaKey, boxes] of this.rangeDeps.entries()) {
-              if (affected.has(formulaKey)) continue;
+            for (const [formulaKey, boxes] of waiting) {
+              if (affected.has(formulaKey)) {
+                waiting.delete(formulaKey);
+                continue;
+              }
               for (const box of boxes) {
                 if (rIdx >= box.minRow && rIdx <= box.maxRow && cIdx >= box.minCol && cIdx <= box.maxCol) {
                   affected.add(formulaKey);
                   queue.push(formulaKey);
+                  waiting.delete(formulaKey);
                   break;
                 }
               }
@@ -579,7 +612,8 @@ export class SheetEvaluator {
     return { cycles, order };
   }
 
-  private evaluateDirtySet(dirty: ReadonlySet<string>, opts: EvaluateOptions): void {
+  /** Returns the steps it took, or Infinity when a limit was reached. */
+  private evaluateDirtySet(dirty: ReadonlySet<string>, opts: EvaluateOptions): number {
     const now = opts.now ?? new Date();
     const maxSteps = opts.maxSteps ?? SHEET_LIMITS.maxEvalSteps;
     const deadlineMs = resolveDeadlineMs(opts);
@@ -851,6 +885,7 @@ export class SheetEvaluator {
         }
       }
     }
+    return budgetExceeded ? Infinity : steps;
   }
 
   private storeScalar(key: string, scalar: EvalScalar): void {

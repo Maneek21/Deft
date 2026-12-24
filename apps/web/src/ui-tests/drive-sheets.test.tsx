@@ -14,7 +14,7 @@ import { SWRConfig } from 'swr';
 import * as Y from 'yjs';
 import {
   SHEET_LIMITS, SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, defaultColumnMeta, evaluateSheet,
-  generateColId, generateRowId, planRowSort, snapshotToYDoc, yDocToSnapshot,
+  generateColId, generateRowId, planRowSort, SheetEvaluator, snapshotToYDoc, yDocToSnapshot,
 } from '@deft/sheet-schema';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DriveTable } from '@/components/drive/drive-table';
@@ -202,6 +202,22 @@ test('an editor can copy, cut, paste and clear the selected cell from the cell a
     await page.press('Cut');
     assert.equal(clipboard.text, '4');
     assert.equal(at(0, 1), null);
+  });
+  ydoc.destroy();
+});
+
+test('a saved cell does not calculate the whole sheet again', async (t) => {
+  const { ydoc, at } = sheet();
+  await mounted(t, editor(ydoc), { text: '9' }, async (page) => {
+    const whole = t.mock.method(SheetEvaluator.prototype, 'evaluateAll');
+    await page.pick('1:0');
+    await page.press('Paste');
+    assert.equal(at(1, 0), 9);
+    assert.equal(page.doc.querySelector('[data-cell="1:0"]')?.textContent, '9');
+    await page.press('Clear');
+    assert.equal(at(1, 0), null);
+    assert.equal(page.doc.querySelector('[data-cell="1:0"]')?.textContent, '');
+    assert.equal(whole.mock.callCount(), 0);
   });
   ydoc.destroy();
 });
