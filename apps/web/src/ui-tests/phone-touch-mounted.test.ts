@@ -108,3 +108,19 @@ test('a × in a label chip of the template editor is as small as before with a m
   const page = await open(t, 'template', { template: TEMPLATE }, LAPTOP);
   assert.equal(await height(page.getByRole('button', { name: 'Remove label Press from Write the invitation' })), 20);
 });
+
+const RULES = {
+  '/api/workflows': [], 'POST /api/workflows': { id: 'r1', web_address_secret: 'a-signing-secret-for-the-test' },
+  '/api/projects': [{ id: 'p1', name: 'Fair', prefix: 'FAIR' }], '/api/members': [{ id: 'u-me', name: 'Ines Okafor' }], '/api/tasks/labels': [{ id: 'l1', name: 'Print', color: '#0f766e' }],
+};
+
+test('task rules: each action has a line of 44 px to press on a phone, and the line it had with a mouse', async (t) => {
+  for (const [screen, least, most] of [[PHONE, 44, 44], [LAPTOP, 16, 20]] as const) {
+    const page = await open(t, 'rules', RULES, screen);
+    await page.getByRole('button', { name: 'New task rule' }).click();
+    for (const name of ['Add a comment', 'Assign to user', 'Add label', 'Notify user', 'Send to a web address']) {
+      const line = await height(page.locator('label').filter({ hasText: name }));
+      assert.ok(line >= least && line <= most, `${name}: ${line} px`);
+    }
+  }
+});
