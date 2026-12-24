@@ -717,8 +717,10 @@ function requestWords(action: AgentActionForPresentation, directory?: MessageDir
   const task = called(settled && action.names?.[`tasks:${settled}`] ? settled : taskActedOn(params)) || 'a task';
   /** The first two of several tasks, and how many more there are. */
   const listed = (refs: unknown) => {
-    const all: unknown[] = action.names && Array.isArray(refs) ? refs : [];
+    const all: unknown[] = Array.isArray(refs) ? refs : [];
     const first = all.slice(0, 2).map((ref) => called(cleanText(ref)) || cleanText(ref));
+    // A settled card looks nothing up: a key says which task it is, an id does not.
+    if (!action.names && first.some(isRawId)) return '';
     return all.length > 2 ? `${first.join(', ')} and ${all.length - 2} more` : first.join(' and ');
   };
 

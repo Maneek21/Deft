@@ -26,8 +26,8 @@ export type TaskIdField = { key: string; id: string };
 type MayHoldTasks = { action: string; params: RecordValue; connected_tool?: boolean; content_redacted?: boolean; content_withheld?: boolean };
 const TASK_FIELD = /(?:^|_)task_(?:id|identifier)s?$/;
 
-/** A task's key, as a proposal names it: BCN-17. */
-export const TASK_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+/** A task's key, as a proposal names it, in any case: BCN-17, 9RC-1 (apps/api lib/task-key.ts). */
+export const TASK_KEY = /^(?=[0-9]*[A-Z])[A-Z0-9]+-\d+$/i;
 const isTaskKey = (value: unknown): value is string => typeof value === 'string' && TASK_KEY.test(value.trim());
 export const isRawId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value.trim());
 export const isTaskField = (key: string) => TASK_FIELD.test(key);
@@ -130,7 +130,7 @@ export function loadTaskReviewLabels(options: {
         const rows = await response.json();
         for (const row of Array.isArray(rows) ? rows.map(object) : []) {
           const key = taskKey(row), name = taskName(row);
-          if (name && keys.includes(key)) names[`tasks:${key}`] = name;
+          if (name) for (const asked of keys) if (asked.toUpperCase() === key.toUpperCase()) names[`tasks:${asked}`] = name;
         }
       } catch { /* As below: the key stays. */ }
     };

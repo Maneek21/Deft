@@ -532,6 +532,26 @@ test('GET /api/tasks/by-key: titles by exact key, only of tasks this viewer may 
       assert.equal(mentions(res.text, 'hidden'), seesRestricted(viewer), who(viewer));
       assert.doesNotMatch(res.text, /another workspace/);
     }
+    // Small letters name the same task. A padded number, or one no task can have, names none.
+    assert.deepEqual((await get(owner, path([key('open').toLowerCase()]))).body.map((task: { id: string }) => task.id), [ids.open]);
+    for (const none of [`${prefix}-01`, `${prefix}-0`, `${prefix}-2147483648`, `${prefix}-99999999999999999999`]) {
+      const res = await get(owner, path([none]));
+      assert.deepEqual([res.status, res.body], [200, []], none);
+      assert.equal((await get(owner, path([none, key('open')]))).body.length, 1, `${none} beside another`);
+    }
+    // Each key is its own pair: the number of one project is not looked for in the other.
+    assert.deepEqual((await get(owner, path([key('openSub'), key('other')]))).body.map((task: { id: string }) => task.id).sort(), [ids.openSub, ids.other].sort());
+    // A deleted task has no title here, and a guest gets none from a project they are not in.
+    await c.query('UPDATE tasks SET is_deleted = true WHERE id = $1', [ids.other]);
+    await c.query('DELETE FROM project_spaces WHERE project_id = $1', [project]);
+    try {
+      assert.deepEqual((await get(owner, path([key('other')]))).body, []);
+      assert.deepEqual((await get(guest, path([key('open'), key('hidden')]))).body, []);
+      assert.equal((await get(member, path([key('open')]))).body.length, 1);
+    } finally {
+      await c.query('UPDATE tasks SET is_deleted = false WHERE id = $1', [ids.other]);
+      await c.query('INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)', [project, room]);
+    }
     const [row] = (await get(owner, path([key('open')]))).body;
     assert.deepEqual(row, { id: ids.open, number: 1, project_prefix: prefix, title: titleOf('open') });
     for (const bad of ['/api/tasks/by-key', '/api/tasks/by-key?keys=', path(['%', key('open')]), path(Array.from({ length: 51 }, (_, i) => `${prefix}-${i + 1}`))]) {

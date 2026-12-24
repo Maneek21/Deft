@@ -22,7 +22,7 @@ import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { taskKeyMatch } from '../lib/task-key.js';
+import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
@@ -461,20 +461,25 @@ taskRoutes.get('/search', async (c) => {
 
 // The titles of tasks named by key (BCN-17), for an approval card: only the ones this person may see.
 const taskKeysQuery = z.object({
-  keys: z.string().transform((value) => value.split(',').map((key) => key.trim())).pipe(z.array(z.string().max(32).regex(/^[A-Z0-9]+-\d+$/)).min(1).max(50)),
+  keys: z.string().transform((value) => value.split(',').map((key) => key.trim())).pipe(z.array(z.string().max(32).regex(/^[A-Z0-9]+-\d+$/i)).min(1).max(50)),
 });
 taskRoutes.get('/by-key', async (c) => {
   try {
     const user = c.get('user');
     const query = taskKeysQuery.safeParse(c.req.query());
     if (!query.success) return c.json({ error: 'Give 1 to 50 task keys', code: 'VALIDATION_ERROR' }, 400);
+    const keys = query.data.keys.flatMap((key) => taskKeyParts(key) ?? []);
+    if (!keys.length) return c.json([]);
     return c.json(await db.select({ id: tasks.id, number: tasks.number, project_prefix: projects.prefix, title: tasks.title })
       .from(tasks)
       .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
       .where(and(
         eq(tasks.org_id, user.org_id),
         eq(tasks.is_deleted, false),
-        inArray(sql`${projects.prefix} || '-' || ${tasks.number}`, query.data.keys),
+        // Prefix and number apart, so the indexes on both are used.
+        inArray(projects.prefix, [...new Set(keys.map((key) => key.prefix))]),
+        inArray(tasks.number, [...new Set(keys.map((key) => key.number))]),
+        or(...keys.map((key) => and(eq(projects.prefix, key.prefix), eq(tasks.number, key.number)))),
         visibleTaskCondition(user.id),
       )));
   } catch (err) {

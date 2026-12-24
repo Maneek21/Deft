@@ -1,11 +1,11 @@
 // What a person asked Defty for, step by step, against what Defty proposed.
 // A request can hold several changes ("set it to p1, move it to To do, then
 // post a summary in #random"). Each change waits on its own card, so a step
-// without one is named in the reply, in the words it was asked in.
+// that seems to have none is named in the reply, in the words it was asked in.
 //
-// Only plain orders are read: a clause that starts with a verb that changes
-// something. What a message or a task is to say is not an order. This reads
-// and compares; it proposes nothing and runs nothing.
+// Reading a request like this is never complete, and a wrong line is worse
+// than none. Only plain orders in a few known shapes are read; anything else,
+// and any doubt, gives no step. This reads and compares; it runs nothing.
 import { htmlToText } from '@deft/shared/rich-text';
 
 export type ProposedStep = { action: string; params?: unknown };
@@ -13,166 +13,177 @@ type TaskName = { id?: string; identifier: string; title: string };
 /** One thing a step changes. */
 type Facet = 'priority' | 'status' | 'due' | 'assign' | 'label' | 'title' | 'description' | 'create' | 'comment' | 'message'
   | 'reminder' | 'writing' | 'link' | 'delete' | 'record' | 'other';
-type Step = { text: string; facets: Facet[]; keys: string[]; words: string };
+/** `keys`: the tasks it names, of projects that are known here. `written`: every task key in it, as it was written. */
+type Step = { text: string; facets: Facet[]; keys: string[]; written: string[] };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ── What was asked ──
 
-const VERBS = 'set|change|update|move|mark|raise|lower|bump|increase|decrease|put|make|edit|extend|postpone|delay|close|finish|complete|resolve|reopen|cancel|assign|reassign|unassign|label|tag|untag'
-  + '|comment|add|leave|create|open|write|log|track|draft|prepare|delete|remove|archive|link|unlink|connect|block|unblock|rename|post|send|share|announce|message|dm|notify|tell|ping|publish'
-  + '|remind|schedule|book|invite|save|record|capture|convert|promote|merge|duplicate|copy|import|upload';
-const LEADS = String.raw`(?:(?:please|pls|also|then|and|next|now|finally|lastly|afterwards|after that|first|second|third|kindly|just|(?:can|could|would|will) you|(?:i|we) (?:want|need|would like) you to|i'd like you to)[\s,]+)*`;
+/** Verbs that change something, and verbs whose result is the answer itself. */
+const VERBS = 'set|change|update|move|mark|raise|lower|bump|increase|decrease|put|make|edit|extend|postpone|clear|reset|close|finish|complete|resolve|reopen|cancel|assign|reassign|unassign|label|tag|untag'
+  + '|comment|add|leave|create|open|write|log|track|delete|remove|archive|link|unlink|rename|post|reply|send|share|announce|message|dm|notify|tell|ping|publish|remind|schedule|book|save|record|capture'
+  + '|convert|promote|merge|duplicate|copy|draft|prepare|summari[sz]e|find|list|show|check|give|explain|compare|read|review';
+const LEADS = String.raw`(?:(?:please|pls|also|then|and|next|now|finally|lastly|afterwards|after that|first|second|third|kindly|(?:can|could|would|will) you|(?:i|we) (?:want|need|would like) you to|i'd like you to)[\s,]+)*`;
 /** A verb that is a noun here ("the priority and label of") starts no step. */
 const ORDER = String.raw`(?:${VERBS})\b(?!\s*(?:$|[,.;:!?]|(?:of|and|or|is|are|was)\b))`;
 const STARTS = new RegExp(`^${LEADS}(${ORDER})`, 'i');
-const NO = String.raw`(?:do not|don't|dont|never|no need to|without)\b`;
-const CUT = new RegExp(String.raw`(?:(?<=[.;!?])\s+)|(?:\s*[,:]\s*|\s+)(?:but\s+)?(?=${LEADS}(?:${ORDER}|${NO}))(?:(?<=[,:]\s*)|(?=(?:and|then|also|but|${NO})\b)|(?<=\bbut\s+))`, 'gi');
-/** After the words of a message, a task or a reminder began, only these go on with the request. */
-const GOES_ON = new RegExp(String.raw`(?:[.;!?,]\s*|\s+)(?=(?:(?:and\s+)?(?:then|also|finally|after that|afterwards)[\s,]+${LEADS}${ORDER}|(?:and\s+)?(?:assign|set|mark|move|label|tag)\s+(?:it|this|that|the (?:task|priority|due|status))\b|(?:and\s+)?(?:post|send|share|announce)\b[^.;!?\n]*(?:#\w|\b(?:channel|space|chat)\b)|(?:and\s+)?${ORDER}\s+[A-Z][A-Z0-9]{1,9}-\d))`, 'gi');
-const LINE_GOES_ON = /^(?:and\s+)?(?:then|also|finally|after that|afterwards)\b/i;
-const KEY = /\b[A-Z][A-Z0-9]{1,9}-\d+\b/g;
+const CUT = new RegExp(String.raw`(?:\s*[,;]\s*|\s+(?=(?:and|then|also)\b))(?=${LEADS}${ORDER})`, 'gi');
+/** With one of these the request holds a condition, a choice or something taken back, so nothing in it is sure. */
+const DOUBT = /\b(?:not|never|no|without|except|instead|unless|if|when|whenever|once|until|till|before|after(?! that)|whether|or|only|just|actually|forget|skip|ignore|nothing)\b|n't\b|\bdont\b/i;
+/** The greeting, the headers or the end of a text that somebody else wrote. */
+const LETTER = /^(?:hi|hello|hey|dear|best|regards|(?:kind|best|warm) (?:regards|wishes)|cheers|sincerely|yours|from:|sent:|subject:|to:|on .+ wrote:)(?!\w)|^(?:thanks|thank you)\b[^\n]*\n\s*\S/im;
+const INTRO = /^(?:please\s+)?(?:do\s+)?(?:this|these|the following)?(?:\s+(?:steps|things|changes))?\s*:$/i;
+const COURTESY = /^(?:please|thanks|thank you|thx)(?: (?:a lot|so much|very much|defty))?[\s.!,]*$/i;
+const BULLET = /^(?:[-*•]|\(?\d{1,2}[.)])\s+/;
 
-const STATUS_WORDS = String.raw`(?:to[\s-]?do|todo|in[\s_-]progress|in[\s_-]review|review|done|completed?|finished|backlog|cancell?ed|closed)`;
-const hidden = (words: string) => words.replace(/[^\s]/g, 'x');
+const KEY = /(?<![A-Za-z0-9])(?=[0-9]*[A-Z])[A-Z0-9]+-\d+(?![A-Za-z0-9])/gi;
+const RUN = new RegExp(String.raw`${KEY.source}(?:\s*(?:,\s*and\b|,|&|and\b)\s*${KEY.source})*`, 'i');
+const prefixOf = (key: string) => key.slice(0, key.lastIndexOf('-'));
 
-/** Quoted words and the titles of known tasks say nothing about what to do. Same length, so a cut fits both. */
-function masked(text: string, titles: string[]): string {
-  const plain = new RegExp(String.raw`^(?:${STATUS_WORDS}|p[0-3]|#[\w-]+)$`, 'i');
-  let out = text.replace(/"[^"\n]+"|“[^”\n]+”|(?<![\w])'[^'\n]+'(?!\w)/g, (quoted) => plain.test(quoted.slice(1, -1).trim()) ? quoted : hidden(quoted));
-  for (const title of titles) {
-    if (title.trim().length < 3) continue;
-    out = out.replace(new RegExp(title.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), hidden);
+const STATUS = String.raw`(?:to[\s-]?do|in[\s_-]progress|in[\s_-]review|done|completed?|finished|backlog|cancell?ed|closed)`;
+const TO_STATUS = new RegExp(String.raw`(?:\b(?:to|as|and)|,)\s+(?:the\s+)?["“']?${STATUS}\b`, 'i');
+/** "Mark it done", "put BCN-17 in progress". */
+const HAS_STATUS = new RegExp(String.raw`^(?:mark|put|set|make|move)\s+\S+\s+${STATUS}\b`, 'i');
+// What stands in a masked line for the title of a known task, and for quoted words.
+const TITLE = '\uE000', QUOTED = '\uE001';
+const IT = /\b(?:it|its|this|that|them|these|those)\b/i;
+/** The task that was just spoken of. "This summary" is something else. */
+const THE_TASK = /\b(?:it|this|that|them|these|those)(?=\s*(?:$|[,.;:!?]|(?:to|as|done|urgent|p[0-3])\b))|\bthe task\b/i;
+const PAPER = /\b(?:wiki|knowledge|pages?|documents?|docs?|notes?|(?:spread)?sheets?|canvas)\b/i;
+const RECORD = /\b(?:contacts?|deals?|records?|compan(?:y|ies)|leads?|opportunit(?:y|ies)|stage)\b/i;
+const PLACE = /#\w|\b(?:in|to|on) the [\w -]{0,40}\b(?:channel|space|chat)\b/i;
+
+/** Quoted words, and the titles of known tasks, say nothing about what to do. Same length, so a cut fits both. */
+function masked(text: string, titles: string[], prefixes: Set<string>): string {
+  const plain = new RegExp(String.raw`^(?:${STATUS}|p[0-3]|#[\w-]+)$`, 'i');
+  let out = text;
+  // A title that is itself a word of an order ("Update") would hide the order.
+  for (const title of [...titles].sort((a, b) => b.length - a.length)) {
+    if (title.length < 3 || plain.test(title) || new RegExp(`^(?:${VERBS})$`, 'i').test(title)) continue;
+    out = out.replace(new RegExp(String.raw`(?<![\p{L}\p{N}])${escaped(title)}(?![\p{L}\p{N}])`, 'giu'), (found) => TITLE.repeat(found.length));
   }
-  return out;
+  out = out.replace(/"[^"\n]+"|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)/g, (quoted) =>
+    plain.test(quoted.slice(1, -1).trim()) || new RegExp(`^.${TITLE}+.$`).test(quoted) ? quoted : QUOTED.repeat(quoted.length));
+  // In small letters only the key of a known project is one: "covid-19" is not.
+  return out.replace(KEY, (key) => key === key.toUpperCase() || prefixes.has(prefixOf(key).toUpperCase()) ? key.toUpperCase() : key.replace('-', '_'));
 }
 
-/** Where the words of the thing being made begin, or -1. */
-function contentStart(verb: string, clause: string, facets: Facet[]): number {
-  if (facets.includes('message') || facets.includes('comment')) return clause.search(/:|\b(?:saying|that says|with (?:the )?text|to say|that)\b/i);
-  if (facets.includes('create') || facets.includes('reminder')) {
-    const at = clause.slice(verb.length).search(/:|\b(?:to|about|for|titled|called|named|that)\b/i);
-    return at < 0 ? -1 : at + verb.length;
-  }
-  return facets.includes('writing') ? clause.search(/:/) : -1;
-}
+const FIELDS: Array<[Facet, RegExp]> = [
+  ['priority', /\bpriority\b|\bp[0-3]\b/i], ['status', /\bstatus\b/i], ['due', /\bdue\b|\bdeadline\b/i], ['assign', /\bassignee\b/i],
+  ['label', /\b(?:label|tag)s?\b/i], ['title', /\b(?:title|name)\b/i], ['description', /\bdescription\b/i],
+];
 
-/** The parts of `text` between the cuts, as [start, end]. */
-function parts(text: string, at: RegExp): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  let start = 0;
-  for (const match of text.matchAll(at)) {
-    if (match.index > start) out.push([start, match.index]);
-    start = match.index + match[0].length;
-  }
-  if (start < text.length) out.push([start, text.length]);
-  return out;
-}
+/** What one order changes, and where the words begin that it is to write down, or -1. Null when its shape is not a known one. */
+function read(verb: string, clause: string): { facets: Facet[]; content: number } | null {
+  const is = (list: string) => list.split(' ').includes(verb.toLowerCase());
+  const upTo = (words: RegExp) => { const at = clause.slice(verb.length).search(words); return at < 0 ? -1 : at + verb.length; };
+  const said = upTo(/:|\b(?:saying|that|to say|with (?:the )?text)\b/i);
+  const step = (facet: Facet | Facet[] | null, content = -1) => ({ facets: facet === null ? [] : [facet].flat(), content });
+  const task = clause.includes(TITLE) || clause.search(KEY) >= 0;
+  const on = task || THE_TASK.test(clause);
 
-function facetsOf(verb: string, clause: string): Facet[] {
-  const has = (words: RegExp) => words.test(clause);
-  const v = verb.toLowerCase();
-  const is = (list: string) => list.split(' ').includes(v);
-  const changed = (): Facet[] => [
-    ...(has(/\bpriority\b|\bp[0-3]\b/i) ? ['priority' as const] : []),
-    ...(has(/\bstatus\b/i) || has(new RegExp(String.raw`\b(?:to|as|into|in)\s+(?:the\s+)?["“']?${STATUS_WORDS}\b`, 'i')) || has(/\b(?:done|todo|in[\s_-]progress|in[\s_-]review)["”']?\s*$/i) ? ['status' as const] : []),
-    ...(has(/\bdue\b|\bdeadline\b/i) ? ['due' as const] : []),
-    ...(has(/\bassign(?:ee|ed)?\b|\bowner\b/i) ? ['assign' as const] : []),
-    ...(has(/\b(?:label|tag)s?\b/i) ? ['label' as const] : []),
-    ...(has(/\b(?:title|name)\b/i) ? ['title' as const] : []),
-    ...(has(/\bdescription\b/i) ? ['description' as const] : []),
-  ];
-  const paper = /\b(?:wiki|knowledge|pages?|documents?|docs?|notes?|(?:spread)?sheets?|canvas)\b/i;
-  if (is('remind') || has(/\breminders?\b/i)) return ['reminder'];
-  if (is('comment') || (is('add leave write post put make') && has(/\bcomments?\b/i))) return ['comment'];
-  if (is('message dm notify tell ping post send share announce')) {
-    // "Tell me", "send us": that is the answer itself. "Share" alone names no place.
-    if (/^\w+\s+(?:me|us)\b/i.test(clause) || has(/\bwith (?:me|us)\b/i)) return [];
-    return is('share') && !has(/#|\b(?:in|to|with)\b/i) ? [] : ['message'];
+  if (is('remind') && !/^\w+ (?:me|us)\b/i.test(clause)) return step(null, verb.length);
+  if (is('remind') || /^(?:set|create|add|make) (?:a |the )?reminder\b/i.test(clause)) return step('reminder', verb.length);
+  if (is('comment') || (is('add leave write post put make') && /^\w+ (?:a |the |this )?(?:short |quick )?comment\b/i.test(clause))) return step('comment', said);
+  if (is('tell message dm notify ping')) return step(task || /^\w+ (?:me|us)\b/i.test(clause) ? null : 'message', verb.length);
+  if (is('post send share announce publish reply put')) {
+    if (PLACE.test(clause) && !/\bwith (?:me|us)\b/i.test(clause)) return step('message', said >= 0 ? said : upTo(/(?<=^\s+(?:in|to|on) #[\w-]+\s+)(?!and\b|then\b)\w/i));
+    if (!is('put publish')) return null;
   }
-  if (is('assign reassign unassign')) return [...new Set<Facet>(['assign', ...changed()])];
-  if (is('label tag untag')) return ['label'];
-  if (is('close finish complete resolve reopen')) return ['status'];
-  if (is('cancel')) return has(/\b(?:meeting|event|call)\b/i) ? ['other'] : ['status'];
-  if (is('link unlink connect block unblock') || has(/\bdependenc(?:y|ies)\b/i)) return ['link'];
-  if (is('rename')) return ['title'];
-  if (is('delete remove archive')) {
-    if (has(/\b(?:label|tag)s?\b/i)) return ['label'];
-    if (has(/\b(?:assignee|owner)\b/i)) return ['assign'];
-    return has(/\bdue\b|\bdeadline\b/i) ? ['due'] : ['delete'];
-  }
-  if (is('save record capture publish')) return ['writing'];
-  if (is('schedule book invite convert promote merge duplicate copy import upload')) return ['other'];
-  if (is('create add open make write log track draft prepare')) {
-    if (is('add') && has(/\b(?:label|tag)s?\b/i)) return ['label'];
+  if (is('assign reassign unassign')) return on && !new RegExp(String.raw`\bto (?:${VERBS})\b`, 'i').test(clause) ? step('assign') : null;
+  if (is('label tag untag')) return on ? step('label') : null;
+  if (is('close finish complete resolve reopen cancel')) return task || (on && is('close reopen')) ? step('status') : null;
+  if (is('link unlink')) return task ? step('link') : null;
+  if (is('rename')) return on ? step('title', upTo(/\bto\b/i)) : null;
+  if (is('duplicate copy merge convert promote')) return task ? step('other') : null;
+  if (is('create add open make log track schedule book') && !(is('add make') && /^\w+ (?:an? |the )?(?:label|tag|due date|deadline|priority|description)\b/i.test(clause))) {
     // What is made stands before the first "for", "to" or "in": "a plan for this task" is a plan. "Add this to the wiki" names no thing.
     const [, thing = ''] = /^\w+\s+(.*?)(?=\s*(?:$|[:,]|\b(?:for|to|in|on|about|from|with|that|titled|called|named)\b))/i.exec(clause) ?? [];
-    const made = /^(?:|it|this|that|these|those|them)$/i.test(thing) ? clause : thing;
-    if (/\b(?:tasks?|todos?|tickets?|subtasks?|issues?)\b/i.test(made) && !/^(?:the|this|that|these|those)\b/i.test(made) && made !== clause) return ['create'];
-    if (paper.test(made) || /\b(?:decisions?|facts?|resources?)\b/i.test(made)) return ['writing'];
-    if (/\b(?:contacts?|deals?|records?|compan(?:y|ies)|leads?)\b/i.test(made)) return ['record'];
-    // A message that is only written is the answer itself, or what a later step posts.
-    if (/#\w/.test(clause) || (/\b(?:message|announcement|post)\b/i.test(made) && !is('write draft prepare'))) return ['message'];
-    if (/\b(?:projects?|channels?|spaces?|events?|meetings?|folders?|forms?)\b/i.test(made)) return ['other'];
-    const facets = changed();
-    // "Create a plan", "write a summary", "make a checklist": that is the answer itself.
-    return is('make') && facets.length ? facets : is('add') ? (facets.length ? facets : /\bto\b/i.test(clause) ? ['other'] : []) : [];
+    const words = upTo(/:|\b(?:to|about|for|titled|called|named|that)\b/i);
+    if (/\b(?:tasks?|todos?|tickets?|subtasks?|issues?)\b/i.test(thing) && !thing.includes(TITLE) && thing.search(KEY) < 0 && !/^(?:the|this|that|these|those)\b/i.test(thing)) return step('create', words);
+    if (PAPER.test(/^(?:it|this|that|these|those|them)$/i.test(thing) ? clause : thing)) return step('writing', upTo(/:|\b(?:about|titled|called|named|that|saying)\b/i));
+    if (RECORD.test(thing)) return step('record', words);
+    if (/\b(?:projects?|channels?|spaces?|events?|meetings?|folders?|forms?)\b/i.test(thing)) return step('other', words);
+    if (is('schedule book')) return null;
+    if (!is('add make')) return step(null, words);
   }
-  if (is('put') && (has(/#\w/) || has(/\b(?:message|announcement)\b/i))) return ['message'];
-  if (paper.test(clause)) return ['writing'];
-  if (has(/\b(?:contacts?|deals?|records?|compan(?:y|ies)|leads?|opportunit(?:y|ies)|stage)\b/i)) return ['record'];
-  const facets = changed();
-  if (facets.length) return facets;
-  return is('extend postpone delay') ? ['due'] : ['other'];
-}
+  if (is('save record capture publish')) return PAPER.test(clause) || /\bdecisions?\b/i.test(clause) ? step('writing', said) : null;
+  if (is('write draft prepare summarise summarize find list show check give explain compare read review')) return step(null, upTo(/:|\b(?:how|what|which|who|where|why|to|that|about|saying)\b/i));
 
-const TASK_FACETS: ReadonlySet<Facet> = new Set(['priority', 'status', 'due', 'assign', 'label', 'title', 'description', 'delete']);
+  // A change of a field. A new title or description goes on to the end; what stands in it is no field.
+  const words = /\b(?:title|name|description)\b/i.test(clause) ? upTo(/:|\b(?:to|with|saying)\b/i) : -1;
+  const head = words < 0 ? clause : clause.slice(0, words);
+  const facets = FIELDS.filter(([facet, field]) => field.test(head) || (facet === 'status' && on && (TO_STATUS.test(head) || HAS_STATUS.test(head)))).map(([facet]) => facet);
+  if (RECORD.test(head) && !task) return facets.length ? null : step('record');
+  if (facets.length) return PAPER.test(head) && !task ? null : step(facets, words);
+  if (is('delete remove archive')) return task ? step('delete') : null;
+  return PAPER.test(head) && !task ? step('writing') : null;
+}
 
 /** More than anyone asks for at once; a text pasted into a request can hold any number of orders. */
 const MOST_STEPS = 40;
 const MOST_TEXT = 6000;
 
-function askedSteps(request: string, titles: string[]): Step[] {
-  const steps: Step[] = [];
-  let inside = false;
+function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): Step[] {
   const lines = htmlToText(request.replace(/<@[^>|]*>/g, ''), { blockSeparator: '\n', keepTypeArguments: true }).slice(0, MOST_TEXT)
-    .replace(/(^|[^\p{L}\p{N}_])@(?:agent|defty|deft)\b[,:]?/giu, '$1').replace(/@(?=\p{L})/gu, '').replace(/’/g, "'").split('\n');
-  for (const written of lines) {
-    if (steps.length >= MOST_STEPS) break;
-    const line = written.replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]|\(?\d{1,2}[.)])\s+/, '');
-    if (!line || (inside && !LINE_GOES_ON.test(line))) continue;
-    inside = false;
-    const mask = masked(line, titles);
-    // A piece whose content began goes to the end of its line, or to where the request goes on.
-    const queue: Array<[number, number]> = [[0, line.length]];
-    while (queue.length && steps.length < MOST_STEPS) {
-      const [from, to] = queue.shift()!;
-      const pieces = parts(mask.slice(from, to), CUT);
-      for (const [start, end] of pieces) {
-        const piece = mask.slice(from + start, from + end);
+    .replace(/(^|[^\p{L}\p{N}_])(?:(?:hi|hey|hello)\s+)?@(?:agent|defty|deft)\b[,:]?/giu, '$1').replace(/(?<![\p{L}\p{N}._%+-])@(?=\p{L})/gu, '').replace(/’/g, "'")
+    .split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const mask = (line: string) => masked(line, tasks.map((task) => task.title.replace(/\s+/g, ' ').trim()), prefixes);
+  const whole = lines.map(mask).join('\n');
+  if (DOUBT.test(whole) || LETTER.test(whole)) return [];
+
+  const steps: Step[] = [];
+  let ended = false;
+  let last: Facet | null = null;
+  lines: for (const [index, written] of lines.entries()) {
+    const line = written.replace(BULLET, ''), hidden = mask(line);
+    if (COURTESY.test(hidden) || (index === 0 && INTRO.test(hidden))) continue;
+    for (const sentence of hidden.matchAll(/\S(?:.*?[.;!?](?=\s)|.*$)/g)) {
+      if (COURTESY.test(sentence[0])) continue;
+      if (!STARTS.test(sentence[0])) { ended = true; continue; }
+      // An order after other text: that text, or the order, can be somebody else's.
+      if (ended) return [];
+      const cuts = [0, ...[...sentence[0].matchAll(CUT)].map((cut) => cut.index), sentence[0].length];
+      let verb = '';
+      for (let at = 0; at + 1 < cuts.length; at++) {
+        const piece = sentence[0].slice(cuts[at], cuts[at + 1]).replace(/^[\s,;]+/, '');
         const found = STARTS.exec(piece);
-        if (!found) continue;
-        const skip = found[0].length - found[1]!.length;
-        const clause = piece.slice(skip);
-        const facets = facetsOf(found[1]!, clause);
-        const begin = from + start + skip;
-        const inner = contentStart(found[1]!, mask.slice(begin, to), facets);
-        const own = inner >= 0 && inner <= clause.length;
-        let stop = from + end;
-        if (own) {
-          const rest = parts(mask.slice(begin + inner, to), GOES_ON);
-          stop = rest.length > 1 ? begin + inner + rest[0]![1] : to;
-          if (rest.length > 1) queue.push([begin + inner + rest[1]![0], to]);
-          else inside = /:\s*$/.test(mask);
-        }
-        if (facets.length) {
-          const text = line.slice(begin, stop).replace(/[\s,;:.!?]+$/, '');
-          const keyed = facets.some((facet) => TASK_FACETS.has(facet)) || facets.includes('comment');
+        if (!found) break;
+        verb = found[1]!;
+        const begin = sentence.index + cuts[at + 1]! - piece.length + found[0].length - verb.length;
+        const clause = hidden.slice(begin, sentence.index + cuts[at + 1]!);
+        const what = read(verb, clause);
+        if (!what) { last = 'other'; continue; }
+        // Words that are not in quotes have no sure end, so the rest of the request can belong to them.
+        const open = what.content >= 0 && !new RegExp(String.raw`^[\s:]*(?:\w+\s+)?${QUOTED}`).test(clause.slice(what.content));
+        const more = open && at + 2 < cuts.length;
+        const about = last;
+        last = what.facets[0] ?? last;
+        // "BCN-17 to To do and BCN-18 to Done": the verb goes for both.
+        const pairs = open ? [clause] : clause.split(new RegExp(String.raw`(?<=\sto\s.{1,60}?)(?<!-\d{1,9})(?:,?\s+and|,)\s+(?=${RUN.source}\s+to\s)`, 'i'));
+        for (const pair of pairs) {
+          const from = begin + clause.indexOf(pair), first = pair === pairs[0];
+          const text = line.slice(from, from + pair.length).replace(/[\s,;:.!?]+$/, '');
+          const facets = pairs.length === 1 ? what.facets : read(verb, first ? pair : `${verb} ${pair}`)?.facets ?? [];
           // The keys that stand together: "BCN-1, BCN-2 and BCN-3".
-          const run = keyed ? new RegExp(String.raw`${KEY.source}(?:\s*(?:,|&|and|,\s*and)\s*${KEY.source})*`).exec(line.slice(begin, stop))?.[0] ?? '' : '';
-          steps.push({ text, facets, keys: [...new Set(run.match(KEY) ?? [])], words: text.toLowerCase() });
+          const written = RUN.exec(pair)?.[0].match(KEY) ?? [];
+          const titled = pair.includes(TITLE) ? tasks.filter((task) => text.toLowerCase().includes(task.title.toLowerCase())) : [];
+          const keys = written.length ? written.filter((key) => prefixes.has(prefixOf(key))) : titled.length === 1 ? [titled[0]!.identifier.toUpperCase()] : [];
+          // After a record or a page, "it" and "the title" are no longer a task's.
+          const lost = about === 'record' || (about === 'writing' && (IT.test(pair) || facets.some((facet) => ['title', 'description', 'label'].includes(facet))));
+          // "Close it and mark it as done" is one step.
+          const again = facets.length === 1 && facets[0] === about && IT.test(pair);
+          if (!facets.length || again || (lost && !written.length && !titled.length && FIELDS.some(([facet]) => facets.includes(facet)))) continue;
+          steps.push({ text: `${first ? '' : `${verb} `}${text}${more ? '…' : ''}`, facets, keys: [...new Set(keys)], written });
+          if (steps.length >= MOST_STEPS) return steps;
         }
-        if (own) break;
+        // Only the next item of a list is surely not a part of them.
+        if (open) {
+          if (!BULLET.test(written) || /:\s*$/.test(hidden)) return steps;
+          continue lines;
+        }
       }
     }
   }
@@ -182,15 +193,15 @@ function askedSteps(request: string, titles: string[]): Step[] {
 // ── What was proposed ──
 
 /** `facets`: how often each can still answer for a step. `any`: what it changes is not known here, or it is an App's own. */
-type Offer = { facets: Map<Facet, number>; keys: string[] | null; titles: string[]; any?: 'record' | 'tool'; used?: true };
+type Offer = { facets: Map<Facet, number>; keys: string[] | null; any?: 'record' | 'tool'; values: unknown[]; used: boolean };
 
 const BY_NAME: Record<string, Facet> = {
   update_task_status: 'status', close_task: 'status', reopen_task: 'status', set_priority: 'priority', assign_task: 'assign', set_due_date: 'due', add_label: 'label',
   comment_on_task: 'comment', add_task_comment: 'comment', comment_on_document: 'comment', create_task: 'create', task_create: 'create', workspace_plan_import: 'create', create_github_issue: 'create',
   add_dependency: 'link', remove_dependency: 'link', link_decision_to_tasks: 'link', module_record_task_link: 'link', module_record_task_unlink: 'link',
   post_message: 'message', message_post: 'message', send_message: 'message', post_thread_reply: 'message', document_send: 'message', create_reminder: 'reminder',
-  add_knowledge: 'writing', wiki_write: 'writing', wiki_create: 'writing', wiki_update: 'writing', create_note: 'writing', note_to_wiki: 'writing', create_document: 'writing',
-  edit_document: 'writing', write_sheet_cells: 'writing', mark_decision_implemented: 'writing',
+  add_knowledge: 'writing', wiki_write: 'writing', wiki_create: 'writing', wiki_update: 'writing', memory_update: 'writing', create_note: 'writing', note_to_wiki: 'writing', create_document: 'writing',
+  edit_document: 'writing', write_sheet_cells: 'writing', write_canvas: 'writing', mark_decision_implemented: 'writing',
 };
 const BY_FIELD: Array<[RegExp, Facet]> = [
   [/^(?:new_)?status$/, 'status'], [/^priority$/, 'priority'], [/^assignee/, 'assign'], [/^due_date$/, 'due'], [/label/, 'label'], [/^title$/, 'title'],
@@ -199,20 +210,20 @@ const BY_FIELD: Array<[RegExp, Facet]> = [
 
 function offerOf({ action, params }: ProposedStep, tasks: TaskName[]): Offer {
   const given = isRecord(params) ? params : {};
-  const refs = [given.resolved_task_id, given.task_identifier, given.task_id, ...(Array.isArray(given.task_identifiers) ? given.task_identifiers : [])]
+  const several = Array.isArray(given.task_identifiers) ? given.task_identifiers : [];
+  const refs = [given.resolved_task_id, given.task_identifier, given.task_id, ...(/_task$/.test(action) ? [given.id] : []), ...several]
     .filter((ref): ref is string => typeof ref === 'string' && ref !== '');
-  const known = refs.map((ref) => tasks.find((task) => task.id === ref || task.identifier.toUpperCase() === ref.toUpperCase()));
-  const keys = refs.map((ref, index) => known[index]?.identifier ?? (/^[A-Z][A-Z0-9]*-\d+$/i.test(ref) ? ref.toUpperCase() : null));
+  const keys = refs.map((ref) => tasks.find((task) => task.id === ref || task.identifier.toUpperCase() === ref.toUpperCase())?.identifier.toUpperCase()
+    ?? (ref.match(KEY)?.[0] === ref ? ref.toUpperCase() : null));
   const offer: Offer = {
-    facets: new Map(), titles: known.flatMap((task) => task ? [task.title.toLowerCase()] : []),
+    facets: new Map(), values: Object.values(given), used: false,
     // A task known only by its id could be any of them.
     keys: keys.length === 0 || (keys.includes(null) && !keys.some(Boolean)) ? null : keys.filter((key): key is string => key !== null),
   };
   const own = BY_NAME[action];
-  const times = Array.isArray(given.task_identifiers) ? Math.max(1, given.task_identifiers.length) : 1;
-  if (own) offer.facets.set(own, times);
-  // One change of a document holds everything asked for its text: "remove the old dates", "change the title".
-  if (own === 'writing') for (const facet of ['delete', 'title', 'description', 'other'] as const) offer.facets.set(facet, Infinity);
+  const times = Math.max(1, several.length);
+  // One change of a document can hold everything that is asked for its text.
+  if (own) offer.facets.set(own, ['edit_document', 'write_sheet_cells', 'write_canvas'].includes(action) ? Infinity : times);
   if (['create_task', 'task_create', 'task_update', 'update_task', 'bulk_update_tasks'].includes(action)) {
     const fields = { ...given, ...(isRecord(given.patch) ? given.patch : {}), ...(isRecord(given.updates) ? given.updates : {}) };
     for (const [field, value] of Object.entries(fields)) {
@@ -221,30 +232,34 @@ function offerOf({ action, params }: ProposedStep, tasks: TaskName[]): Offer {
     }
     if (Array.isArray(given.subtasks) && given.subtasks.some((task) => isRecord(task) && task.assignee_name)) offer.facets.set('assign', times);
   } else if (/^delete_|^remove_member$/.test(action)) offer.facets.set('delete', 1);
-  else if (/^module_record_/.test(action) && !own) offer.any = 'record';
-  else if (!own) offer.any = 'tool';
+  else if (!own) offer.any = /^module_record_/.test(action) ? 'record' : 'tool';
   return offer;
 }
 
 /** How well an offer answers for one thing a step asks: 0 is not at all. */
 function fits(offer: Offer, step: Step, facet: Facet, key: string | null): number {
-  if (offer.any === 'record') return ['message', 'comment', 'reminder', 'writing'].includes(facet) || step.keys.length || /\btasks?\b/.test(step.words) ? 0 : 1;
-  if (offer.any === 'tool') return (offer.facets.get('other') ?? 1) > 0 ? 1 : 0;
-  // What a step without a known kind means can only be told from an action nothing else speaks of.
-  const left = facet === 'other' && offer.facets.get('other') !== Infinity ? (offer.used ? 0 : 1) : offer.facets.get(facet) ?? 0;
-  if (left <= 0 || (left === Infinity && (key || /\btasks?\b/.test(step.words))) || (key && offer.keys && !offer.keys.includes(key))) return 0;
-  return key && offer.keys?.includes(key) ? 4 : offer.titles.some((title) => step.words.includes(title)) ? 3 : 2;
+  if (offer.any === 'record') return !offer.used && facet === 'record' ? 4 : 0;
+  // A Deft task is changed by Deft's own tools. Another service can have keys of the same kind.
+  if (offer.any) return !offer.used && !step.keys.length && step.written.every((one) => offer.values.includes(one)) ? 1 : 0;
+  if (key && offer.keys && !offer.keys.includes(key)) return 0;
+  // What a step without a known kind means can be any action that answers for nothing else.
+  if (facet === 'other' || facet === 'record') return offer.used ? 0 : 0.5;
+  if ((offer.facets.get(facet) ?? 0) <= 0) return 0;
+  return key ? (offer.keys ? 4 : 3) : 2;
 }
 
 function take(offer: Offer, facet: Facet) {
-  offer.used = true;
-  if (offer.any === 'record') return;
-  const used = offer.any === 'tool' ? 'other' : facet;
-  offer.facets.set(used, (offer.facets.get(used) ?? 1) - 1);
+  // The fields of a new task are not the making of it.
+  if (!offer.facets.has('create') || facet === 'create' || facet === 'other' || facet === 'record') offer.used = true;
+  if (facet === 'other' || facet === 'record') offer.facets.clear();
+  else offer.facets.set(facet, (offer.facets.get(facet) ?? 1) - 1);
 }
 
 const FACET_NAMES: Partial<Record<Facet, string>> = { due: 'the due date', assign: 'the assignee' };
 const said = (facet: Facet) => FACET_NAMES[facet] ?? `the ${facet}`;
+
+/** `refused`: writes that were turned down, so they surely have no card. `missed`: steps that were only read in the request. */
+export type StepsLeftOut = { refused: string[]; missed: string[] };
 
 /**
  * The steps of `request` that none of `proposed` answers for, in the words of
@@ -252,57 +267,69 @@ const said = (facet: Facet) => FACET_NAMES[facet] ?? `the ${facet}`;
  * writes that were turned down before they could be proposed: one that no step
  * here speaks of is said by its own name.
  */
-export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: TaskName[] = [], refused: string[] = []): string[] {
+export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: TaskName[] = [], refused: string[] = []): StepsLeftOut {
   const each = proposed.flatMap((step): ProposedStep[] => {
-    const planned = step.action === 'create_plan' && isRecord(step.params) && Array.isArray(step.params.steps) ? step.params.steps : null;
-    return planned ? planned.flatMap((one) => isRecord(one) && typeof one.tool === 'string' ? [{ action: one.tool, params: one.params }] : []) : step.action === 'create_plan' ? [] : [step];
+    if (step.action !== 'create_plan') return [step];
+    const planned = isRecord(step.params) && Array.isArray(step.params.steps) ? step.params.steps : [];
+    return planned.flatMap((one) => isRecord(one) && typeof one.tool === 'string' ? [{ action: one.tool, params: one.params }] : []);
   });
   const offers = each.map((step) => offerOf(step, tasks));
-  const steps = askedSteps(request, tasks.map((task) => task.title));
+  const covered = new Set(offers.flatMap((offer) => [...offer.facets.keys()]));
+  const prefixes = new Set([...tasks.map((task) => task.identifier.toUpperCase()), ...offers.flatMap((offer) => offer.keys ?? [])].map(prefixOf));
+  const steps = askedSteps(request, tasks, prefixes);
   let wanted = steps.flatMap((step) => step.facets.flatMap((facet) =>
     (step.keys.length ? step.keys : [null]).map((key) => ({ step, facet, key }))));
   // The surest matches first, so a step does not take what belongs to another.
   while (wanted.length) {
     let best: { score: number; want: (typeof wanted)[number]; offer: Offer } | null = null;
     for (const want of wanted) for (const offer of offers) {
-      const score = fits(offer, want.step, want.facet, want.key) - (want.facet === 'other' ? 1.5 : 0);
-      if (score > 0 && (!best || score > best.score)) best = { score, want, offer };
+      const score = fits(offer, want.step, want.facet, want.key);
+      if (score > (best?.score ?? 0)) best = { score, want, offer };
     }
     if (!best) break;
     take(best.offer, best.want.facet);
     const done = best.want;
     wanted = wanted.filter((want) => want !== done);
   }
-  const lines = steps.flatMap((step) => {
+  const open = steps.flatMap((step) => {
     const missing = wanted.filter((want) => want.step === step);
     if (!missing.length) return [];
-    if (missing.length === step.facets.length * Math.max(1, step.keys.length)) return [step.text];
     const facets = [...new Set(missing.map((want) => want.facet))], keys = [...new Set(missing.flatMap((want) => want.key ?? []))];
-    const only = [...(facets.length < step.facets.length ? facets.map(said) : []), ...(keys.length < step.keys.length ? keys : [])];
-    return [only.length ? `${step.text} (only ${only.join(', ')})` : step.text];
+    const only = missing.length === step.facets.length * Math.max(1, step.keys.length) ? []
+      : [...(facets.length < step.facets.length ? facets.map(said) : []), ...(keys.length < step.keys.length ? keys : [])];
+    return [{ facets, text: only.length ? `${step.text} (only ${only.join(', ')})` : step.text }];
   });
-  const open = new Set(wanted.map((want) => want.facet));
   const names = new Set(each.map((step) => step.action));
-  for (const action of new Set(refused)) {
-    if (!names.has(action) && !open.has(BY_NAME[action] ?? 'other')) lines.push(action.replaceAll('_', ' '));
-  }
-  return [...new Set(lines)];
+  const sure = [...new Set(refused)].flatMap((action) => {
+    const facet = BY_NAME[action], asked = open.filter((step) => facet && step.facets.includes(facet));
+    // Tried again and then proposed, or one of several steps that are named below.
+    if (asked.length === 1) return [asked[0]!.text];
+    return asked.length || names.has(action) || (facet && covered.has(facet)) ? [] : [action.split('__').pop()!.replaceAll('_', ' ')];
+  });
+  const missed = open.map((step) => step.text).filter((text) => !sure.includes(text));
+  return { refused: [...new Set(sure)], missed: [...new Set(missed)] };
 }
 
 // ── What the reply says ──
 
-const NOTE = /(?:^|\n\n)(?=(?:This step is|These steps are) not on a card yet:\n- )/;
+const NOTE = /(?:^|\n\n)(?=(?:(?:This step is|These steps are) not on a card yet|I may have missed (?:this|these)):\n- )/;
 const LINE = 160;
 const LINES = 10;
 
-/** The end of a reply that names the steps without a card, and how to go on. Empty when there are none. */
-export function stepsNote(steps: string[]): string {
-  if (!steps.length) return '';
+function listed(steps: string[]): string {
   const lines = steps.slice(0, LINES).map((step) => `- ${(step.length > LINE ? `${step.slice(0, LINE - 1).trimEnd()}…` : step).replace(/[\\`*_[\]<>]/g, '\\$&')}`);
   if (steps.length > LINES) lines.push(`- and ${steps.length - LINES} more`);
-  return steps.length === 1
-    ? `This step is not on a card yet:\n${lines.join('\n')}\n\nAsk me for it again on its own.`
-    : `These steps are not on a card yet:\n${lines.join('\n')}\n\nAsk me for them again, one at a time.`;
+  return lines.join('\n');
+}
+
+/** The end of a reply that names the steps without a card, and how to go on. Empty when there are none. */
+export function stepsNote({ refused, missed }: StepsLeftOut): string {
+  return [
+    refused.length === 1 ? `This step is not on a card yet:\n${listed(refused)}\n\nAsk me for it again on its own.` : '',
+    refused.length > 1 ? `These steps are not on a card yet:\n${listed(refused)}\n\nAsk me for them again, one at a time.` : '',
+    missed.length === 1 ? `I may have missed this:\n${listed(missed)}\n\nIf there is no card for it, ask me for it again on its own.` : '',
+    missed.length > 1 ? `I may have missed these:\n${listed(missed)}\n\nIf there is no card for one of them, ask me for it again on its own.` : '',
+  ].filter(Boolean).join('\n\n');
 }
 
 /** A reply, and the note at its end. What rewrites a reply leaves the note as it is. */

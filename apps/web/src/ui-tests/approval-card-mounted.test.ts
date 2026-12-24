@@ -28,9 +28,11 @@ import { AgentActionCard } from './src/components/agent-action-card';
 import { setActiveSessionCacheScope } from './src/lib/session-cache';
 setActiveSessionCacheScope('org:u1:s:0');
 window.__approved = 0; window.__dismissed = 0;
-window.__mount = (action, variant) => createRoot(document.getElementById('root')).render(
+let root, turn = 0;
+window.__mount = (action, variant) => { root = createRoot(document.getElementById('root')); window.__show(action, variant); };
+window.__show = (action, variant, again) => root.render(
   createElement(AuthContext.Provider, { value: { user: { id: 'u1', name: 'Nadia' }, org: { id: 'org' }, sessionCacheScope: 'org:u1:s:0' } }, createElement(ChatContext.Provider, { value: { spaces: [], orgMembers: [] } },
-    createElement('main', { style: { padding: 12 } }, createElement(AgentActionCard, { action, variant,
+    createElement('main', { style: { padding: 12 } }, createElement(AgentActionCard, { key: again ? ++turn : turn, action, variant,
       onApprove: () => { window.__approved += 1; window.__sent = JSON.stringify(action.params); return { status: 'approved', success: true }; },
       onReject: () => { window.__dismissed += 1; return { status: 'rejected' }; } })))));`;
 
@@ -469,6 +471,54 @@ test('a title this person may not see leaves the key alone, and a read that fail
   answer = { status: 200, body: [] };
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await card.getByText('Defty wants to set the priority of BCN-17', { exact: true }).waitFor();
+});
+
+test('an approved delete keeps the title in its receipt, and asks for nothing more', async (t) => {
+  let reads = 0, deleted = false;
+  const card17 = post('', { action: 'delete_task', target: null, review_level: 'card', params: { id: 'BCN-17' } });
+  const { page, card, errors } = await open(t, card17, 'compact', 390, NOT_FOUND, () => {
+    reads += 1;
+    return { status: 200, body: deleted ? [] : [{ id: TASK, number: 17, project_prefix: 'BCN', title: 'Test C' }] };
+  });
+  await card.getByText('Defty wants to delete BCN-17 "Test C"', { exact: true }).waitFor();
+  assert.equal(reads, 1);
+  await press(page, 'Delete task').click();
+  deleted = true;
+  await page.waitForFunction(() => (window as any).__approved === 1);
+  const receipt = { approved_by_name: 'Nadia', ran_without_approval: false, executed_at: new Date().toISOString(), undone_at: null, undone_by_name: null, can_undo: false, undo_until: null, handed_to_name: null };
+  const settled = { ...card17, approval_status: 'approved', status: 'approved', executed_at: new Date().toISOString(), decided_here: true, receipt };
+  const line = page.getByText('Defty deleted BCN-17 "Test C".');
+  // In the place of the card that waited, and in a new one.
+  for (const fresh of [false, true]) {
+    await page.evaluate(([action, again]: any) => (window as any).__show(action, 'line', again), [settled, fresh]);
+    await line.waitFor();
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await page.waitForTimeout(400);
+    assert.equal(await line.count(), 1);
+  }
+  assert.equal(reads, 1, 'a settled card asks for nothing');
+  assert.deepEqual(errors, []);
+});
+
+test('coming back to the page asks once, and an answer that says to wait keeps the title', async (t) => {
+  let reads = 0, status = 200;
+  const { page, card } = await open(t, post('', { action: 'set_priority', target: null, params: { task_identifier: 'BCN-17', priority: 'p1' } }), 'compact', 390, NOT_FOUND, () => {
+    reads += 1;
+    return { status, body: status === 200 ? [{ id: TASK, number: 17, project_prefix: 'BCN', title: 'Test C' }] : { error: 'Wait', code: 'RATE_LIMITED' } };
+  });
+  const title = card.getByText('Defty wants to set the priority of BCN-17 "Test C"', { exact: true });
+  await title.waitFor();
+  const back = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
+  await back();
+  await page.waitForTimeout(400);
+  assert.equal(reads, 2);
+  for (status of [429, 408]) {
+    const before: number = reads;
+    await back();
+    await page.waitForTimeout(400);
+    assert.ok(reads > before, String(status));
+    assert.equal(await title.count(), 1, String(status));
+  }
 });
 
 test('touch: every button of the card takes a tap over 44 px, compact and full; its round text buttons show 32 px', async (t) => {

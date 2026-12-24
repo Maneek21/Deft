@@ -371,6 +371,18 @@ test('a task named by its key is said with its title too, on every kind of card 
   assert.equal(say('update_task_status', { ...one, resolved_task_id: settled, new_status: 'todo' }, { ...names, [`tasks:${settled}`]: 'LAB-2 "Moved here"' }), 'move LAB-2 "Moved here"');
 });
 
+test('a key given as `id` is named in the rows too, and a settled card for several tasks still says their keys', () => {
+  for (const id of ['BCN-17', 'bcn-17']) {
+    const names = { [`tasks:${id}`]: 'BCN-17 "Test C"' };
+    const card = { id: 'a', action: 'delete_task', params: { id }, proposer: 'defty' };
+    assert.equal(approvalRequest({ ...card, names }).headline, 'Defty wants to delete BCN-17 "Test C"');
+    assert.match(blocksText(approvalContent(card, { key: 'k', names }).blocks), /Task: BCN-17 "Test C"/);
+  }
+  const settled = (params: Record<string, unknown>) => agentActionDone({ id: 'a', action: 'bulk_update_tasks', params, proposer: 'defty' } as Parameters<typeof agentActionDone>[0]);
+  assert.equal(settled({ task_identifiers: ['BCN-17', '9RC-1', 'BCN-19'] }), 'Defty changed 3 tasks: BCN-17, 9RC-1 and 1 more');
+  assert.equal(settled({ task_identifiers: ['986c32e8-6818-4c7a-90e3-20a616df5f3d', 'BCN-19'] }), 'Defty changed 2 tasks');
+});
+
 test('a long title is cut in the first line, and whole in the rows', () => {
   const title = `Collect ${'every signed form '.repeat(12)}before the doors open`;
   for (const ref of ['BCN-17', '986c32e8-6818-4c7a-90e3-20a616df5f3d']) {

@@ -8,7 +8,7 @@
 // which the card's first line names (ROUTE_KEYS).
 
 import type { AgentAction } from '@/components/agent-action-card';
-import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
+import { isConnectedStep, isRawId, isTaskField, namesDeftTasks, shortTaskName, TASK_KEY, taskReviewTargetLabel, type TaskReviewLabels } from './agent-task-review-labels';
 import { formatApprovalDateTime, newPageScope, pageKeeper, taskIdsInHeadline } from './agent-action-presentation';
 import { formatDueDate } from './due-date';
 import { htmlToText } from './strip-html';
@@ -205,11 +205,12 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   const before = isRecord(action.before_state) ? action.before_state : {};
   // An id or a key tells nobody which task it is, so it is said by name. It stands here alone only when the look-up found none.
   const deftTasks = namesDeftTasks(action);
+  const ofTask = /(?:^|_)task(?:_|$)/.test(action.action);
   const known = (value: unknown) => typeof value === 'string' ? labels?.names[`tasks:${value.trim()}`] : undefined;
   const taskName = (value: unknown) => known(value) ?? (isRawId(value) ? (labels ? value.trim() : 'a task') : valueText('', value));
   const nameable = (value: unknown) => isRawId(value) || known(value) !== undefined;
   const taskNamed = (key: string, value: unknown): string | null => {
-    if (!deftTasks || !isTaskField(key)) return null;
+    if (!deftTasks || !(isTaskField(key) || (key === 'id' && ofTask))) return null;
     // A title can hold a comma, so named tasks in a list are parted by more than one.
     return Array.isArray(value) ? value.some(nameable) ? value.map(taskName).join('; ') : null : nameable(value) ? taskName(value) : null;
   };
@@ -304,7 +305,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
       continue;
     }
     // Which page or task is changed is not something the change empties.
-    add(key === 'id' && isRawId(value) && /(?:^|_)task(?:_|$)/.test(action.action) ? 'task_id' : key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
+    add(key === 'id' && isRawId(value) && ofTask ? 'task_id' : key, value, { cleared: SETS_DIRECTLY.has(action.action) && !/(?:^|_)(?:slug|identifier|name|id)$/.test(key.replace(/^assignee_(?:id|name)$/, 'assignee')) });
   }
 
   function addPlanProject(project: unknown) {
@@ -322,7 +323,7 @@ export function approvalContent(action: AgentAction, labels?: TaskReviewLabels |
   }
   // A status change acts on this id, not on the name beside it.
   const namedTask = params.task_identifier ?? params.task_id;
-  if (filled(params.resolved_task_id) && params.resolved_task_id !== namedTask && !(filled(namedTask) && /^[A-Z][A-Z0-9]*-\d+$/i.test(namedTask))) {
+  if (filled(params.resolved_task_id) && params.resolved_task_id !== namedTask && !(filled(namedTask) && TASK_KEY.test(namedTask))) {
     facts.push({ kind: 'field', name: 'resolved_task_id', label: 'Changes the task', value: taskName(params.resolved_task_id) });
   }
   // The server keeps the document's title for the person who asked; anyone else is not told which one it is.
