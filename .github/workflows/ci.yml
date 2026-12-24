@@ -1684,7 +1684,7 @@ jobs:
         run: |
           set -euo pipefail
           docker top deft-browser-app -eo pid,uid,args | tee processes.txt
-          grep -q 'src/server.ts' processes.txt
+          grep -q 'dist/server/server.mjs' processes.txt
           grep -q 'next' processes.txt
           awk 'NR > 1 && $2 != 1000 { print "not running as node: " $0; failed = 1 } END { exit failed }' processes.txt
           expected_release="$(node -p "require('./package.json').version")"
@@ -1697,12 +1697,16 @@ jobs:
             test -w apps/web/.next/cache
             pnpm --version
           '
-      - name: Verify the API started from the sources the image holds compiled
+      - name: Verify the API also starts from the sources the image holds compiled
+        # Without the built file. There is no database, so the API stops by itself.
         # tsx's folder: links are files from the image, plain files are ones
         # this start had to compile. A few plain files may come from packages.
         # Every file the image holds must have its link.
         run: |
-          docker exec deft-browser-app sh -c '
+          docker run --rm -e NEXT_PUBLIC_APP_URL=http://localhost:3000 -e NEXT_PUBLIC_API_URL=http://localhost:3001 \
+            -e NEXT_PUBLIC_WS_URL=http://localhost:3001 deft:ci sh -c '
+            rm -r /app/apps/api/dist/server
+            (timeout 120 sh scripts/docker-entrypoint.sh || true) > /tmp/start.log 2>&1
             kept="$(find /app/apps/api/dist/compile-cache -type f | wc -l)"
             linked="$(find /tmp/tsx-1000 -type l | wc -l)"
             compiled="$(find /tmp/tsx-1000 -type f | wc -l)"

@@ -80,8 +80,11 @@ COPY --from=deps /app/patches ./patches
 # The document-import worker entry is bundled here, from the sources this
 # stage just copied, so the bundle and the sources in the image always match.
 # The API checks the bundle's manifest against those sources before using it.
+# build-server.ts makes the one file that docker-entrypoint.sh starts the API
+# from; upgrades and operator scripts keep running from the sources.
 RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/api exec node --import tsx src/scripts/build-import-worker.ts \
+    && pnpm --filter @deft/api exec node --import tsx src/scripts/build-server.ts \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs \
@@ -136,7 +139,7 @@ COPY --from=builder /app/LICENSE ./
 COPY --from=builder /app/NOTICE ./
 COPY --from=builder /app/THIRD-PARTY-LICENSES.md ./
 
-# Compile the API's sources once, here and not at every start. This runs in the
+# Compile the API's sources once, for a start without the built file. This runs in the
 # last stage because tsx keeps results per file path and per TypeScript settings.
 RUN node scripts/build-api-compile-cache.mjs
 

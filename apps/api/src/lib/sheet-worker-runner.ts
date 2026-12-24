@@ -8,7 +8,7 @@
 // Workers share the processing slots of document import and export
 // (impex-admission.ts), so that at most two run at once; another waits its turn.
 import { Worker } from 'node:worker_threads';
-import { workerExecArgv } from './document-import-worker-runner.js';
+import { sourceWorkerExecArgv } from './document-import-worker-runner.js';
 import { waitForImpexProcessingSlot } from './impex-admission.js';
 import { SHEET_WORKER_SPEC, verifyImportWorkerBundle } from './import-worker-bundle.js';
 import { executeSheetJob, INLINE_LIMITS, SheetJobRefusal, SheetNeedsWorker, SheetUnreadable, type SheetJob, type SheetJobResults } from './sheet-jobs.js';
@@ -27,7 +27,7 @@ export type SheetWorkerEntry = { url: URL; execArgv: string[] };
 let entry: Promise<SheetWorkerEntry> | null = null;
 
 async function chooseEntry(): Promise<SheetWorkerEntry> {
-  const source = { url: SOURCE_URL, execArgv: workerExecArgv() };
+  const source = { url: SOURCE_URL, execArgv: sourceWorkerExecArgv() };
   // The import worker's switch holds for this worker too.
   const requested = process.env.DEFT_IMPORT_WORKER_ENTRY;
   if (requested === 'source' || (requested !== 'prebuilt' && process.env.NODE_ENV !== 'production')) return source;
