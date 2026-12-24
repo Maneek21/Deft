@@ -4,16 +4,16 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AskAdminForLink } from '@/components/ask-admin-for-link';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
+import { ANSWER_WITHIN_MS, postOrSay } from '@/lib/auth-request';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-/** Without an answer by then, the page says whom to ask. */
-const ANSWER_WITHIN_MS = 8_000;
 
 export default function ForgotPasswordPage() {
   // A hosted workspace says that it can email a link. Anywhere else this page says whom to ask. Until it is known, neither shows.
   const [emails, setEmails] = useState<boolean>();
   useEffect(() => {
     let current = true;
+    // Without an answer by then, the page says whom to ask.
     fetch(`${API_URL}/api/auth/has-workspace`, { signal: AbortSignal.timeout(ANSWER_WITHIN_MS) })
       .then((res) => res.json())
       .then((data: { password_email?: unknown } | null) => { if (current) setEmails(data?.password_email === true); })
@@ -36,19 +36,12 @@ function ForgotPasswordForm() {
     event.preventDefault();
     setBusy(true);
     setError('');
-    try {
-      const res = await fetch(`${API_URL}/api/auth/forgot-password`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }),
-      });
-      if (res.ok) setSent(true);
-      else if (res.status === 429) setError('Too many requests. Try again in a minute.');
-      else if (res.status === 400) setError('Enter an email address.');
-      else setError('That did not work. Try again in a moment.');
-    } catch {
-      setError('Could not reach the server. Try again in a moment.');
-    } finally {
-      setBusy(false);
-    }
+    const problem = await postOrSay(`${API_URL}/api/auth/forgot-password`, { email }, (status) => (
+      status === 429 ? 'Too many requests. Try again in a minute.'
+        : status === 400 ? 'Enter an email address.' : 'That did not work. Try again in a moment.'));
+    if (problem) setError(problem);
+    else setSent(true);
+    setBusy(false);
   };
 
   return (
