@@ -572,7 +572,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     router.replace(options.destination ?? '/login');
     // The page is signed out by now. In the phone app the session's last request removes this device, for a few
     // seconds at most, before the server ends the session.
-    if (app) await forgetAppDevice(app, { accessToken, refreshToken });
+    if (app) await forgetAppDevice(app, { account: user && org ? `${user.id}:${org.id}` : null, accessToken, refreshToken });
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
     }

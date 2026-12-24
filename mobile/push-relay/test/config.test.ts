@@ -66,6 +66,7 @@ test('the caller\'s address: only the entry the operator\'s own proxies added co
   assert.equal(callerAddress('10.0.0.1', '1.1.1.1, 198.51.100.7', 1), '198.51.100.7');
   assert.equal(callerAddress('10.0.0.1', '1.1.1.1, 198.51.100.7, 10.0.0.2', 2), '198.51.100.7');
   assert.equal(callerAddress('10.0.0.1', undefined, 1), '10.0.0.1');
+  assert.equal(callerAddress('10.0.0.1', '198.51.100.7:4711', 1), '10.0.0.1', 'a port would make every request a new address');
   assert.equal(callerAddress('::ffff:192.0.2.1', undefined, 0), '192.0.2.1');
   assert.equal(callerAddress('2001:db8:1:2:3::9', undefined, 0), callerAddress('2001:0db8:0001:0002:ffff::1', undefined, 0));
   assert.notEqual(callerAddress('2001:db8:1:2::1', undefined, 0), callerAddress('2001:db8:1:3::1', undefined, 0));

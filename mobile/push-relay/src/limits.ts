@@ -1,4 +1,4 @@
-import { isIPv6 } from 'node:net';
+import { isIP, isIPv6 } from 'node:net';
 
 export type Limit = { max: number; windowMs: number };
 
@@ -40,8 +40,9 @@ export class RateLimiter {
  */
 export function callerAddress(peer: string | undefined, forwardedFor: string | undefined, proxies: number): string {
   const chain = (forwardedFor ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
-  const address = (proxies > 0 && chain.length >= proxies ? chain[chain.length - proxies] : peer) ?? 'unknown';
-  return limitKey(address);
+  const seen = proxies > 0 ? chain[chain.length - proxies] : undefined;
+  // An entry that is not an address (one with a port, say) could differ every time and escape the limit.
+  return limitKey(seen && isIP(seen) ? seen : peer ?? 'unknown');
 }
 
 /** One IPv6 customer has a whole /64, so that counts as one address. */

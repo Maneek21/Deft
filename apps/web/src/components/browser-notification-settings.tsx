@@ -112,6 +112,14 @@ export function BrowserNotificationSettings() {
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
 
+  /** Shows what is known, then saves a new push address if the phone has one and shows this phone's new row. */
+  const refreshInApp = async () => {
+    void loadStatus();
+    if (!app || !account) return;
+    await refreshAppPush(app, account).catch(() => undefined);
+    await loadStatus();
+  };
+
   useEffect(() => {
     setPreferences({
       ...DEFAULT_PUSH,
@@ -124,15 +132,14 @@ export function BrowserNotificationSettings() {
   }, [user?.notification_preferences?.push]);
 
   useEffect(() => {
-    if (!app) setPermission(supported ? Notification.permission : 'unsupported');
+    if (app) { void refreshInApp(); return; }
+    setPermission(supported ? Notification.permission : 'unsupported');
     void loadStatus();
   }, [supported]);
 
   useEffect(() => {
     if (!app) return;
-    const stop = onAppPushChanged(() => {
-      void (account ? refreshAppPush(app, account) : Promise.resolve()).catch(() => undefined).then(loadStatus);
-    });
+    const stop = onAppPushChanged(() => { void refreshInApp(); });
     // Back from the phone's own settings, where the permission may have changed.
     const shown = () => { if (!document.hidden) void loadStatus(); };
     document.addEventListener('visibilitychange', shown);

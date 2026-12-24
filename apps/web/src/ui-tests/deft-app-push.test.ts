@@ -117,7 +117,13 @@ function setup(t: TestContext, app: ReturnType<typeof fakeApp> | null) {
   const places: string[] = [];
   const router = { push: (to: string) => places.push(to), replace: (to: string) => places.push(to), refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
   let root: { unmount(): void } | null = null;
-  const run = (work: () => unknown) => act(async () => { await work(); await settled(); });
+  // Each round lets React draw; it goes on until a round asks nothing of the server or the app.
+  const run = async (work: () => unknown) => {
+    await act(async () => { await work(); await settled(); });
+    const asked = () => server.requests.length + (app?.calls.length ?? 0);
+    for (let before = -1; before !== asked();) { before = asked(); await act(settled); }
+  };
+  const close = () => act(async () => { root?.unmount(); root = null; });
   const seen = { auth: null as unknown as ReturnType<typeof useAuth> };
   // The signed-in shell's part (app/(app)/layout.tsx) and the card.
   const Shell = () => {
@@ -147,7 +153,7 @@ function setup(t: TestContext, app: ReturnType<typeof fakeApp> | null) {
   const text = () => page.window.document.body.textContent as string;
   const start = async (user: string) => { api.setTokens(token(user), token(user)); await open(); };
   const changed = () => run(() => page.window.dispatchEvent(new page.window.Event('deft-app:push-changed')));
-  return { page, server, places, seen, run, start, signIn, button, click, text, changed };
+  return { close, page, server, places, seen, run, start, signIn, button, click, text, changed };
 }
 
 test('Enable: asks the app, saves its subscription under the phone\'s name, and shows this device', async (t) => {
@@ -239,9 +245,11 @@ test('a token that changed while Deft was closed is saved at the next start', as
   const f = setup(t, app);
   await f.start('ana');
   await f.click('Enable');
+  await f.close();
   app.tokenChanged();
   await f.start('ana');
   assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.subscription!.endpoint]);
+  assert.match(f.text(), /Enabled/, 'the card knows its own row at once');
 });
 
 test('Remove on this phone\'s own row also makes the app forget its keys; on another device\'s row it does not', async (t) => {
@@ -344,6 +352,21 @@ test('another person signs in on the same phone: new keys and endpoint, and noth
   assert.equal(bens.endpoint, app.endpoint());
   assert.notEqual(bens.endpoint, anas!.endpoint);
   assert.match(f.text(), /Enabled/);
+});
+
+test('a row the first person\'s sign-out left behind goes when they come back, also after someone else was here', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  f.server.state.delete = 'offline';
+  await f.run(() => f.seen.auth.logout());
+  f.server.state.delete = 'ok';
+  await f.signIn('ben');
+  await f.run(() => f.seen.auth.logout());
+  assert.equal(f.server.rows.length, 1);
+  await f.signIn('ana');
+  assert.deepEqual(f.server.rows, []);
 });
 
 test('someone signing in while the last sign-out is still being tidied up keeps their own subscription', async (t) => {

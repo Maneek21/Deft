@@ -123,14 +123,16 @@ async function saveSubscription(app: DeftApp, account: string, session: string |
 }
 
 /** The app's permission and this phone's own row among the person's devices. */
-export async function appPushStatus(app: DeftApp, account: string | null, devices: PushDevice[]): Promise<{ permission: NotificationPermission; deviceId: string | null }> {
-  const state = await pushState(app);
-  const permission = state.permission === 'prompt' ? 'default' : state.permission;
-  if (!state.subscription) return { permission, deviceId: null };
-  const hash = await pushEndpointHash(state.subscription.endpoint);
-  const own = devices.find((device) => device.endpoint_hash === hash);
-  if (own && account) writeOwnDevice({ account, id: own.id, hash });
-  return { permission, deviceId: own?.id ?? null };
+export function appPushStatus(app: DeftApp, account: string | null, devices: PushDevice[]): Promise<{ permission: NotificationPermission; deviceId: string | null }> {
+  return inTurn(async () => {
+    const state = await pushState(app);
+    const permission = state.permission === 'prompt' ? 'default' : state.permission;
+    if (!state.subscription) return { permission, deviceId: null };
+    const hash = await pushEndpointHash(state.subscription.endpoint);
+    const own = devices.find((device) => device.endpoint_hash === hash);
+    if (own && account) writeOwnDevice({ account, id: own.id, hash });
+    return { permission, deviceId: own?.id ?? null };
+  });
 }
 
 /** Asks for permission, makes this phone's subscription and saves it. Rejects with the app's error or the server's. */
@@ -211,7 +213,7 @@ export function keepAppPushCurrent(account: string | null): (() => void) | undef
  * The page's session is already gone, so this uses the one it had. Never rejects, and settles within SIGN_OUT_MS; what
  * is not done by then goes on without anyone waiting.
  */
-export async function forgetAppDevice(app: DeftApp, session: { accessToken: string | null; refreshToken: string | null }): Promise<void> {
+export async function forgetAppDevice(app: DeftApp, session: { account: string | null; accessToken: string | null; refreshToken: string | null }): Promise<void> {
   const send = (path: string, method: string, headers: Record<string, string>, body?: string) =>
     fetch(`${API_URL}${path}`, { method, headers, body, keepalive: true, signal: AbortSignal.timeout(3_000) });
 
@@ -228,9 +230,10 @@ export async function forgetAppDevice(app: DeftApp, session: { accessToken: stri
 
   const forgotten = inTurn(async () => {
     const own = readOwnDevice();
-    const removed = own ? await removeWithOldSession(own.id).catch(() => false) : true;
+    // Only this person's own: a row left by someone before stays remembered for them.
+    const removed = !own || (own.account === session.account && await removeWithOldSession(own.id).catch(() => false));
     await pushDisable(app);
-    // Not removed: the row is remembered, and goes when this person signs in here again.
+    // Not removed: the row is remembered, and goes when its person signs in here again.
     writeOwnDevice(own && !removed ? { ...own, hash: null } : null);
   });
   await within(forgotten, SIGN_OUT_MS).catch(() => undefined);
