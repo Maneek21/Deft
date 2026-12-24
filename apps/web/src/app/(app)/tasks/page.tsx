@@ -617,10 +617,10 @@ export default function TasksPage() {
   // change at once, more of them once a second. The table reads its page again: its order, filters and
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
-  const subtaskProjectsRef = useRef<ReadonlySet<string>>(new Set());
+  const countsSubtasksRef = useRef(false);
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
-    subtaskProjectsRef.current = new Set(tasks.filter((task) => task.subtask_count > 0).map((task) => task.project_id));
+    countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
   }, [tasks]);
 
   useEffect(() => {
@@ -642,7 +642,7 @@ export default function TasksPage() {
       projectId: selectedProject?.id ?? null,
       dependsOnTaskFields: isMyTasksView,
       shownIds: shownTaskIdsRef.current,
-      subtaskProjects: subtaskProjectsRef.current,
+      countsSubtasks: countsSubtasksRef.current,
     });
     const onTaskEvent = (payload: TaskEventPayload) => {
       if (!taskEventConcernsList(payload, scope())) return;

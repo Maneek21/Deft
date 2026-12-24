@@ -833,17 +833,18 @@ test('a changed task is read alone, those of one second together, on the board a
 test('a subtask changed by someone else counts at once in its parent, on the board and in My Tasks', async (t) => {
   const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
   const mine = { assignee_id: 'u-priya' };
-  for (const at of ['/tasks?project=p1&view=board', '/tasks?view=my']) {
+  // In My Tasks the subtask is of another project than its parent.
+  for (const [at, project] of [['/tasks?project=p1&view=board', 'p1'], ['/tasks?view=my', 'p2']]) {
     const { page, errors } = await open(t, { at, tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, subtask_count: 2 }, { ...task(3, 'Print run on Press 2', 'todo'), ...mine }], unlisted: [child] });
     const counts = (text: string) => card(page, 't4').getByText(text, { exact: true }).waitFor();
     /** What the server counts now, then the event of the subtask, which no list shows. */
-    const childChanged = (count: object, field: string) => page.evaluate(([now, name]: any[]) => {
+    const childChanged = (count: object, field: string) => page.evaluate(([now, name, of]: any[]) => {
       const data = (window as any).__deftTestData;
       data.tasks = data.tasks.map((row: any) => (row.id === 't4' ? { ...row, ...now } : row));
       // Hidden from this person: a read that asks for it does not find its parent.
       if (name === 'metadata') data.unlisted.length = 0;
-      (window as any).__deftDeliver('task:updated', { id: 't9', project_id: 'p1', changed_fields: [name] });
-    }, [count, field]);
+      (window as any).__deftDeliver('task:updated', { id: 't9', project_id: of, changed_fields: [name] });
+    }, [count, field, project]);
     await counts('0/2');
     await page.waitForTimeout(300);
     const before = (await boardReads(page)).length;

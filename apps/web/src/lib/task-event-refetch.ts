@@ -22,8 +22,8 @@ export type TaskListScope = {
   dependsOnTaskFields: boolean;
   /** Ids currently shown. */
   shownIds: ReadonlySet<string>;
-  /** Projects of the shown tasks that count subtasks: a subtask is not in the list, but changes the row of its parent. */
-  subtaskProjects: ReadonlySet<string>;
+  /** A shown task counts subtasks. One of those, of any project, is not in the list but changes the row of its parent. */
+  countsSubtasks: boolean;
 };
 
 export function taskEventIds(payload: TaskEventPayload | null | undefined): string[] {
@@ -49,22 +49,16 @@ export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boo
   return Array.isArray(changed) && changed.length > 0 && changed.every((field) => field === 'sort_order');
 }
 
-/** Whether a shown task counts subtasks in the project of the event. */
-function countsSubtasks(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
-  return typeof payload?.project_id === 'string' ? scope.subtaskProjects.has(payload.project_id) : scope.subtaskProjects.size > 0;
-}
-
 /** Whether a task event may change what the list shows. Unknown shapes answer true. */
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   const ids = taskEventIds(payload);
   if (ids.some((id) => scope.shownIds.has(id))) return true;
-  const projectId = payload && typeof payload.project_id === 'string' ? payload.project_id : null;
   if (scope.dependsOnTaskFields) {
     // The metadata says who may see a task: a subtask hidden or shown since counts otherwise in its parent.
-    return taskEventTouches(payload, ['assignee_id', 'parent_task_id', 'metadata'])
-      || (taskEventTouches(payload, ['status']) && countsSubtasks(payload, scope));
+    return taskEventTouches(payload, ['assignee_id', 'parent_task_id', 'metadata', ...(scope.countsSubtasks ? ['status'] : [])]);
   }
   if (scope.projectId === null) return false;
+  const projectId = payload && typeof payload.project_id === 'string' ? payload.project_id : null;
   return projectId === null || projectId === scope.projectId;
 }
 
@@ -78,7 +72,7 @@ export function taskEventNeedsWholeList(payload: TaskEventPayload, scope: TaskLi
   const fields: unknown[] = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
   if (ids.length === 0 || fields.includes('parent_task_id')) return true;
   if (!fields.includes('metadata') && !fields.includes('assignee_id')) return false;
-  return Array.isArray(payload.task_ids) || (countsSubtasks(payload, scope) && ids.some((id) => !scope.shownIds.has(id)));
+  return Array.isArray(payload.task_ids) || (scope.countsSubtasks && ids.some((id) => !scope.shownIds.has(id)));
 }
 
 /**
