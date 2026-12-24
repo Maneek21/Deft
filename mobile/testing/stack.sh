@@ -44,6 +44,12 @@ network() {
     sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
   fi
   grep -q " $RELAY_HOST\$" /etc/hosts || echo "$RELAY_ADDRESS $RELAY_HOST" | sudo tee -a /etc/hosts > /dev/null
+  if [ "$(uname)" = Darwin ]; then
+    # Node reads the file, but the simulator asks the system's name service, which keeps what it knew before.
+    sudo dscacheutil -flushcache
+    sudo killall -HUP mDNSResponder
+    dscacheutil -q host -a name "$RELAY_HOST"
+  fi
   certificates > "$LOGS/certificates.log" 2>&1 || { cat "$LOGS/certificates.log"; return 1; }
 }
 # The way a message takes: name, address, port 443, and a certificate that is trusted only when the authority is.

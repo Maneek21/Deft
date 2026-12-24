@@ -32,7 +32,7 @@ final class JourneyTests: XCTestCase {
         find(text(app, "localhost:4443 has no secure connection, so Deft did not open it."))
         picture("02b-certificate-not-trusted")
         // The relay's certificate is one this simulator was told to trust. So the app gets there, and finds no Deft.
-        // A simulator that has only just started may take a moment to know it.
+        // A simulator that has only just started may take a moment to know the name.
         let there = text(app, "There is no Deft server at push.deft-phone.test")
         for _ in 1...6 where !there.exists {
             connect("https://push.deft-phone.test")
