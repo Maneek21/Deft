@@ -840,3 +840,46 @@ test('someone who signs in while the session before still waits to renew gets a 
   assert.equal(browser.local.getItem('deft-refresh-token'), ofTheirs(2).refresh);
   assert.equal(browser.location.href, '/chat');
 });
+
+// Another window stores a new sign-in one token after the other, and this one is refused in between.
+const MIXED: Record<string, (local: Storage) => void> = {
+  'the access token of a new sign-in': (local) => local.setItem('deft-access-token', ofTheirs().access),
+  'the refresh token of a new sign-in': (local) => local.setItem('deft-refresh-token', ofTheirs().refresh),
+  'the access token, after a sign-out': (local) => { local.removeItem('deft-refresh-token'); local.setItem('deft-access-token', ofTheirs().access); },
+  'the refresh token, after a sign-out': (local) => { local.removeItem('deft-access-token'); local.setItem('deft-refresh-token', ofTheirs().refresh); },
+};
+for (const [what, half] of Object.entries(MIXED)) {
+  for (const when of ['before', 'during'] as const) {
+    for (const [how, ask] of [
+      ['a request', () => api.post('/api/tasks', { title: 'mine' })],
+      ['an upload', () => api.upload('/api/upload', new File(['mine'], 'mine.txt'))],
+    ] as const) {
+      test(`${how} is refused, and ${when} the renewal another window has stored only ${what}: nothing is cleared`, async (t) => {
+        const browser = installBrowserGlobals(t, '/chat');
+        const originalFetch = globalThis.fetch;
+        t.after(() => { globalThis.fetch = originalFetch; });
+        t.mock.method(console, 'warn', () => {});
+        let renewals = 0;
+        globalThis.fetch = (async (input) => {
+          const renewal = String(input).endsWith('/api/auth/refresh');
+          if (renewal) renewals += 1;
+          if (renewal === (when === 'during')) half(browser.local);
+          return new Response(null, { status: 401 });
+        }) as typeof fetch;
+        api.setTokens(webToken('session', 'access-old'), webToken('session', 'refresh-old'));
+        const stored = () => ['deft-access-token', 'deft-refresh-token'].map((key) => browser.local.getItem(key));
+        assert.equal((await ask()).status, 401);
+        const left = stored();
+        assert.ok(left.includes(ofTheirs().access) || left.includes(ofTheirs().refresh), 'the new sign-in stays');
+        assert.equal(browser.location.href, '/chat', 'nobody is sent to the sign-in page');
+        assert.equal(renewals, when === 'during' ? 1 : 0);
+      });
+    }
+  }
+}
+
+test('a renewal that ends while another window stores a new sign-in writes nothing', async (t) => {
+  const { answer, writes } = await renewWhile(t, MIXED['the access token of a new sign-in']!);
+  assert.equal(answer, null);
+  assert.deepEqual(writes, []);
+});

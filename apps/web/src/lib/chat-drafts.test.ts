@@ -251,3 +251,8 @@ test('a localStorage that works again follows the other tabs again', () => {
   writeChatDraft(chatDraftKey(ME, 'space-a'), doc('the last words'));
   assert.deepEqual(kept(), []);
 });
+
+test('a full localStorage does not go on naming the person before', () => {
+  openWithShared('full', other);
+  assert.equal(shared.size, 0);
+});

@@ -160,15 +160,27 @@ export function isSameWebSession(first: string | null, second: string | null): b
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
 }
 
-/** Whether what is stored now belongs to another session than `anchor`. Without an anchor there is nothing to compare. */
+/**
+ * Whether what is stored now is no longer the session of `anchor`: both tokens are gone, or one of them is of another
+ * session (they are stored one after the other). Without an anchor there is nothing to compare.
+ */
 export function hasWebSessionChanged(
   anchor: string | null,
   currentAccessToken: string | null,
   currentRefreshToken: string | null,
 ): boolean {
   if (!anchor) return false;
-  const current = currentAccessToken ?? currentRefreshToken;
-  return current !== anchor && !isSameWebSession(anchor, current);
+  const stored = [currentAccessToken, currentRefreshToken].filter((token) => token !== null);
+  // A token that names no session is only the same as itself.
+  if (!webSessionIdentity(anchor)) return !stored.includes(anchor);
+  return !stored.length || stored.some((token) => !isSameWebSession(anchor, token));
+}
+
+/** The same for the two tokens in this browser's storage. With nobody signed in before, any sign-in is a change. */
+export function hasStoredSessionChanged(anchor: string | null): boolean {
+  if (typeof window === 'undefined') return false;
+  const [access, refresh] = [readStoredAccessToken(), localStorage.getItem('deft-refresh-token')];
+  return anchor ? hasWebSessionChanged(anchor, access, refresh) : Boolean(access ?? refresh);
 }
 
 /**
@@ -246,6 +258,8 @@ export async function refreshAccessToken(): Promise<string | null> {
       // Logout or a new login during the request must not resurrect this session.
       const stored = localStorage.getItem('deft-refresh-token');
       if (stored !== refresh) return takeStoredRenewal(stored);
+      // The access token of a new sign-in is stored before its refresh token.
+      if (hasStoredSessionChanged(refresh)) return null;
       // Mirror into the singleton instance and localStorage.
       // `api` is initialised before this closure ever runs (module-level const).
       api.setTokens(j.accessToken, j.refreshToken);
@@ -377,20 +391,14 @@ class ApiClient {
     // Attempt a silent refresh (concurrency-guarded) and retry the original
     // request exactly once. Only an explicitly denied refresh clears tokens.
     if (response.status === 401 && !SESSION_REFRESH_EXEMPT_PATHS.has(path)) {
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-      if (currentAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, currentAccessToken)) {
-        return response;
-      }
+      if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       const fresh = await refreshAccessToken();
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs);
       } else {
-        const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-        if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
-          return response;
-        }
+        if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
@@ -477,20 +485,14 @@ class ApiClient {
 
     // Reactive 401 interceptor (same pattern as fetch() above)
     if (response.status === 401) {
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-      if (currentAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, currentAccessToken)) {
-        return response;
-      }
+      if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       const fresh = await refreshAccessToken();
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { method: 'POST', headers, body: formData });
       } else {
-        const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
-        if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
-          return response;
-        }
+        if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
         if (typeof window !== 'undefined') sendToLoginAfterExpiry();
       }
