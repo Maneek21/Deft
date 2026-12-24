@@ -1,6 +1,7 @@
 export const title = 'Paste a list of tasks, and settings for projects and drives';
 export const hosted = false;
-export const expected = [];
+// A member whose access to a drive has just been taken away: the refused change, then the page that reads the drive again.
+export const expected = [/404 (PATCH|GET) \/api\/drives\//, /status of 404 .*\/api\/drives\//];
 
 const lines = (count) => Array.from({ length: count }, (_, i) => `Stand ${i + 1}: unpack and set up`);
 const ids = {};
@@ -18,6 +19,8 @@ export async function setup({ api, company }) {
   await api('admin', 'DELETE', `/api/projects/${ids.old}`);
   ids.drive = (await api('admin', 'POST', '/api/drives', { name: 'Fair plans', kind: 'private' })).drive.id;
   ids.press = (await api('admin', 'POST', '/api/drives', { name: 'Press kit', kind: 'private' })).drive.id;
+  ids.shared = (await api('admin', 'POST', '/api/drives', { name: 'Stage notes', kind: 'private' })).drive.id;
+  ids.sharedMember = (await api('admin', 'POST', `/api/drives/${ids.shared}/members`, { principal_type: 'user', principal_id: company.people.member.id, role: 'full' })).member.id;
 }
 
 export async function run({ open, photo, video, step, check, seen, api, until }) {
@@ -73,13 +76,34 @@ export async function run({ open, photo, video, step, check, seen, api, until })
     await page.getByRole('button', { name: 'Paste tasks' }).click();
     await check('Another project’s window has an empty box', async () => (await box(page).inputValue()) === '');
     await box(page).fill(lines(80).join('\n'));
+    // Line 30 waits here before it is sent, so the picture shows the work half way.
+    await page.evaluate(() => {
+      const send = window.fetch;
+      const open = new Promise((resolve) => { window.goOn = resolve; });
+      window.fetch = async (...given) => { if (String(given[1]?.body ?? '').includes('Stand 30:')) await open; return send(...given); };
+    });
     await page.getByRole('button', { name: 'Create 80' }).click();
-    await page.getByRole('progressbar', { name: 'Creating tasks' }).waitFor();
+    const pasting = dialog(page, 'Paste task titles');
+    const half = () => pasting.getByText('29 of 80', { exact: true }).waitFor();
+    await check('The window shows how far it is, and can be closed', async () => { await half(); return pasting.getByRole('button', { name: 'Close' }).isEnabled(); });
+    // The photo waits for a page that loads; here the button is busy on purpose, so it is not marked as such.
+    await pasting.getByRole('button', { name: 'Creating...' }).evaluate((button) => button.removeAttribute('aria-busy'));
+    await photo(page, 'The window can be closed while tasks are made');
+    await page.keyboard.press('Escape');
+    await check('Escape closes it', () => pasting.waitFor({ state: 'detached' }));
+    await check('The browser would ask before the tab closes', () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+    await check('Opened again, it shows the progress', half);
+    await pasting.getByRole('button', { name: 'Close' }).click();
+    await page.evaluate(() => window.goOn());
     await page.goBack();
     await check('The other project shows, without the window', async () => { await page.locator('h1').getByText('Setup day').waitFor(); return await dialog(page, 'Paste task titles').count() === 0; });
     await check('A notice says how it ended', () => page.getByText('80 tasks created in Raffle').waitFor({ timeout: 40_000 }));
     await photo(page, 'The rest is made after leaving');
     await check('All 80 are there, in order', async () => same(await made(ids.away), lines(80)));
+    await check('The browser no longer asks', () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+    await page.goForward();
+    await check('Back in the project, the window stays closed', async () => { await page.locator('h1').getByText('Raffle').waitFor(); await seen(page, 'Stand 1: unpack and set up'); return await pasting.count() === 0; });
   }
   {
     const page = await open('admin', { theme: 'dark' });
@@ -196,5 +220,17 @@ export async function run({ open, photo, video, step, check, seen, api, until })
       await check('The name and Delete are there', () => dialog(page, 'Drive settings').getByRole('button', { name: /^Delete drive/ }).waitFor());
     }
     await photo(page, screen.phone ? 'Drive settings' : 'Deleting a drive asks first');
+  }
+  {
+    const page = await open('member');
+    await page.goto(`/drive/${ids.shared}`);
+    await page.getByRole('button', { name: 'Drive settings' }).click();
+    await dialog(page, 'Drive settings').getByLabel('Name').fill('Stage plan');
+    await api('admin', 'DELETE', `/api/drives/${ids.shared}/members/${ids.sharedMember}`);
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await check('The window stays and says why', () => dialog(page, 'Drive settings').getByRole('alert').getByText('This drive is no longer there, or you can no longer open it.').waitFor());
+    await photo(page, 'A refusal stays in the window');
+    await dialog(page, 'Drive settings').getByRole('button', { name: 'Close' }).click();
+    await check('Once it is closed, the drive is gone from the page and the menu', async () => { await seen(page, 'have access to this drive'); await page.getByRole('button', { name: 'More for Stage notes' }).waitFor({ state: 'detached' }); });
   }
 }
