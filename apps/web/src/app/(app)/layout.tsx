@@ -20,6 +20,7 @@ import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
+import { followSpaceSections } from '@/hooks/use-space-sections';
 import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
 import { useRoomApprovalsInvalidation } from '@/hooks/use-room-pending-approvals-refresh';
 import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
@@ -494,6 +495,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       reader.dispose();
     };
   }, [user?.id, markSpaceRead]);
+
+  // Their channel sections, changed on another page or device.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (token && user?.id) return followSpaceSections(getSocket(token));
+  }, [user?.id]);
 
   // This person joined a space, or was added (back) to one, from another tab,
   // device or person: show it here too. A room this screen just left because

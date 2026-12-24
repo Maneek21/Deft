@@ -9,6 +9,7 @@ import {
   createSectionSchema, createSpaceSection, deleteSpaceSection, listSpaceSections, orderSectionsSchema, orderSpaceSections, placeChannel,
   placeChannelSchema, SpaceSectionError, updateSectionSchema, updateSpaceSection,
 } from '../lib/space-sections.js';
+import { emitToUser } from '../socket.js';
 
 export const spaceSectionRoutes = new Hono();
 
@@ -30,24 +31,37 @@ function idOf(c: Context, name: 'id' | 'spaceId'): string {
   return parsed.data;
 }
 
+/** After a change: the person's open pages read their sections again. Only the workspace is named. */
+function tellOwner({ orgId, userId }: ReturnType<typeof ownerOf>) {
+  try {
+    emitToUser(orgId, userId, 'space_sections:changed', { org_id: orgId });
+  } catch {
+    console.error('[space-sections] a change could not be told to the open pages');
+  }
+}
+
 spaceSectionRoutes.onError((error, c) => {
   if (error instanceof SpaceSectionError) return c.json({ error: error.message, code: error.code }, error.status);
   console.error('[space-sections]', logRouteFailure(c.req.method, undefined, error));
   return c.json({ error: 'Could not save your sections', code: 'INTERNAL_ERROR' }, 500);
 });
 
-spaceSectionRoutes.get('/', async (c) => c.json({ sections: await listSpaceSections(ownerOf(c)) }));
+// `live`: a page is told of changes, so it need not ask again whenever it is looked at.
+spaceSectionRoutes.get('/', async (c) => c.json({ sections: await listSpaceSections(ownerOf(c)), live: true }));
 
 spaceSectionRoutes.post('/', async (c) => {
   const input = await read(c, createSectionSchema);
   if (!input) return invalid(c);
-  return c.json({ section: await createSpaceSection(ownerOf(c), input) }, 201);
+  const section = await createSpaceSection(ownerOf(c), input);
+  tellOwner(ownerOf(c));
+  return c.json({ section }, 201);
 });
 
 spaceSectionRoutes.put('/order', async (c) => {
   const input = await read(c, orderSectionsSchema);
   if (!input) return invalid(c);
   await orderSpaceSections(ownerOf(c), input.ids);
+  tellOwner(ownerOf(c));
   return c.json({ ok: true });
 });
 
@@ -55,6 +69,7 @@ spaceSectionRoutes.put('/channels/:spaceId', async (c) => {
   const input = await read(c, placeChannelSchema);
   if (!input) return invalid(c);
   await placeChannel(ownerOf(c), idOf(c, 'spaceId'), input.section_id);
+  tellOwner(ownerOf(c));
   return c.json({ ok: true });
 });
 
@@ -62,10 +77,12 @@ spaceSectionRoutes.patch('/:id', async (c) => {
   const input = await read(c, updateSectionSchema);
   if (!input) return invalid(c);
   await updateSpaceSection(ownerOf(c), idOf(c, 'id'), input);
+  tellOwner(ownerOf(c));
   return c.json({ ok: true });
 });
 
 spaceSectionRoutes.delete('/:id', async (c) => {
   await deleteSpaceSection(ownerOf(c), idOf(c, 'id'));
+  tellOwner(ownerOf(c));
   return c.json({ ok: true });
 });
