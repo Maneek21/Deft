@@ -74,7 +74,7 @@ jobs:
           set -o pipefail
           ./gradlew --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :uitest:assembleDebug \
             -PdeftPushRelay="$TEST_RELAY" -PdeftTestDeviceToken="$TEST_TOKEN" 2>&1 | tee build.log \
-            || { grep -E "^e: |FAILED|^> |error:|Error:|What went wrong" -A3 build.log | head -40 | while read -r line; do echo "::error title=Android build::$line"; done; exit 1; }
+            || { grep -E "^e: |FAILED|error:|Error:|What went wrong" -A2 build.log | head -40 | while read -r line; do echo "::error title=Android build::$line"; done; exit 1; }
       - name: A release builds without any account, and has none of the test's doors
         run: |
           ./gradlew --console=plain :app:assembleRelease
@@ -84,6 +84,10 @@ jobs:
             if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
           done
           echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
+      - name: Lock files
+        run: |
+          ./gradlew -q :app:dependencies :uitest:dependencies --write-locks > /dev/null
+          for file in app/gradle.lockfile uitest/gradle.lockfile; do echo "=== $file"; cat "$file"; done
       - name: Count
         if: always()
         run: |
@@ -155,3 +159,60 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: android-ui-results, path: '${{ runner.temp }}/android-results', retention-days: 14, if-no-files-found: warn }
+
+  ios-build:
+    name: iPhone build and unit tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build for the simulator
+        run: mobile/testing/ios.sh build "$RUNNER_TEMP/ios"
+      - name: Unit tests
+        run: mobile/testing/ios.sh unit "$RUNNER_TEMP/ios"
+      - name: A release builds without any account, and has none of the test's doors
+        run: mobile/testing/ios.sh release "$RUNNER_TEMP/ios"
+      - name: Pack the test build
+        run: tar czf ios-built.tgz -C "$RUNNER_TEMP/ios" products
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ios-built, path: ios-built.tgz, retention-days: 1, if-no-files-found: error }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: ios-unit-results, path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
+
+  ios-ui:
+    name: iPhone UI tests
+    needs: [deft, ios-build]
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/deft_phone
+      LOGS: /tmp/deft-phone-logs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 11.10.0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { name: deft-built }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: { name: ios-built }
+      - name: Database and the built Deft
+        run: |
+          brew install --quiet postgresql@17 pgvector
+          export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
+          initdb -D "$RUNNER_TEMP/pg" -U postgres --auth=trust > /dev/null
+          pg_ctl -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
+          createdb -U postgres -h localhost deft_phone
+          tar xzf deft-built.tgz
+          psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f deft_phone.sql > /dev/null
+          mkdir -p "$RUNNER_TEMP/ios" && tar xzf ios-built.tgz -C "$RUNNER_TEMP/ios"
+      - name: Run in the simulator
+        run: mobile/testing/ios.sh ui "$RUNNER_TEMP/ios"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: ios-ui-results, path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }

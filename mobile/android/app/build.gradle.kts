@@ -66,6 +66,10 @@ dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("com.google.firebase:firebase-messaging:25.0.1")
 
+    constraints {
+        implementation("androidx.fragment:fragment:1.8.9") { because("Firebase brings 1.1, too old for activity results") }
+    }
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }

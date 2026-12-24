@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# The iPhone app on a Mac with Xcode. Usage: ios.sh build|unit|release|ui <folder for everything it makes>
+set -euo pipefail
+STEP="$1"; OUT="$2"
+cd "$(dirname "$0")/../.."
+mkdir -p "$OUT/results"
+RELAY="${TEST_RELAY:-http://localhost:4020}"; TOKEN="${TEST_TOKEN:-ui-test-token}"
+
+# Runs xcodebuild, keeps its log and turns what went wrong into ::error lines.
+build() {
+  local log="$OUT/results/$1.log"; shift
+  if ! xcodebuild "$@" > "$log" 2>&1; then
+    grep -E "(error|fatal error): |^\*\* .* FAILED|Testing failed|xcodebuild: error" -A1 "$log" | sort -u | head -30 | while read -r line; do echo "::error title=xcodebuild::${line//$PWD\//}"; done
+    tail -40 "$log"
+    return 1
+  fi
+}
+simulator() {
+  local id
+  id=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+phones = [d for runtime, devices in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in runtime for d in devices if d["name"].startswith("iPhone")]
+print(phones[0]["udid"] if phones else "")')
+  [ -n "$id" ] || { echo "::error title=simulator::there is no iPhone simulator" >&2; return 1; }
+  echo "$id"
+}
+start_simulator() {
+  # So that the keyboard on the screen is used, as on a phone.
+  defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+  xcrun simctl boot "$1" 2>/dev/null || true
+  xcrun simctl bootstatus "$1" -b > /dev/null
+  xcrun simctl list devices booted | tail -2
+}
+# Counts, failures and pictures out of a result bundle.
+report() {
+  python3 mobile/testing/ios-results.py "$1" "$2" || return 1
+}
+
+case "$STEP" in
+  build)
+    command -v xcodegen > /dev/null || brew install --quiet xcodegen
+    xcodebuild -version
+    (cd mobile/ios && xcodegen generate --quiet)
+    # Signed "to run locally": the simulator then honours the shared Keychain group.
+    build build build-for-testing -project mobile/ios/Deft.xcodeproj -scheme Deft -destination 'generic/platform=iOS Simulator' \
+      -derivedDataPath "$OUT/derived" CODE_SIGN_IDENTITY=- ARCHS=arm64 DEFT_PUSH_RELAY="$RELAY" DEFT_TEST_DEVICE_TOKEN="$TOKEN"
+    grep -E "warning: " "$OUT/results/build.log" | grep "/mobile/ios/" | sort -u | head -20 || true
+    rm -rf "$OUT/products"; cp -R "$OUT/derived/Build/Products" "$OUT/products"
+    ;;
+  unit)
+    id=$(simulator); start_simulator "$id"
+    status=0
+    build unit test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
+      -only-testing:DeftTests -resultBundlePath "$OUT/unit.xcresult" || status=1
+    report "$OUT/unit.xcresult" "iPhone unit tests" || status=1
+    exit $status
+    ;;
+  release)
+    build release build -project mobile/ios/Deft.xcodeproj -scheme Deft -configuration Release -destination 'generic/platform=iOS' \
+      -derivedDataPath "$OUT/derived" CODE_SIGNING_ALLOWED=NO
+    app="$OUT/derived/Build/Products/Release-iphoneos/Deft.app"
+    [ -d "$app/PlugIns/NotificationService.appex" ] && [ -f "$app/PrivacyInfo.xcprivacy" ] || { echo "::error title=Release::a part is missing"; exit 1; }
+    if plutil -p "$app/Info.plist" | grep -E "NSAppTransportSecurity|ui-test-token|localhost"; then echo "::error title=Release::a test setting is in it"; exit 1; fi
+    plutil -p "$app/Info.plist" | grep -E "Deft|Bundle(Identifier|ShortVersion)"
+    ;;
+  ui)
+    id=$(simulator); start_simulator "$id"
+    SIMULATOR="$id" DELIVER=ios mobile/testing/stack.sh start
+    xcrun simctl io "$id" recordVideo --codec h264 --force "$OUT/results/ios.mp4" > /dev/null 2>&1 &
+    recorder=$!
+    status=0
+    build ui test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
+      -only-testing:DeftUITests -resultBundlePath "$OUT/ui.xcresult" || status=1
+    kill -INT "$recorder"; wait "$recorder" 2>/dev/null || true
+    xcrun xcresulttool export attachments --path "$OUT/ui.xcresult" --output-path "$OUT/attachments" > /dev/null || true
+    report "$OUT/ui.xcresult" "iPhone UI tests" || status=1
+    python3 mobile/testing/ios-results.py --pictures "$OUT/attachments" "$OUT/results/screens" || true
+    cp -R "$LOGS" "$OUT/results/server-logs" || true
+    exit $status
+    ;;
+esac

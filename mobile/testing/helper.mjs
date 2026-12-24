@@ -66,6 +66,10 @@ async function testRoute(request, response, pathname) {
     response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' });
     return response.end(shim);
   }
+  if (pathname === '/__test/away') { // The server itself sends the page to another site.
+    response.writeHead(302, { location: `http://localhost:${RELAY}/elsewhere` });
+    return response.end();
+  }
   if (pathname === '/__test/setup') return json(response, 200, { person: PERSON, applicationServerKey: vapid.publicKey });
   if (pathname === '/__test/seen') return json(response, 200, seen);
   if (pathname === '/__test/page') { seen.page = JSON.parse(await readBody(request)); return json(response, 200, {}); }

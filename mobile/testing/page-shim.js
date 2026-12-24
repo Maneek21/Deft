@@ -48,7 +48,7 @@
       shown = [
         button('Test alerts on', 180, () => run(subscribe)),
         button('Test bad key', 220, () => run(() => window.deftApp.call('push.enable', { applicationServerKey: 'AAAA' }))),
-        button('Test other site', 260, () => { location.href = 'http://localhost:4020/elsewhere'; }),
+        button('Test other site', 260, () => { location.href = '/__test/away'; }),
       ];
     } else if (!wanted) {
       shown.forEach((element) => element.remove());
