@@ -103,10 +103,10 @@ class JourneyTest {
         picture("06-keyboard-open")
         val bounds = messageBox().visibleBounds
         assertTrue("message box $bounds is above the keyboard $keyboard", bounds.bottom <= keyboard.top && bounds.height() > 0)
-        val send = find(By.desc("Send message").pkg(APP)).visibleBounds
+        val send = find(By.text("Send message").pkg(APP)).visibleBounds
         assertTrue("send button $send is above the keyboard $keyboard", send.bottom <= keyboard.top)
         shell("input text Fresh%sbread%sat%snoon")
-        find(By.desc("Send message").pkg(APP).enabled(true)).click()
+        find(By.text("Send message").pkg(APP).enabled(true)).click()
         waitFor("an empty box and the message in the room") {
             device.findObject(By.textContains("Fresh bread at noon"))?.takeIf { !it.isFocused }
         }
@@ -194,9 +194,9 @@ class JourneyTest {
         device.pressHome()
         push("Robin Example", "Shown before signing out", "/", "last")
         start()
-        find(By.desc("Open navigation").pkg(APP), 30).click()
-        find(By.desc("More options")).click()
-        find(By.text("Log out")).click()
+        find(By.text("Open navigation").pkg(APP), 30).click()
+        find(By.text("More options").pkg(APP)).click()
+        find(By.text("Log out").pkg(APP)).click()
         waitForPage("sign-in page, no subscription") {
             it.getString("path").startsWith("/login") && it.optJSONObject("push")?.isNull("subscription") == true
         }
@@ -242,6 +242,7 @@ class JourneyTest {
     }
 
     // ---- Tools
+    // The web view gives the name of a page's button (its aria-label) as text, not as a description.
 
     private fun shell(command: String): String = device.executeShellCommand(command)
 

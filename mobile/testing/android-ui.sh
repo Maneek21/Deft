@@ -4,6 +4,9 @@ set -uo pipefail
 APP="$1"; TESTS="$2"; OUT="$3"
 cd "$(dirname "$0")/../.."
 mkdir -p "$OUT/screens"
+# What is still running after the tests keeps the emulator step waiting until the job's time is up.
+trap 'pkill -f mobile/testing/helper.mjs; pkill -f src/server.ts; pkill -f "next.*start"; pkill netsimd; true' EXIT
+command -v ffmpeg > /dev/null || sudo apt-get install -y -qq ffmpeg > /dev/null 2>&1 || true
 adb reverse tcp:4010 tcp:4010
 adb reverse tcp:4020 tcp:4020
 adb install -r -t "$APP" && adb install -r -t "$TESTS" || exit 1
