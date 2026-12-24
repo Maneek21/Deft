@@ -1,0 +1,8 @@
+// Settings of a phone build. Put your own values in Config/Local.xcconfig, which git ignores, or give them to xcodebuild.
+// In an .xcconfig file `//` starts a comment, so an address is written https:/$()/relay.example.org
+DEFT_PUSH_RELAY =
+DEFT_TEST_DEVICE_TOKEN =
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+
+#include? "Local.xcconfig"

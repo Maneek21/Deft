@@ -1,0 +1,472 @@
+import XCTest
+
+/// One person's way through the app against a real Deft (mobile/testing). The steps build on each other, in order.
+final class JourneyTests: XCTestCase {
+    private let app = XCUIApplication()
+    private let phone = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private let server = "http://localhost:4010"
+    private let otherSite = "http://localhost:4020"
+
+    override func setUp() { continueAfterFailure = false }
+
+    override func record(_ issue: XCTIssue) {
+        picture("failed-\(name.filter { $0.isLetter || $0.isNumber })")
+        super.record(issue)
+    }
+
+    // ---- Steps
+
+    func test01FirstScreenRefusesWhatIsNotADeftServer() {
+        app.launch()
+        find(app.staticTexts["Welcome to Deft"])
+        picture("01-first-screen")
+        connect("http://example.org")
+        find(app.staticTexts["The address must start with https://."])
+        connect("\(otherSite)/")
+        find(text(app, "There is no Deft server at localhost:4020"))
+        picture("02-not-a-deft-server")
+        connect("http://localhost:4999")
+        find(text(app, "does not answer"))
+    }
+
+    func test02SignIn() {
+        app.activate()
+        connect(server)
+        find(text(app, "Sign in to your workspace"), 60)
+        find(app.buttons["Change address"])
+        picture("03-sign-in")
+        signIn()
+        picture("04-signed-in")
+        let bridge = page()["bridge"] as? [String: Any]
+        XCTAssertEqual(bridge?["platform"] as? String, "ios")
+        XCTAssertEqual(bridge?["version"] as? Int, 1)
+    }
+
+    func test03AFrameHasNoWayToTheBridge() throws {
+        let frame = try XCTUnwrap(wait("the frame's report") { self.seen()["frame"] as? [String: Any] })
+        XCTAssertEqual(frame["bridge"] as? Bool, false)
+        XCTAssertEqual(frame["answer"] as? String, "refused")
+    }
+
+    func test04TurnOnNotifications() {
+        app.activate()
+        find(app.webViews.buttons["Test bad key"]).tap()
+        waitForPage("BAD_PARAMS") { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
+        find(app.webViews.buttons["Test alerts on"]).tap()
+        let allow = phone.buttons["Allow"]
+        if allow.waitForExistence(timeout: 10) {
+            picture("05-permission")
+            allow.tap()
+        }
+        let state = waitForPage("a subscription") { self.subscription($0) != nil }
+        XCTAssertEqual((state["push"] as? [String: Any])?["permission"] as? String, "granted")
+        let device = (seen()["devices"] as? [[String: Any]])?.last
+        XCTAssertEqual(device?["platform"] as? String, "apns")
+        XCTAssertEqual(device?["token"] as? String, "ui-test-token")
+        XCTAssertEqual(device?["sandbox"] as? Bool, true)
+    }
+
+    func test05SendAMessageWithTheKeyboardOpen() {
+        app.activate()
+        openPage("/chat")
+        waitForPage("the message box") { $0["composer"] is [String: Any] }
+        find(messageBox).tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 15))
+        messageBox.typeText("Fresh bread at noon")
+        Thread.sleep(forTimeInterval: 1)
+        picture("06-keyboard-open")
+        let box = messageBox.frame, send = sendButton.frame, top = keyboard.frame.minY
+        XCTAssertGreaterThan(box.height, 0)
+        XCTAssertLessThanOrEqual(box.maxY, top, "message box \(box) is above the keyboard \(keyboard.frame)")
+        XCTAssertLessThanOrEqual(send.maxY, top, "send button \(send) is above the keyboard \(keyboard.frame)")
+        // The page is made smaller, not pushed up: its top stays where it was.
+        XCTAssertEqual((page()["visible"] as? [String: Any])?["top"] as? Int, 0)
+        sendButton.tap()
+        wait("an empty message box") { (self.messageBox.value as? String)?.contains("Fresh bread") == true ? nil : true }
+        find(text(app.webViews.firstMatch, "Fresh bread at noon"))
+        picture("07-message-sent")
+    }
+
+    func test06TapANotification() {
+        app.activate()
+        push("The oven is ready", url: "/inbox?lane=needs_you", tag: "tap")
+        XCUIDevice.shared.press(.home)
+        let shown = find(notification("The oven is ready"), 20)
+        Thread.sleep(forTimeInterval: 0.7) // It slides in.
+        picture("08-notification")
+        shown.tap()
+        waitForPage("the inbox") { self.path($0).hasPrefix("/inbox") }
+        findOnPage("Nothing is waiting on you.")
+        picture("09-after-the-tap")
+    }
+
+    func test07TapANotificationFromAColdStart() {
+        app.activate()
+        push("Order for Saturday", url: "/settings/profile", tag: "cold")
+        let before = documents().count
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        find(notification("Order for Saturday"), 20).tap()
+        waitForPage("the profile page") { self.path($0).hasPrefix("/settings/profile") }
+        findOnPage("Work identity")
+        XCTAssertEqual(Array(documents().dropFirst(before)), ["/settings/profile"], "no other page was loaded first")
+        picture("10-after-a-cold-start")
+        XCTAssertNotNil(subscription(page()), "still signed in and subscribed")
+    }
+
+    func test08ANotificationCannotLeaveTheServer() {
+        app.activate()
+        push("Elsewhere", url: "\(otherSite)/elsewhere", tag: "away")
+        XCUIDevice.shared.press(.home)
+        find(notification("Elsewhere"), 20).tap()
+        waitForPage("the inbox instead") { self.path($0).hasPrefix("/inbox") }
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func test09ADamagedMessageShowsTheGeneralText() {
+        app.activate()
+        push("Not to be seen", url: "/", tag: "damaged", damaged: true)
+        XCUIDevice.shared.press(.home)
+        find(notification("Open Deft to review."), 20)
+        XCTAssertFalse(notification("Not to be seen").exists)
+        picture("11-general-text")
+    }
+
+    func test10AnotherSiteOpensInTheBrowser() {
+        app.activate()
+        openPage("/dashboard")
+        find(app.webViews.buttons["Test other site"], 30).tap()
+        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
+        find(text(browser, "Another site"), 60)
+        Thread.sleep(forTimeInterval: 3)
+        picture("12-another-site")
+        app.activate()
+        XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
+        // From a frame it takes the person's own tap.
+        find(app.webViews.links["Test frame link"], 30).tap()
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue)")
+        app.activate()
+        XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
+    }
+
+    func test11DarkAndLight() {
+        app.activate()
+        picture("13-light")
+        setDark(true)
+        picture("14-dark")
+        XCTAssertLessThan(brightnessBehindTheClock(), 0.25, "the strip is dark, as the page")
+        setDark(false)
+        XCTAssertGreaterThan(brightnessBehindTheClock(), 0.75, "the strip is light, as the page")
+    }
+
+    func test12DownloadAFile() {
+        app.activate()
+        openPage("/dashboard")
+        findOnPage("Nothing due today.")
+        find(app.webViews.buttons["Test file"], 30).tap()
+        waitForPage("the button's click") { $0["files"] as? Int == 1 }
+        find(text(app, "2 loaves of rye"), 30)
+        find(text(app, "Shopping list"))
+        picture("15-file-in-quick-look")
+        close()
+        find(app.webViews.buttons["Test file"])
+        XCTAssertTrue(path(page()).hasPrefix("/dashboard"), "the page stayed")
+    }
+
+    func test13Print() {
+        app.activate()
+        openPage("/dashboard")
+        findOnPage("Nothing due today.")
+        find(app.webViews.buttons["Test print"], 30).tap()
+        waitForPage("beforeprint") { $0["printed"] as? [String] == ["beforeprint"] }
+        find(text(app, "Printer"), 30)
+        Thread.sleep(forTimeInterval: 3) // The small pages are drawn.
+        picture("16-print-panel")
+        close()
+        waitForPage("afterprint") { $0["printed"] as? [String] == ["beforeprint", "afterprint"] }
+    }
+
+    func test14Landscape() {
+        app.activate()
+        openPage("/inbox")
+        findOnPage("Nothing is waiting on you.")
+        turn(.landscapeLeft)
+        picture("17-landscape")
+        turn(.portrait)
+    }
+
+    func test15OfflineAndTryAgain() {
+        app.activate()
+        helper("/__test/offline", ["offline": true])
+        helper("/__test/go", ["path": "/inbox"])
+        find(app.staticTexts["Deft can’t be reached"], 40)
+        picture("18-offline")
+        turn(.landscapeLeft)
+        reach(app.buttons["Change address"])
+        picture("19-offline-landscape")
+        turn(.portrait)
+        app.buttons["Try again"].tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        find(app.staticTexts["Deft can’t be reached"], 40)
+        helper("/__test/offline", ["offline": false])
+        app.buttons["Try again"].tap()
+        waitForPage("the page it wanted") { self.path($0).hasPrefix("/inbox") }
+        XCTAssertFalse(app.staticTexts["Deft can’t be reached"].exists)
+    }
+
+    func test16OfflineWithTheLargestText() {
+        helper("/__test/offline", ["offline": true])
+        launchWithTheLargestText()
+        find(app.staticTexts["Deft can’t be reached"], 40)
+        picture("20-offline-largest-text")
+        turn(.landscapeLeft)
+        reach(app.buttons["Change address"])
+        picture("21-offline-largest-text-landscape")
+        turn(.portrait)
+        helper("/__test/offline", ["offline": false])
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        waitForPage("the start page") { self.path($0).hasPrefix("/dashboard") }
+    }
+
+    func test17SignOut() {
+        app.activate()
+        push("Shown before signing out", url: "/", tag: "last")
+        XCUIDevice.shared.press(.home)
+        find(notification("Shown before signing out"), 20)
+        Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
+        app.activate()
+        find(app.webViews.buttons["Open navigation"], 30).tap()
+        find(text(app.webViews.firstMatch, "More options")).tap() // To iOS it is a pop-up button, not a button.
+        find(text(app.webViews.firstMatch, "Log out")).tap()
+        waitForPage("sign-in page, no subscription") {
+            self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil
+        }
+        findOnPage("Sign in to your workspace")
+        picture("22-signed-out")
+        setDark(true)
+        picture("23-sign-in-dark")
+        XCTAssertLessThan(brightnessBehindTheClock(), 0.25, "the strip is dark, as the page")
+        setDark(false)
+        openNotificationCentre()
+        XCTAssertFalse(notification("Shown before signing out").waitForExistence(timeout: 3), "shown notifications are gone")
+        // The server may not know yet. iOS shows what Apple still delivers, but without keys nobody can read it.
+        app.activate()
+        push("Sent after signing out", url: "/", tag: "after")
+        XCUIDevice.shared.press(.home)
+        XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 12))
+    }
+
+    func test18NewKeysAfterSigningInAgain() {
+        app.activate()
+        find(text(app, "Sign in to your workspace"), 30)
+        signIn()
+        find(app.webViews.buttons["Test alerts on"]).tap()
+        waitForPage("a subscription") { self.subscription($0) != nil }
+        let all = seen()["subscriptions"] as? [[String: Any]] ?? []
+        XCTAssertGreaterThan(all.count, 1)
+        XCTAssertNotEqual(all.first?["endpoint"] as? String, all.last?["endpoint"] as? String)
+        let first = all.first?["keys"] as? [String: String], last = all.last?["keys"] as? [String: String]
+        XCTAssertNotEqual(first?["p256dh"], last?["p256dh"])
+        XCTAssertNotEqual(first?["auth"], last?["auth"])
+    }
+
+    func test19ANewAddressClearsAll() {
+        // The way a person finds it: hold the app's icon.
+        XCUIDevice.shared.press(.home)
+        let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
+        for _ in 1...3 where !item.exists {
+            find(icon).press(forDuration: 1)
+            // Held a little too long on a slow machine, the icons can be moved instead of a menu opening.
+            if !item.waitForExistence(timeout: 5) { XCUIDevice.shared.press(.home) }
+        }
+        find(item).tap()
+        find(app.staticTexts["Change workspace address?"])
+        picture("24-change-address")
+        app.alerts.buttons["Change"].tap()
+        find(app.staticTexts["Welcome to Deft"])
+        connect(server)
+        // The old session is gone: the same server asks to sign in again.
+        find(text(app, "Sign in to your workspace"), 60)
+        waitForPage("no subscription") { self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil }
+        picture("25-signed-out-by-the-change")
+    }
+
+    func test20TheFirstScreenWithTheLargestText() {
+        app.activate()
+        find(app.buttons["Change address"], 30).tap()
+        find(app.staticTexts["Change workspace address?"])
+        app.alerts.buttons["Change"].tap()
+        find(app.staticTexts["Welcome to Deft"])
+        turn(.landscapeLeft)
+        reach(app.buttons["Continue"])
+        picture("26-first-screen-landscape")
+        turn(.portrait)
+        launchWithTheLargestText()
+        find(app.staticTexts["Welcome to Deft"])
+        picture("27-first-screen-largest-text")
+        reach(app.buttons["Continue"])
+        picture("28-first-screen-largest-text-end")
+    }
+
+    // ---- Tools
+
+    private func documents() -> [String] { seen()["documents"] as? [String] ?? [] }
+
+    /// Something the page shows once it is loaded, and a moment for it to be drawn.
+    private func findOnPage(_ part: String, line: UInt = #line) {
+        find(text(app.webViews.firstMatch, part), 40, line: line)
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// The button in the corner of a screen of iOS itself.
+    private func close(line: UInt = #line) {
+        let names = NSPredicate(format: "label MATCHES[c] 'done|close|cancel'")
+        find(app.buttons.matching(names).firstMatch, line: line).tap()
+    }
+
+    private func turn(_ way: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = way
+        Thread.sleep(forTimeInterval: 2)
+    }
+
+    /// Swipes until it can be tapped: it need not fit on the screen, but the screen must scroll to it.
+    private func reach(_ element: XCUIElement, line: UInt = #line) {
+        find(element, line: line)
+        for _ in 1...5 where !(element.isHittable && app.frame.contains(element.frame)) { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(element.isHittable && app.frame.contains(element.frame), "\(element) at \(element.frame) in \(app.frame)", line: line)
+    }
+
+    private func launchWithTheLargestText() {
+        app.terminate()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+    }
+
+    private func setDark(_ dark: Bool) {
+        helper("/__test/dark", ["dark": dark])
+        waitForPage(dark ? "dark" : "light") { $0["dark"] as? Bool == dark }
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// 0 is black, 1 is white: a point left of the clock, where the page does not reach.
+    private func brightnessBehindTheClock() -> CGFloat {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
+        var point: [UInt8] = [0]
+        let one = CGContext(data: &point, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
+        guard let part = image.cropping(to: CGRect(x: image.width / 30, y: image.height / 30, width: 1, height: 1)) else { return -1 }
+        one?.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return CGFloat(point[0]) / 255
+    }
+
+    private var messageBox: XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Message #' AND elementType IN %@",
+            [XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue])).firstMatch
+    }
+    private var sendButton: XCUIElement { app.webViews.buttons["Send message"].firstMatch }
+
+    private func text(_ place: XCUIElement, _ part: String) -> XCUIElement {
+        place.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private func notification(_ part: String) -> XCUIElement { text(phone, part) }
+
+    private func openNotificationCentre() {
+        let top = phone.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+        top.press(forDuration: 0.1, thenDragTo: phone.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)))
+    }
+
+    @discardableResult
+    private func find(_ element: XCUIElement, _ seconds: TimeInterval = 15, line: UInt = #line) -> XCUIElement {
+        if !element.waitForExistence(timeout: seconds) { XCTFail("not on the screen: \(element); page: \(page()); app: \(app.debugDescription.prefix(6000))", line: line) }
+        return element
+    }
+
+    private func connect(_ address: String) {
+        let field = app.textFields["address"]
+        find(field).tap()
+        if let old = field.value as? String, !old.isEmpty, old != "name.deft.ing" {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        field.typeText(address + "\n")
+    }
+
+    private func signIn() {
+        let email = find(app.webViews.textFields.firstMatch)
+        email.tap()
+        email.typeText("robin@example.org")
+        let password = find(app.webViews.secureTextFields.firstMatch)
+        password.tap()
+        password.typeText("made-up-pass-1\n")
+        waitForPage("dashboard") { self.path($0).hasPrefix("/dashboard") }
+        findOnPage("Nothing due today.")
+        // iOS may offer to keep the password.
+        for place in [phone, app] {
+            let later = place.buttons["Not Now"]
+            if later.waitForExistence(timeout: 3) { later.tap() }
+        }
+    }
+
+    @discardableResult
+    private func wait<T>(_ what: String, _ seconds: TimeInterval = 30, line: UInt = #line, _ look: () -> T?) -> T? {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let found = look() { return found }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTFail("waited \(Int(seconds)) s for \(what); page: \(page())", line: line)
+        return nil
+    }
+
+    @discardableResult
+    private func waitForPage(_ what: String, line: UInt = #line, _ matches: @escaping ([String: Any]) -> Bool) -> [String: Any] {
+        wait(what, 60, line: line) { matches(self.page()) ? self.page() : nil } ?? [:]
+    }
+
+    private func path(_ page: [String: Any]) -> String { page["path"] as? String ?? "" }
+    private func subscription(_ page: [String: Any]) -> [String: Any]? { (page["push"] as? [String: Any])?["subscription"] as? [String: Any] }
+    private func page() -> [String: Any] { seen()["page"] as? [String: Any] ?? [:] }
+    private func seen() -> [String: Any] { helper("/__test/seen") }
+
+    private func openPage(_ path: String) {
+        // Going to the page it is on would load it again at any moment of the next step.
+        if self.path(page()).hasPrefix(path) { return }
+        helper("/__test/go", ["path": path])
+        waitForPage(path) { self.path($0).hasPrefix(path) }
+    }
+
+    /// Sends it while the app is in front: it is read there and shown 6 seconds later (`readInSimulator`).
+    private func push(_ body: String, url: String, tag: String, damaged: Bool = false) {
+        let payload = ["title": "Robin Example", "body": body, "url": url, "tag": tag]
+        let answer = helper("/__test/push", ["payload": payload, "damaged": damaged])
+        XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    @discardableResult
+    private func helper(_ path: String, _ body: [String: Any]? = nil) -> [String: Any] {
+        var request = URLRequest(url: URL(string: server + path)!, timeoutInterval: 40)
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        var answer: [String: Any] = [:]
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            answer = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? ["failed": "\(String(describing: error))"]
+            done.signal()
+        }.resume()
+        done.wait()
+        return answer
+    }
+
+    private func picture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

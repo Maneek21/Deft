@@ -1,0 +1,117 @@
+# The Xcode project is made from this file: `xcodegen generate` (https://github.com/yonaskolb/XcodeGen).
+name: Deft
+options:
+  bundleIdPrefix: ing.deft
+  deploymentTarget: { iOS: "16.0" }
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Deft.xcconfig
+  Release: Config/Deft.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: false
+    DEAD_CODE_STRIPPING: true
+  configs:
+    Debug: { DEFT_APS_ENVIRONMENT: development }
+    Release: { DEFT_APS_ENVIRONMENT: production }
+
+targets:
+  Deft:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ing.deft.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: NotificationService
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: Deft
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: { UIColorName: StartBackground, UIImageName: Logo }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        NSCameraUsageDescription: Deft uses the camera when you turn it on in a call or take a photo to send.
+        NSMicrophoneUsageDescription: Deft uses the microphone when you join a call or record an audio clip.
+        NSPhotoLibraryAddUsageDescription: Deft saves a picture to your photos when you ask it to.
+        DeftPushRelay: $(DEFT_PUSH_RELAY)
+        DeftTestDeviceToken: $(DEFT_TEST_DEVICE_TOKEN)
+        DeftApsEnvironment: $(DEFT_APS_ENVIRONMENT)
+    entitlements:
+      path: Generated/App.entitlements
+      properties:
+        aps-environment: $(DEFT_APS_ENVIRONMENT)
+        keychain-access-groups: [$(AppIdentifierPrefix)ing.deft.app.shared]
+    postBuildScripts:
+      - name: Allow http to this machine (debug builds only)
+        basedOnDependencyAnalysis: false
+        inputFiles: [$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)]
+        script: |
+          if [ "$CONFIGURATION" = Debug ]; then
+            plutil -replace NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          fi
+
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources: [NotificationService, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ing.deft.app.notifications
+    info:
+      path: Generated/NotificationService-Info.plist
+      properties:
+        CFBundleDisplayName: Deft
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: Generated/NotificationService.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)ing.deft.app.shared]
+
+  DeftTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - NotificationService/NotificationService.swift
+      - path: ../testing/vectors.json
+        buildPhase: resources
+    settings: { base: { GENERATE_INFOPLIST_FILE: true, SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEFT_TESTS" } }
+    dependencies:
+      - target: Deft
+
+  DeftUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings: { base: { GENERATE_INFOPLIST_FILE: true, INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: true } }
+    dependencies:
+      - target: Deft
+
+schemes:
+  Deft:
+    build: { targets: { Deft: all } }
+    run: { config: Debug }
+    test:
+      config: Debug
+      targets: [DeftTests, DeftUITests]
+    archive: { config: Release }
