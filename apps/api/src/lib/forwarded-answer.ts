@@ -3,12 +3,12 @@ import { messages, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 
-type Forwarded = { is_agent_reply?: unknown; forwarded_answer?: unknown; forwarded_from?: { message_id?: unknown } | null } | null;
+type Forwarded = { forwarded_answer?: unknown; forwarded_from?: { message_id?: unknown } | null } | null;
 
-/** Whether a message's text is an answer of Defty, also one that was forwarded before. A forward of it is drawn as one. */
+/** Whether a message's text is Defty's, also one that was forwarded before; a connected agent's never is. A forward of it is drawn as an answer. */
 export function isAnswer(message: { by_defty: unknown; metadata: unknown }): boolean {
   const metadata = message.metadata as Forwarded;
-  return message.by_defty === true || metadata?.is_agent_reply === true || metadata?.forwarded_answer === true;
+  return message.by_defty === true || metadata?.forwarded_answer === true;
 }
 
 /** The message a forward from before the mark `forwarded_answer` says it came from. */

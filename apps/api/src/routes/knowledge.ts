@@ -6,7 +6,7 @@ import { db } from '../lib/db.js';
 import { wikiPages, wikiPageVersions, wikiCitations, messages, users, spaces } from '@deft/db/schema';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { picturesAsLinks } from '../lib/defty-pictures.js';
-import { withForwardedAnswers } from '../lib/forwarded-answer.js';
+import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
@@ -393,8 +393,7 @@ knowledgeRoutes.post('/:spaceId/knowledge', async (c) => {
       sourceSpaceId = sourceMessage.space_id;
       sourceMessageExcerpt = toPlainText(sourceMessage.content).slice(0, 200);
       // Saved from an answer of Defty, or from a forward of one, the text is Defty's.
-      const forwardedAnswer = (sourceMessage.metadata as { forwarded_answer?: unknown } | null)?.forwarded_answer === true;
-      if (typeof content === 'string' && (sourceMessage.by_defty || forwardedAnswer)) content = picturesAsLinks(content);
+      if (typeof content === 'string' && isAnswer(sourceMessage)) content = picturesAsLinks(content);
     }
     if (isKnowledgePageTooLong(content)) return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
 

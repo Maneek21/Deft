@@ -81,8 +81,8 @@ test('an answer of Defty keeps the mark, in Markdown and in HTML, with and witho
   }
 });
 
-test('a reply of another agent is an answer too', async () => {
-  assert.deepEqual((await forward(await say(agent, MARKDOWN, { is_agent_reply: true }))).metadata, MARKED);
+test('a reply of a connected agent is no answer of Defty', async () => {
+  assert.deepEqual((await forward(await say(agent, MARKDOWN, { is_agent_reply: true }))).metadata, { forwarded: true });
 });
 
 test('a second forward keeps the mark', async () => {
