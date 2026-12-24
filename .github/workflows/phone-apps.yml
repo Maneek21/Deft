@@ -2,7 +2,7 @@ name: Phone Apps
 on:
   push:
     branches: ['claude/phone-app*']
-    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/web/src/lib/api.ts', 'apps/web/src/lib/auth-context.tsx', 'apps/web/src/components/browser-notification-settings.tsx', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts']
+    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/web/src/ui-tests/deft-app*.ts', 'apps/web/src/lib/api.ts', 'apps/web/src/lib/auth-context.tsx', 'apps/web/src/components/browser-notification-settings.tsx', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts']
 permissions:
   contents: read
 concurrency:

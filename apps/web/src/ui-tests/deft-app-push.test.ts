@@ -449,8 +449,11 @@ test('an app that does not answer holds the way to the sign-in page up for a sec
   await f.start('ana');
   Object.assign(f.server.state, { me: 401, refresh: 'refused' });
   const answer = app.call;
-  const asked: Array<(value: unknown) => void> = [];
-  app.call = (method, params) => (method === 'push.disable' ? new Promise((resolve) => { asked.push(resolve); }) : answer(method, params));
+  const held: Array<() => void> = [];
+  app.call = async (method, params) => {
+    if (method === 'push.disable') await new Promise<void>((resolve) => { held.push(resolve); });
+    return answer(method, params);
+  };
   const started = Date.now();
   await act(async () => { await f.seen.auth.refreshUser(); });
   const took = Date.now() - started;
@@ -458,7 +461,7 @@ test('an app that does not answer holds the way to the sign-in page up for a sec
   assert.ok(took > 500 && took < 1700, `${took} ms`);
   // Whoever comes next waits for these.
   app.call = answer;
-  await f.run(() => asked.forEach((resolve) => resolve({})));
+  await f.run(() => held.forEach((resolve) => resolve()));
 });
 
 test('in a browser the way to the sign-in page waits for nothing', async (t) => {
