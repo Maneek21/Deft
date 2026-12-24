@@ -14,34 +14,36 @@ import { getOrgAIConfig } from '../../lib/org-ai-config.js';
 export async function handleWikiLint(job: JobData): Promise<void> {
   console.log('[wiki-lint] Starting daily wiki health check');
 
-  // The notes of this run have the time it started, so the pages that come back stand above them in Activity.
-  const startedAt = String((await db.execute(sql`SELECT localtimestamp::text AS now`)).rows[0]!.now);
+  const orgsWith = async (isDeleted: boolean) => new Set((await db.selectDistinct({ org_id: wikiPages.org_id })
+    .from(wikiPages)
+    .where(eq(wikiPages.is_deleted, isDeleted))).map((row) => row.org_id));
+  const withDeletedPages = await orgsWith(true);
+  const withPages = await orgsWith(false);
 
-  // First bring back what earlier versions of this check removed, also in an org with no page left
   let totalRestored = 0;
-  const orgsWithDeletedPages = await db.selectDistinct({ org_id: wikiPages.org_id })
-    .from(wikiPages)
-    .where(eq(wikiPages.is_deleted, true));
-  for (const { org_id } of orgsWithDeletedPages) {
-    try {
-      totalRestored += await restoreRemovedPages(org_id);
-    } catch (err) {
-      console.error(`[wiki-lint] Error restoring pages of org ${logId(org_id)}:`);
-    }
-  }
-
-  // Run lint for each org that has wiki pages
-  const orgIds = await db.selectDistinct({ org_id: wikiPages.org_id })
-    .from(wikiPages)
-    .where(eq(wikiPages.is_deleted, false));
-
   let totalOrphaned = 0;
   let totalStale = 0;
   let totalLowConfidence = 0;
   let totalContradictions = 0;
 
-  for (const { org_id } of orgIds) {
+  for (const org_id of new Set([...withDeletedPages, ...withPages])) {
     try {
+      // The notes about an org have the time its own check started, so the pages that come back stand above them in
+      // Activity, and an org whose turn is late has no notes older than its check.
+      const startedAt = String((await db.execute(sql`SELECT localtimestamp::text AS now`)).rows[0]!.now);
+
+      // First bring back what earlier versions of this check removed, also in an org with no page left
+      let restored = 0;
+      if (withDeletedPages.has(org_id)) {
+        try {
+          restored = await restoreRemovedPages(org_id);
+          totalRestored += restored;
+        } catch (err) {
+          console.error(`[wiki-lint] Error restoring pages of org ${logId(org_id)}:`);
+        }
+      }
+      if (restored === 0 && !withPages.has(org_id)) continue;
+
       const results = await lintOrg(org_id, startedAt);
       totalOrphaned += results.orphaned;
       totalStale += results.stale;

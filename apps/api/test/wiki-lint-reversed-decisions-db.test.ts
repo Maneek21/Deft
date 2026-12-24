@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, mock, test } from 'node:test';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 
@@ -128,11 +128,11 @@ async function lintNotes(f: Fixture, pageId: string): Promise<Array<{ issue: str
 }
 
 /**
- * Scope only handleWikiLint's top-level org discovery to the disposable fixture org
+ * Scope only handleWikiLint's top-level org discovery to the disposable fixture org (or orgs)
  * so canonical CI seed orgs in deft_test are never modified; every query inside
  * lintOrg runs unmocked against real Postgres.
  */
-async function runWikiLintForOrg(orgId: string, workers = 1): Promise<void> {
+async function runWikiLintForOrg(orgId: string | string[], workers = 1): Promise<void> {
   const selectDistinct = db.selectDistinct.bind(db);
   const stub = mock.method(db, 'selectDistinct', ((...args: any[]) => {
     const query = (selectDistinct as any)(...args);
@@ -141,7 +141,7 @@ async function runWikiLintForOrg(orgId: string, workers = 1): Promise<void> {
       const builder = from(table);
       if (table !== wikiPages) return builder;
       const where = builder.where.bind(builder);
-      builder.where = (condition: any) => where(and(condition, eq(wikiPages.org_id, orgId)));
+      builder.where = (condition: any) => where(and(condition, inArray(wikiPages.org_id, [orgId].flat())));
       return builder;
     };
     return query;
@@ -403,6 +403,36 @@ test('Activity starts with the pages that are back, before the notes of the same
       assert.equal(new Set(pages.map((entry: any) => entry.id)).size, pages.length, 'and once');
     }
   });
+});
+
+test('the notes about a workspace have the time of its own check, not of the one before it', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (one) => withFixture(async (two) => {
+    for (const f of [one, two]) {
+      // Two linked pages, so that the model is asked, and a third to note.
+      const linked = [await insertWikiPage(f, { type: 'fact', title: 'Office hours', confidence: 0.9 }), await insertWikiPage(f, { type: 'fact', title: 'Opening', confidence: 0.9 })];
+      await f.client.query('INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id) VALUES ($1, $2, $3, $4)', [randomUUID(), f.orgId, ...linked]);
+      await insertWikiPage(f, { type: 'fact', title: 'Door code', confidence: 0.4 });
+      await f.client.query('UPDATE orgs SET ai_config = $2::jsonb WHERE id = $1', [f.orgId, JSON.stringify({ ai_models: { extract: { provider: 'ollama', model: 'made-up', baseUrl: 'http://model.test' } } })]);
+    }
+    const now = async () => String((await one.client.query('SELECT localtimestamp::text AS now')).rows[0].now);
+    const answered: string[] = [];
+    const realFetch = globalThis.fetch;
+    const stub = mock.method(globalThis, 'fetch', (async (input: any, init?: any) => {
+      if (!String(input?.url ?? input).startsWith('http://model.test/')) return realFetch(input, init);
+      answered.push(await now());
+      return new Response(JSON.stringify({ message: { content: '[]' } }), { status: 200 });
+    }) as typeof fetch);
+    try {
+      await runWikiLintForOrg([one.orgId, two.orgId]);
+    } finally {
+      stub.mock.restore();
+    }
+    assert.equal(answered.length, 2);
+    const { rows } = await one.client.query(
+      `SELECT count(DISTINCT created_at)::int AS times, min(created_at) > $2::timestamp AS after_first FROM wiki_ops_log
+       WHERE org_id = ANY($1::text[]) GROUP BY org_id ORDER BY 2`, [[one.orgId, two.orgId], answered[0]]);
+    assert.deepEqual(rows, [{ times: 1, after_first: false }, { times: 1, after_first: true }]);
+  }));
 });
 
 test('a contradiction entry has the time the pages were read, not the time the model answered', { skip: !canRun, concurrency: false }, async () => {
