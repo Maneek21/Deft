@@ -389,7 +389,6 @@ function failing(t: TestContext, prepare: () => { doc: ReturnType<typeof open>; 
       const real = (type.prototype as unknown as Record<string, (...args: unknown[]) => unknown>)[name]!;
       t.mock.method(type.prototype as unknown as Record<string, (...args: unknown[]) => unknown>, name, function (this: unknown, ...args: unknown[]) {
         if (isAfter && (calls += 1) === at) throw new Error('broken');
-        assert.ok(!isAfter || calls <= at, 'nothing is written after an error');
         return real.apply(this, args);
       });
     }
@@ -398,6 +397,7 @@ function failing(t: TestContext, prepare: () => { doc: ReturnType<typeof open>; 
     const now = lettersOf(doc.server);
     assert.deepEqual(stays.filter((letter) => !now.has(letter)), [], `an error at write ${at} (${before.size} letters before)`);
     if (calls < at) return at - 1;
+    assert.equal(calls, at, 'nothing is written after an error');
     assert.ok(repair!.error instanceof Error);
     assert.ok(doc.blocks.bytes < 3_000, 'the memory starts afresh');
     // And the document goes on.
@@ -447,6 +447,19 @@ test('after an error at any write, what the document had is still there, and not
     return { doc, last, page: ben, deleted: '三四五六' };
   });
   assert.ok(writes >= 8, `${writes} writes`);
+  // A mention that goes into the middle of a text, whose end goes behind it.
+  failing(t, () => {
+    const doc = open([p('a', '七'), p('z', 'end')], 3);
+    const [ana, ben] = doc.docs;
+    const last = change(ben, () => {
+      run(ben, 'a').delete(0, 1);
+      run(ben, 'a').insert(0, '一二', { italic: {} });
+      found(ben, 'a').insert(1, [tagOf('u-1')]);
+    });
+    doc.take(replace(ana, 'a', 'heading'), ana);
+    doc.take(change(ana, () => run(ana, 'a').insert(1, '三四', { bold: {} })), ana);
+    return { doc, last, page: ben, deleted: '七' };
+  });
 });
 
 test('a text of hundreds of pieces and line breaks moves whole', () => {
