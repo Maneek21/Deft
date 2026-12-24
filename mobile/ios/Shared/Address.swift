@@ -29,10 +29,10 @@ struct Origin: Equatable, CustomStringConvertible {
     /// The origin of an absolute http(s) address, or nil when it is anything else or is written oddly.
     init?(_ url: String?) {
         guard let url, isPlain(url),
-              let scheme = ["https", "http"].first(where: { url.lowercased().hasPrefix("\($0)://") }) else { return nil }
+              let scheme = ["https", "http"].first(where: { asciiLowercase(url).hasPrefix("\($0)://") }) else { return nil }
         let authority = url.dropFirst(scheme.count + 3).prefix { !"/?#".contains($0) }
         let parts = authority.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let host = (parts.first ?? "").lowercased()
+        let host = asciiLowercase(parts.first ?? "")
         guard host.utf8.count <= 253,
               host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy(Origin.isHostLabel) else { return nil }
         guard parts.count == 2 else {
@@ -71,6 +71,11 @@ private func isPlain(_ url: String) -> Bool {
     url.unicodeScalars.allSatisfy { $0.value > 0x20 && $0 != "\\" && $0.value != 0x7f }
 }
 
+/// Only A to Z change. Swift's own function also takes the Kelvin sign for a k.
+private func asciiLowercase(_ text: some StringProtocol) -> String {
+    String(decoding: text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
+}
+
 enum Destination: String {
     case inside, browser, blocked
 
@@ -81,7 +86,7 @@ enum Destination: String {
             self = .inside
         } else if origin != nil {
             self = .browser
-        } else if let url = url?.lowercased(), isPlain(url), url.hasPrefix("mailto:") || url.hasPrefix("tel:") {
+        } else if let url = url.map(asciiLowercase), isPlain(url), url.hasPrefix("mailto:") || url.hasPrefix("tel:") {
             self = .browser
         } else {
             self = .blocked
