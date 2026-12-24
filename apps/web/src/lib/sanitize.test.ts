@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import createDOMPurify from 'dompurify';
 import { onlyKnownAddresses } from '../../../api/src/lib/web-answer-links.js';
 import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
+import { standupHtml } from '../app/(app)/dashboard/lib/standup-html';
 import { decorateSpaceChatHtml, formatChatInline, linkifyChatTaskReferences } from './chat-links';
 import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
 import { broadcastMentionOptions, supportsChatBroadcasts } from './mention-suggestions';
@@ -454,6 +455,21 @@ test('in an answer a picture from another site is a link with its description, o
 test('in an answer a description that names another site is followed by the site of the link', () => {
   assert.equal(answer('<img src="https://pics.test/1.png" alt="bank.test">'), pictureLink('https://pics.test/1.png', '[Image] bank.test (pics.test)'));
   assert.equal(answer('<img src="https://pics.test/1.png" alt="pics.test">'), pictureLink('https://pics.test/1.png', '[Image] pics.test'));
+});
+
+test('in the standup a picture in Markdown is a link, like one in HTML, and code stays code', () => {
+  const standup = (text: string) => answer(standupHtml(text));
+  const cat = pictureLink('https://pics.test/1_a*b*.png', '[Image] a *cat*'.replaceAll('*', ''));
+  assert.equal(standup('![a *cat*](https://pics.test/1_a*b*.png "Title")\n\nMore'), `<p>${cat}</p><p>More</p>`);
+  assert.equal(standup('## Done\n- **One** ![](https://pics.test/2.png)'), '<h2 style="font-size:14px;font-weight:600;margin:10px 0 4px">Done</h2><br>'
+    + `<ul style="list-style:disc;padding-left:20px;margin:4px 0"><li><strong>One</strong> ${pictureLink('https://pics.test/2.png', '[Image] pics.test')}</li></ul>`);
+  assert.equal(standup('See ![a cat][r] and ![r].\n\n[r]: https://pics.test/3.png'),
+    `<p>See ${pictureLink('https://pics.test/3.png', '[Image] a cat')} and ${pictureLink('https://pics.test/3.png', '[Image] r')}.</p>`);
+  assert.equal(standup('[![a cat](https://pics.test/1.png)](https://pages.test/)'), `<p>${pictureLink('https://pages.test/', '[Image] a cat')}</p>`);
+  assert.equal(standup('Two <img src="https://pics.test/4.png" alt="a dog"> ![ours](/api/files/1.png)'),
+    `<p>Two ${pictureLink('https://pics.test/4.png', '[Image] a dog')} <img src="/api/files/1.png" alt="ours"></p>`);
+  assert.equal(standup('![a cat](data:image/png;base64,AAAA)'), '<p>[Image] a cat</p>');
+  assert.equal(standup('Use `![a cat](https://pics.test/1.png)`'), '<p>Use <code>![a cat](https://pics.test/1.png)</code></p>');
 });
 
 test('in an answer a name and password, an international name, a port and a bare "www." are named by their site', () => {

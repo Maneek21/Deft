@@ -304,7 +304,7 @@ test('H: a quote in chat is one rule, a soft rounded panel with no bar, even on 
   const sent = serializeQuotedMessage({ userName: 'Ana', content: 'Ship it' } as never);
   assert.match(sent, /^<blockquote class="deft-quote" style="margin:0 0 8px 0">/);
   assert.doesNotMatch(sent, /border/);
-  for (const file of ['components/space-chat.tsx', 'components/thread-panel.tsx', 'app/(app)/dashboard/page.tsx']) {
+  for (const file of ['components/space-chat.tsx', 'components/thread-panel.tsx', 'app/(app)/dashboard/lib/standup-html.ts']) {
     const source = read(file);
     assert.doesNotMatch(source, /<blockquote style=/, `${file}: no inline quote style`);
     assert.match(source, /<blockquote class="deft-quote">/, `${file}: the shared panel`);

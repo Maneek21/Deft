@@ -176,3 +176,60 @@ export function chatMarkdownTree(content: string): HtmlNode {
   } catch { /* As in chat: shown as written. */ }
   return read;
 }
+/**
+ * A Markdown text with its pictures, and the links around them, written in HTML, for a place that formats the rest in its
+ * own way (the standup on Home). Code stays as written, and so does a picture whose reference is not in the text.
+ */
+export function picturesInHtml(content: string): string {
+  if (!content.includes('![')) return content;
+  let tree: MdNode = { type: 'root' };
+  try {
+    ReactMarkdown({ children: content, remarkPlugins: [remarkGfm, () => (read: MdNode) => { tree = read; }] });
+  } catch { return content; }
+  type Node = MdNode & { alt?: string | null; identifier?: string };
+  const addresses = new Map<string, string>();
+  const edits: Array<{ start: number; end: number; html: string }> = [];
+  // Nothing in it is read as Markdown again.
+  const attribute = (value: string) => value.replace(/[&<>"'*_`~#\n]/g, (char) => `&#${char.charCodeAt(0)};`);
+  const image = (node: Node): string | null => {
+    const src = node.type === 'image' ? node.url : node.type === 'imageReference' ? addresses.get(node.identifier ?? '') : undefined;
+    return src === undefined ? null : `<img src="${attribute(src)}" alt="${attribute(node.alt ?? '')}">`;
+  };
+  const replace = (node: Node, html: string) => {
+    const start = node.position?.start.offset, end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) edits.push({ start, end, html });
+  };
+  const some = (node: Node, test: (node: Node) => boolean): boolean => test(node) || (node.children ?? []).some((child) => some(child, test));
+  const inside = (node: Node): string => image(node) ?? (node.value === undefined ? (node.children ?? []).map(inside).join('') : attribute(node.value));
+  const walk = (node: Node, visit: (node: Node) => boolean) => { if (visit(node)) node.children?.forEach((child) => walk(child, visit)); };
+  walk(tree, (node: Node) => {
+    if (node.type === 'definition' && node.identifier && !addresses.has(node.identifier)) addresses.set(node.identifier, node.url ?? '');
+    return true;
+  });
+  const used = new Set<string>(), linked = new Set<string>();
+  walk(tree, (node: Node) => {
+    const html = image(node);
+    if (html !== null) {
+      if (node.type === 'imageReference') used.add(node.identifier!);
+      replace(node, html);
+      return false;
+    }
+    const href = node.type === 'link' ? node.url : node.type === 'linkReference' ? addresses.get(node.identifier ?? '') : undefined;
+    if (href !== undefined && some(node, (child) => image(child) !== null)) {
+      if (node.type === 'linkReference') used.add(node.identifier!);
+      walk(node, (child: Node) => { if (child.type === 'imageReference') used.add(child.identifier!); return true; });
+      replace(node, `<a href="${attribute(href)}">${(node.children ?? []).map(inside).join('')}</a>`);
+      return false;
+    }
+    if (node.type === 'linkReference') linked.add(node.identifier!);
+    return true;
+  });
+  // The line that says where such a picture is has been read.
+  walk(tree, (node: Node) => { if (node.type === 'definition' && used.has(node.identifier!) && !linked.has(node.identifier!)) replace(node, ''); return true; });
+  let out = '', at = 0;
+  for (const edit of edits.sort((a, b) => a.start - b.start)) {
+    out += content.slice(at, edit.start) + edit.html;
+    at = edit.end;
+  }
+  return (out + content.slice(at)).trimEnd();
+}
