@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
-  chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, writeChatDraft,
+  chatDraftKey, clearAllChatDrafts, endChatDrafts, keepOnlyChatDraftsFor, mayWriteChatDraft, readChatDraft, writeChatDraft,
 } from './chat-drafts';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
@@ -22,9 +22,13 @@ class FakeStorage {
 
 const ME = { orgId: 'org-1', userId: 'user-1' };
 let store: FakeStorage;
+/** What the tabs share (localStorage). */
+let shared: Map<string, string>;
 beforeEach(() => {
   store = new FakeStorage();
-  (globalThis as any).window = { sessionStorage: store };
+  shared = new Map();
+  const localStorage = Object.assign(new FakeStorage(), { map: shared });
+  (globalThis as any).window = { sessionStorage: store, localStorage };
   keepOnlyChatDraftsFor(ME); // the session /me confirmed
 });
 
@@ -137,4 +141,118 @@ test('only the confirmed person’s drafts are ever written: nothing after a sig
   assert.equal(store.length, 0, 'another person confirmed: nothing of the person before is written');
   writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('theirs'));
   assert.equal(store.length, 1, 'the confirmed person still keeps drafts');
+});
+
+const kept = () => [...store.map.keys()].sort();
+
+test('a session that ended keeps the person’s drafts in this tab, for them alone', () => {
+  const mine = chatDraftKey(ME, 'space-a');
+  writeChatDraft(mine, doc('half a sentence'));
+  store.setItem(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a')!, JSON.stringify({ v: 1, savedAt: Date.now(), doc: doc('someone else') }));
+  endChatDrafts();
+  assert.deepEqual(kept(), [mine]);
+  assert.equal(mayWriteChatDraft(mine!), false, 'nobody is signed in: nothing of theirs is sent');
+  writeChatDraft(mine, doc('half a sentence, and the last words'));
+  endChatDrafts(); // the sign-in page, and the sign-in itself
+  keepOnlyChatDraftsFor(ME);
+  assert.deepEqual(readChatDraft(mine), doc('half a sentence, and the last words'));
+});
+
+test('after a session ended, the next person or workspace that signs in finds none of those drafts', () => {
+  for (const next of [{ orgId: 'org-1', userId: 'user-2' }, { orgId: 'org-2', userId: 'user-1' }]) {
+    keepOnlyChatDraftsFor(ME);
+    const mine = chatDraftKey(ME, 'space-a');
+    writeChatDraft(mine, doc('mine'));
+    endChatDrafts();
+    keepOnlyChatDraftsFor(next);
+    assert.deepEqual(kept(), []);
+    writeChatDraft(mine, doc('saved late'));
+    assert.deepEqual(kept(), [], 'and none is written late');
+  }
+});
+
+test('signing out in one tab leaves no draft in another, however late that tab hears of it', () => {
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('in this tab'));
+  shared.clear(); // what a sign-out in another tab does to the storage the tabs share
+  endChatDrafts();
+  assert.deepEqual(kept(), []);
+});
+
+test('someone else signed in in another tab: this tab keeps nothing of the person before', () => {
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('in this tab'));
+  const mark = [...shared.entries()][0]!;
+  shared.set(mark[0], mark[1].replace('user-1', 'user-2'));
+  endChatDrafts();
+  assert.deepEqual(kept(), []);
+});
+
+test('without storage shared by the tabs, a session that ended keeps nothing', () => {
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('in this tab'));
+  delete (globalThis as any).window.localStorage;
+  endChatDrafts();
+  assert.deepEqual(kept(), []);
+});
+
+test('a draft saved late, after a sign-out or another sign-in in another tab, is not stored', () => {
+  const mine = chatDraftKey(ME, 'space-a');
+  const mark = [...shared.entries()][0]!;
+  for (const [name, elsewhere] of [
+    ['signed out', () => shared.clear()],
+    ['someone else signed in', () => shared.set(mark[0], mark[1].replace('user-1', 'user-2'))],
+  ] as const) {
+    for (const ended of [false, true]) {
+      keepOnlyChatDraftsFor(ME);
+      if (ended) endChatDrafts(); // this session ended by itself before
+      elsewhere(); // this tab has not heard of it
+      writeChatDraft(mine, doc('the last words'));
+      assert.deepEqual(kept(), [], `${name}${ended ? ', after the session had ended here' : ''}`);
+    }
+  }
+  keepOnlyChatDraftsFor(ME);
+  writeChatDraft(mine, doc('back again'));
+  assert.deepEqual(kept(), [mine], 'the same person, signed in again');
+});
+
+const other = 'deft-chat-draft:v1:org-1:user-2:';
+
+/** A new page whose shared storage does not take a write (`setItem` throws) or refuses everything, with this in it. */
+function openWithShared(kind: 'full' | 'blocked', before: string | null) {
+  shared.clear();
+  if (before) shared.set('deft-chat-drafts-of', before);
+  const refuse = () => { throw new DOMException('no', kind === 'full' ? 'QuotaExceededError' : 'SecurityError'); };
+  const localStorage = Object.assign(new FakeStorage(), { map: shared }, kind === 'full' ? { full: true } : { getItem: refuse, setItem: refuse, removeItem: refuse });
+  (globalThis as any).window = { sessionStorage: store, localStorage };
+  keepOnlyChatDraftsFor(ME);
+}
+
+for (const [kind, before] of [['full', null], ['full', other], ['blocked', null], ['blocked', other]] as const) {
+  test(`with a ${kind} localStorage${before ? ' that has an older name' : ''}, drafts are kept while signed in and not after`, () => {
+    openWithShared(kind, before);
+    const mine = chatDraftKey(ME, 'space-a');
+    writeChatDraft(mine, doc('half a sentence'));
+    assert.deepEqual(readChatDraft(mine), doc('half a sentence'));
+    writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('not theirs to write'));
+    assert.deepEqual(kept(), [mine]);
+    endChatDrafts();
+    assert.deepEqual(kept(), [], 'the session is over');
+    for (const who of ['user-1', 'user-2']) writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: who }, 'space-a'), doc('saved late'));
+    assert.deepEqual(kept(), []);
+    endChatDrafts(); // the sign-in page, and the sign-in itself
+    writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('saved late'));
+    assert.deepEqual(kept(), []);
+  });
+}
+
+test('a localStorage that works again follows the other tabs again', () => {
+  openWithShared('full', null);
+  (globalThis as any).window.localStorage.full = false;
+  keepOnlyChatDraftsFor(ME);
+  shared.clear(); // signed out in another tab
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('the last words'));
+  assert.deepEqual(kept(), []);
+});
+
+test('a full localStorage does not go on naming the person before', () => {
+  openWithShared('full', other);
+  assert.equal(shared.size, 0);
 });
