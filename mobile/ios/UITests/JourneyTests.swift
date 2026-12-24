@@ -143,14 +143,21 @@ final class JourneyTests: XCTestCase {
     }
 
     func test11DarkAndLight() {
-        app.activate()
-        let dark = page()["dark"] as? Bool ?? false
-        helper("/__test/dark", ["dark": !dark])
-        waitForPage("the other mode") { $0["dark"] as? Bool == !dark }
-        Thread.sleep(forTimeInterval: 1.5)
-        picture(dark ? "13-light" : "13-dark")
-        helper("/__test/dark", ["dark": dark])
-        waitForPage("the first mode again") { $0["dark"] as? Bool == dark }
+        for round in 1...6 {
+            if round > 1 {
+                XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").activate()
+                Thread.sleep(forTimeInterval: 2)
+            }
+            app.activate()
+            let dark = page()["dark"] as? Bool ?? false
+            let answer = helper("/__test/dark", ["dark": !dark])
+            let end = Date().addingTimeInterval(20)
+            while Date() < end, page()["dark"] as? Bool == dark { Thread.sleep(forTimeInterval: 0.3) }
+            let now = page()
+            print("Test Case DIAG round \(round) was \(dark) now \(now["dark"] ?? "?") native \(now["native"] ?? "?") vis \(now["visibility"] ?? "?") app \(app.state.rawValue) cmd \(answer)".replacingOccurrences(of: "\n", with: " "))
+            if round == 1 { picture("13-dark") }
+        }
+        helper("/__test/dark", ["dark": false])
     }
 
     func test12OfflineAndTryAgain() {

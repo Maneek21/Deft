@@ -84,7 +84,9 @@ async function testRoute(request, response, pathname) {
   }
   if (pathname === '/__test/dark') {
     const { dark } = JSON.parse(await readBody(request));
-    return json(response, 200, await run('xcrun', ['simctl', 'ui', process.env.SIMULATOR || 'booted', 'appearance', dark ? 'dark' : 'light']));
+    const set = await run('xcrun', ['simctl', 'ui', process.env.SIMULATOR || 'booted', 'appearance', dark ? 'dark' : 'light']);
+    const now = await run('xcrun', ['simctl', 'ui', process.env.SIMULATOR || 'booted', 'appearance']);
+    return json(response, 200, { ok: set.ok && now.output === (dark ? 'dark' : 'light'), set, now });
   }
   if (pathname === '/__test/push') {
     const { payload, subscription: index = -1, damaged = false } = JSON.parse(await readBody(request));

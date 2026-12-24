@@ -71,6 +71,15 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         ]
     }
 
+    // DIAGNOSTIC
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        #if DEBUG
+        let dark = traitCollection.userInterfaceStyle == .dark, state = UIApplication.shared.applicationState.rawValue
+        web.evaluateJavaScript("(window.__native = window.__native || []).push('\(dark ? "dark" : "light") app\(state) web\(web.traitCollection.userInterfaceStyle.rawValue)')")
+        #endif
+    }
+
     private func makeBar() {
         let name = Make.label(origin.label, .subheadline, Colour.quiet)
         name.numberOfLines = 1
