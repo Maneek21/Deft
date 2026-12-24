@@ -114,11 +114,13 @@ async function open(t: TestContext, { touch = false, viewer = false, comments = 
   const insert = (text: string) => cdp.send('Input.insertText', { text });
   /** Ends a composition with Enter, as an input method does. */
   const accept = async (text: string) => { await imeKey('Enter'); await insert(text); };
+  /** The same in Safari: the Enter comes right behind the end of the composition. */
+  const acceptLate = (text: string) => Promise.all([insert(text), imeKey('Enter')]);
   const at = (row: number, col: number) => page.evaluate(([r, c]: number[]) => (window as any).__at(r, c), [row, col]);
   const selected = () => page.locator('[data-sheet-selection-label]').textContent();
   const bar = () => page.getByLabel('Formula bar').inputValue();
   const editor = page.locator('[role="gridcell"] input:not([type="checkbox"])');
-  return { page, cell, compose, command, insert, accept, imeKey, at, selected, bar, editor, errors, keyboard: page.keyboard };
+  return { page, cell, compose, command, insert, accept, acceptLate, imeKey, at, selected, bar, editor, errors, keyboard: page.keyboard };
 }
 
 test('a Japanese word composed on a chosen cell arrives whole, and the Enter that ends it does not move the cell', async (t) => {
@@ -339,11 +341,10 @@ test('a sign typed after composed text is text, not a shortcut of the app; one w
 });
 
 test('Safari sends the Enter after the composition has ended: it does not move the cell either', async (t) => {
-  const { cell, compose, insert, imeKey, at, selected, keyboard } = await open(t);
+  const { cell, compose, acceptLate, at, selected, keyboard } = await open(t);
   await cell('A1').click();
   await compose('かんじ');
-  await insert('漢字');
-  await imeKey('Enter');
+  await acceptLate('漢字');
   assert.equal(await selected(), 'A1');
   await keyboard.press('Enter');
   assert.equal(await at(0, 0), '漢字');
@@ -455,9 +456,13 @@ test('a screen reader hears the content of a chosen cell that has a comment, and
   assert.doesNotMatch((await name())[1], /Empty/);
 });
 
-test('losing the right to edit: a chosen cell takes no more text at once, and an open edit goes on in the cell\'s input', async (t) => {
-  const { cell, compose, insert, at, editor, page, errors, keyboard } = await open(t);
-  const setCanEdit = (value: boolean) => page.evaluate((v: boolean) => (window as any).__setCanEdit(v), value);
+test('losing the right to edit ends an open edit at once, shows the saved content and quotes changed text', async (t) => {
+  const { cell, compose, insert, at, bar, editor, page, errors, keyboard } = await open(t);
+  const setCanEdit = async (value: boolean) => {
+    await page.evaluate((v: boolean) => (window as any).__setCanEdit(v), value);
+    await page.locator(`[data-cell="1:1"]${value ? ':not([aria-readonly])' : '[aria-readonly]'}`).waitFor();
+  };
+  const notice = (text: string) => page.getByRole('alert').getByText(`You can no longer edit this sheet, so your text was not saved: “${text}”`, { exact: true });
   await cell('B2').click();
   await setCanEdit(false);
   assert.equal(await page.locator('[contenteditable]').count(), 0);
@@ -466,15 +471,46 @@ test('losing the right to edit: a chosen cell takes no more text at once, and an
   await keyboard.type('x');
   assert.equal(await cell('B2').innerText(), 'Tea');
   assert.equal(await at(1, 1), 'Tea');
-  // Back again, for example after a reconnection.
+  assert.equal(await page.getByRole('alert').count(), 0, 'nothing was being typed');
   await setCanEdit(true);
-  await compose('か');
-  await setCanEdit(false);
-  assert.equal(await page.locator('[contenteditable]').count(), 0);
-  assert.equal(await editor.inputValue(), 'か');
+
+  const ways: Array<[string, string, () => Promise<unknown>]> = [
+    ['composing in the cell', 'か', () => compose('か')],
+    ['a word typed in the cell', '茶', async () => { await compose('ち'); await insert('茶'); }],
+    ['the cell\'s input', 'Tea pot', async () => { await keyboard.press('F2'); await keyboard.type(' pot'); }],
+    ['composing in the cell\'s input', 'Tea茶', async () => { await keyboard.press('F2'); await compose('茶'); }],
+    ['the formula bar', 'Tea cup', async () => { await page.getByLabel('Formula bar').click(); await keyboard.press('End'); await keyboard.type(' cup'); }],
+  ];
+  for (const [way, text, type] of ways) {
+    await type();
+    await setCanEdit(false);
+    await notice(text).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 1, way);
+    assert.equal(await editor.count(), 0, way);
+    assert.deepEqual([await cell('B2').innerText(), await bar(), await at(1, 1)], ['Tea', 'Tea', 'Tea'], way);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1', way);
+    await keyboard.press('Enter');
+    assert.equal(await at(1, 1), 'Tea', way);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    // Back again, for example after a reconnection: the cell takes text as before.
+    await setCanEdit(true);
+    await cell('B2').click();
+  }
+  // An edit that changed nothing ends without a word.
+  for (const start of [() => keyboard.press('F2'), () => page.getByLabel('Formula bar').click()]) {
+    await start();
+    await setCanEdit(false);
+    assert.equal(await editor.count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Commit edit' }).count(), 0);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    await setCanEdit(true);
+    await cell('B2').click();
+  }
+  await cell('D2').click({ position: { x: 5, y: 5 } });
   await keyboard.press('Enter');
-  assert.equal(await at(1, 1), 'Tea', 'nothing is saved without the right to');
-  assert.equal(await cell('B2').innerText(), 'Tea');
+  await setCanEdit(false);
+  assert.equal(await page.getByLabel('Pick-list value').count(), 0);
+  assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -536,23 +572,42 @@ test('Enter, Backspace and letters with key code 229 and no composition work in 
 });
 
 test('the Enter that ends a composition is kept once, also in the formula bar and the column menu, and the next one counts', async (t) => {
-  const { cell, compose, insert, imeKey, at, selected, page, errors } = await open(t);
+  const { cell, compose, acceptLate, imeKey, at, selected, page, errors } = await open(t);
   await cell('A1').click();
   await page.getByLabel('Formula bar').click();
   await compose('かんじ');
-  await insert('漢字');
-  await imeKey('Enter');
+  await acceptLate('漢字');
   assert.equal(await selected(), 'A1');
   await imeKey('Enter');
   assert.deepEqual([await at(0, 0), await selected()], ['漢字', 'A2']);
   await page.getByRole('button', { name: 'Column B menu' }).click();
   await page.getByLabel('Column name').fill('');
   await compose('ねだん');
-  await insert('値段');
-  await imeKey('Enter');
+  await acceptLate('値段');
   assert.equal(await page.getByRole('dialog').count(), 1);
   await imeKey('Enter');
   await page.getByRole('button', { name: 'Column B · 値段 menu' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an Enter with key code 229 that is pressed after a composition counts: a moment later, after its own Enter, or in another field', async (t) => {
+  const { cell, compose, insert, accept, imeKey, at, selected, page, errors } = await open(t);
+  await cell('A1').click();
+  await compose('かんじ');
+  await insert('漢字');
+  await page.waitForTimeout(80);
+  await imeKey('Enter');
+  assert.deepEqual([await at(0, 0), await selected()], ['漢字', 'A2']);
+  await compose('かんじ');
+  await accept('漢字');
+  assert.equal(await selected(), 'A2');
+  await imeKey('Enter');
+  assert.deepEqual([await at(1, 0), await selected()], ['漢字', 'A3']);
+  // The composition ends in the cell, and the Enter comes in the formula bar.
+  await compose('茶');
+  await page.evaluate(() => document.querySelector<HTMLElement>('[data-sheet-formula-input]')!.focus());
+  await imeKey('Enter');
+  assert.deepEqual([await at(2, 0), await selected()], ['茶', 'A4']);
   assert.deepEqual(errors, []);
 });
 
@@ -740,5 +795,73 @@ test('typing on in a cell that was scrolled away brings it back', async (t) => {
   assert.deepEqual(await scroller(0), usual);
   await keyboard.press('Enter');
   assert.equal(await at(0, 0), '漢字');
+  assert.deepEqual(errors, []);
+});
+
+test('the first key after a composed word does what it does in a text field', async (t) => {
+  const { cell, compose, insert, at, editor, page, errors, keyboard } = await open(t);
+  await page.evaluate(() => navigator.clipboard.writeText('Milk'));
+  const text = async () => (await editor.count()) ? editor.inputValue() : cell('A1').innerText();
+  const keys: Array<[string, string[], string, string]> = [
+    // The keys, what is there then, and after one more letter.
+    ['Backspace', ['Backspace'], '漢', '漢x'],
+    ['Delete', ['Delete'], '漢字', '漢字x'],
+    ['ArrowLeft', ['ArrowLeft'], '漢字', '漢x字'],
+    ['Home', ['Home'], '漢字', 'x漢字'],
+    ['Ctrl+A and a letter', ['Control+a', 'b'], 'b', 'bx'],
+    ['Ctrl+V', ['Control+v'], '漢字Milk', '漢字Milkx'],
+    ['a letter', ['a'], '漢字a', '漢字ax'],
+    ['a space', ['Space'], '漢字 ', '漢字 x'],
+  ];
+  for (const [name, press, then, after] of keys) {
+    await cell('A1').click();
+    await compose('かんじ');
+    await insert('漢字');
+    for (const key of press) await keyboard.press(key);
+    assert.equal(await text(), then, name);
+    await keyboard.press('x');
+    assert.equal(await text(), after, name);
+    await keyboard.press('Enter');
+    assert.equal(await at(0, 0), after, name);
+  }
+  await cell('A1').click();
+  await compose('かんじ');
+  await insert('漢字');
+  await compose('ち');
+  assert.equal(await text(), '漢字ち');
+  await insert('茶');
+  await keyboard.press('x');
+  assert.equal(await text(), '漢字茶x');
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), '漢字茶x');
+  assert.deepEqual(errors, []);
+});
+
+test('the cell\'s input has the text, the focus and the caret before the key event is over', async (t) => {
+  const { cell, compose, insert, page, errors } = await open(t);
+  await cell('A1').click();
+  await compose('かんじ');
+  await insert('漢字');
+  // Sent from a script, so nothing that waits its turn has run when the event ends.
+  const state = await page.evaluate(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    const el = document.activeElement as HTMLInputElement;
+    return [el.tagName, el.value, el.selectionStart, el.selectionEnd];
+  });
+  assert.deepEqual(state, ['INPUT', '漢字', 2, 2]);
+  assert.deepEqual(errors, []);
+});
+
+test('text pasted from a menu arrives also where the browser does not insert it itself', async (t) => {
+  const { cell, compose, insert, command, editor, at, page, errors, keyboard } = await open(t);
+  await page.evaluate(() => { document.execCommand = () => false; return navigator.clipboard.writeText('Milk'); });
+  await cell('A1').click();
+  await compose('字');
+  await insert('字');
+  await command('paste');
+  assert.equal(await editor.inputValue(), '字Milk');
+  await keyboard.type('!');
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), '字Milk!');
   assert.deepEqual(errors, []);
 });

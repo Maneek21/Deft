@@ -26,8 +26,8 @@ export const removeTyped = (cell: HTMLElement) => typedNodes(cell).forEach((node
 /** How text may get into a chosen cell. Dropped text, formatting, line breaks and the browser's own paste and undo may not. */
 const TYPING = new Set(['insertText', 'insertCompositionText', 'insertFromComposition', 'deleteCompositionText', 'insertReplacementText']);
 
-/** Safari sends the Enter that ends a composition this soon after its end, with only the old key code to tell. */
-const LATE_ENTER_MS = 500;
+/** Safari sends the Enter that ends a composition right after its end, with only the old key code to tell. */
+const LATE_ENTER_MS = 50;
 
 let editable: 'plaintext-only' | 'true' | undefined;
 /** Plain text where the browser knows it. Elsewhere any text, and `TYPING` keeps the rest out. */
@@ -54,7 +54,9 @@ export function useCellTyping({ canEdit, textCell, editingRef, gridRef, focusQui
   const composingRef = useRef(false);
   const endingRef = useRef(false);
   const deadKeyRef = useRef(false);
+  // When a composition ended that has had no Enter of its own: one may still come.
   const lateEnterRef = useRef<number | null>(null);
+  const hadEnterRef = useRef(false);
 
   // Not on a touch screen, where a cell that takes text would open the keyboard at every tap.
   const [touch, setTouch] = useState(true);
@@ -105,16 +107,22 @@ export function useCellTyping({ canEdit, textCell, editingRef, gridRef, focusQui
 
   /** For everything in the sheet that is typed in: a key of a composition, such as the Enter that ends one, is no key for the sheet. */
   const compositionProps = {
-    onCompositionStartCapture: () => { composingRef.current = true; },
+    onCompositionStartCapture: () => {
+      composingRef.current = true;
+      hadEnterRef.current = false;
+    },
     onCompositionEndCapture: (e: { timeStamp: number }) => {
       composingRef.current = false;
       deadKeyRef.current = false;
-      lateEnterRef.current = e.timeStamp;
+      lateEnterRef.current = hadEnterRef.current ? null : e.timeStamp;
     },
+    // Another field has the focus: an Enter is for that one.
+    onFocusCapture: () => { lateEnterRef.current = null; },
     onKeyDownCapture: (e: KeyboardEvent) => {
       const ended = lateEnterRef.current;
       lateEnterRef.current = null;
       const late = ended !== null && e.key === 'Enter' && e.keyCode === 229 && Math.abs(e.timeStamp - ended) < LATE_ENTER_MS;
+      if (e.nativeEvent.isComposing && e.key === 'Enter') hadEnterRef.current = true;
       if (e.nativeEvent.isComposing || late) e.stopPropagation();
     },
   };

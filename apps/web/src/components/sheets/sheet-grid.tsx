@@ -159,8 +159,8 @@ export function SheetGrid({
   const [rangeMode, setRangeMode] = useState(false);
   const [internalClipFallback, setInternalClipFallback] = useState<{ tsv: string; internal: InternalClipboardPayload } | null>(null);
 
-  // The last cut until it is pasted: a paste that writes nothing puts those cells back.
-  const cutRef = useRef<{ held: HeldCells; copied: string } | null>(null);
+  // What the last cut copied, until it is pasted: a paste that writes nothing takes that cut back.
+  const cutRef = useRef<string | null>(null);
 
   // A short line that says what a button did; it leaves by itself.
   const [flash, setFlash] = useState<string | null>(null);
@@ -242,30 +242,35 @@ export function SheetGrid({
     formulaPickCleanupRef.current = null;
   }, []);
 
-  useEffect(() => {
-    if (!editing || editingHere || !editTarget) return;
+  /** Ends an edit that cannot be saved. Changed text is quoted, so that it is not lost. */
+  const dropEdit = useCallback((why: string) => {
+    if (!editingRef.current) return;
     editingRef.current = false;
     stopFormulaPick();
     endTypingInCell();
-    if (draft !== editTarget.text) {
-      model.showNotice(`That cell is no longer visible, so your text was not saved: “${draft}”`);
+    if (draftRef.current !== editTargetRef.current?.text) {
+      model.showNotice(`${why}, so your text was not saved: “${draftRef.current}”`);
     }
     focusPendingRef.current = true;
     setEditing(false);
-  }, [editing, editingHere, editTarget, draft, model, stopFormulaPick, endTypingInCell]);
+  }, [model, stopFormulaPick, endTypingInCell]);
 
-  // The cell can stop taking text while someone types in it: the right to edit went, or the column got another type.
-  // The edit then goes on in the cell's input, as one that was open there. A pick-list has none.
+  // Before anything else is done with a key or a press, so that no text is taken after the right to edit went.
+  useLayoutEffect(() => {
+    if (editing && !canEdit) dropEdit('You can no longer edit this sheet');
+  }, [editing, canEdit, dropEdit]);
+
+  useEffect(() => {
+    if (editing && !editingHere) dropEdit('That cell is no longer visible');
+  }, [editing, editingHere, dropEdit]);
+
+  // The column can get another type while someone types in its cell. The edit then goes on in the cell's input, as one
+  // that was open there. A pick-list has none.
   useLayoutEffect(() => {
     if (typing.takesText || !typing.active || !editingHere) return;
-    endTypingInCell();
-    if (!activePickList) return;
-    editingRef.current = false;
-    stopFormulaPick();
-    focusPendingRef.current = true;
-    setEditing(false);
-    model.showNotice(`This column is a pick-list now, so your text was not saved: “${draftRef.current}”`);
-  }, [typing.takesText, typing.active, editingHere, activePickList, endTypingInCell, stopFormulaPick, model]);
+    if (activePickList) dropEdit('This column is a pick-list now');
+    else endTypingInCell();
+  }, [typing.takesText, typing.active, editingHere, activePickList, endTypingInCell, dropEdit]);
 
   useEffect(() => () => {
     formulaPickCleanupRef.current?.();
@@ -428,7 +433,7 @@ export function SheetGrid({
         if (date === null) model.showNotice('That date was not finished, so it was not saved.');
         typed = date ?? target.text;
       }
-      if (canEdit && target && typed !== target.text
+      if (target && typed !== target.text
         && !model.setCellInputIfUnchanged(target.rowId, target.colId, typed, target.raw)) {
         model.showNotice(`Someone else changed or removed that cell, so your text was not saved: “${typed}”`);
       }
@@ -443,7 +448,7 @@ export function SheetGrid({
         focusPendingRef.current = false;
       }
     },
-    [stopFormulaPick, endTypingInCell, canEdit, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
+    [stopFormulaPick, endTypingInCell, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
   );
 
   const cancelEdit = useCallback(() => {
@@ -481,6 +486,14 @@ export function SheetGrid({
   const onCellCompositionEnd = (e: CompositionEvent<HTMLDivElement>) => {
     if (typedInCellRef.current && e.target === activeCellRef.current && !typedText(activeCellRef.current)) cancelEdit();
   };
+
+  /** What is typed in the cell goes on in its input, which has the focus and the caret at the end when this returns. */
+  const goOnInInput = useCallback(() => {
+    flushSync(endTypingInCell);
+    const input = inlineInputRef.current;
+    input?.focus();
+    input?.setSelectionRange(input.value.length, input.value.length);
+  }, [endTypingInCell]);
 
   const activeFormulaInput = () =>
     editSourceRef.current === 'bar' ? formulaBarInputRef.current : inlineInputRef.current;
@@ -581,7 +594,7 @@ export function SheetGrid({
       const held = selectedCells();
       const { internal } = serializeSelectionForClipboard(snapshot, computed, effectiveSelection, visibleRowIndices);
       handleCopy(e);
-      cutRef.current = removeCopied(model, held) ? { held, copied: JSON.stringify(internal) } : null;
+      cutRef.current = removeCopied(model, held) ? JSON.stringify(internal) : null;
     },
     [editing, canEdit, effectiveSelection, selectedCells, handleCopy, model, canWriteSelection, snapshot, computed, visibleRowIndices],
   );
@@ -589,15 +602,14 @@ export function SheetGrid({
   const pasteText = useCallback(
     (text: string, internal: InternalClipboardPayload | null) => {
       if (!normSel || !canWriteSelection()) return;
-      const cut = cutRef.current;
-      const ownCut = cut !== null && internal !== null && JSON.stringify(internal) === cut.copied;
+      const ownCut = internal !== null && JSON.stringify(internal) === cutRef.current;
       const refuse = (message: string) => {
         if (!ownCut) {
           latestRef.current.showNotice(message);
           return;
         }
         cutRef.current = null;
-        const back = latestRef.current.putBackCells(Object.fromEntries(cut.held.filter(([, value]) => value !== null)));
+        const back = latestRef.current.takeCutBack();
         latestRef.current.showNotice(`${message} The cut cells are ${back ? 'back in their place' : 'still on the clipboard'}.`);
       };
       const plan = buildPastePlan({
@@ -652,9 +664,8 @@ export function SheetGrid({
         // Pasted from a menu while typing in the cell: it goes on in the input, with the pasted text.
         e.preventDefault();
         const text = oneLine(e.clipboardData.getData('text/plain').replace(/(\r\n|\r|\n)$/, ''));
-        flushSync(endTypingInCell);
-        inlineInputRef.current?.focus();
-        document.execCommand('insertText', false, text);
+        goOnInInput();
+        if (!document.execCommand('insertText', false, text)) setDraft(draftRef.current + text);
         return;
       }
       if (editing || !normSel) return;
@@ -680,7 +691,7 @@ export function SheetGrid({
       if (text === BLANK_COPY && !internal) return;
       pasteText(text === BLANK_COPY ? '' : text, internal);
     },
-    [editing, canEdit, internalClipFallback, normSel, pasteText, endTypingInCell, typedInCellRef],
+    [editing, canEdit, internalClipFallback, normSel, pasteText, goOnInInput, typedInCellRef],
   );
 
   // The toolbar buttons have no clipboard event, so they ask the browser. It may refuse.
@@ -710,7 +721,7 @@ export function SheetGrid({
     // Nothing is removed unless it reached the clipboard first.
     const copied = await writeSelection();
     if (!copied) return;
-    cutRef.current = removeCopied(latestRef.current, held) ? { held, copied: JSON.stringify(copied.internal) } : null;
+    cutRef.current = removeCopied(latestRef.current, held) ? JSON.stringify(copied.internal) : null;
   }, [canEdit, normSel, selectedCells, writeSelection, canWriteSelection]);
 
   const pasteFromToolbar = useCallback(async () => {
@@ -788,8 +799,8 @@ export function SheetGrid({
           commitEdit(false, true);
           setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', visibleRowIndices.length, snapshot.cols.length));
         } else {
-          // The input has the text and the focus by the time the browser carries out this key.
-          if (!browsersKey) endTypingInCell();
+          // The browser carries out this key in the input.
+          if (!browsersKey) goOnInInput();
           // It is text by now, so a sign such as ? is no shortcut of the app.
           if (!e.metaKey && !e.ctrlKey) e.nativeEvent.stopImmediatePropagation();
         }
@@ -855,7 +866,7 @@ export function SheetGrid({
         if (canWriteSelection()) beginEdit(digit === null ? e.key : '', 'inline', digit);
       }
     },
-    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, endTypingInCell, typing, typedInCellRef],
+    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, goOnInInput, typing, typedInCellRef],
   );
 
   // Column drag resize
