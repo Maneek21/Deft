@@ -234,6 +234,13 @@ test('the chat renderers keep every presentation declaration they write', () => 
 
 // ── Links ───────────────────────────────────────────────────────────────
 
+test('struck-through words stay struck through, as the message box and Markdown write them', () => {
+  const win = createTestWindow();
+  assert.equal(sanitizeHtml('<p>Meet <s>Monday</s> Tuesday</p>', win), '<p>Meet <s>Monday</s> Tuesday</p>');
+  assert.equal(sanitizeHtml('<blockquote><p><s onclick="x()">Monday</s></p></blockquote>', win), '<blockquote><p><s>Monday</s></p></blockquote>');
+  assert.equal(sanitizeHtml(formatChatInline('~~Monday~~ Tuesday'), win), '<del>Monday</del> Tuesday');
+});
+
 test('external http and https links always open in a new tab', () => {
   const html = sanitizeHtml([
     '<a href="https://docs.example.com/guide">plain</a>',

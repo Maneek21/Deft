@@ -215,6 +215,7 @@ wikiRoutes.get('/', async (c) => {
       summary: wikiPages.summary,
       metadata: wikiPages.metadata,
       confidence: wikiPages.confidence,
+      tags: wikiPages.tags,
       version: wikiPages.version,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
@@ -578,7 +579,8 @@ wikiRoutes.get('/log', async (c) => {
       .from(wikiOpsLog)
       .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions))
-      .orderBy(desc(wikiOpsLog.created_at))
+      // Entries of one nightly check have the same time; the id keeps them in one order from page to page
+      .orderBy(desc(wikiOpsLog.created_at), desc(wikiOpsLog.id))
       .limit(limit)
       .offset(offset);
 

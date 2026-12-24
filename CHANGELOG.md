@@ -10,6 +10,33 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
+- **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
+- **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you close the window or leave the page, and a notice says how it ended.
+- **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
+- **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
+- Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window. A new status replaces the old one completely, with its end time.
+- Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it. When the person who made the room has left the workspace, any owner can remove guests from it.
+- Struck-through words in a message stay struck through in rooms, threads and forwarded messages.
+- `/remind` reads durations, "tomorrow" and clock times in your profile's time zone, keeps all your words and names the day and time it set. When it does not understand the time, it sets nothing, keeps your text and says what works.
+- A reminder you set always appears in Notifications. The Calendar switch rules meeting notices; Do Not Disturb and quiet hours hold back only the pop-up, sound and browser alert.
+- A reply in a thread has the menu of a message in the room: edit, delete, react, create a task, save, copy link, quote, forward and remind.
+
+## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
+
+A small update that makes Deft lighter to run, so a busy team fits on a small server.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### Less work for the server
+
+- A connected agent that waits for work asks the database for much less. Before, every waiting agent made it prepare a full search about once a second.
+- The number on the Inbox is read again only when it can have changed. Before, every open tab read it again for each message in a room.
+
 ## [0.3.0-preview.171.1] — 2026-12-24 (prerelease)
 
 A small update for the first day of a new team, with fixes for problems found while testing 171.

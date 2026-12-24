@@ -37,7 +37,6 @@ import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
 import {
   Pencil,
   Trash2,
-  Check,
   X,
   Smile,
   MessageSquare,
@@ -96,8 +95,8 @@ import { useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
-import { REMINDER_CHOICES, reminderTime, type ReminderChoice } from '@/lib/message-reminders';
-import { parseReminderTime } from './slash-command-autocomplete';
+import { createReminderFromArgs } from '@/lib/reminder-command';
+import { REMINDER_CHOICES } from '@/lib/message-reminders';
 import ConfirmDialog from './confirm-dialog';
 import { useToast } from './toast';
 import { ForwardDialog } from './forward-dialog';
@@ -116,6 +115,9 @@ import {
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { MESSAGE_TEXT } from './message-text';
+import { EditBox } from './message-edit-box';
+import { useMessageEdit } from '@/hooks/use-message-edit';
+import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
@@ -126,14 +128,8 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { messageTaskText } from '@/lib/message-task-text';
-import { resolveNativeReference } from '@/lib/native-mentions';
 import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage, type QuotedMessage } from '@/lib/message-presentation';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
-import { useEditor, EditorContent } from '@tiptap/react';
-import { NativeMention } from '@/lib/editor/native-mention-extension';
-import StarterKit from '@tiptap/starter-kit';
-import Link from '@tiptap/extension-link';
 import { useArrivalMotion } from '@/lib/motion';
 
 type Reaction = {
@@ -562,22 +558,6 @@ export function SpaceChat({
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
   const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
   // presence is provided by ChatContext — no local state needed
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState('');
-  const [editError, setEditError] = useState<string | null>(null);
-  // Which save the open edit box is waiting for. Saving again, cancelling or
-  // opening another edit moves it on, so a late answer says nothing there.
-  const editAttempt = useRef(0);
-  // The save left waiting when another message's edit took the box's place:
-  // its text is gone from the screen, so if it fails the person is told.
-  const replacedAttempt = useRef<number | null>(null);
-  const editedBefore = useRef<string | null>(null);
-  useEffect(() => {
-    if (editingId && editedBefore.current) replacedAttempt.current = editAttempt.current;
-    editedBefore.current = editingId;
-    editAttempt.current += 1;
-    setEditError(null);
-  }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   // The message the keyboard is in: its tools show as they do under the pointer.
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -628,7 +608,6 @@ export function SpaceChat({
   const clipRecording = clipRecordingSpace !== null;
   const setClipRecording = (on: boolean) => setClipRecordingSpace(on ? spaceId : null);
   const { uploadFile, uploadFiles, uploading, progress, error: uploadError, setError: setUploadError } = useFileUpload();
-  const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
   // The count belongs to the space it was read for; none is shown until then.
   const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
   // Who is in the space, as the header's read last answered: a one-to-one agent DM's agent is read from it (170, piece 31).
@@ -653,6 +632,8 @@ export function SpaceChat({
   const toast = useToast();
   const say = useCallback((message: string) => toast({ message }), [toast]);
   const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
   const continuingApprovalIdRef = useRef<string | null>(null);
@@ -754,43 +735,14 @@ export function SpaceChat({
   const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
   const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
-  // Load user's saved/bookmarked message IDs for this space
-  useEffect(() => {
-    api.get('/api/bookmarks').then(async res => {
-      if (res.ok) {
-        const data = await res.json();
-        setSavedMessageIds(new Set(data.map((b: { message_id: string }) => b.message_id)));
-      }
-    });
-  }, []);
-
-  const toggleBookmark = async (messageId: string) => {
-    const isSaved = savedMessageIds.has(messageId);
-    if (isSaved) {
-      const res = await api.delete(`/api/bookmarks/${messageId}`);
-      if (res.ok) {
-        setSavedMessageIds(prev => { const next = new Set(prev); next.delete(messageId); return next; });
-      }
-    } else {
-      const res = await api.post('/api/bookmarks', { message_id: messageId, space_id: spaceId });
-      if (res.ok || res.status === 409) {
-        setSavedMessageIds(prev => new Set(prev).add(messageId));
-      }
-    }
-  };
-
   const plainMessageText = (content: string) => stripHtml(content);
 
   const openTaskFromMessage = async (msg: Message) => {
     const request = ++taskRequest.current;
-    const { title, text } = await messageTaskText(msg.content, async (ref) => {
-      const { state, label } = await resolveNativeReference(ref);
-      return state === 'available' ? label : null;
-    });
+    const draft = await messageTaskDraft(msg.content, { isDm: spaceType === 'dm' || spaceType === 'group_dm', spaceName });
     // The person may have gone to another chat while the names were read.
     if (request !== taskRequest.current || previousSpaceIdRef.current !== spaceId) return;
-    const from = spaceType === 'dm' || spaceType === 'group_dm' ? 'Created from a direct message' : `Created from chat in #${spaceName}`;
-    setCreateTaskMsg({ title, description: text ? `${text}\n\n${from}` : from, messageId: msg.id });
+    setCreateTaskMsg({ ...draft, messageId: msg.id });
   };
 
   const markUnread = async (messageId: string) => {
@@ -808,23 +760,6 @@ export function SpaceChat({
       setMessages(prev => prev.map(m => m.id === msg.id ? { ...m, is_pinned: pin } : m));
       void reloadPins();
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
-  };
-
-  // Remind me: the same call and the same confirmation from the laptop menu and the phone sheet.
-  const setMessageReminder = async (msg: Message, choice: ReminderChoice) => {
-    setReminderMenuId(null);
-    try {
-      const response = await api.post('/api/reminders', {
-        remind_at: reminderTime(choice).toISOString(),
-        source_message_id: msg.id,
-      });
-      // A refusal (the workspace's reminder limit) says why; nothing was set.
-      if (response.ok) say(`Reminder set: ${choice.label.toLowerCase()}`);
-      else sayFailed(await apiErrorMessage(response, 'Failed to set reminder'));
-    } catch {
-      // The request never arrived (offline, a dropped connection).
-      sayFailed("Couldn't set the reminder. Try again.");
-    }
   };
 
   // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
@@ -920,15 +855,6 @@ export function SpaceChat({
         continuingApprovalIdRef.current = null;
       }
       setContinuingApprovalId((current) => current === confirmationId ? null : current);
-    }
-  };
-
-  const copyMessageLink = async (msg: Message) => {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/chat?space=${spaceId}&message=${msg.id}`);
-      say('Message link copied');
-    } catch {
-      sayFailed("Couldn't copy the link. Try again.");
     }
   };
 
@@ -1515,18 +1441,7 @@ export function SpaceChat({
   }, [messages, user?.id]);
 
   const handleEdit = async (id: string) => {
-    if (!editContent.trim()) return;
-    const attempt = ++editAttempt.current;
-    setEditError(null);
-    const { done, said } = await tryChatWrite(() => api.patch(`/api/messages/${id}`, { content: editContent }));
-    if (attempt !== editAttempt.current) {
-      if (!done && attempt === replacedAttempt.current) sayFailed('Your edit to the earlier message was not saved.');
-      return;
-    }
-    // Not saved: the box stays open with the text, and says why.
-    if (!done) { setEditError(said ?? 'Your edit was not saved. Try again.'); return; }
-    setEditingId(null);
-    setMoreMenuId(null);
+    if (await saveEdit(id)) setMoreMenuId(null);
   };
 
   // Messages the server has said are deleted. A delete whose answer was lost on
@@ -2092,7 +2007,7 @@ export function SpaceChat({
                               </button>
                               {/* The times open in the menu, under the button: a flyout beside it was cut off by the menu's edge. */}
                               {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice, index) => (
-                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); void setMessageReminder(msg, choice); }}
+                                <button type="button" role="menuitem" key={choice.label} data-reminder-first={index === 0 ? '' : undefined} onClick={() => { setMoreMenuId(null); setReminderMenuId(null); void setMessageReminder(msg, choice); }}
                                   className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pl-10 pr-3 text-left text-[13px]">
                                   {choice.label}
                                 </button>
@@ -2527,27 +2442,17 @@ export function SpaceChat({
                 setCreateTaskMsg({ title: args || 'New task', description: '', messageId: '' });
                 break;
 
-              case 'remind': {
-                // Parse time from args: "/remind 30m check email" → time="30m", text="check email"
-                const parts = args.split(/\s+/);
-                const timeStr = parts[0] || '20m';
-                const text = parts.slice(1).join(' ') || 'Reminder';
-                const parsed = parseReminderTime(timeStr);
-                const ms = parsed?.ms || 20 * 60000;
-                const label = parsed?.label || 'in 20m';
-                const remindAt = new Date(Date.now() + ms).toISOString();
-                const response = await api.post('/api/reminders', { content: text, remind_at: remindAt });
-                if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to set reminder'));
-                say(`Reminder set ${label}: "${text}"`);
+              case 'remind':
+                // Not understood, or refused: it throws, and the box keeps the text and says why.
+                say(await createReminderFromArgs(api, args));
                 break;
-              }
 
               case 'status': {
                 // Parse: "/status 🍕 Lunch break" → emoji="🍕", text="Lunch break"
                 const emojiMatch = args.match(/^(\p{Emoji_Presentation}|\p{Emoji}\uFE0F?)\s*(.*)/u);
                 const emoji = emojiMatch?.[1] || '💬';
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
-                const response = await api.patch('/api/users/status', { emoji, text });
+                const response = await api.patch('/api/users/status', { emoji, text, expires_at: null });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
                 say(`Status set: ${emoji} ${text}`);
                 break;
@@ -3100,48 +3005,5 @@ function MobileMessageAction({
     >
       {inner}
     </button>
-  );
-}
-
-/** Inline card shown when the agent suggests creating a task from a message */
-function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
-  const editor = useEditor({
-    immediatelyRender: false,
-    extensions: [
-      StarterKit.configure({ heading: false, link: false }),
-      Link.configure({ openOnClick: false }),
-      // A tag stays a tag when its message is edited. Only that: the box offers no list of people.
-      NativeMention.extend({ addProseMirrorPlugins: () => [] }),
-    ],
-    content,
-    onUpdate: ({ editor: e }) => onChange(e.getHTML()),
-    editorProps: {
-      attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
-      handleKeyDown(_view, event) {
-        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSave(); return true; }
-        if (event.key === 'Escape') { onCancel(); return true; }
-        return false;
-      },
-    },
-  });
-
-  useEffect(() => { editor?.commands.focus('end'); }, [editor]);
-
-  return (
-    <div className="mt-1">
-      <div className="text-[12px] mb-1 font-semibold" style={{ color: 'var(--primary)' }}>Editing</div>
-      <div className="flex gap-2 items-start">
-        <div
-          className="min-w-0 flex-1 rounded-[var(--radius-md)] px-3 py-2 text-[14px] leading-[21px] focus-within:outline-2 focus-within:outline-[var(--primary-container)]"
-          style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--on-surface)' }}
-        >
-          <EditorContent editor={editor} />
-        </div>
-        <button type="button" onClick={onSave} aria-label="Save message" className="deft-icon-button" style={{ color: 'var(--primary)' }}><Check size={16} /></button>
-        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="deft-icon-button"><X size={16} /></button>
-      </div>
-      {error && <div role="alert" className="text-[12px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
-      <div className="text-[12px] mt-1" style={{ color: 'var(--outline)' }}>Escape to cancel &middot; Enter to save</div>
-    </div>
   );
 }

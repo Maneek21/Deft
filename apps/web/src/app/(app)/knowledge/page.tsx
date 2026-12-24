@@ -106,9 +106,9 @@ type SpaceOption = {
   type: string;
 };
 
-/** Returns true if a decision wiki page has been reversed. */
-function isDecisionReversed(entry: Pick<WikiPage, 'confidence' | 'tags'>): boolean {
-  return entry.confidence < 0.5 || (entry.tags ?? []).includes('reversed');
+/** Returns true if a decision wiki page has been reversed: its tag says so, not its confidence. */
+function isDecisionReversed(entry: Pick<WikiPage, 'tags'>): boolean {
+  return (entry.tags ?? []).includes('reversed');
 }
 
 function getMetadataString(metadata: Record<string, unknown> | null | undefined, key: string): string | null {

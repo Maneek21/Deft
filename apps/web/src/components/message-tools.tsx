@@ -20,6 +20,18 @@ export function moveInToolbar(event: KeyboardEvent<HTMLElement>) {
   tools[next]!.focus();
 }
 
+/** One row of a message's menu: an icon and what it does. `indent` lines a choice up under the row that opened it. */
+export function MessageMenuItem({ icon, label, onClick, danger = false, expanded, indent = false }: {
+  icon?: ReactNode; label: string; onClick: () => void; danger?: boolean; expanded?: boolean; indent?: boolean;
+}) {
+  return (
+    <button type="button" role="menuitem" aria-expanded={expanded} onClick={onClick} style={danger ? { color: 'var(--danger)' } : undefined}
+      className={`deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 py-1.5 pr-3 text-left text-[13px] ${indent ? 'pl-10' : 'pl-3'}`}>
+      {icon} {label}
+    </button>
+  );
+}
+
 /** What the arrow keys move between in a message's menu. */
 const MENU_ITEMS = 'button:not(:disabled), a[role="menuitem"]';
 
