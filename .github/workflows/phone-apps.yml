@@ -81,9 +81,16 @@ jobs:
           ./gradlew --console=plain :app:assembleRelease
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
           manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/release/app-release-unsigned.apk)
-          for word in DebugPushReceiver DEBUG_PUSH local_http FirebaseInitProvider; do
+          for word in DebugPushReceiver DEBUG_PUSH local_http FirebaseInitProvider networkSecurityConfig; do
             if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
           done
+          # Neither may be anything but false; clear-text traffic has to say so.
+          open_doors() { grep -E ':debuggable\(' <<< "$1" | grep -v '=false' || true; grep -qE ':usesCleartextTraffic\([^)]*\)=false' <<< "$1" || echo "clear-text traffic is not refused"; }
+          doors=$(open_doors "$manifest")
+          if [ -n "$doors" ]; then echo "::error title=Release manifest::$doors"; exit 1; fi
+          # The check itself: it has to find the debug build's door.
+          debug=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/debug/app-debug.apk)
+          open_doors "$debug" | grep -q debuggable || { echo "::error title=Release manifest::the check does not see a debuggable app"; exit 1; }
           echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
       - name: Count
         if: always()
@@ -152,7 +159,7 @@ jobs:
           (yes || true) | sdkmanager --install "$image" emulator platform-tools > sdk.log 2>&1 || { tail -5 sdk.log; exit 1; }
           echo no | avdmanager create avd --force --name phone --package "$image" --device pixel_7 > /dev/null
           # Its output goes to a file: whatever holds a step's output open keeps the step from ending.
-          nohup emulator -avd phone -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 4096 \
+          nohup emulator -avd phone -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -memory 4096 \
             > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
           for _ in $(seq 1 150); do
             [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2
