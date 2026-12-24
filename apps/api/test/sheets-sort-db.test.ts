@@ -378,6 +378,7 @@ test('a sheet whose calculation can’t finish is not sorted; one with its own #
   const now = await readSheet(fx.people.member, doc.id);
   assert.deepEqual(now.rows, heavy.rows, 'the rows are where they were');
   assert.equal(now.revision, 0, 'nothing was stored');
+  assert.deepEqual((await fx.client.query('SELECT name FROM document_versions WHERE document_id = $1', [doc.id])).rows, [], 'no version is left');
 
   // One formula over a range that is too large gives #LIMIT! by itself: the others have their values.
   const own = createEmptySnapshot(5_000, 12);
@@ -388,4 +389,37 @@ test('a sheet whose calculation can’t finish is not sorted; one with its own #
   const sorted = await sort(fx.people.member, small.id, { col_id: own.cols[0] });
   assert.equal(sorted.status, 200);
   assert.deepEqual((await readSheet(fx.people.member, small.id)).column('A', 2, 5), [1, 2, 3, '#LIMIT!']);
+});
+
+test('a sort saves the sheet as it was, unsaved edits included, and restoring that version undoes the sort', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  const sheet = await newSheet('Way back');
+  const asha = connectCollab({ url: srv.url, documentId: sheet.id, token: await tokenFor(fx.people.member, fx.orgId) });
+  const versions = async () => (await fx!.client.query<{ id: string; name: string; kind: string; created_by: string; content_json: { format: string; sheet: SheetSnapshotV1 } }>(
+    'SELECT id, name, kind, created_by, content_json FROM document_versions WHERE document_id = $1 ORDER BY created_at, id', [sheet.id],
+  )).rows;
+  try {
+    await asha.waitSynced();
+    put(asha, BUDGET);
+    await acknowledged(asha, 'Asha');
+    const was = yDocToSnapshot(asha.ydoc);
+    // A sort that is refused saves nothing.
+    await refusedAsChanged(await sort(fx.people.member, sheet.id, { col_id: sheet.colA, expected_state: 'AAAA' }), 'another state');
+    assert.deepEqual(await versions(), []);
+
+    assert.equal((await sort(fx.people.member, sheet.id, { col_id: sheet.colA, expected_state: fingerprint(asha.ydoc) })).status, 200);
+    const saved = await versions();
+    assert.deepEqual(saved.map((v) => [v.name, v.kind, v.created_by]), [['Before sort', 'restore', fx.people.member]]);
+    assert.deepEqual(saved[0]!.content_json, { format: 'sheet.v1', sheet: was });
+
+    const restored = await fx.request(fx.people.member, 'POST', `/api/documents/${sheet.id}/versions/${saved[0]!.id}/restore`, {});
+    assert.equal(restored.status, 200, await restored.clone().text());
+    const now = await readSheet(fx.people.member, sheet.id);
+    assert.deepEqual(now.rows, was.rows);
+    assert.deepEqual(now.column('A', 2, 6), ['Venue', 'Catering', 'Signage', 'Photographer', 'Flowers']);
+    assert.equal(now.formula('D2'), '=B2*$F$1');
+  } finally {
+    asha.destroy();
+  }
+  await collabStateForTest().unloadIdle(5000);
 });

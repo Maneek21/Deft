@@ -215,6 +215,9 @@ async function readSheetBase(orgId: string, documentId: string): Promise<SheetBa
  * without clearing `sheet_deleted_rows` (so delayed socket row deletions still
  * hide deleted rows), and persists the new snapshot + evaluated values.
  *
+ * The sheet as it was is saved as the version "Before sort", in the same
+ * transaction.
+ *
  * A sheet whose calculation can't finish is refused `CALCULATION_INCOMPLETE`
  * and left as it is: cells without a value have no place in the order.
  *
@@ -272,7 +275,7 @@ export async function sortSheetPermanently(i: {
     };
   }, { signal: i.signal }).catch(rethrowJobError);
 
-  const written = await writeDocument({
+  const written = await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
     orgId: i.orgId,
     documentId: i.documentId,
     actor: { kind: 'user', userId: i.userId },
@@ -281,7 +284,18 @@ export async function sortSheetPermanently(i: {
     prepared: { from, change: result.change },
     // The sheet is no longer the one the sort was worked out from.
     mutate: () => { throw new DocumentWriteRefused('REVISION_CHANGED'); },
-  });
+    // The way back commits with the sort, or not at all.
+    inTransaction: async (tx, { beforeSheet }) => {
+      await createVersionInTx(tx, {
+        orgId: i.orgId,
+        documentId: i.documentId,
+        kind: 'restore',
+        name: 'Before sort',
+        createdBy: i.userId,
+        json: { format: 'sheet.v1', sheet: beforeSheet } as unknown as JSONContent,
+      });
+    },
+  }));
 
   return { revision: written.revision, rowCount: result.rowCount };
 }

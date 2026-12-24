@@ -106,6 +106,7 @@ test('a full sheet nobody has open is sorted by finished values, and stored with
   assert.equal(row.row_count, ROWS);
   assert.equal(row.populated_cell_count, Object.keys(full.cells).length);
   assert.match(row.content_text, /^Item B C D Item 0 /);
+  assert.deepEqual(await versionNames(id), ['Before sort']);
 });
 
 test('a full sheet that is open is sorted for everyone who has it open, with the edits not stored yet', options, async () => {
