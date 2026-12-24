@@ -89,11 +89,10 @@ export function branchFiles(
   };
 }
 
-function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void }) {
+function DriveBranch({ drive, label, pathname, onNav, onSettings }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void; onSettings: (drive: DriveListItem) => void }) {
   const href = `/drive/${drive.id}`;
   const active = pathname === href;
   const [open, setOpen] = useState(pathname.startsWith(href));
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const tree = useDriveTree(open ? drive.id : null);
   // Files in drives (lib/drive-files.ts), only while switched on: listed after
   // the documents, as on the drive page. Until the switch and the list are
@@ -124,11 +123,10 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           <OverflowMenu
             className="flex-shrink-0"
             label={`More for ${label}`}
-            items={[{ label: 'Drive settings', icon: <Settings size={14} />, onClick: () => setSettingsOpen(true) }]}
+            items={[{ label: 'Drive settings', icon: <Settings size={14} />, onClick: () => onSettings(drive) }]}
           />
         )}
       </div>
-      {settingsOpen && <DriveSettingsDialog drive={drive} onClose={() => setSettingsOpen(false)} onRemoved={onNav} />}
       {open && (
         <div className="pl-3">
           {tree.error ? (
@@ -191,6 +189,8 @@ function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void
 export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
+  /** Held here and not by the drive's row, so the window stays when the drive leaves the list. */
+  const [settingsDrive, setSettingsDrive] = useState<DriveListItem | null>(null);
   const [mineFailed, setMineFailed] = useState(false);
   const asked = useRef(false);
   const { mine, others } = sidebarDrives(data?.drives ?? []);
@@ -213,8 +213,8 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
       {error && !data && <p role="alert" className={note}>Could not load your drives.</p>}
       {!data && !error && <p className={note}>Loading drives...</p>}
       {mineFailed && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
-      {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} />}
-      {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} />)}
+      {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />}
+      {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />)}
       {!isGuest && (
         <button
           type="button"
@@ -226,6 +226,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
           <span className="truncate flex-1">New drive</span>
         </button>
       )}
+      {settingsDrive && <DriveSettingsDialog drive={settingsDrive} onClose={() => setSettingsDrive(null)} onRemoved={onNav} />}
       {creating && <NewDriveDialog onClose={() => setCreating(false)} onCreated={() => { void mutate(); }} />}
     </div>
   );
