@@ -175,6 +175,84 @@ test('a repeated session renewal', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
     await stopped(next, 'the session is over');
   });
 
+  await t.test('a token from before the upgrade renews, and its renewal can be repeated', async () => {
+    const first = await createWebSession(await person());
+    // As the server signed it before: with an issue time. The row has no renewal time yet.
+    const { exp, ...claims } = jwt.decode(first.refreshToken) as Record<string, unknown> & { exp: number };
+    const earlier = jwt.sign({ ...claims, jti: randomUUID() }, env.JWT_REFRESH_SECRET, { algorithm: 'HS256', expiresIn: exp - Math.floor(Date.now() / 1000) });
+    assert.ok((jwt.decode(earlier) as { iat?: number }).iat);
+    await db.$client.query('UPDATE web_sessions SET refresh_token_hash=$2, refresh_rotated_at=NULL WHERE id=$1', [sidOf(first), sha256(earlier)]);
+    const lost = await renewed(earlier);
+    const again = await renewed(earlier);
+    assert.equal(again.refreshToken, lost.refreshToken, 'the same replacement');
+    await works(again, 'signed in');
+    await works(await renewed(again.refreshToken), 'and the next renewal');
+    await refused(earlier, 'by now it is an older token');
+  });
+
+  await t.test('a renewal at the same moment as a sign-out or a password change leaves no token alive', async (moments) => {
+    type Who = Awaited<ReturnType<typeof person>>;
+    const ends: Record<string, (who: Who, pair: Pair) => Promise<{ status: number; json: unknown }>> = {
+      'sign-out': (_who, pair) => request('POST', '/api/auth/logout', { refreshToken: pair.refreshToken }),
+      'password change': (_who, pair) => request('PATCH', '/api/auth/password', { current_password: PASSWORD, new_password: `${PASSWORD}-new` }, pair.accessToken),
+    };
+    /** Both wait for the session's row, in this order, and go on in it once it is free. */
+    const together = async <A, B>(sid: string, one: () => Promise<A>, two: () => Promise<B>): Promise<[A, B]> => {
+      const holder = await db.$client.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT id FROM web_sessions WHERE id=$1 FOR UPDATE', [sid]);
+        const { rows: [{ pid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+        const waiting = async (count: number) => {
+          for (let look = 0; look < 500; look++) {
+            // Directly behind the holder, or behind the one that is.
+            const { rows } = await db.$client.query(`WITH first AS (SELECT pid FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))
+              SELECT count(*)::int AS count FROM pg_stat_activity WHERE pid IN (SELECT pid FROM first) OR pg_blocking_pids(pid) && ARRAY(SELECT pid FROM first)`, [pid]);
+            if (rows[0].count === count) return;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          throw new Error(`${count} did not come to wait for the session`);
+        };
+        const first = one();
+        first.catch(() => {});
+        await waiting(1);
+        const second = two();
+        second.catch(() => {});
+        await waiting(2);
+        await holder.query('COMMIT');
+        return await Promise.all([first, second]);
+      } finally {
+        await holder.query('ROLLBACK').catch(() => {});
+        holder.release();
+      }
+    };
+    for (const [name, end] of Object.entries(ends)) {
+      await moments.test(`${name} just after the renewal`, async () => {
+        const who = await person();
+        const before = await createWebSession(who);
+        const [renewal, ended] = await together(sidOf(before), () => renew(before.refreshToken), () => end(who, before));
+        assert.equal(renewal.status, 200, JSON.stringify(renewal.json));
+        assert.equal(ended.status, 200, JSON.stringify(ended.json));
+        const now = renewal.json as Pair;
+        for (const pair of [before, now]) await stopped(pair, 'access stops');
+        await refused(now.refreshToken, 'the new token');
+        await refused(before.refreshToken, 'the token before');
+      });
+      await moments.test(`${name} just before the renewal`, async () => {
+        const who = await person();
+        const first = await createWebSession(who);
+        const before = await renewed(first.refreshToken);
+        const [ended, renewal] = await together(sidOf(before), () => end(who, before), () => renew(before.refreshToken));
+        assert.equal(ended.status, 200, JSON.stringify(ended.json));
+        assert.equal(renewal.status, 401, 'nothing is renewed');
+        assert.equal(renewal.json.accessToken, undefined);
+        for (const pair of [first, before]) await stopped(pair, 'access stops');
+        await refused(before.refreshToken, 'the current token');
+        await refused(first.refreshToken, 'the token before');
+      });
+    }
+  });
+
   await t.test('no token is stored', async () => {
     const first = await createWebSession(await person());
     const next = await renewed(first.refreshToken);

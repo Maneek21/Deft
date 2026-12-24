@@ -192,3 +192,23 @@ test('without storage shared by the tabs, a session that ended keeps nothing', (
   endChatDrafts();
   assert.deepEqual(kept(), []);
 });
+
+test('a draft saved late, after a sign-out or another sign-in in another tab, is not stored', () => {
+  const mine = chatDraftKey(ME, 'space-a');
+  const mark = [...shared.entries()][0]!;
+  for (const [name, elsewhere] of [
+    ['signed out', () => shared.clear()],
+    ['someone else signed in', () => shared.set(mark[0], mark[1].replace('user-1', 'user-2'))],
+  ] as const) {
+    for (const ended of [false, true]) {
+      keepOnlyChatDraftsFor(ME);
+      if (ended) endChatDrafts(); // this session ended by itself before
+      elsewhere(); // this tab has not heard of it
+      writeChatDraft(mine, doc('the last words'));
+      assert.deepEqual(kept(), [], `${name}${ended ? ', after the session had ended here' : ''}`);
+    }
+  }
+  keepOnlyChatDraftsFor(ME);
+  writeChatDraft(mine, doc('back again'));
+  assert.deepEqual(kept(), [mine], 'the same person, signed in again');
+});

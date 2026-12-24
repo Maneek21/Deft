@@ -169,7 +169,9 @@ async function tailState(client: pg.Client) {
     (SELECT count(*)::int FROM pg_enum
       WHERE enumlabel IN ('document_suggestion', 'document_access_request', 'document_suggestion_expired')) AS access_labels,
     to_regclass('project_drive_links') IS NOT NULL AND to_regclass('project_document_links') IS NOT NULL
-      AND to_regclass('task_document_links') IS NOT NULL AS project_docs`)).rows[0];
+      AND to_regclass('task_document_links') IS NOT NULL AS project_docs,
+    (SELECT count(*)::int FROM information_schema.columns
+      WHERE table_name='web_sessions' AND column_name='refresh_rotated_at') AS renewal_time`)).rows[0];
   return { ledger, shape };
 }
 
@@ -190,6 +192,7 @@ test('PR424-F11: --status and --dry-run on a .131 head change nothing',
       assert.equal(before.shape.comments, false, '.157 comments are absent at the head');
       assert.equal(before.shape.access_requests, false, '.158 access requests are absent at the head');
       assert.equal(before.shape.project_docs, false, '.162 project and task document links are absent at the head');
+      assert.equal(before.shape.renewal_time, 0, 'the .171.3 renewal time is absent at the head');
       await runUpgrade(['--status']);
       assert.deepEqual(await tailState(client), before, '--status is read-only');
       await runUpgrade(['--dry-run']);
@@ -224,6 +227,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.access_requests, true);
       assert.equal(state.shape.access_labels, 3, 'the .158 labels are added once');
       assert.equal(state.shape.project_docs, true);
+      assert.equal(state.shape.renewal_time, 1, 'the .171.3 renewal time is added once');
     } finally {
       await finish(client, name);
     }

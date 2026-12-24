@@ -21,6 +21,8 @@ type Identity = { id: string; email: string; org_id: string };
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 export const webSessionEvents = new EventEmitter();
 export class WebCredentialsChangedError extends Error {}
+/** The session itself is refused: its token is not valid, or it is over. Anything else that fails says nothing about it. */
+export class WebSessionRefusedError extends Error {}
 
 export function emitWebSessionRevocations(sessionIds: readonly string[]) {
   for (const sessionId of sessionIds) webSessionEvents.emit('revoked', sessionId);
@@ -32,13 +34,10 @@ function claims(token: string, purpose: 'web-access' | 'web-refresh') {
   return value;
 }
 
-function tokens(identity: Identity, sid: string, expiresAt: Date) {
+function accessTokenFor(identity: Identity, sid: string, expiresAt: Date) {
   const remaining = Math.floor((expiresAt.getTime() - Date.now()) / 1000);
-  if (remaining <= 0) throw new Error('Session expired');
-  return {
-    accessToken: jwt.sign({ ...identity, sid, jti: randomUUID(), purpose: 'web-access' }, env.JWT_SECRET, { algorithm: 'HS256', expiresIn: Math.min(900, remaining) }),
-    refreshToken: refreshTokenFor(identity, sid, randomUUID(), expiresAt),
-  };
+  if (remaining <= 0) throw new WebSessionRefusedError('Session expired');
+  return jwt.sign({ ...identity, sid, jti: randomUUID(), purpose: 'web-access' }, env.JWT_SECRET, { algorithm: 'HS256', expiresIn: Math.min(900, remaining) });
 }
 
 /** Carries no issue time, so the same claims always give the same token. */
@@ -78,7 +77,7 @@ type SecondStepVerified = { secondStep: 'verified'; verified: { passwordVersion:
 export async function createWebSession(identity: Identity, expectedPasswordHash?: string, options: SecondStepVerified | { secondStep?: undefined } = {}) {
   const sid = randomUUID();
   const expiresAt = new Date(Date.now() + 30 * 86400_000);
-  const pair = tokens(identity, sid, expiresAt);
+  const pair = { accessToken: accessTokenFor(identity, sid, expiresAt), refreshToken: refreshTokenFor(identity, sid, randomUUID(), expiresAt) };
   await db.transaction(async (tx) => {
     // Serialize issuance with password reset/change so an old-password login
     // cannot create a family after that change has revoked earlier families.
@@ -128,7 +127,8 @@ async function replacedJustNow(tx: Tx, session: { id: string; org_id: string }):
 }
 
 export async function rotateWebSession(token: string) {
-  const payload = claims(token, 'web-refresh');
+  let payload: ReturnType<typeof claims>;
+  try { payload = claims(token, 'web-refresh'); } catch { throw new WebSessionRefusedError('Invalid refresh token'); }
   const result = await db.transaction(async (tx) => {
     const [session] = await tx.select().from(webSessions).where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id))).for('update');
     if (!session || session.revoked_at || session.expires_at.getTime() <= Date.now()) return null;
@@ -137,13 +137,13 @@ export async function rotateWebSession(token: string) {
     const isCurrent = session.refresh_token_hash === hash(token);
     if (!isCurrent && !(session.refresh_token_hash === hash(replacement) && await replacedJustNow(tx, session))) {
       // Return rather than throw so revocation commits before the denial.
-      await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
+      await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, session.id), eq(webSessions.org_id, session.org_id)));
       return null;
     }
     // An account that is no longer a person's keeps no session: revoked, not rotated.
     const [account] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, payload.id)).limit(1);
     if (!account || !canSignIn(account.kind)) {
-      await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
+      await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, session.id), eq(webSessions.org_id, session.org_id)));
       return null;
     }
     // Keep this check on the connection holding the session lock: readers can
@@ -154,10 +154,10 @@ export async function rotateWebSession(token: string) {
     // session that no longer satisfies it is revoked, not rotated.
     const policy = await secondStepPolicy(tx, payload.id, membership.role);
     if (!sessionMeetsSecondStep(policy, session.created_at)) {
-      await tx.update(webSessions).set({ revoked_at: new Date() }).where(eq(webSessions.id, session.id));
+      await tx.update(webSessions).set({ revoked_at: new Date() }).where(and(eq(webSessions.id, session.id), eq(webSessions.org_id, session.org_id)));
       return { secondStep: policy.requirement === 'code' ? 'code' as const : 'enrolment' as const };
     }
-    const pair = { ...tokens(identity, session.id, session.expires_at), refreshToken: replacement };
+    const pair = { accessToken: accessTokenFor(identity, session.id, session.expires_at), refreshToken: replacement };
     // A retry changes nothing: its minute runs from the replacement itself.
     if (isCurrent) {
       await tx.update(webSessionRenewals).set({ refresh_token_hash: hash(replacement), refresh_rotated_at: new Date() })
@@ -167,7 +167,7 @@ export async function rotateWebSession(token: string) {
   });
   if (!result) {
     webSessionEvents.emit('revoked', payload.sid);
-    throw new Error('Session revoked or refresh reused');
+    throw new WebSessionRefusedError('Session revoked or refresh reused');
   }
   if ('secondStep' in result) {
     webSessionEvents.emit('revoked', payload.sid);

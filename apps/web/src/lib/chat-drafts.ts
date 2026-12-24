@@ -83,7 +83,12 @@ export function mayWriteChatDraft(key: string): boolean {
 /** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
 export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): void {
   const store = tabStorage();
-  if (!key || !store || (doc && !mayWriteChatDraft(key) && !(ended && key.startsWith(ended)))) return;
+  if (!key || !store) return;
+  if (doc) {
+    const whose = owner ?? ended;
+    // Read again: another tab may have signed out, or someone else in, before this one hears of it.
+    if (!whose || !key.startsWith(whose) || lastOwner() !== whose) return;
+  }
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
     if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) return store.removeItem(key);
