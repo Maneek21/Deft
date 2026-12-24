@@ -107,12 +107,18 @@ jobs:
         run: |
           (cd "$RUNNER_TEMP/feature-evidence-work/app" && pnpm exec playwright install --with-deps firefox)
           command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+          # A screen to share and a sound output: Firefox needs both.
+          sudo apt-get install -y --no-install-recommends xvfb xauth pulseaudio pulseaudio-utils xdotool
       - name: Run the stories
         # Ends before the job does, so what was made is still uploaded.
         timeout-minutes: 24
         run: |
           read -ra names <<< "$STORIES"
-          bash scripts/feature-evidence/run.sh --commit "$COMMIT" --out "$RUNNER_TEMP/pack" "${names[@]}"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=out
+          pactl set-default-sink out
+          export DEFT_EVIDENCE_HEADED=1
+          xvfb-run -a -s "-screen 0 1600x1200x24" bash scripts/feature-evidence/run.sh --commit "$COMMIT" --out "$RUNNER_TEMP/pack" "${names[@]}"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
