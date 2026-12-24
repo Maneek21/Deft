@@ -7,8 +7,9 @@
  * - A link shows the previewed copy to anyone who sends its token, with
  *   nothing of the workspace in it, and the images of that copy only.
  * - It stops when it is turned off or past its end, when the document is in
- *   the trash, when its maker may no longer share it or left, and when links
- *   are off for the workspace, always with the answer a wrong token gets.
+ *   the trash, when its maker may no longer share it, and when links are off
+ *   for the workspace, always with the answer a wrong token gets. When its
+ *   maker leaves: document-links-stay-http-db.test.ts.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-outside-links-http-db.test.ts
@@ -571,7 +572,7 @@ test('it stops at once, always with the answer a wrong token gets', opts, async 
     assert.equal(links[0].works, false, 'still listed, so it can be turned off');
     assert.equal((await call(fx.people.member, 'POST', `${x.base}/${x.id}/copy`)).body.code, 'LINK_NOT_WORKING');
   });
-  await t.test('its maker inactive, or a guest', async () => {
+  await t.test('its maker inactive, or a guest, and the link not kept', async () => {
     for (const [set, undo] of [['is_active = false', 'is_active = true'], [`role = 'guest'`, `role = 'member'`]]) {
       const x = await fresh();
       await q(`UPDATE org_members SET ${set} WHERE user_id = $1 AND org_id = $2`, [fx.people.member2, fx.orgId]);
@@ -594,8 +595,8 @@ test('it stops at once, always with the answer a wrong token gets', opts, async 
   });
 });
 
-test('the links of someone who is removed or becomes a guest are gone for good', opts, async () => {
-  for (const [method, body] of [['PATCH', { role: 'guest' }], ['DELETE', undefined]] as const) {
+test('the links of someone who becomes a guest are gone for good', opts, async () => {
+  for (const [method, body] of [['PATCH', { role: 'guest' }]] as const) {
     const person = await fx.addPerson();
     const { base, driveId, documentId } = await driveWithDocument();
     await fx.addDriveMember(driveId, { user: person }, 'edit');
@@ -606,7 +607,7 @@ test('the links of someone who is removed or becomes a guest are gone for good',
     await assertGone(token, method);
     assert.equal((await fx.client.query('SELECT 1 FROM document_outside_links WHERE id = $1', [id])).rowCount, 0);
     const { rows } = await fx.client.query(`SELECT metadata FROM audit_log WHERE entity_id = $1 AND action = 'document.link_turned_off'`, [documentId]);
-    assert.deepEqual(rows.map((row) => row.metadata), [{ link_id: id, reason: method === 'PATCH' ? 'maker_became_guest' : 'maker_left', maker_id: person }]);
+    assert.deepEqual(rows.map((row) => row.metadata), [{ link_id: id, reason: 'maker_became_guest', maker_id: person }]);
   }
 });
 

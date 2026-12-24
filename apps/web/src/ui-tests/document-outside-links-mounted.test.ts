@@ -250,6 +250,19 @@ test('the preview loads at most three pictures at a time, shows them all, and a 
   await tab.context().close();
 });
 
+test('the link of someone who left: their name with (left), and that the doc was moved when that stopped it', async () => {
+  const links = [link('one', { kept: true, maker_left: true, moved: false }), link('two', { kept: true, maker_left: true, moved: true, works: false })];
+  const { tab } = await openPage(browser, '/share', (r) => (r.path === LINKS ? { body: { enabled: true, links } } : base(r)), { signedIn: true, phone: true });
+  const rows = tab.locator('[data-document-link]');
+  await rows.first().waitFor();
+  assert.match(await rows.first().innerText(), /Ana Ruiz \(left\)/);
+  assert.doesNotMatch(await rows.first().innerText(), /Doesn’t work/);
+  assert.equal(await rows.first().getByRole('button', { name: /^Turn off the link .*Ana Ruiz \(left\)/ }).count(), 1);
+  assert.match(await rows.nth(1).innerText(), /Doesn’t work now: this doc was moved to another drive\./);
+  assert.deepEqual(await rows.nth(1).getByRole('button').allInnerTexts(), ['Turn off']);
+  await tab.context().close();
+});
+
 test('the live links: copy, update the copy after its preview, turn off; one that stopped says why', async () => {
   const state = { links: [link('one', { open_count: 3, last_opened_at: inDays(-0.1) }), link('two', { created_by_name: 'Leo', works: false })] };
   const { tab, seen } = await openPage(browser, '/share', (r) => {

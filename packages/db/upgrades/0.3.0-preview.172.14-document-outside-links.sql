@@ -8,7 +8,9 @@
 -- token encrypted with the server's ENCRYPTION_KEY, so an editor can copy a
 -- live link again. title and content are the copy, made for people outside.
 -- Turning a link off deletes its row and so its copy, and the cleanup deletes
--- those that ended. Deleting the document for good removes its links.
+-- those that ended. kept_in_drive_id is, as there, the drive the document was
+-- in when the link's maker left; null while the link hangs on its maker.
+-- Deleting the document for good removes its links.
 CREATE TABLE document_outside_links (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -23,6 +25,7 @@ CREATE TABLE document_outside_links (
   expires_at timestamp NOT NULL,
   open_count integer NOT NULL DEFAULT 0,
   last_opened_at timestamp,
+  kept_in_drive_id text,
   created_at timestamp NOT NULL DEFAULT now(),
   updated_at timestamp NOT NULL DEFAULT now(),
   CONSTRAINT document_outside_links_org_id_id_key UNIQUE (org_id, id),

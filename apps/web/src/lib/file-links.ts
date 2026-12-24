@@ -25,11 +25,19 @@ export function workspaceFileLinkPages(scope: string | null) {
 type LinkBase = {
   id: string; created_by_name: string | null; created_at: string; expires_at: string;
   download_count: number; last_downloaded_at: string | null;
-  /** False while its maker can't share the file, it is in the trash, or links are off for the workspace. */
+  /** False while its maker is here and can't share the file, while a kept one's file is in another drive, while the file is in the trash or blocked, or while links are off for the workspace. */
   works: boolean;
-};
-/** Said beside a link that stopped although its file is there for the reader: its maker lost the right to share it. */
-export const makerCannotShare = (link: Pick<LinkBase, 'created_by_name'>, what: 'file' | 'doc' = 'file') => `Doesn’t work now: ${link.created_by_name ?? 'someone'} can no longer share this ${what}.`;
+} & KeptLink;
+/** `kept`: it stands on its own, since its maker left. `maker_left`: and they are not back. `moved`: what it leads to is in another drive now. */
+export type KeptLink = { kept?: boolean; maker_left?: boolean; moved?: boolean };
+type MadeBy = KeptLink & { created_by_name: string | null };
+export const linkMaker = (link: MadeBy) => `${link.created_by_name ?? 'someone'}${link.maker_left ? ' (left)' : ''}`;
+/** Said beside a link that stopped although its file or doc is there for the reader: its maker lost the right to share it, or, once they left, it was moved. */
+export function whyNotWorking(link: MadeBy, what: 'file' | 'doc' = 'file'): string {
+  if (link.moved) return `Doesn’t work now: this ${what} was moved to another drive.`;
+  if (link.kept) return 'Doesn’t work now.';
+  return `Doesn’t work now: ${link.created_by_name ?? 'someone'} can no longer share this ${what}.`;
+}
 export type FileLink = LinkBase & { version_number: number; current_version: boolean };
 export type FileLinks = { enabled: boolean; links: FileLink[] };
 /** No id and name: the reader can't open the file. `in_trash`: it is in the trash of a drive they can edit. */

@@ -56,9 +56,9 @@ Choose Light, Dark or Match system and one of six highlight colours in **Setting
 - Import a zip of Word, Markdown and HTML files as documents in the same folders, and open and save spreadsheets as Excel files
 - Notes are now documents. Old note links open a matching document when available or lead to Drive.
 - A chat can link to one drive or one folder. A folder link gives members the selected document role in that folder and its subfolders, plus read access to files there. File changes require drive permissions.
-- People who can edit a drive, guests excepted, can make a link to one version of a file. Anyone with the link can download it without an account until it ends (after 1, 7, 30 or 90 days) or is turned off. Owners and admins see every link, and can turn links off for the workspace, in Settings → Links outside.
+- People who can edit a drive, guests excepted, can make a link to one version of a file. Anyone with the link can download it without an account until it ends (after 1, 7, 30 or 90 days) or is turned off. The links of a person who leaves keep working until their end date. Owners and admins see every link, and can turn links off for the workspace, in Settings → Links outside.
 - A document can show a Figma file, prototype or board, a YouTube video or a Loom video: type `/embed`, or paste its address on an empty line and choose **Show as embed**. Nothing is loaded from the other site until you press **Load**. Exports, history and printed pages have a plain link.
-- People who may share a doc, guests excepted, can make a link to a read-only copy of it for people without an account. They see the page and what was left out before the link exists, and can update the copy later. Nothing that points into the workspace is in the copy.
+- People who may share a doc, guests excepted, can make a link to a read-only copy of it for people without an account. They see the page and what was left out before the link exists, and can update the copy later. Nothing that points into the workspace is in the copy. These links also keep working until their end date when their maker leaves.
 - A dot on a document or chat message can open the Knowledge page it contributed to.
 
 ### Knowledge

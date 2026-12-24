@@ -303,6 +303,28 @@ test('the file’s links: who, when, how often; Copy, and Turn off after a quest
   await tab.context().close();
 });
 
+test('the link of someone who left: their name with (left), and that the file was moved when that stopped it', async () => {
+  const state: FileState = { enabled: true, links: [
+    link('a', { kept: true, maker_left: true, moved: false }),
+    link('b', { works: false, kept: true, maker_left: true, moved: true }),
+    link('c', { works: false, kept: true, maker_left: true, moved: false }),
+    link('d', { kept: true, maker_left: false, moved: false }),
+  ] };
+  const { tab } = await openPage(browser, '/f/file1', fileApi(state), { role: 'member', phone: true });
+  const rows = tab.locator('[data-file-link]');
+  await rows.first().waitFor();
+  const [a, b, c, d] = await rows.allInnerTexts();
+  assert.match(a!, /Made by Omar Fenwick \(left\), 1d ago/);
+  assert.doesNotMatch(a!, /Doesn’t work/);
+  assert.equal(await rows.first().getByRole('button', { name: /^Copy the link that ends .*, made by Omar Fenwick \(left\)$/ }).count(), 1);
+  assert.match(b!, /Doesn’t work now: this file was moved to another drive\./);
+  assert.match(c!, /Doesn’t work now\./);
+  for (const text of [b!, c!]) assert.doesNotMatch(text, /can no longer share/);
+  assert.match(d!, /Made by Omar Fenwick, 1d ago/, 'they are back');
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  await tab.context().close();
+});
+
 test('a viewer and a guest who edits get no Share outside and ask for no links; with links off nobody gets the button', async () => {
   for (const [state, role] of [[{ canEdit: false, history: false }, 'member'], [{ canEdit: true, history: false }, 'guest']] as const) {
     const { tab, seen } = await openPage(browser, '/f/file1', fileApi({ enabled: true, links: [], ...state }), { role });
@@ -406,13 +428,30 @@ test('Settings → Links outside: why a link doesn’t work, and a file in the t
     { ...link('a', { works: false }), file_id: 'f-a', file_name: 'budget.xlsx', in_trash: false },
     { ...link('b', { works: false }), file_id: null, file_name: null, in_trash: true },
     { ...link('c', { works: false }), file_id: null, file_name: null, in_trash: false },
+    { ...link('d', { works: false, kept: true, maker_left: true, moved: true }), file_id: 'f-d', file_name: 'rates.xlsx', in_trash: false },
   ] } }), { role: 'admin', phone: true });
   const rows = tab.locator('[data-workspace-link]');
   await rows.first().waitFor();
-  const [a, b, c] = await rows.allInnerTexts();
+  const [a, b, c, d] = await rows.allInnerTexts();
   assert.match(a!, /^budget\.xlsx[\s\S]*Doesn’t work now: Omar Fenwick can no longer share this file\./);
   assert.match(b!, /^A file in the trash[\s\S]*Doesn’t work now/);
   assert.match(c!, /^A file you can’t open[\s\S]*Doesn’t work now/);
+  assert.match(d!, /^rates\.xlsx[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now: this file was moved to another drive\./);
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  await tab.context().close();
+});
+
+test('Settings → Links outside: the link to a doc of someone who left has their name with (left), and says the doc was moved or is in the trash', async () => {
+  const doc = (id: string, more: object) => ({ ...link(id, { works: false, kept: true, maker_left: true, moved: false }), kind: 'document', copied_at: inDays(-1), open_count: 0, last_opened_at: null, in_trash: false, document_id: null, document_title: null, ...more });
+  const { tab } = await openPage(browser, '/settings/links', () => ({ body: { enabled: true, next: null, links: [
+    doc('a', { moved: true, document_id: 'd-a', document_title: 'Depot plan' }), doc('b', { in_trash: true }),
+  ] } }), { role: 'admin', phone: true });
+  const rows = tab.locator('[data-workspace-link]');
+  await rows.first().waitFor();
+  const [moved, trashed] = await rows.allInnerTexts();
+  assert.match(moved!, /^Depot plan[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now: this doc was moved to another drive\./);
+  assert.match(trashed!, /^A doc in the trash[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now/);
+  assert.equal(await rows.nth(1).getByRole('button', { name: 'Turn off the link to A doc in the trash, made by Omar Fenwick (left)' }).count(), 1);
   assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
   await tab.context().close();
 });
