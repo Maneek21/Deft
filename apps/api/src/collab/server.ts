@@ -847,6 +847,12 @@ function createCollabServer(): CollabServer {
     const slot = entry.slot;
     if (!slot) return dropFrame(entry, connection, 'unauthenticated');
     const account = slot.size;
+    // Every item of an update holds at least one element.
+    try {
+      if (Y.decodeUpdate(update).structs.some((struct) => struct.length < 1)) return dropFrame(entry, connection, 'tooLarge');
+    } catch {
+      return dropFrame(entry, connection, 'tooLarge');
+    }
     // Its size, plus the most normalization can write back for each struct
     // it carries and each live struct it deletes. Decoded, not applied; a
     // frame that doesn't decode is refused as one that wouldn't apply.

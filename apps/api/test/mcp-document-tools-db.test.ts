@@ -27,7 +27,7 @@ import pg from 'pg';
 import { sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { ensureBlockIds, jsonToText, yDocToJson } from '@deft/doc-schema';
-import { startCollabTestServer, type CollabTestServer } from './fixtures/collab-client.js';
+import { connectCollab, pollUntil, startCollabTestServer, tokenFor, type CollabTestServer } from './fixtures/collab-client.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -2203,4 +2203,148 @@ test('consult confirm C1: the attention sweep\'s expiry of a work item is not a 
     assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']], how);
     assert.equal(await revisionOf(gone.doc.id), revision, how);
   }
+});
+
+/** Types `typed` at the end of the block `blockId`, as a person's editor does. */
+function typeAtEnd(doc: Y.Doc, blockId: string, typed: string): void {
+  const element = doc.getXmlFragment('default').toArray()
+    .find((child): child is Y.XmlElement => child instanceof Y.XmlElement && child.getAttribute('id') === blockId);
+  const run = element?.toArray().find((child): child is Y.XmlText => child instanceof Y.XmlText);
+  assert.ok(run, `block ${blockId} holds text`);
+  run.insert(run.length, typed);
+}
+
+test('an edit keeps what two people typed after the read, for a person\'s client and an employee, and undo leaves their words', { skip }, async (t) => {
+  const { member, member2, owner, agentUser } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  const drive = await privateDrive([[member, 'full'], [member2, 'edit'], [owner, 'edit'], [agentUser, 'edit']]);
+  for (const who of ['person', 'employee', 'read_id'] as const) {
+    const doc = await twoBlocks(drive, token(`late${who.replace('_', '')}`), `Late ${who}`);
+    const act = who === 'employee' ? employee : person;
+    const read = await act('document_get', { document_id: doc.id });
+    assert.equal(read.isError, false, read.text);
+
+    const clients = [];
+    for (const user of [member2, owner]) {
+      const client = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(user, fx.orgId) });
+      t.after(() => client.destroy());
+      await client.waitSynced();
+      clients.push(client);
+    }
+    typeAtEnd(clients[0]!.ydoc, doc.b, ' typed one');
+    await pollUntil(async () => (await blocks(doc.id))[1]![1] === 'Beta body typed one', 'the first words arrived');
+    // A later read by the same client: only an edit that names the first one is compared with it.
+    if (who === 'read_id') await act('document_get', { document_id: doc.id });
+    // The other person's words arrive after the edit is decided, before it is written.
+    writeTools._setBeforeDirectEditWriteHookForTest(async () => {
+      typeAtEnd(clients[1]!.ydoc, doc.b, ' typed two');
+      await pollUntil(async () => (await blocks(doc.id))[1]![1].includes('typed two'), 'the second words arrived');
+    });
+    t.after(() => writeTools._setBeforeDirectEditWriteHookForTest(null));
+    const ask = who === 'employee' ? { work_item_id: (await mention(member, 'Please just edit it directly')).workItemId } : {};
+    const applied = await act('document_edit', replaceB(doc, 'Gamma body', { ...ask, ...(who === 'read_id' ? { read_id: read.content.read_id } : {}) }));
+    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    assert.equal(applied.isError, false, applied.text);
+    assert.equal(applied.content.landing, 'direct', applied.text);
+    const expected = 'Gamma body typed one typed two';
+    assert.equal((await blocks(doc.id))[1]![1], expected);
+    for (const client of clients) await pollUntil(() => client.ydoc.getXmlFragment('default').toString().includes(expected), 'every editor has it');
+
+    const [version] = await agentVersions(doc.id);
+    assert.equal(version.action_id, applied.content.undo.action_id);
+    assert.deepEqual(version.edit_details.changed_block_ids, [doc.b]);
+    const undone = await fx.request(member, 'POST', `/api/documents/agent-edits/${version.action_id}/undo`);
+    assert.equal(undone.status, 200, await undone.clone().text());
+    assert.equal((await blocks(doc.id))[1]![1], 'Beta body typed one typed two');
+    for (const client of clients) client.destroy();
+  }
+});
+
+test('an edit to words a person changed since the read is refused, and goes in after reading again', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('clash'), 'Clash');
+  assert.equal((await person('document_get', { document_id: doc.id })).isError, false);
+  const change = (typed: string) => writeDocument({
+    orgId: fx.orgId, documentId: doc.id, actor: { kind: 'user', userId: member2 }, reason: 'import', mutate: (live) => typeAtEnd(live, doc.b, typed),
+  });
+  await change('building');
+  const request = replaceB(doc, 'Beta team');
+  for (const args of [request, { ...request, idempotency_key: `m8-${randomUUID()}`, ops: [{ op: 'delete', block_id: doc.b }] }]) {
+    const refused = await person('document_edit', args);
+    assert.equal(refused.isError, true, refused.text);
+    assert.equal(refused.content.code, 'CHANGED_SINCE_READ');
+    assert.deepEqual(refused.content.block_ids, [doc.b]);
+  }
+  assert.equal((await blocks(doc.id))[1]![1], 'Beta bodybuilding');
+  assert.deepEqual(await agentVersions(doc.id), []);
+
+  // Changed between the decision and the write: refused inside the write.
+  assert.equal((await person('document_get', { document_id: doc.id })).isError, false);
+  writeTools._setBeforeDirectEditWriteHookForTest(async () => { await change('s'); });
+  const late = await person('document_edit', request);
+  writeTools._setBeforeDirectEditWriteHookForTest(null);
+  assert.equal(late.content.code, 'CHANGED_SINCE_READ', late.text);
+  assert.equal((await blocks(doc.id))[1]![1], 'Beta bodybuildings');
+
+  assert.equal((await person('document_get', { document_id: doc.id })).isError, false);
+  const again = await person('document_edit', request);
+  assert.equal(again.content.landing, 'direct', again.text);
+  assert.equal((await blocks(doc.id))[1]![1], 'Beta team');
+  // Its own words are known to it: a further edit needs no new read.
+  const further = await person('document_edit', replaceB(doc, 'Beta group'));
+  assert.equal(further.content.landing, 'direct', further.text);
+  assert.equal((await blocks(doc.id))[1]![1], 'Beta group');
+
+  const unknown = await person('document_edit', replaceB(doc, 'Beta crew', { read_id: randomUUID() }));
+  assert.equal(unknown.content.code, 'READ_AGAIN', unknown.text);
+  assert.equal((await blocks(doc.id))[1]![1], 'Beta group');
+});
+
+test('a suggestion keeps what people typed since the read, and is approved at its revision', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('latesug'), 'Late suggestion');
+  assert.equal((await person('document_get', { document_id: doc.id })).isError, false);
+  await writeDocument({ orgId: fx.orgId, documentId: doc.id, actor: { kind: 'user', userId: member2 }, reason: 'import', mutate: (live) => typeAtEnd(live, doc.b, ' typed') });
+  const queued = await person('document_edit', replaceB(doc, 'Gamma body'));
+  assert.equal(queued.content.landing, 'suggest', queued.text);
+  const [suggestion] = await suggestionsOf(doc.id);
+  assert.deepEqual(suggestion.ops, [{ op: 'replace', block_id: doc.b, markdown: 'Gamma body' }]);
+  const review = await fx.request(member, 'GET', `/api/documents/${doc.id}/suggestions/${suggestion.id}`);
+  const { revision } = ((await review.json()) as any).suggestion;
+  const apply = (at: number) => fx.request(member, 'POST', `/api/documents/${doc.id}/suggestions/${suggestion.id}/apply`, { block_ids: 'all', revision: at });
+  assert.equal((await apply(revision - 1)).status, 409);
+  const applied = await apply(revision);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  assert.equal((await blocks(doc.id))[1]![1], 'Gamma body typed');
+});
+
+test('note_update keeps a block added since note_get, and needs no new read after its own change', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('latenote'), 'Late note');
+  assert.equal((await person('note_get', { note_id: doc.id })).isError, false);
+  for (const content of ['First\n\nSecond', 'Third\n\nFourth']) {
+    const updated = await person('note_update', { note_id: doc.id, content });
+    assert.equal(updated.isError, false, updated.text);
+    assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), content.split('\n\n'));
+  }
+  await writeDocument({
+    orgId: fx.orgId, documentId: doc.id, actor: { kind: 'user', userId: member2 }, reason: 'import',
+    mutate: (live) => {
+      const added = new Y.XmlElement('paragraph');
+      added.setAttribute('id', token('noteadded'));
+      added.insert(0, [new Y.XmlText('Typed')]);
+      live.getXmlFragment('default').push([added]);
+    },
+  });
+  const refused = await person('note_update', { note_id: doc.id, content: 'Fifth' });
+  assert.equal(refused.isError, true, refused.text);
+  assert.deepEqual((await blocks(doc.id)).map(([, body]) => body), ['Third', 'Fourth', 'Typed']);
 });

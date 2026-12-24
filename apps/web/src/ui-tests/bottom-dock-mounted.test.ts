@@ -1130,6 +1130,45 @@ for (const thread of [false, true]) test(`F, 390×844, ${thread ? 'a thread of o
   } finally { await f.close(); }
 });
 
+// F2: a reply can be half a pixel high (one with a file card is). The browser rounds how far a list scrolls, so at the
+// end of such a list the place and the content differ by a part of a pixel. Making room for a card must not answer that
+// with more room, and the list's end with more scrolling, on and on: the replies left the panel by themselves (171).
+for (const shape of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) test(`F2, ${shape.width}×${shape.height}: a thread with a half-pixel reply stays where it is while cards come and go`, async () => {
+  const f = await open(shape, { long: true, thread: true });
+  try {
+    await f.page.addStyleTag({ content: '[data-thread-reply="reply-12"] { padding-bottom: 0.5px; }' });
+    await frames(f.page);
+    const list = () => f.page.getByText('The last reply').last().evaluate((element: Element) => {
+      const box = element.closest('.overflow-y-auto') as HTMLElement;
+      const said = element.getBoundingClientRect();
+      const shown = box.getBoundingClientRect();
+      return { inView: said.top >= shown.top - 0.5 && said.bottom <= shown.bottom + 0.5, high: box.firstElementChild!.getBoundingClientRect().height % 1, room: parseFloat(getComputedStyle(box).paddingBottom) || 0, bottom: said.bottom };
+    });
+    // Room made for one frame is enough for the list to be scrolled into it, and then it stays: count that as well.
+    await f.page.getByText('The last reply').last().evaluate((element: Element) => {
+      const box = element.closest('.overflow-y-auto') as HTMLElement;
+      (window as any).__most = 0;
+      new MutationObserver(() => { (window as any).__most = Math.max((window as any).__most, parseFloat(box.style.paddingBottom) || 0); }).observe(box, { attributes: true, attributeFilter: ['style'] });
+    });
+    const before = await list();
+    assert.ok(before.inView && before.high > 0.1 && before.high < 0.9, `at its end, with a part of a pixel: ${JSON.stringify(before)}`);
+    for (let round = 1; round <= 3; round++) {
+      await f.page.evaluate(() => (window as any).__show({ alerts: 1 }));
+      await f.page.locator('[data-notification-toasts-top] [data-notification-toast]').waitFor();
+      for (let i = 0; i < 20; i++) await frames(f.page);
+      const during = await list();
+      assert.ok(during.inView && during.room <= 1 && Math.abs(during.bottom - before.bottom) <= 1, `card ${round} up: ${JSON.stringify({ before, during })}`);
+      await f.page.evaluate(() => (window as any).__show({ alerts: 0 }));
+      await f.page.locator('[data-notification-toasts-top] [data-notification-toast]').waitFor({ state: 'detached' });
+      for (let i = 0; i < 10; i++) await frames(f.page);
+      const after = await list();
+      assert.ok(after.inView && after.room <= 1 && Math.abs(after.bottom - before.bottom) <= 1, `card ${round} gone: ${JSON.stringify({ before, after })}`);
+    }
+    assert.equal(await f.page.evaluate(() => (window as any).__most), 0, 'the list is long enough by itself: no room was made at any time');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 // G: a dialog (or the search, or the phone's menu) opened over the header while a card stands under it changes
 // nothing: the same card stays (not drawn again, so not announced again, and focus in it would stay), its time goes on.
 test('G, 390×844: a dialog over the header leaves the card as it is: the same card, its time going on, nothing announced again', async () => {

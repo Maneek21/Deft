@@ -6,7 +6,7 @@ import { messages, tasks, wikiPages } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
-import { liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
+import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../calendar-event-visibility.js';
 import { readableSpaceSql } from '../../../space-membership.js';
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { humanModuleActor, getModuleRecord } from '../../../module-service.js';
@@ -125,8 +125,17 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
              ('/calendar?event=' || events.id) AS url,
              COALESCE(events.timestamp, events.created_at) AS updated_at
       FROM events
-      WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
-        AND (lower(COALESCE(events.title, '')) LIKE ${pattern} OR lower(COALESCE(events.body, '')) LIKE ${pattern})
+      WHERE events.id IN (
+        -- A repeating event is one result: its next date, or its last one.
+        SELECT DISTINCT ON (series) id FROM (
+          SELECT events.id, events.timestamp < (now() AT TIME ZONE 'UTC') AS past, ${eventDistanceSql} AS distance,
+                 COALESCE(CASE WHEN events.source = 'ics' THEN (events.metadata->>'ics_subscription_id') || ':' || (events.metadata->>'ics_uid') END, events.id) AS series
+          FROM events
+          WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
+            AND (lower(COALESCE(events.title, '')) LIKE ${pattern} OR lower(COALESCE(events.body, '')) LIKE ${pattern})
+        ) matches
+        ORDER BY series, past, distance
+      )
       ORDER BY events.timestamp DESC NULLS LAST, events.created_at DESC
       LIMIT ${limit}
     `);

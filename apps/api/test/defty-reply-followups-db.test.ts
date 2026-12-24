@@ -60,6 +60,7 @@ after(async () => {
   if (seeded && client) {
     for (const org of [orgId, otherOrgId]) {
       await client.query('DELETE FROM job_queue WHERE org_id=$1', [org]);
+      await client.query('DELETE FROM notifications WHERE org_id=$1', [org]);
       await client.query('DELETE FROM notes WHERE org_id=$1', [org]);
       await client.query('DELETE FROM messages WHERE org_id=$1', [org]);
       await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);

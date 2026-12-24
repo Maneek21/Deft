@@ -76,6 +76,7 @@ async function withFixture(run: (f: Fixture) => Promise<void>) {
   } finally {
     try {
       await client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM wiki_links WHERE org_id = $1', [orgId]);
       await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]);
       await client.query('DELETE FROM org_members WHERE org_id = $1', [orgId]);
       await client.query('DELETE FROM orgs WHERE id = $1', [orgId]);
@@ -291,5 +292,62 @@ test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, 
     assert.equal(byId.get(nullTagsDecisionId), true, 'unreversed decision with NULL tags must still decay');
     assert.equal(byId.get(reactivatedDecisionId), true, 'reactivated decision that later drops below 0.3 must decay');
     assert.equal(byId.get(boundaryFactId), false, 'page at confidence 0.3 boundary must not decay');
+  });
+});
+
+test('a contradiction entry has the time the pages were read, not the time the model answered', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    const author = randomUUID();
+    await f.client.query("INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, 'Author', 'human', false, true)", [author, `${author}@wiki-lint.test`]);
+    await f.client.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)", [randomUUID(), f.orgId, author]);
+    const open = await insertWikiPage(f, { type: 'fact', title: 'Office hours', confidence: 0.9 });
+    const own = await insertWikiPage(f, { type: 'fact', title: 'Notes', confidence: 0.9 });
+    await f.client.query("UPDATE wiki_pages SET scope = 'user', user_id = $2 WHERE id = $1", [own, author]);
+    await f.client.query('INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id) VALUES ($1, $2, $3, $4)', [randomUUID(), f.orgId, open, own]);
+    await f.client.query('UPDATE orgs SET ai_config = $2::jsonb WHERE id = $1', [f.orgId, JSON.stringify({
+      ai_models: { extract: { provider: 'ollama', model: 'made-up', baseUrl: 'http://model.test' } },
+    })]);
+    f.app.route('/api/wiki', wikiRoutes);
+    const told = async () => {
+      const answers = await Promise.all(['contradictions', 'log', 'doctor'].map((path) => f.app.request(`/api/wiki/${path}`)));
+      assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200]);
+      return (await Promise.all(answers.map((answer) => answer.text()))).join('\n');
+    };
+    /** Runs the check with a model that says `description` after `meanwhile` has happened. */
+    const lint = async (description: string, meanwhile: () => Promise<unknown>) => {
+      let asked = 0;
+      const realFetch = globalThis.fetch;
+      const stub = mock.method(globalThis, 'fetch', (async (input: any, init?: any) => {
+        if (!String(input?.url ?? input).startsWith('http://model.test/')) return realFetch(input, init);
+        asked++;
+        await meanwhile();
+        return new Response(JSON.stringify({ message: { content: JSON.stringify([{ pair: 1, page_a: 'a', page_b: 'b', description }]) } }), { status: 200 });
+      }) as typeof fetch);
+      try {
+        await runWikiLintForOrg(f.orgId);
+      } finally {
+        stub.mock.restore();
+      }
+      assert.equal(asked, 1);
+      const written = await f.client.query("SELECT count(*)::int AS n FROM wiki_ops_log WHERE org_id = $1 AND details->>'description' = $2", [f.orgId, description]);
+      assert.equal(written.rows[0].n, 1);
+    };
+
+    // The page gets other readers while the model is asked, as wiki_update does it.
+    await lint('First clash', async () => {
+      await f.client.query("UPDATE wiki_pages SET scope = 'org', version = 2 WHERE id = $1", [own]);
+      await f.client.query("INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by) VALUES ($1, $2, 'update', $3, $4::jsonb, $5)",
+        [randomUUID(), f.orgId, own, JSON.stringify({ changed_fields: ['scope'], previous_version: 1, version: 2 }), author]);
+    });
+    assert.ok(!(await told()).includes('First clash'));
+    await lint('Second clash', async () => {});
+    assert.ok((await told()).includes('Second clash'), 'what is found afterwards is told');
+
+    await f.client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [f.orgId]);
+    await f.client.query('DELETE FROM wiki_links WHERE org_id = $1', [f.orgId]);
+    await f.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [f.orgId]);
+    await f.client.query('DELETE FROM org_members WHERE user_id = $1', [author]);
+    await f.client.query('DELETE FROM users WHERE id = $1', [author]);
   });
 });

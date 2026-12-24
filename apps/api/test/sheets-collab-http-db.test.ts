@@ -40,8 +40,10 @@ import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import {
+  collabFrames,
   connectCollab,
   pollUntil,
+  rawCollab,
   startCollabTestServer,
   tokenFor,
   type CollabTestServer,
@@ -249,6 +251,41 @@ test('pre-apply collab validation rejects disallowed root keys and malformed Col
     } finally {
       rogueRootClient.destroy();
       observer.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('every item of an update holds at least one element, in documents and sheets', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const named = (name: string) => [name.length, ...Buffer.from(name)];
+    /** One client's section with one item in the root type `root`. */
+    const oneItem = (info: number, root: string, content: number[]) => Uint8Array.from([1, 1, 90, 0, info, 1, ...named(root), ...content, 0]);
+    const cases = [
+      { kind: 'document', empty: oneItem(4, 'document', [0]), filled: oneItem(4, 'document', named('a')) },
+      { kind: 'spreadsheet', empty: oneItem(8, SHEET_YDOC_KEYS.rows, [0]), filled: oneItem(8, SHEET_YDOC_KEYS.rows, [1, 119, ...named('rAdded01')]) },
+    ];
+    for (const { kind, empty, filled } of cases) {
+      const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind, title: 'Whole Items' });
+      assert.equal(createRes.status, 201);
+      const { document: doc } = (await createRes.json()) as { document: { id: string } };
+      const observer = connectCollab({ url: srv!.url, documentId: doc.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+      const editors = [rawCollab(srv!.url), rawCollab(srv!.url)];
+      const itemsOf90 = () => observer.ydoc.store.clients.get(90)?.length ?? 0;
+      try {
+        await observer.waitSynced();
+        for (const editor of editors) await editor.authenticate(`doc:${doc.id}`, await tokenFor(fx!.people.admin, fx!.orgId));
+        editors[0]!.send(collabFrames.update(`doc:${doc.id}`, empty));
+        assert.equal((await editors[0]!.closed(3000)).code, 4413, kind);
+        assert.equal(itemsOf90(), 0, kind);
+        editors[1]!.send(collabFrames.update(`doc:${doc.id}`, filled));
+        await pollUntil(() => itemsOf90() === 1, `the ${kind} takes the item with an element`);
+      } finally {
+        for (const editor of editors) editor.ws.terminate();
+        observer.destroy();
+      }
     }
     await collabStateForTest().unloadIdle(5000);
   });

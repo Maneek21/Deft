@@ -54,10 +54,15 @@ export function readChatDraft(key: string | null): JSONContent | null {
 // session, null after any sign-out. A save still pending for anyone else is refused.
 let owner: string | null = null;
 
+/** Whether this draft belongs to the person whose session is confirmed now. */
+export function mayWriteChatDraft(key: string): boolean {
+  return Boolean(owner && key.startsWith(owner));
+}
+
 /** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
 export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): void {
   const store = tabStorage();
-  if (!key || !store || (doc && !(owner && key.startsWith(owner)))) return;
+  if (!key || !store || (doc && !mayWriteChatDraft(key))) return;
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
     if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) return store.removeItem(key);

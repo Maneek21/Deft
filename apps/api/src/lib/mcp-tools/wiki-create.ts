@@ -932,6 +932,8 @@ export async function executeWikiUpdate(
       if (changedFields.length === 0) {
         refuse('wiki_update: no valid changed fields in patch');
       }
+      // New readers get the page as it is now. The log entry below starts its history here (firstReadableWikiVersionSql).
+      if (changedFields.includes('scope') || changedFields.includes('space_id')) update.previous_content = null;
 
       let sourceMessageExcerpt: string | null = null;
       let sourceSpaceId = wikiUpdateSourceSpaceId(args, existingPage);

@@ -41,6 +41,11 @@ function ownerCondition(viewerUserId: string | typeof agentEmployees.user_id): S
   )))`;
 }
 
+/** How far an event is from now, in seconds. A repeating event has a row for
+ * each date up to a year ahead (workers/handlers/ics-sync.ts), so a read that
+ * takes a limited number of events takes the nearest ones. */
+export const eventDistanceSql: SQL = sql`abs(extract(epoch FROM ${events.timestamp} - (now() AT TIME ZONE 'UTC')))`;
+
 /** Use for a host-authenticated human or native Defty caller. A stale or
  * removed organization membership cannot read private calendar content. */
 export function liveHumanCalendarEventCondition(orgId: string, userId: string): SQL {

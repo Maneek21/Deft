@@ -70,12 +70,13 @@ import {
 } from './defty-audience.js';
 import { createDocumentInputForStorage, editDocumentInputForStorage, storableRef } from './document-audience.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
+import { deftyReader, withAgentRead } from './document-agent-reads.js';
 import { applyOpsToJson, type DocumentEditOp } from './document-edit.js';
 import {
   agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
 import {
-  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
+  changedSinceReadReply, DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
@@ -105,6 +106,9 @@ export class DocumentWriteStopped extends Error {}
 
 /** An agent employee's edit_document call on Defty's chat path (fix round 2): its edits go through its own connection. */
 export const EMPLOYEE_EDIT_REFUSAL = 'This agent edits documents through its own connection, not on someone\'s behalf.';
+
+/** An edit whose `read_id` is unknown, too old, or of another document. */
+const READ_NOT_KEPT_COPY = 'The read this edit names is no longer kept. Read the document again, then send the edit with the new read_id.';
 
 /** The most operations one edit may carry. */
 const MAX_EDIT_OPS = 200;
@@ -165,7 +169,8 @@ export function chatEditLanding(input: EditLandingInput, params: unknown): ChatE
 // ---------------------------------------------------------------------------
 // The call
 
-export type EditDocumentCall = { documentId: string; ops: DocumentEditOp[]; summary: string; mode: unknown };
+/** `readId`: the read the edit was made from (`read_id`, lib/document-agent-reads.ts), when the call names one. */
+export type EditDocumentCall = { documentId: string; ops: DocumentEditOp[]; summary: string; mode: unknown; readId: string | null };
 export type WriteSheetCellsCall = { documentId: string; ops: SheetEditOp[]; summary: string; mode: unknown };
 
 /** The operations when every entry is one of M4's DocumentEditOp shapes, else null. */
@@ -191,7 +196,8 @@ export function parseEditDocumentInput(input: unknown): EditDocumentCall | null 
   const summary = typeof input.summary === 'string' ? input.summary.trim().slice(0, MAX_SUMMARY) : '';
   const ops = editOpsOf(input.ops);
   if (!documentId || !summary || !ops) return null;
-  return { documentId, ops, summary, mode: input.mode };
+  const readId = typeof input.read_id === 'string' && input.read_id.trim() ? input.read_id.trim() : null;
+  return { documentId, ops, summary, mode: input.mode, readId };
 }
 
 /** The model's write_sheet_cells / sheet_write_cells arguments, checked: null when malformed. */
@@ -311,7 +317,10 @@ export type DocumentEditDecision =
   | {
     kind: 'direct' | 'suggest';
     landing: Exclude<ChatEditLanding, { landing: 'refuse' }>;
+    /** Its operations carry what the agent read (lib/document-edit.ts, `read`). */
     call: EditDocumentCall;
+    /** Tells the agent's read what this edit wrote, once it is in. */
+    onWritten: (agentBlocks: ReadonlyMap<string, JSONContent>) => void;
     title: string;
     /** The action's params (rule C4). */
     actionParams: { document_id: string; summary: string };
@@ -343,11 +352,13 @@ const refusal = (reason: keyof typeof EDIT_REFUSAL_COPY): DocumentEditDecision =
  * (else `agent_cannot_edit`) with its own grants, before anything else; an
  * asker who can't open it is then `asker_cannot_edit`. `trustCeiling` lowers
  * the trust read (the employee's credential); `personOwnCall` reads the
- * mode as a person's own (personRequestOverrideOf).
+ * mode as a person's own (personRequestOverrideOf). `reader` is who the
+ * document was read for (lib/document-agent-reads.ts): what people changed
+ * since is kept, and an edit to the same words is refused.
  */
 export async function decideDocumentEdit(i: {
   orgId: string; askerId: string; agentEmployeeId?: string | null; background: boolean; input: unknown; askerMessageText: string | null;
-  agentUserId?: string | null; trustCeiling?: TrustLevel | null; personOwnCall?: boolean;
+  agentUserId?: string | null; trustCeiling?: TrustLevel | null; personOwnCall?: boolean; reader?: string;
 }): Promise<DocumentEditDecision> {
   if (i.background) return refusal('unprompted');
   const call = parseEditDocumentInput(i.input);
@@ -402,16 +413,21 @@ export async function decideDocumentEdit(i: {
 
   const content = await liveDocumentJson(i.orgId, call.documentId);
   if (!content) return { kind: 'refuse', reply: { error: 'This document can\'t be edited right now', code: 'INVALID_CONTENT' } };
-  const preview = applyOpsToJson(content, call.ops);
+  const read = withAgentRead({
+    reader: i.reader ?? deftyReader(i.askerId, null), orgId: i.orgId, documentId: call.documentId, readId: call.readId, ops: call.ops, current: content,
+  });
+  if (!read) return { kind: 'refuse', reply: { error: READ_NOT_KEPT_COPY, code: 'READ_AGAIN' } };
+  const preview = applyOpsToJson(content, read.ops);
   if (preview.missingBlockIds.length > 0) {
     return { kind: 'refuse', reply: {
       error: 'Some blocks this edit names are not in the document. Read it again for the current block ids.',
       code: 'BLOCK_NOT_FOUND', block_ids: preview.missingBlockIds,
     } };
   }
+  if (preview.conflictBlockIds.length > 0) return { kind: 'refuse', reply: changedSinceReadReply(preview.conflictBlockIds) };
   if (preview.changedBlockIds.length === 0) return { kind: 'refuse', reply: { error: 'This edit changes nothing', code: 'VALIDATION_ERROR' } };
   return {
-    kind: landing.landing, landing, call, title: doc.title,
+    kind: landing.landing, landing, call: { ...call, ops: read.ops }, onWritten: read.wrote, title: doc.title,
     actionParams: { document_id: call.documentId, summary: call.summary },
   };
 }
@@ -821,7 +837,11 @@ export async function runDocumentEditCall(i: {
 }
 
 /** A call on one edit path: runDocumentEditCall's input, with the path (M8; Defty's chat exception when absent) and optional `sheetMode`. */
-type EditCall = Parameters<typeof runDocumentEditCall>[0] & { path?: EditPath; sheetMode?: true };
+type EditCall = Parameters<typeof runDocumentEditCall>[0] & {
+  path?: EditPath; sheetMode?: true;
+  /** Who the document was read for (lib/document-agent-reads.ts); Defty in this conversation when absent. */
+  reader?: string;
+};
 
 /**
  * Runs one `write_sheet_cells` call Defty made in a chat through the exact
@@ -887,12 +907,14 @@ export async function runMcpSheetEditCall(i: {
  */
 export async function runMcpDocumentEditCall(i: {
   orgId: string; askerId: string; input: unknown; askerMessageText: string | null; key: string; path: EditPath;
+  /** Who the document was read for (lib/document-agent-reads.ts). */
+  reader: string;
   executeDirect: typeof ExecuteActionDirectFn; executeExisting: typeof ExecuteActionFn;
 }): Promise<DocumentEditOutcome> {
   const call: EditCall = {
     orgId: i.orgId, askerId: i.askerId, ...(i.path.agentEmployeeId ? { agentEmployeeId: i.path.agentEmployeeId } : {}), background: false,
     input: i.input, askerMessageText: i.askerMessageText, conversationId: null, toolUseId: `mcp:${randomUUID()}`,
-    executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path,
+    executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path, reader: i.reader,
   };
   return runMcpEdit(call, i.key);
 }
@@ -1129,6 +1151,7 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
       agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
     })
     : await decideDocumentEdit({
+      reader: i.reader ?? deftyReader(i.askerId, i.conversationId),
       orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
       agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
     });
@@ -1158,7 +1181,7 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
   // Confirm 2 (S-F3): the writer goes on only while this call owns its action.
   const documentEdit = i.sheetMode
     ? { ops: [] as DocumentEditOp[], sheetOps: decision.call.ops as SheetEditOp[], recheck, owner: i.toolUseId }
-    : { ops: decision.call.ops as DocumentEditOp[], recheck, owner: i.toolUseId };
+    : { ops: decision.call.ops as DocumentEditOp[], recheck, owner: i.toolUseId, ...('onWritten' in decision ? { onWritten: decision.onWritten } : {}) };
   if (decision.kind === 'suggest') {
     // With no request key, the suggestion is made with the reply, as before.
     if (!own) return queue(decision.landing);

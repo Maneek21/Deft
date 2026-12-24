@@ -1,4 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
+import { announceChatMessage } from '../../../announce-chat-message.js';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
@@ -68,6 +69,37 @@ async function findOrCreateHumanDmSpace(ctx: HumanToolContext, otherUserId: stri
   return space!.id;
 }
 
+/**
+ * Tells people about a message this person's app just saved, as the web route
+ * does for a typed one (lib/announce-chat-message.ts). Called after the commit,
+ * inside the idempotent request, so a replay announces nothing. The message is
+ * saved whatever happens here: a failure is logged, never answered. For a room
+ * made just now, the unread signal is also what tells the other person's page
+ * of the room (web hooks/use-live-unread.ts).
+ */
+async function announceSavedMessage(
+  ctx: HumanToolContext, message: typeof messages.$inferSelect, typedContent: string, mentionedUserIds: string[],
+): Promise<void> {
+  try {
+    const [space] = await db.select({ is_archived: spaces.is_archived }).from(spaces)
+      .where(and(eq(spaces.id, message.space_id), eq(spaces.org_id, ctx.org_id))).limit(1);
+    // The web route takes no message in an archived room, so nobody hears of one.
+    if (!space || space.is_archived) return;
+    const [sender] = await db.select({ name: users.name, avatar_url: users.avatar_url, kind: users.kind })
+      .from(users).where(eq(users.id, ctx.user_id)).limit(1);
+    await announceChatMessage({
+      orgId: ctx.org_id, spaceId: message.space_id, senderId: ctx.user_id, senderName: sender?.name,
+      message: {
+        ...message, user_name: sender?.name, user_avatar: sender?.avatar_url, user_kind: sender?.kind,
+        reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], files: [],
+      },
+      typedContent, content: message.content, parentId: message.parent_id, mentionedUserIds,
+    });
+  } catch {
+    console.error('[mcp] a saved chat message could not be announced');
+  }
+}
+
 /** A message-write replay proves the write, not permission to read its old body. */
 async function currentMessageWriteResult(result: ToolResult, ctx: HumanToolContext): Promise<ToolResult> {
   if (result.isError) return result;
@@ -110,10 +142,11 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
     }
     // Same mention normalisation as the web route, before storage and the wake decision.
     const content = await normalizeChatMentions(ctx.org_id, rawContent, ctx.user_id);
+    const mentionedUserIds = await resolveMentionedUserIds(content, ctx.org_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId, content, parentId,
-      mentionedUserIds: reply ? [reply.userId] : await resolveMentionedUserIds(content, ctx.org_id),
+      mentionedUserIds: reply ? [reply.userId] : mentionedUserIds,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
@@ -130,7 +163,6 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       await saveReceipt(tx, receipt);
       return { row: inserted, receipt };
     });
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
     await dispatchAgentEmployeeMessage({
       messageId: row!.id,
       spaceId,
@@ -141,6 +173,9 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
       parentId,
       targets: agentTargets,
     });
+    await announceSavedMessage(ctx, row!, rawContent, mentionedUserIds);
+    // After the message itself, so Defty's no-provider answer is shown below it.
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
     return receipt;
   });
   return currentMessageWriteResult(result, ctx);
@@ -224,10 +259,11 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       targetKind = 'dm';
     }
 
+    const mentionedUserIds = await resolveMentionedUserIds(content, ctx.org_id);
     // A08: wake Defty under exactly the web route's conditions (lib/defty-wake.ts).
     const deftyWakeInput = {
       orgId: ctx.org_id, userId: ctx.user_id, spaceId: spaceId!, content, parentId,
-      mentionedUserIds: reply ? [reply.userId] : await resolveMentionedUserIds(content, ctx.org_id),
+      mentionedUserIds: reply ? [reply.userId] : mentionedUserIds,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
     const agentTargets = await resolveAgentEmployeeMessageTargets({ ...deftyWakeInput, actorUserId: ctx.user_id });
@@ -252,8 +288,6 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       await saveReceipt(tx, receipt);
       return { row: inserted, receipt };
     });
-    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
-
     await dispatchAgentEmployeeMessage({
       messageId: row!.id,
       spaceId: spaceId!,
@@ -264,6 +298,9 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
       parentId,
       targets: agentTargets,
     });
+    await announceSavedMessage(ctx, row!, rawContent, mentionedUserIds);
+    // After the message itself, so Defty's no-provider answer is shown below it.
+    await finishDeftyWake(deftyWakeOutcome, { ...deftyWakeInput, messageId: row!.id });
 
     return receipt;
   });

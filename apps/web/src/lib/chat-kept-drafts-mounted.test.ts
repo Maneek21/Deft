@@ -243,7 +243,7 @@ test('coming back while the send is still in flight shows no copy to send twice,
   }
 });
 
-test('nothing changes the box while a send is in flight, so an accepted send is never offered again', async () => {
+test('what is put in the box while a send is in flight is the next message, and the accepted one is never offered again', async () => {
   const { context, tab } = await openTab();
   try {
     await load(tab);
@@ -254,13 +254,18 @@ test('nothing changes the box while a send is in flight, so an accepted send is 
     await tab.waitForFunction(() => typeof (window as any).__release === 'function');
     // What the emoji button, a mention pick or a format toggle does: a command, not typing.
     await tab.evaluate(() => (document.querySelector('.deft-editor') as any).editor.chain().insertContent(' 🎉').run());
-    assert.equal(await text(tab), 'Shuttle leaves at five', 'the box is unchanged while the send is in flight');
+    assert.equal(await text(tab), '🎉', 'the sent text has left the box');
     await tab.evaluate(() => (window as any).__release(true));
     await tab.waitForFunction(() => (window as any).__sent.length === 1);
-    assert.equal(await text(tab), '', 'accepted: the box is cleared');
+    assert.deepEqual(await tab.evaluate(() => (window as any).__sent), ['Shuttle leaves at five'], 'nothing is added to the message being sent');
+    assert.equal(await text(tab), '🎉', 'accepted: only the newer text is there');
     await show(tab, 'channelB');
     await show(tab, 'channelA');
-    assert.equal(await text(tab), '', 'and nothing comes back');
+    assert.equal(await text(tab), '🎉', 'and the sent text does not come back');
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.press('Control+A');
+    await tab.keyboard.press('Delete');
+    await show(tab, 'channelB');
     assert.deepEqual(await drafts(tab), []);
   } finally {
     await context.close();

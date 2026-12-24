@@ -25,6 +25,15 @@
 // When an id the operations name isn't there, the whole edit is refused
 // (DocumentEditRefused, BLOCK_NOT_FOUND, with the ids) and nothing is written.
 //
+// People keep typing between an agent's reading and its writing. An operation
+// can carry the block as the agent read it (`read`, set by
+// lib/document-agent-reads.ts, never by the agent). When the block is still
+// that, the operation applies as written; when it changed since, only the
+// agent's own changes go into it as it is now (lib/document-edit-merge.ts).
+// When both changed the same words, or the agent deletes a block that changed
+// or that it never read, the whole edit is refused (CHANGED_SINCE_READ, with
+// the ids) and nothing is written.
+//
 // Credit: in the write's own transaction, an `agent` version by the asker,
 // with the agent and the action id, and edit_details { action_id,
 // agent_user_id, asker_user_id, summary, changed_block_ids, before (each
@@ -89,6 +98,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
+import { mergeAgentBlock } from './document-edit-merge.js';
 import { checkedBlockDocument, EDIT_TOTAL_CELLS, idsIn, planBlock } from './document-edit-text.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
@@ -97,16 +107,24 @@ import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = typeof db | Tx;
 
+/** `read`: the block as the agent read it, null when what it read didn't have it, absent when that isn't known. */
 export type DocumentEditOp =
-  | { op: 'replace'; block_id: string; markdown: string }
+  | { op: 'replace'; block_id: string; markdown: string; read?: JSONContent | null }
   | { op: 'insert_after'; block_id: string; markdown: string }
   | { op: 'append'; markdown: string }
-  | { op: 'delete'; block_id: string };
+  | { op: 'delete'; block_id: string; read?: JSONContent | null };
 
-/** BLOCK_NOT_FOUND: blocks the operations name aren't in the document (`blockIds`); nothing was written. */
+/** What an agent is told when people changed the words its edit changes (the header). */
+export const CHANGED_SINCE_READ_COPY = 'Someone changed this text after you read it, so nothing was changed. Read the document again, then make your edit to the text it has now.';
+
+/**
+ * BLOCK_NOT_FOUND: blocks the operations name aren't in the document;
+ * CHANGED_SINCE_READ: blocks people changed where the edit does (the header).
+ * `blockIds` are the blocks; nothing was written.
+ */
 export class DocumentEditRefused extends Error {
-  constructor(readonly code: 'BLOCK_NOT_FOUND', readonly blockIds: string[]) {
-    super('Some blocks the edit names are not in the document');
+  constructor(readonly code: 'BLOCK_NOT_FOUND' | 'CHANGED_SINCE_READ', readonly blockIds: string[]) {
+    super(code === 'BLOCK_NOT_FOUND' ? 'Some blocks the edit names are not in the document' : CHANGED_SINCE_READ_COPY);
   }
 }
 
@@ -166,10 +184,16 @@ function blocksOf(markdown: string): JSONContent[] {
  * there (each once, in order); those operations are skipped. A block this
  * edit added can't be named. With `idSeed`, new ids are the same on every
  * call; with `selectedBlockIds`, only the changes to those blocks are made.
+ * `prepare` is applied to each block the Markdown gives. An operation whose
+ * block changed since the agent read it (`read`) is merged, or skipped and
+ * its block listed in `conflictBlockIds` (the header). `agentBlocks` are the
+ * blocks as the agent wrote them, by id, without what people added.
  * `json` is not changed.
  */
-export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: { idSeed?: string; selectedBlockIds?: readonly string[] } = {}):
-  { json: JSONContent; changedBlockIds: string[]; before: Record<string, JSONContent | null>; missingBlockIds: string[] } {
+export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[],
+  opts: { idSeed?: string; selectedBlockIds?: readonly string[]; prepare?: (node: JSONContent) => JSONContent } = {}):
+  { json: JSONContent; changedBlockIds: string[]; before: Record<string, JSONContent | null>; missingBlockIds: string[];
+    conflictBlockIds: string[]; agentBlocks: Map<string, JSONContent> } {
   const original = json.content ?? [];
   const originalById = new Map<string, JSONContent>();
   for (const node of original) {
@@ -183,6 +207,10 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: {
   const before = new Map<string, JSONContent | null>();
   const changed: string[] = [];
   const missing: string[] = [];
+  const conflicts = new Set<string>();
+  const agentBlocks = new Map<string, JSONContent>();
+  const prepare = opts.prepare ?? ((node: JSONContent) => node);
+  const written = (markdown: string) => blocksOf(markdown).map(prepare);
   /** The last block this edit put after each anchor, so the next insert after it follows. */
   const lastAfter = new Map<string, string>();
 
@@ -212,6 +240,7 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: {
       const id = freshId(opIndex, firstN + k);
       if (!keep(id)) return;
       working.splice(at, 0, withId(node, id));
+      agentBlocks.set(id, node);
       at += 1;
       mark(id, null);
       last = id;
@@ -221,7 +250,7 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: {
 
   ops.forEach((op, opIndex) => {
     if (op.op === 'append') {
-      insertAt(working.length, blocksOf(op.markdown), opIndex, 0);
+      insertAt(working.length, written(op.markdown), opIndex, 0);
       return;
     }
     const at = indexOf(op.block_id);
@@ -230,17 +259,29 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: {
       return;
     }
     const was = originalById.get(op.block_id)!;
+    // What the agent knows the block to be: what an earlier operation of this edit wrote, or what it read.
+    const known = op.op === 'insert_after' ? undefined : agentBlocks.get(op.block_id) ?? op.read;
     if (op.op === 'delete') {
       if (!keep(op.block_id)) return;
+      if (known === null || (known && blockHash(known) !== blockHash(working[at]!))) {
+        conflicts.add(op.block_id);
+        return;
+      }
       working.splice(at, 1);
       mark(op.block_id, was);
       return;
     }
-    const nodes = blocksOf(op.markdown);
+    const nodes = written(op.markdown);
     if (op.op === 'replace') {
       const [first, ...rest] = nodes;
       if (first && keep(op.block_id)) {
-        working[at] = withId(first, op.block_id);
+        const next = known === undefined ? first : known && mergeAgentBlock(known, first, working[at]!, prepare);
+        if (!next) {
+          conflicts.add(op.block_id);
+          return;
+        }
+        working[at] = withId(next, op.block_id);
+        agentBlocks.set(op.block_id, first);
         mark(op.block_id, was);
       }
       const last = insertAt(at + 1, rest, opIndex, 1);
@@ -253,7 +294,10 @@ export function applyOpsToJson(json: JSONContent, ops: DocumentEditOp[], opts: {
     if (last) lastAfter.set(op.block_id, last);
   });
 
-  return { json: { ...json, content: working }, changedBlockIds: changed, before: Object.fromEntries(before), missingBlockIds: missing };
+  return {
+    json: { ...json, content: working }, changedBlockIds: changed, before: Object.fromEntries(before), missingBlockIds: missing,
+    conflictBlockIds: [...conflicts], agentBlocks,
+  };
 }
 
 /**
@@ -437,16 +481,19 @@ function updateHighlights(doc: Y.Doc, change: (current: AgentHighlight[]) => Age
 }
 
 /**
- * The changed blocks with F15's tool-image rule (M7 consult O-F10): each
- * image names the file the editor would read it as, and one the edit may
- * not show (`keep`) becomes the "Image not available" placeholder.
+ * One block with F15's tool-image rule (M7 consult O-F10): each image names
+ * the file the editor would read it as, and one the edit may not show
+ * (`keep`) becomes the "Image not available" placeholder.
  */
+const withBlockImages = (node: JSONContent, keep: ReadonlySet<string>) => replaceImagesExcept(withInferredImageFileIds(node), keep) as JSONContent;
+
+/** The changed blocks of an accepted suggestion with that rule. */
 function withEditImages<R extends { json: JSONContent; changedBlockIds: string[] }>(result: R, keep: ReadonlySet<string>): R {
   const changed = new Set(result.changedBlockIds);
   const content = (result.json.content ?? []).map((node) => {
     const id = idOf(node);
     if (id === null || !changed.has(id)) return node;
-    const shown = replaceImagesExcept(withInferredImageFileIds(node), keep) as JSONContent;
+    const shown = withBlockImages(node, keep);
     // A block that was an image becomes the placeholder paragraph, keeping the block's id.
     return idOf(shown) === id ? shown : { ...shown, attrs: { ...(shown.attrs ?? {}), id } };
   });
@@ -478,15 +525,27 @@ function editInDoc(doc: Y.Doc, i: {
   fromProposal?: JSONContent;
   /** The images the edit may show (editImagesInTx); every other image in a changed block becomes the placeholder. */
   keepImages?: ReadonlySet<string>;
+  /** Given the blocks as the agent wrote them (applyOpsToJson's `agentBlocks`), for a direct edit. */
+  onAgentBlocks?: (blocks: ReadonlyMap<string, JSONContent>) => void;
 }): EditDetails {
   const current = contentOf(doc);
   // An accepted suggestion applies its reviewed result block by block; a direct edit runs the operations.
-  const applied = i.fromProposal
-    ? applyProposalToJson(current, i.fromProposal, i.selectedBlockIds ?? [])
-    : applyOpsToJson(current, i.ops, { idSeed: i.actionId, selectedBlockIds: i.selectedBlockIds });
-  if (applied.missingBlockIds.length > 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', applied.missingBlockIds);
-  if (applied.changedBlockIds.length === 0 && i.fromProposal) throw new DocumentEditRefused('BLOCK_NOT_FOUND', []);
-  const result = i.keepImages ? withEditImages(applied, i.keepImages) : applied;
+  let result: ReturnType<typeof applyProposalToJson>;
+  if (i.fromProposal) {
+    const applied = applyProposalToJson(current, i.fromProposal, i.selectedBlockIds ?? []);
+    if (applied.changedBlockIds.length === 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', []);
+    result = i.keepImages ? withEditImages(applied, i.keepImages) : applied;
+  } else {
+    // The image rule is for what the agent wrote: images people added since it read stay.
+    const keep = i.keepImages;
+    const applied = applyOpsToJson(current, i.ops, {
+      idSeed: i.actionId, selectedBlockIds: i.selectedBlockIds, ...(keep ? { prepare: (node: JSONContent) => withBlockImages(node, keep) } : {}),
+    });
+    if (applied.missingBlockIds.length > 0) throw new DocumentEditRefused('BLOCK_NOT_FOUND', applied.missingBlockIds);
+    if (applied.conflictBlockIds.length > 0) throw new DocumentEditRefused('CHANGED_SINCE_READ', applied.conflictBlockIds);
+    i.onAgentBlocks?.(applied.agentBlocks);
+    result = applied;
+  }
   // Replacing the placeholder in an empty fragment creates a block. Undo removes it.
   if (!doc.getXmlFragment(DOCUMENT_FRAGMENT).length) {
     for (const id of result.changedBlockIds) result.before[id] = null;
@@ -566,6 +625,8 @@ export type AgentEditWriteOptions = {
    * for the document refuses instead of answering that write as its own).
    */
   beforeAppliedCheck?: (tx: Tx) => Promise<void>;
+  /** A direct edit went in: its blocks as the agent wrote them, by id. Not called for an action already applied. */
+  onWritten?: (agentBlocks: ReadonlyMap<string, JSONContent>) => void;
 };
 
 /**
@@ -573,7 +634,8 @@ export type AgentEditWriteOptions = {
  * the asker's request, as one write through writeDocument. Returns the agent
  * version and the changed block ids; an action already applied returns its
  * version and writes nothing, once the writer's checks have passed. Throws
- * DocumentEditRefused (BLOCK_NOT_FOUND) or the writer's DocumentWriteRefused
+ * DocumentEditRefused (BLOCK_NOT_FOUND, or CHANGED_SINCE_READ for operations
+ * that carry what the agent read) or the writer's DocumentWriteRefused
  * (FORBIDDEN, TOO_LARGE, BUSY, INVALID_CONTENT, and REVISION_CHANGED with
  * `opts.expectedRevision`), having written nothing.
  */
@@ -586,7 +648,9 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
   }
   const summary = i.summary.trim();
-  const outcome: { details: EditDetails | null; versionId: string | null; keepImages: Set<string> } = { details: null, versionId: null, keepImages: new Set() };
+  const outcome: { details: EditDetails | null; versionId: string | null; keepImages: Set<string>; agentBlocks: ReadonlyMap<string, JSONContent> | null } = {
+    details: null, versionId: null, keepImages: new Set(), agentBlocks: null,
+  };
   try {
     await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
       orgId: i.orgId,
@@ -608,7 +672,7 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
       mutate: (doc) => {
         outcome.details = editInDoc(doc, {
           actionId: i.actionId, agentUserId: i.agentUserId, askerId: i.askerId, summary, ops: i.ops, selectedBlockIds: i.selectedBlockIds,
-          fromProposal: opts.fromProposal, keepImages: outcome.keepImages,
+          fromProposal: opts.fromProposal, keepImages: outcome.keepImages, onAgentBlocks: (blocks) => { outcome.agentBlocks = blocks; },
         });
       },
       // The credit commits with the content, or neither does.
@@ -625,6 +689,7 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
     if (error instanceof AlreadyApplied) return error.result;
     throw error;
   }
+  if (outcome.agentBlocks) opts.onWritten?.(outcome.agentBlocks);
   await logAuditEvent({
     orgId: i.orgId, actorType: 'agent', actorId: i.agentUserId, action: 'edit_document', entityType: 'document', entityId: i.documentId,
     metadata: { action_id: i.actionId },
