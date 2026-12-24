@@ -8,12 +8,14 @@ import XCTest
 final class WebViewTests: XCTestCase {
     private var before: Origin?
     private var window: UIWindow?
+    private var server: TinyServer? // It answers for as long as somebody holds it.
 
     override func setUp() async throws { before = Server.saved }
 
     override func tearDown() async throws {
         window?.isHidden = true
         window = nil
+        server = nil
         Server.saved = before
         _ = PendingPage.shared.take()
         Downloads.clearLeftovers()
@@ -42,6 +44,7 @@ final class WebViewTests: XCTestCase {
 
     private func open(_ html: String = TinyServer.Answer().body, _ more: [String: TinyServer.Answer] = [:]) async throws -> (WebViewController, TinyServer) {
         let server = try await TinyServer(more.merging(["/": .init(body: html)]) { $1 })
+        self.server = server
         let controller = WebViewController(origin: Origin(server.address)!)
         show(controller)
         controller.start()
@@ -109,10 +112,11 @@ final class WebViewTests: XCTestCase {
     }
 
     func testAFailedDownloadIsSaid() async throws {
-        let (controller, _) = try await open("<a id=a href=/gone download>file</a>", ["/gone": .init(status: "404 Not Found", body: "no")])
+        let (controller, server) = try await open("<a id=a href=/gone download>file</a>", ["/gone": .init(status: "404 Not Found", body: "no")])
         _ = try await run(controller, "document.getElementById('a').click(); return ''")
         let alert = try await wait("a message") { controller.presentedViewController as? UIAlertController }
         XCTAssertEqual(alert.message, Text.downloadFailed)
+        XCTAssertEqual(server.paths, ["/", "/gone"])
     }
 
     func testFileNames() {
