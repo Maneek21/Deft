@@ -108,35 +108,3 @@ export function SlashCommandAutocomplete({
     </div>
   );
 }
-
-/** Parse time string like "30m", "1h", "2h30m", "tomorrow", "3pm" into milliseconds from now */
-export function parseReminderTime(input: string): { ms: number; label: string } | null {
-  const s = input.trim().toLowerCase();
-
-  // "30m", "20min", "1h", "2h30m"
-  const relMatch = s.match(/^(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?)$/);
-  if (relMatch) {
-    const num = parseInt(relMatch[1]!);
-    const unit = relMatch[2]!.startsWith('h') ? 60 : 1;
-    return { ms: num * unit * 60000, label: `in ${num}${unit === 60 ? 'h' : 'm'}` };
-  }
-
-  // Combined: "1h30m", "2h15m"
-  const combMatch = s.match(/^(\d+)h\s*(\d+)m$/);
-  if (combMatch) {
-    const hours = parseInt(combMatch[1]!);
-    const mins = parseInt(combMatch[2]!);
-    return { ms: (hours * 60 + mins) * 60000, label: `in ${hours}h${mins}m` };
-  }
-
-  // "tomorrow"
-  if (s === 'tomorrow') {
-    const tmr = new Date();
-    tmr.setDate(tmr.getDate() + 1);
-    tmr.setHours(9, 0, 0, 0);
-    return { ms: tmr.getTime() - Date.now(), label: 'tomorrow 9 AM' };
-  }
-
-  // Fallback: default 20 minutes
-  return null;
-}

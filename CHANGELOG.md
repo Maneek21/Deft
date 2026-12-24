@@ -17,6 +17,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
 - Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window. A new status replaces the old one completely, with its end time.
 - Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it. When the person who made the room has left the workspace, any owner can remove guests from it.
+- Struck-through words in a message stay struck through in rooms, threads and forwarded messages.
+- `/remind` reads durations, "tomorrow" and clock times in your profile's time zone, keeps all your words and names the day and time it set. When it does not understand the time, it sets nothing, keeps your text and says what works.
+- A reminder you set always appears in Notifications. The Calendar switch rules meeting notices; Do Not Disturb and quiet hours hold back only the pop-up, sound and browser alert.
+- A reply in a thread has the menu of a message in the room: edit, delete, react, create a task, save, copy link, quote, forward and remind.
 
 ## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
 
