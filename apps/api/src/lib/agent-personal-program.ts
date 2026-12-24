@@ -360,9 +360,9 @@ export const programPolls = {
     }
   },
   /**
-   * True when `changed` found something. After five seconds the program asks
+   * True when `changed` found something. After five seconds, and one last look, the program asks
    * again: a longer hold would leave a dead connection more time to take work.
-   * One failed look is tried again at the next beat; a second in a row ends the wait.
+   * One failed look is tried again at the next beat; a second in a row, or a failed last one, ends the wait.
    */
   async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
     if (stopping || signal.aborted || held.size >= this.limit) return false;
@@ -391,7 +391,7 @@ export const programPolls = {
         failed = false;
         if (found) ending = true;
       } catch (error) {
-        if (failed) {
+        if (failed || ending) {
           ending = true;
           reject(error);
         }
@@ -413,9 +413,9 @@ export const programPolls = {
       held.add(poll);
       beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
       deadline = setTimeout(() => {
+        // Whether this program may still have an answer is looked at once more, unless a look is under way.
+        void check();
         ending = true;
-        // A look that has already started may have seen a question.
-        if (!checking) resolve();
       }, 5000);
       signal.addEventListener('abort', end, { once: true });
       await ready;

@@ -221,6 +221,15 @@ test('two quick changes are told in their order, with their own statuses', async
   assert.equal(await ruleJobs(id), 1);
 });
 
+test('the line in a linked space stands before what was written after the change', async () => {
+  const id = await task();
+  await patch(id, { status: 'done' });
+  await c.query(`INSERT INTO messages(id,org_id,space_id,user_id,content)
+    SELECT $1,$2,$3,$4,'EFX-'||number||' is ready to read' FROM tasks WHERE id=$5`, [randomUUID(), org, space, owner, id]);
+  await drain();
+  assert.deepEqual((await lines(id)).map((line) => line.replace(/^.*EFX-\d+ /, '')), ['status to done', 'is ready to read']);
+});
+
 test('two changes at the same moment queue one job per saved change, in the order saved', async () => {
   const id = await task({ assignee: member });
   await Promise.all([patch(id, { status: 'backlog' }), patch(id, { status: 'cancelled' })]);
@@ -597,6 +606,7 @@ test('a late notice of a task closed, given away or deleted since opens nothing 
       await patch(id, { assignee_id: null }, member);
       await patch(id, { assignee_id: member }, member);
     },
+    'due another day': (id) => patch(id, { due_date: '2027-04-01' }, member),
     deleted: (id) => c.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [id]),
   };
   for (const [name, change] of Object.entries(since)) {

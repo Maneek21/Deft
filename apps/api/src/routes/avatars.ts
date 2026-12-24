@@ -33,7 +33,7 @@ avatarRoutes.get('/:userId/:version', async (c) => {
           .where(and(eq(channelHooks.sender_user_id, users.id), eq(channelHooks.org_id, user.org_id)))),
       ),
     )).limit(1);
-    const picture = avatarPicture(user.org_id, row?.stored, c.req.param('version'));
+    const picture = avatarPicture(user.org_id, c.req.param('userId'), row?.stored, c.req.param('version'));
     if (!picture) return c.json({ error: 'Photo not found', code: 'NOT_FOUND' }, 404);
     return new Response(new Uint8Array(picture.bytes), { headers: {
       'Content-Type': picture.type,

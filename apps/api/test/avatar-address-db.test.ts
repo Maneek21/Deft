@@ -44,7 +44,7 @@ const stored: Record<string, string> = {
 const elsewhere = new Set([outsider, otherAgent, otherHook, otherSystem]);
 const addressOf = (id: string, value = stored[id]!, where = elsewhere.has(id) ? otherOrg : org) => {
   const key = createHmac('sha256', env.JWT_SECRET).update(`avatar-address:${where}`).digest('hex');
-  return `/api/avatars/${id}/${createHash('sha256').update(key + value).digest('hex')}`;
+  return `/api/avatars/${id}/${createHash('sha256').update(`${key}${id}:${value}`).digest('hex')}`;
 };
 
 let client: pg.Client;
@@ -228,6 +228,16 @@ test('an address works in its own workspace only, also for a person who is in bo
     }
   } finally {
     await client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [otherOrg, author]);
+  }
+});
+
+test('two people with the same photo have an address each, and neither opens the other', { skip }, async () => {
+  await client.query('UPDATE users SET avatar_url = $2 WHERE id = $1', [linked, stored[author]]);
+  try {
+    assert.equal((await get(addressOf(linked, stored[author]!), viewer)).status, 200);
+    assert.equal((await get(addressOf(author).replace(author, linked), viewer)).status, 404);
+  } finally {
+    await client.query('UPDATE users SET avatar_url = $2 WHERE id = $1', [linked, stored[linked]]);
   }
 });
 

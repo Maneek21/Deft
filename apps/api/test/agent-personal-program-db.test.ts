@@ -281,6 +281,29 @@ for (const ending of ['deadline', 'abort', 'found']) {
   });
 }
 
+for (const last of ['nothing', 'a change', 'an error']) {
+  test(`the end of a wait looks once more, and ${last} there ends it`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    // The beat belongs to an earlier wait, so the end of this one falls between two beats.
+    const earlier = waitByHand(new AbortController().signal);
+    t.mock.timers.tick(500);
+    const { looks, done } = waitByHand(new AbortController().signal);
+    const ended = last === 'an error' ? assert.rejects(done, /no database/) : done.then((found) => assert.equal(found, last === 'a change'));
+    for (let half = 0; half < 9; half++) {
+      t.mock.timers.tick(500);
+      for (const wait of [earlier, { looks }]) wait.looks.at(-1)?.answer(false);
+      await settle();
+    }
+    assert.equal(looks.length, 5);
+    t.mock.timers.tick(500);
+    assert.equal(looks.length, 6);
+    if (last === 'an error') looks[5]!.fail(); else looks[5]!.answer(last === 'a change');
+    await ended;
+    assert.equal(await earlier.done, false);
+    assert.equal(programPolls.size, 0);
+  });
+}
+
 test('a wait answers false after an abort even if a check finds something in the same tick', async () => {
   for (const order of ['found first', 'abort first']) {
     const controller = new AbortController();

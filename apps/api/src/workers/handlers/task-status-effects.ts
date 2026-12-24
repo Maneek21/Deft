@@ -6,7 +6,7 @@
 // the messages commit together with the job's `applied` mark, so a repeated run
 // does not make them again; the Inbox copy of a notice is made once per notice.
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { attentionItems, messages, notifications, projects, projectSpaces, taskActivity, tasks, users, workflowRules } from '@deft/db/schema';
+import { attentionItems, jobQueue, messages, notifications, projects, projectSpaces, taskActivity, tasks, users, workflowRules } from '@deft/db/schema';
 import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
 import { programPolls } from '../../lib/agent-personal-program.js';
 import { syncNotificationToAttention, transitionAttentionItem } from '../../lib/attention.js';
@@ -130,6 +130,8 @@ async function apply(job: JobData, change: TaskStatusEffects, orgId: string): Pr
       org_id: orgId,
       space_id,
       user_id: change.actor_user_id,
+      // The time of the change, so the line stands before anything written after it.
+      created_at: sql`(SELECT created_at FROM ${jobQueue} WHERE id = ${job.id})`,
       content: `${actor?.name ?? 'Someone'} changed ${taskKey} status to ${change.new_status.replace(/_/g, ' ')}`,
     }))).returning() : [];
 
@@ -194,7 +196,7 @@ async function copyNoticeToInbox(change: TaskStatusEffects, orgId: string): Prom
   });
 }
 
-/** How the task was closed, given away or deleted since this change, if it was. */
+/** How the task was closed, given away, moved to another due date or deleted since this change, if it was. */
 async function overtakenBy(change: TaskStatusEffects, orgId: string): Promise<string | null> {
   // Its activity also shows a task closed or given away and put back since.
   const later = (what: SQL) => sql<boolean>`EXISTS (
@@ -205,11 +207,13 @@ async function overtakenBy(change: TaskStatusEffects, orgId: string): Promise<st
     assignee_id: tasks.assignee_id,
     closed_again: later(sql`later.action = 'status_changed' AND later.new_value IN ('done', 'cancelled')`),
     given_away: later(sql`later.action = 'assigned'`),
+    due_again: later(sql`later.action = 'due_date_changed'`),
   }).from(tasks)
     .where(and(eq(tasks.id, change.task_id), eq(tasks.org_id, orgId), writableTaskCondition())).limit(1);
   if (!task) return 'task_deleted';
   if (task.closed_again || (task.status !== change.new_status && ['done', 'cancelled'].includes(task.status))) {
     return task.status === 'cancelled' ? 'task_cancelled' : 'task_completed';
   }
-  return task.given_away || task.assignee_id !== change.assignee_id ? 'task_reassigned' : null;
+  if (task.given_away || task.assignee_id !== change.assignee_id) return 'task_reassigned';
+  return task.due_again ? 'task_due_date_changed' : null;
 }
