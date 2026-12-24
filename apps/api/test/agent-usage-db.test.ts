@@ -184,6 +184,29 @@ test('while the workspace has members’ own agents off, they are paused, also o
   assert.deepEqual(await states(), [null, 200, null]);
 });
 
+test('off for the workspace and also stopped after errors or paused by a person: which one shows, and what shows once they are on again', options, async () => {
+  const states = async () => [(await agentsOf('owner')).get(own)!.state, (await get('member', `/api/agent-employees/${own}/usage`)).body.agent?.state];
+  const turn = (on: boolean) => q(`UPDATE orgs SET ai_config = jsonb_build_object('personal_agents', $2::boolean) WHERE id = $1`, [fx.orgId, on]);
+  const make = (is_active: boolean, unhealthy: boolean) => q('UPDATE agent_employees SET is_active = $2, unhealthy = $3 WHERE id = $1', [own, is_active, unhealthy]);
+  try {
+    for (const [name, is_active, unhealthy, off, on] of [
+      ['stopped after errors', true, true, 'stopped', 'stopped'],
+      ['paused by a person', false, false, 'paused', 'paused'],
+      ['both', false, true, 'stopped', 'stopped'],
+      ['neither', true, false, 'paused', null],
+    ] as const) {
+      await make(is_active, unhealthy);
+      await turn(false);
+      assert.deepEqual(await states(), [off, off], `${name}, off`);
+      await turn(true);
+      assert.deepEqual((await states())[0], on, `${name}, on again`);
+    }
+  } finally {
+    await make(true, false);
+    await turn(true);
+  }
+});
+
 test('the numbers of an agent that is or was an admin are for the workspace owner', options, async () => {
   assert.deepEqual((await agentsOf('admin')).get(guarded), {
     id: guarded, name: 'Guarded', avatar_url: null, personal: false, state: 'paused', owner_only: true,
