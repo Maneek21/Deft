@@ -232,7 +232,7 @@ export default function AgentEmployeesPage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
     <div className="mx-auto w-full max-w-[980px] p-4 md:p-6">
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>

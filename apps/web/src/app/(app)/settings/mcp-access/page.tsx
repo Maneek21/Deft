@@ -537,7 +537,7 @@ function accessSummary(selected: string[], guest: boolean | null, existing = fal
 function PermissionDetails({ scopes, guest }: { scopes: string[]; guest: boolean | null }) {
   return (
     <details className="mt-3 text-sm">
-      <summary className="cursor-pointer font-medium">View {scopes.length} permissions</summary>
+      <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">View {scopes.length} permissions</summary>
       <ul className="mt-3 space-y-3">
         {scopes.map((scope) => (
           <li key={scope}>
@@ -1801,7 +1801,7 @@ export default function McpAccessPage() {
                   </p>
                 </div>
                 <details className="text-sm">
-                  <summary className="cursor-pointer font-medium">Still not connecting?</summary>
+                  <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">Still not connecting?</summary>
                   <ul className="mt-3 list-disc space-y-2 pl-5 leading-6" style={muted}>
                     <li>Check the server URL and your app’s connection status.</li>
                     <li>
@@ -2050,7 +2050,7 @@ export default function McpAccessPage() {
                 ))}
                 {remote?.scopes && <PermissionDetails guest={guest} scopes={remote.scopes} />}
                 <details className="text-sm">
-                  <summary className="cursor-pointer font-medium">Memory context</summary>
+                  <summary className="cursor-pointer max-[720px]:py-3 pointer-coarse:py-3 font-medium">Memory context</summary>
                   <dl className="mt-3 space-y-3">
                     {CONTEXT_PACKET_CARDS.map((card) => (
                       <div key={card.title}>
