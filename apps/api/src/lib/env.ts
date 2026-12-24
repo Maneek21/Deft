@@ -9,6 +9,7 @@ import { validateHostedModeEnvironment } from './hosted-settings.js';
 import { validateSetupTokenEnvironment } from './setup-token.js';
 import { validateSeatEnvironment } from './seat-settings.js';
 import { validateWorkspaceLimitEnvironment } from './workspace-limits.js';
+import { validatePushRelayEnvironment } from './push-endpoint.js';
 import { testFailureSwitchesEnabled, validateTestFailureSwitchesEnvironment } from './test-failure-switches.js';
 
 // Resolve .env from the repo root via the source file's location, NOT
@@ -144,6 +145,10 @@ validateSetupTokenEnvironment(
 // would refuse every new member (lib/seat-settings.ts).
 validateSeatEnvironment(isHostedMode());
 validateWorkspaceLimitEnvironment(isHostedMode());
+
+// The phone apps' push relay: a value that is not a host name stops the API
+// (lib/push-endpoint.ts, which also reads it).
+validatePushRelayEnvironment();
 
 // Test failure switches (check 13) are operator-only and off unless
 // DEFT_TEST_FAILURE_SWITCHES names this install exactly; a wrong value stops

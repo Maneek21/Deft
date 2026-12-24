@@ -46,7 +46,8 @@ const usePerson = LIVE ? useLivePerson : () => user;
 export function useAuth(): ReturnType<typeof realUseAuth> {
   return {
     user: usePerson(),
-    org: { id: 'org-1', name: 'Deft', slug: 'deft' },
+    // A test sets this for a session whose workspace is not known.
+    org: typeof window !== 'undefined' && (window as { __deftTestNoOrg?: boolean }).__deftTestNoOrg ? null : { id: 'org-1', name: 'Deft', slug: 'deft' },
     paused: null,
     loading: false,
     sessionCacheScope: 'mounted-session',

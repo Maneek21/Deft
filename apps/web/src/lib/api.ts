@@ -2,6 +2,7 @@ import { calmPausedRefusal } from './paused-notice';
 import { requestSignal } from './request-signal';
 import { noteApiResponse } from './error-telemetry';
 import { clearSessionLocalData } from './session-local-data';
+import { endAppSession } from './deft-app-bridge';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
@@ -13,11 +14,15 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
  * page. On the MCP authorization page the whole request (its query) is kept,
  * and `from=oauth` keeps the sign-in page without COOP (next.config.ts), so
  * an outside client's pop-up keeps its opener.
+ * In the phone app the page leaves once the app has forgotten its keys, a second later at most: the promise is that wait.
  */
-function sendToLoginAfterExpiry() {
+function sendToLoginAfterExpiry(): Promise<void> | undefined {
   const oauth = window.location.pathname === '/oauth/authorize';
   sessionStorage.setItem('deft-redirect-after-login', oauth ? `${window.location.pathname}${window.location.search}` : window.location.pathname);
-  window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1';
+  const leave = () => { window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1'; };
+  const forgotten = endAppSession();
+  if (forgotten) return forgotten.then(leave);
+  leave();
 }
 
 // ── Concurrency-guarded token refresh ────────────────────────────────────────
@@ -375,7 +380,8 @@ class ApiClient {
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
-          sendToLoginAfterExpiry();
+          const leaving = sendToLoginAfterExpiry();
+          if (leaving) await leaving;
         }
       }
     }
@@ -472,7 +478,8 @@ class ApiClient {
           return response;
         }
         this.clearTokens();
-        if (typeof window !== 'undefined') sendToLoginAfterExpiry();
+        const leaving = typeof window !== 'undefined' ? sendToLoginAfterExpiry() : undefined;
+        if (leaving) await leaving;
       }
     }
 
