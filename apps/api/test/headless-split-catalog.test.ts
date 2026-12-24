@@ -41,6 +41,8 @@ async function catalogRoutes(t: TestContext) {
         fixture = 'export const privateMcpEnabled = () => true;';
       } else if (context.parentURL?.endsWith('/mcp-tools/installed-apps.ts') && specifier === '../app-installed-tool-discovery.js') {
         fixture = "export const installedToolSchemas = async () => [{ name: 'installed_fixture' }];";
+      } else if (/\/(mcp-server-v1|catalog)\.ts$/.test(context.parentURL ?? '') && specifier.endsWith('/workspace-apps.js')) {
+        fixture = 'export const workspaceHasApps = async () => globalThis.catalogHasApps !== false;';
       }
       if (!fixture) return nextResolve(specifier, context);
       const real = new URL(specifier.replace(/\.js$/, '.ts'), context.parentURL).href;
@@ -48,7 +50,7 @@ async function catalogRoutes(t: TestContext) {
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
     },
   });
-  t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); });
+  t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); Reflect.deleteProperty(globalThis, 'catalogHasApps'); });
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
   return mcpServerV1Routes;
 }
@@ -152,6 +154,40 @@ test('workspace capabilities track discovery, larger profiles and missing permis
         }
       }
     }
+  }
+});
+
+test('without an App its tools are not listed, and the next list has them once there is one', async t => {
+  const routes = await catalogRoutes(t);
+  const { APP_TOOL_NAMES } = await import('../src/lib/agent-tools.js');
+  for (const [kind, role] of [['oauth', 'member'], ['oauth', 'admin'], ['agent', 'member'], ['oauth', 'guest']] as const) {
+    Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', token_id: 'fixture', kind, role, scopes: [...REMOTE_MCP_SCOPES],
+      gateway_employees: [{ employee_id: 'employee', disabled_tools: [] }] } });
+    const rpc = async (method: string, params = {}) => (await (await routes.request('/', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })).json() as any);
+    const list = async (hasApps: boolean) => {
+      Object.assign(globalThis, { catalogHasApps: hasApps });
+      const { tools } = (await rpc('tools/list')).result;
+      const report = kind === 'agent' ? null : JSON.parse((await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} })).result.content[0].text);
+      return { tools, names: tools.map((tool: { name: string }) => tool.name) as string[], report };
+    };
+    const without = await list(false), withApp = await list(true);
+    if (role === 'guest') {
+      assert.deepEqual(without, withApp, 'a guest is not told whether there is an App');
+      continue;
+    }
+    const label = `${kind} ${role}`;
+    assert.deepEqual(without.names, withApp.names.filter((name) => !APP_TOOL_NAMES.has(name)), label);
+    assert.ok(withApp.names.includes('module_list') && withApp.names.includes('capability_list'), label);
+    assert.ok(without.names.includes('app_run_get'), label);
+    t.diagnostic(`${label}: ${without.names.length} of ${withApp.names.length} tools, ${Math.round(JSON.stringify(without.tools).length / 4)} of ${Math.round(JSON.stringify(withApp.tools).length / 4)} tokens`);
+    if (!without.report) continue;
+    assert.deepEqual(without.report.available_tools, without.names, label);
+    assert.match(without.report.app_tools, /No App is installed/);
+    assert.equal('app_tools' in withApp.report, false);
+    for (const name of APP_TOOL_NAMES) assert.equal(name in without.report.requires_permission, false, name);
   }
 });
 

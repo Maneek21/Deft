@@ -19,6 +19,7 @@ import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
+import { workspaceHasApps } from './workspace-apps.js';
 import { AGENT_TOOLS, ACTION_TOOLS, APP_TOOL_NAMES, ASK_IN_DIRECT_MESSAGE_TOOL, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
@@ -332,18 +333,6 @@ export function toolLoopContinuation(
     { role: 'assistant', content: assistantContent },
     { role: 'user', content: toolResults },
   ];
-}
-
-/** Asked on every run, so a new App's tools are there at once. If it can't be told, the tools stay. */
-async function workspaceHasApps(orgId: string): Promise<boolean> {
-  try {
-    const [row] = (await db.execute(sql`SELECT
-      EXISTS (SELECT 1 FROM module_installations WHERE org_id = ${orgId} AND is_deleted = false)
-      OR EXISTS (SELECT 1 FROM app_installations WHERE org_id = ${orgId} AND state IN ('active', 'disabled')) AS installed`)).rows as Array<{ installed: boolean }>;
-    return row?.installed !== false;
-  } catch {
-    return true;
-  }
 }
 
 export async function runAgentQuery(params: {
