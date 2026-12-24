@@ -21,6 +21,7 @@ import {
   humanAttentionDigest, humanCalendarAvailability, humanCalendarEventCancel, humanCalendarEventUpdate, humanCalendarGet, humanCalendarList,
   humanEventsQuery, humanFetch, humanSearch, type HumanToolContext,
 } from '../src/lib/mcp-tools/human.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../src/lib/task-dates.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { calendarRoutes } from '../src/routes/calendar.js';
@@ -216,7 +217,9 @@ test('Home, Defty and the personal AI apps give the same dates', opts, async () 
   for (const who of [member, member2]) {
     const home = (await call(who, 'GET', '/api/dashboard?tz=UTC')).body.calendar_events.filter((row: any) => row.id === event.id);
     assert.equal(home.length, 1);
-    const defty = await executeToolCall('check_calendar', { date: today }, fx.orgId, who);
+    // Defty is asked for a day where the asker is: late in the evening it is already the next one in Berlin.
+    const theirDay = calendarDayInZone(await resolveViewerTimezone({ userId: who, orgId: fx.orgId }), 0, soon);
+    const defty = await executeToolCall('check_calendar', { date: theirDay }, fx.orgId, who);
     assert.deepEqual((defty.result as any[]).map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
     const period = { from: new Date(soon.getTime() - 1000).toISOString(), until: new Date(soon.getTime() + 3 * DAY).toISOString() };
     const list = read(await humanCalendarList(period, ctx(who)));
