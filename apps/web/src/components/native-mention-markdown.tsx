@@ -121,7 +121,7 @@ function ownPictures({ resolveHref }: { resolveHref?: (href: string) => string |
         const { src, alt } = (child.properties ?? {}) as { src?: string; alt?: string };
         if (isOwnPicture(src)) return child;
         const link = inLink ? null : pictureLink(src, alt, resolveHref);
-        return link ? { type: 'element', tagName: 'a', properties: { href: link.href }, children: [{ type: 'text', value: link.words }] }
+        return link ? { type: 'element', tagName: 'a', properties: { href: link.href, target: '_blank' }, children: [{ type: 'text', value: link.words }] }
           : { type: 'text', value: pictureWords(alt) };
       });
       node.children?.forEach((child) => walk(child, inLink));
@@ -147,7 +147,8 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
   const components = useMemo<Components>(() => ({
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-      a: ({ href, children }) => {
+      // A link has a `target` of its own only when it stands for a picture: the sanitizer leaves none in the text.
+      a: ({ href, target: ownTarget, children }) => {
       if (chat && href?.startsWith('/deft-display/')) return <span
         className="rounded px-1 font-medium" style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}>{children}</span>;
       const match = href?.match(NATIVE_REFERENCE_HREF);
@@ -157,8 +158,9 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
         <NativeReferenceChip kind={kind.data} id={id.data} /></span>;
       const target = href && (resolveHref ? resolveHref(href) : href);
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
-      return safe ? <a href={target} target={chat && !target.startsWith('/') ? '_blank' : undefined}
-        rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
+      const newTab = (chat || ownTarget === '_blank') && !target?.startsWith('/');
+      return safe ? <a href={target} target={newTab ? '_blank' : undefined}
+        rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
     rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}

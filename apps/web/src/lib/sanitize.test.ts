@@ -451,6 +451,22 @@ test('in an answer a picture from another site is a link with its description, o
   assert.equal(answer('<img src="https://pics.test/1.png" alt="<b onclick=x()>bold</b>">'), pictureLink('https://pics.test/1.png', '[Image] &lt;b onclick=x()&gt;bold&lt;/b&gt;'));
 });
 
+test('in an answer a name and password, an international name, a port and a bare "www." are named by their site', () => {
+  for (const [address, site] of [['https://user:password@pics.test/1.png', 'pics.test'], ['https://bücher.test/1.png', 'xn--bcher-kva.test'],
+    ['https://pics.test:65535/1.png', 'pics.test'], ['https://www./1.png', 'www.'], ['https://www.pics.test/1.png', 'pics.test']] as const) {
+    assert.equal(answer(`<img src="${address}">`), pictureLink(address, `[Image] ${site}`));
+  }
+});
+
+test('in an answer a picture in a heading, a table cell and a list is a link, and code stays code', () => {
+  const picture = '<img src="https://pics.test/1.png" alt="a cat">', link = pictureLink('https://pics.test/1.png', '[Image] a cat');
+  for (const [start, end] of [['<h2>See ', '</h2>'], ['<table><tbody><tr><td>', '</td></tr></tbody></table>'], ['<ul><li>one ', '</li></ul>']] as const) {
+    assert.equal(answer(start + picture + end), start + link + end);
+  }
+  const code = '<pre><code>&lt;img src="https://pics.test/1.png"&gt; ![a cat](https://pics.test/1.png)</code></pre>';
+  assert.equal(answer(code), code);
+});
+
 test('in an answer a picture inside a link leaves its words in that link', () => {
   assert.equal(answer('<a href="https://pages.test/"><strong><img src="https://pics.test/1.png" alt="a cat"></strong> <img src="https://pics.test/2.png"></a>'),
     pictureLink('https://pages.test/', '<strong>[Image] a cat</strong> [Image]'));

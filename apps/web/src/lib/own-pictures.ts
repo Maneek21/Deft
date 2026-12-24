@@ -22,10 +22,14 @@ export const pictureWords = (alt: string | null | undefined) => (alt?.trim() ? `
 /**
  * The link that stands for a picture from another site: its address, and its description or else the name of the site.
  * Null when the address is not http or https, cannot be read, or is refused by the rules for links in chat.
- * `resolveHref`: the rule for links where the picture stands, when that place has one.
+ * `resolveHref`: the rule for links where the picture stands, when that place has one. It may give another address: the
+ * link leads there and names that site. Null too when there is no description and that address has no site.
  */
 export function pictureLink(src: string | null | undefined, alt: string | null | undefined, resolveHref?: (href: string) => string | null): { href: string; words: string } | null {
   const href = src?.trim() ?? '';
-  if (!/^https?:\/\//i.test(href) || !isSafeChatHref(href) || !URL.canParse(href) || (resolveHref && !resolveHref(href))) return null;
-  return { href, words: pictureWords(alt?.trim() || new URL(href).hostname.replace(/^www\./, '')) };
+  if (!/^https?:\/\//i.test(href) || !isSafeChatHref(href) || !URL.canParse(href)) return null;
+  const target = resolveHref ? resolveHref(href) : href;
+  if (!target || !isSafeChatHref(target)) return null;
+  const words = alt?.trim() || (URL.canParse(target) ? new URL(target).hostname.replace(/^www\.(?=.)/, '') : '');
+  return words ? { href: target, words: pictureWords(words) } : null;
 }

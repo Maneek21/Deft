@@ -722,7 +722,7 @@ function DashboardBody() {
             <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
               {core?.standup ? (
                 <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)]"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary)) }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary), undefined, 'own-pictures') }} />
               ) : standupGenerating ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--on-surface-variant)]">
                   <Loader2 size={16} className="animate-spin" />

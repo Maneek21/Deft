@@ -18,6 +18,8 @@ import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
+import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
@@ -473,6 +475,12 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
 
   // Detect if content is HTML (from TipTap editor)
   const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+  const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(text) : null;
+  if (forwarded) {
+    return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, true)}>
+      {renderContent(forwarded.answer, broadcasts, false, true)}
+    </ForwardedAnswer>;
+  }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
     return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
@@ -2572,7 +2580,7 @@ const MessageRow = memo(function MessageRow({
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
-  const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true;
+  const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
   // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.

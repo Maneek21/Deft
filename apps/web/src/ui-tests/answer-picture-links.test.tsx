@@ -40,6 +40,24 @@ for (const [surface, draw] of [['chat', chat], ['thread', thread]] as const) {
     }
   });
 
+  test(`${surface}: a name and password, an international name, a port and a bare "www." are named by their site`, () => {
+    for (const [address, site] of [['https://user:password@pics.test/1.png', 'pics.test'], ['https://bücher.test/1.png', 'xn--bcher-kva.test'],
+      ['https://pics.test:65535/1.png', 'pics.test'], ['https://www./1.png', 'www.'], ['https://www.pics.test/1.png', 'pics.test']] as const) {
+      const [, href, words] = /^<p><a href="([^"]*)"[^>]*>([^<]*)<\/a><\/p>$/.exec(draw(`![](${address})`)) ?? [];
+      assert.equal(words, `[Image] ${site}`, address);
+      assert.equal(new URL(href!).href, new URL(address).href);
+    }
+  });
+
+  test(`${surface}: a picture in a heading, a table cell and a list is a link, and code stays code`, () => {
+    const picture = '![a cat](https://pics.test/1.png)', anchor = link('https://pics.test/1.png', '[Image] a cat');
+    assert.equal(draw(`## See ${picture}`), `<h2>See ${anchor}</h2>`);
+    assert.ok(draw(`| A |\n| --- |\n| ${picture} |`).includes(`<td>${anchor}</td>`));
+    assert.equal(draw(`- one ${picture}`), `<ul>\n<li>one ${anchor}</li>\n</ul>`);
+    assert.equal(draw(`\`${picture}\``), `<p><code>${picture}</code></p>`);
+    assert.equal(draw(`\`\`\`\n${picture}\n\`\`\``), `<pre><code>${picture}\n</code></pre>`);
+  });
+
   test(`${surface}: a picture of this Deft is shown`, () => {
     assert.equal(draw('![ours](/api/files/1.png)'), '<p><img src="/api/files/1.png" alt="ours"/></p>');
   });
@@ -48,6 +66,19 @@ for (const [surface, draw] of [['chat', chat], ['thread', thread]] as const) {
 test('thread: a picture follows the rules for the links of an answer', () => {
   assert.equal(thread('![a task](https://pics.test/tasks/1) ![](https://pics.test/tasks/1)'), '<p>[Image] a task [Image]</p>');
   assert.equal(thread('![a task](https://pics.test/tasks/1)', true), `<p>${link('https://pics.test/tasks/1', '[Image] a task')}</p>`);
+});
+
+test('the words name the site the link leads to', () => {
+  const to = (target: string) => markup(renderToStaticMarkup(<NativeMentionMarkdown chat ownPicturesOnly content="![](https://pics.test/1.png) ![a cat](https://pics.test/1.png)" resolveHref={() => target} />));
+  assert.equal(to('https://www.other.test/2'), `<p>${link('https://www.other.test/2', '[Image] other.test')} ${link('https://www.other.test/2', '[Image] a cat')}</p>`);
+  // A place in Deft has no site to name.
+  assert.equal(to('/tasks?task=1'), '<p>[Image] <a href="/tasks?task=1">[Image] a cat</a></p>');
+  assert.equal(to('//other.test/2'), '<p>[Image] [Image] a cat</p>');
+});
+
+test('outside chat the link of a picture opens in a new tab, and other links stay as they are', () => {
+  assert.equal(markup(renderToStaticMarkup(<NativeMentionMarkdown ownPicturesOnly content="![a cat](https://pics.test/1.png) [page](https://pages.test/)" />)),
+    `<p>${link('https://pics.test/1.png', '[Image] a cat')} <a href="https://pages.test/">page</a></p>`);
 });
 
 test('after a web search only a picture at an address that was found is a link', () => {

@@ -1917,7 +1917,7 @@ export default function KnowledgePage() {
                 </button>
               </div>
               <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
-                <NativeMentionMarkdown content={askResult.answer} />
+                <NativeMentionMarkdown content={askResult.answer} ownPicturesOnly />
               </div>
               {askResult.sources.length > 0 && (
                 <div className="mt-3 grid gap-2 md:grid-cols-2">

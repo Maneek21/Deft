@@ -353,6 +353,35 @@ test('a refused delete says so beside the button and the page stays', async (t) 
   assert.ok(await page.getByRole('heading', { level: 1, name: 'Beacon architecture' }).isVisible());
 });
 
+test('Ask: a picture from another site in the answer is a link, asked for once it is pressed; a page shows its own picture', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages', {
+    answers: (method, url) => (method === 'POST' && url.pathname === '/api/wiki/ask'
+      ? { body: { answer: 'One queue ![a queue](https://evil.test/1.png). See [the page](https://pages.test/).', mode: 'answered', model: null, sources: [] } }
+      : url.pathname.startsWith('/api/wiki/page-') ? { body: { ...DETAIL, content: 'Page ![drawing](https://people.test/1.png)' } } : undefined),
+  });
+  const outside: string[] = [];
+  page.context().on('request', (request: any) => { if (new URL(request.url()).origin !== ORIGIN) outside.push(request.url()); });
+  await page.context().route('https://evil.test/**', (route: any) => route.fulfill({ contentType: 'text/plain', body: '' }));
+  const ask = page.getByRole('textbox', { name: 'Ask what the workspace knows' });
+  await ask.fill('How many queues?');
+  await ask.press('Enter');
+  await page.getByText('One queue').waitFor();
+  assert.equal(await page.locator('img[src*="evil.test"]').count(), 0);
+  const link = page.getByRole('link', { name: '[Image] a queue' });
+  assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')], ['https://evil.test/1.png', '_blank', 'noopener noreferrer']);
+  assert.equal(await page.getByRole('link', { name: 'the page' }).getAttribute('target'), null, 'any other link is as before');
+  await link.hover();
+  await link.focus();
+  assert.equal(outside.length, 0, 'no other site is asked');
+  const [opened] = await Promise.all([page.context().waitForEvent('page'), page.keyboard.press('Enter')]);
+  await opened.waitForLoadState();
+  assert.deepEqual(outside.filter((url) => !url.endsWith('/favicon.ico')), ['https://evil.test/1.png']);
+  await opened.close();
+  await page.getByText('Beacon architecture').first().click();
+  await page.locator('img[src="https://people.test/1.png"]').waitFor({ state: 'attached' });
+  assert.deepEqual(errors, []);
+});
+
 test('Ask: Enter asks only when the button could, the answer closes, and channels that did not load say so', async (t) => {
   let channelsUp = false;
   const { page, calls, errors } = await open(t, '/knowledge?view=pages', {
