@@ -43,7 +43,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test03AFrameHasNoWayToTheBridge() throws {
-        let frame = wait("the frame's report") { self.seen()["frame"] as? [String: Any] }
+        let frame = try XCTUnwrap(wait("the frame's report") { self.seen()["frame"] as? [String: Any] })
         XCTAssertEqual(frame["bridge"] as? Bool, false)
         XCTAssertEqual(frame["answer"] as? String, "refused")
     }
@@ -259,7 +259,7 @@ final class JourneyTests: XCTestCase {
     }
 
     @discardableResult
-    private func wait<T>(_ what: String, _ seconds: TimeInterval = 30, line: UInt = #line, _ look: () -> T?) -> T! {
+    private func wait<T>(_ what: String, _ seconds: TimeInterval = 30, line: UInt = #line, _ look: () -> T?) -> T? {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if let found = look() { return found }

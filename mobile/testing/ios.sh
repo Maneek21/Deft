@@ -10,7 +10,7 @@ RELAY="${TEST_RELAY:-http://localhost:4020}"; TOKEN="${TEST_TOKEN:-ui-test-token
 build() {
   local log="$OUT/results/$1.log"; shift
   if ! xcodebuild "$@" > "$log" 2>&1; then
-    grep -E "(error|fatal error): |^\*\* .* FAILED|Testing failed|xcodebuild: error" -A1 "$log" | sort -u | head -30 | while read -r line; do echo "::error title=xcodebuild::${line//$PWD\//}"; done
+    grep -E "(error|fatal error): |^\*\* .* FAILED|Testing failed|xcodebuild: error" "$log" | sort -u | head -30 | while read -r line; do echo "::error title=xcodebuild::${line//$PWD\//}"; done
     tail -40 "$log"
     return 1
   fi

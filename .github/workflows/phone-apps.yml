@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: phone-apps-${{ github.ref }}
-  cancel-in-progress: true
+  group: phone-apps-${{ github.run_id }}
+  cancel-in-progress: false
 
 env:
   # Made-up values: with them the debug build runs against mobile/testing instead of Apple, Google and a real relay.
@@ -84,10 +84,6 @@ jobs:
             if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
           done
           echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
-      - name: Lock files
-        run: |
-          ./gradlew -q :app:dependencies :uitest:dependencies --write-locks > /dev/null
-          for file in app/gradle.lockfile uitest/gradle.lockfile; do echo "=== $file"; cat "$file"; done
       - name: Count
         if: always()
         run: |
