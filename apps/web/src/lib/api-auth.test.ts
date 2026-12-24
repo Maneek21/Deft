@@ -3,7 +3,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { api, refreshAccessToken, sendFile } from './api';
+import { api, hasStoredSessionChanged, refreshAccessToken, sendFile } from './api';
 import {
   adoptSessionIfCurrent,
   AuthRequestGeneration,
@@ -453,6 +453,13 @@ test('queued storage events cannot overwrite a newer refresh token', () => {
   assert.equal(isCurrentRefreshStorageEvent(null, 'new-login'), false);
   assert.equal(isCurrentRefreshStorageEvent('new-login', 'new-login'), true);
   assert.equal(isCurrentRefreshStorageEvent(null, null), true);
+});
+
+test('storage that cannot be read tells of no other session', (t) => {
+  const { local } = installBrowserGlobals(t, '/chat');
+  local.getItem = () => { throw new Error('The operation is insecure.'); };
+  assert.equal(hasStoredSessionChanged('a-token'), false);
+  assert.equal(hasStoredSessionChanged(null), false);
 });
 
 test('a late 401 from an old session cannot refresh, replay, or clear a newer login', async (t) => {

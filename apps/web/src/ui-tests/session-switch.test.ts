@@ -319,14 +319,46 @@ test('a session that two-step setup hands back is not asked for until the person
   assert.equal(f.auth().loading, false);
 });
 
-test('two-step setup is not left when the window is looked at again', async (t) => {
+test('two-step setup of an invitation: the window is looked at again, and the new person is signed in at the end', async (t) => {
   const f = await twoWindows(t);
   const went: string[] = [];
   t.mock.method(router as { replace(to: string): void }, 'replace', (to: string) => { went.push(to); });
-  await f.run(() => { api.clearTokens(); storeEnrolToken('setup'); }); // an invitation that asks for it (invite-accept.tsx)
+  // As invite-accept.tsx does it; invite-two-step-mounted.test.ts mounts the page itself.
+  await f.run(async () => {
+    const signedOut = f.auth().logout({ revokeServer: false, destination: '/two-step-setup' });
+    storeEnrolToken('setup');
+    await signedOut;
+  });
+  const ticket = f.auth().sessionTicket();
   await f.look();
-  clearEnrolToken();
   assert.deepEqual(went.filter((to) => to !== '/two-step-setup'), []);
+  await f.run(() => { assert.equal(f.auth().adoptSession(ticket, pair('b').access, pair('b').refresh), true); });
+  clearEnrolToken();
+  assert.deepEqual(f.stored(), pair('b'));
+  await f.look();
+  assert.deepEqual(went.filter((to) => to !== '/two-step-setup'), []);
+});
+
+test('the answer that nobody is signed in any more ends the whole session', async (t) => {
+  const f = await twoWindows(t);
+  const went: string[] = [];
+  t.mock.method(router as { replace(to: string): void }, 'replace', (to: string) => { went.push(to); });
+  const socket = getSocket(pair('a').access);
+  const answer = f.server.hold('/api/auth/me', 401);
+  let done!: Promise<unknown>;
+  await f.run(() => { done = f.auth().refreshUser(); });
+  f.signOut();
+  f.miss();
+  await f.run(async () => { answer(); await done; });
+  assert.equal(f.auth().user, null);
+  assert.equal(socket.active, false, 'the connection is closed');
+  assert.equal(api.getAccessToken(), null);
+  await f.look();
+  assert.deepEqual(went, [], 'the page that is open stays');
+  f.store(pair('b'));
+  await f.hear();
+  assert.equal(f.auth().user?.id, 'b');
+  assert.equal(f.auth().loading, false);
 });
 
 test('this window learns of another session from its own request: what was kept for the one before goes', async (t) => {
@@ -342,76 +374,90 @@ test('this window learns of another session from its own request: what was kept 
 });
 
 test('any order of two windows’ steps: once the events are in, the page and the requests are of one person', async (t) => {
-  let seed = 11;
-  const next = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
-  for (let round = 0; round < 25; round += 1) {
-    await t.test(`round ${round + 1}`, async (t) => {
-      const f = await twoWindows(t);
-      const path: string[] = [];
-      let n = 1;
-      let there: string | null = 'a';
-      /** What the other window still has to write: one step at a time. */
-      const waiting: (() => void)[] = [];
-      const other = (write: () => void) => { waiting.push(write); };
-      const steps: Record<string, () => unknown> = {
-        'the other window signs in': () => {
-          const user = ['a', 'b', 'c'][next(3)]!;
-          const signIn = pair(user, n += 1, `${user}-${n}`);
+  for (const start of [11, 12, 13]) {
+    let seed = start;
+    const next = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+    for (let round = 0; round < 25; round += 1) {
+      await t.test(`seed ${start}, round ${round + 1}`, async (t) => {
+        const f = await twoWindows(t);
+        const path: string[] = [];
+        let n = 1;
+        let there: string | null = 'a';
+        /** What the other window still has to write: one step at a time. */
+        const waiting: (() => void)[] = [];
+        const other = (write: () => void) => { waiting.push(write); };
+        const steps: Record<string, () => unknown> = {
+          'the other window signs in': () => {
+            const user = ['a', 'b', 'c'][next(3)]!;
+            const signIn = pair(user, n += 1, `${user}-${n}`);
+            while (waiting.length) waiting.shift()!();
+            other(() => f.elsewhere.removeItem(ACCESS));
+            other(() => f.elsewhere.removeItem(REFRESH));
+            other(() => f.elsewhere.setItem(ACCESS, signIn.access));
+            other(() => f.elsewhere.setItem(REFRESH, signIn.refresh));
+          },
+          'the other window signs out': () => { other(() => f.elsewhere.removeItem(ACCESS)); other(() => f.elsewhere.removeItem(REFRESH)); },
+          'the other window renews': () => {
+            const { refresh } = f.stored();
+            if (!refresh || waiting.length) return;
+            const claims = JSON.parse(atob(refresh.split('.')[1]!));
+            const renewed = pair(claims.id, n += 1, claims.sid);
+            other(() => f.elsewhere.setItem(ACCESS, renewed.access));
+            other(() => f.elsewhere.setItem(REFRESH, renewed.refresh));
+          },
+          'storage is cleared': () => { waiting.length = 0; f.elsewhere.clear(); },
+          'the other window writes': () => waiting.shift()?.(),
+          'one event': () => f.hear(1),
+          'all events': () => f.hear(),
+          'the events are missed': () => f.miss(),
+          'looked at again': () => f.look(),
+          // A sign-in is one piece of work in a browser: the other window's two writes are not split by it.
+          'a sign-in here': async () => { while (waiting.length) waiting.shift()!(); await f.run(() => f.auth().login(['a', 'b', 'c'][next(3)]!, 'password')); },
+          'a sign-out here': async () => { while (waiting.length) waiting.shift()!(); await f.run(() => f.auth().logout({ revokeServer: false })); },
+          // Without an access token it asks for a renewal first, which this server never gives.
+          'a request': () => f.run(() => api.get('/api/tasks').catch(() => {})),
+          'a request is refused while the other window signs in': async () => {
+            steps['the other window signs in']!();
+            if (!f.stored().access) return;
+            const [refuse, refuseRenewal] = [f.server.hold('/api/tasks', 401), f.server.hold('/api/auth/refresh', 401)];
+            const answer = api.get('/api/tasks');
+            for (let writes = 2 + next(2); writes > 0; writes -= 1) waiting.shift()!();
+            await f.run(async () => { refuse(); refuseRenewal(); assert.equal((await answer).status, 401); });
+          },
+          'an old token asks for the connection': () => { getSocket(pair('a').access); },
+        };
+        const names = Object.keys(steps);
+        /** Since the last check this window has heard, or will hear, every event. */
+        let heardAll = true;
+        const isOfOnePerson = async (how: string) => {
+          const steps = `${path.join(', ')}; ${how}`;
+          assert.equal(f.auth().user?.id ?? null, there, steps);
+          assert.equal(who(api.getAccessToken()), there, steps);
+          await f.run(() => api.get('/api/tasks'));
+          if (there) assert.equal(f.sentAs(), there, steps);
+        };
+        /** Now everything is written and heard. */
+        const check = async () => {
           while (waiting.length) waiting.shift()!();
-          other(() => f.elsewhere.removeItem(ACCESS));
-          other(() => f.elsewhere.removeItem(REFRESH));
-          other(() => f.elsewhere.setItem(ACCESS, signIn.access));
-          other(() => f.elsewhere.setItem(REFRESH, signIn.refresh));
-        },
-        'the other window signs out': () => { other(() => f.elsewhere.removeItem(ACCESS)); other(() => f.elsewhere.removeItem(REFRESH)); },
-        'the other window renews': () => {
-          const { refresh } = f.stored();
-          if (!refresh || waiting.length) return;
-          const claims = JSON.parse(atob(refresh.split('.')[1]!));
-          const renewed = pair(claims.id, n += 1, claims.sid);
-          other(() => f.elsewhere.setItem(ACCESS, renewed.access));
-          other(() => f.elsewhere.setItem(REFRESH, renewed.refresh));
-        },
-        'storage is cleared': () => { waiting.length = 0; f.elsewhere.clear(); },
-        'the other window writes': () => waiting.shift()?.(),
-        'one event': () => f.hear(1),
-        'all events': () => f.hear(),
-        'the events are missed': () => f.miss(),
-        'looked at again': () => f.look(),
-        // A sign-in is one piece of work in a browser: the other window's two writes are not split by it.
-        'a sign-in here': async () => { while (waiting.length) waiting.shift()!(); await f.run(() => f.auth().login(['a', 'b', 'c'][next(3)]!, 'password')); },
-        'a sign-out here': async () => { while (waiting.length) waiting.shift()!(); await f.run(() => f.auth().logout({ revokeServer: false })); },
-        // Without an access token it asks for a renewal first, which this server never gives.
-        'a request': () => f.run(() => api.get('/api/tasks').catch(() => {})),
-        'a request is refused while the other window signs in': async () => {
-          steps['the other window signs in']!();
-          if (!f.stored().access) return;
-          const [refuse, refuseRenewal] = [f.server.hold('/api/tasks', 401), f.server.hold('/api/auth/refresh', 401)];
-          const answer = api.get('/api/tasks');
-          for (let writes = 2 + next(2); writes > 0; writes -= 1) waiting.shift()!();
-          await f.run(async () => { refuse(); refuseRenewal(); assert.equal((await answer).status, 401); });
-        },
-        'an old token asks for the connection': () => { getSocket(pair('a').access); },
-      };
-      const names = Object.keys(steps);
-      const mayClear = new Set(['a sign-in here', 'a sign-out here']);
-      for (let step = 0; step < 14; step += 1) {
-        const name = names[next(names.length)]!;
-        path.push(name);
-        const before = f.written.length;
-        await steps[name]!();
-        if (!mayClear.has(name)) assert.deepEqual(f.written.slice(before), [], `${path.join(', ')}: this window writes and clears nothing`);
-        // Now everything is written and heard.
-        if (next(3)) continue;
-        while (waiting.length) waiting.shift()!();
-        await f.hear();
-        await f.look();
-        there = who(f.stored().refresh);
-        assert.equal(f.auth().user?.id ?? null, there, path.join(', '));
-        assert.equal(who(api.getAccessToken()), there, path.join(', '));
-        await f.run(() => api.get('/api/tasks'));
-        if (there) assert.equal(f.sentAs(), there, path.join(', '));
-      }
-    });
+          there = who(f.stored().refresh);
+          await f.hear();
+          if (heardAll) await isOfOnePerson('heard');
+          await f.look();
+          await isOfOnePerson('looked at again');
+          heardAll = true;
+        };
+        const mayClear = new Set(['a sign-in here', 'a sign-out here']);
+        for (let step = 0; step < 14; step += 1) {
+          const name = names[next(names.length)]!;
+          path.push(name);
+          const before = f.written.length;
+          await steps[name]!();
+          if (!mayClear.has(name)) assert.deepEqual(f.written.slice(before), [], `${path.join(', ')}: this window writes and clears nothing`);
+          if (name === 'the events are missed') heardAll = false;
+          if (!next(3)) await check();
+        }
+        await check();
+      });
+    }
   }
 });
