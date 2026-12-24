@@ -43,6 +43,7 @@ import {
   deriveSpreadsheetContent,
   spreadsheetDerivedIsBehind,
 } from './format-adapter.js';
+import { UNSTORED_STATE_FACTOR } from './limits.js';
 import { SYSTEM_ORIGIN } from './size-warning.js';
 
 export { hasSizeWarning, markSizeWarning, SIZE_WARNING_BYTES, SYSTEM_ORIGIN } from './size-warning.js';
@@ -187,11 +188,25 @@ const stateColumns = {
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
 
-/** The document's kind in `orgId`, or null when missing. Used to size cold write memory reservations. */
-export async function readDocumentKind(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentKind | null> {
-  const [row] = await reader.select({ kind: documents.kind }).from(documents)
+/**
+ * The document's kind and the encoded size of its live state, read without
+ * the state itself; before the first load, an upper estimate from the JSON it
+ * will be built from (`documents.size_bytes` may not have been written yet).
+ * Null when it isn't in `orgId`.
+ */
+export async function readStoredSize(documentId: string, orgId: string): Promise<{ kind: DocumentKind; bytes: number } | null> {
+  const isSheet = sql`${documents.kind} = 'spreadsheet'`;
+  const state = sql`CASE WHEN ${isSheet} THEN ${documentSpreadsheets.ydoc_state} ELSE ${documents.ydoc_state} END`;
+  const [row] = await db.select({
+    kind: documents.kind,
+    state_bytes: sql<number | null>`octet_length(${state})`,
+    json_bytes: sql<number | null>`CASE WHEN ${state} IS NULL
+      THEN octet_length((CASE WHEN ${isSheet} THEN ${documentSpreadsheets.snapshot_json} ELSE ${documents.content_json} END)::text) END`,
+  }).from(documents)
+    .leftJoin(documentSpreadsheets, and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id)))
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
-  return row?.kind ?? null;
+  if (!row) return null;
+  return { kind: row.kind, bytes: row.state_bytes ?? Math.ceil((row.json_bytes ?? 0) * UNSTORED_STATE_FACTOR) };
 }
 
 /** The document's row in `orgId`, or null. */

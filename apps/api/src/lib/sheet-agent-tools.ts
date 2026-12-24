@@ -42,7 +42,7 @@ import {
   type DocRole,
 } from './document-access.js';
 import { ASKER_INACTIVE_ERROR } from './agent-document-tools.js';
-import { readCurrentSheet } from './sheets.js';
+import { readCurrentSheet, readCurrentSheetAxes } from './sheets.js';
 import { finishedValues } from './sheet-values.js';
 import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 
@@ -466,9 +466,9 @@ export async function resolveSheetCommentA1Target(
   targetA1: string,
 ): Promise<{ blockId: string; anchor: SheetCommentAnchorInput } | null> {
   if (!sheetsEnabled()) return null;
-  const current = await readCurrentSheet(orgId, documentId);
+  const current = await readCurrentSheetAxes(orgId, documentId);
   if (!current) return null;
-  const { rows, cols } = current.snapshot;
+  const { rows, cols } = current;
   const parsed = parseA1Range(targetA1.trim(), rows.length, cols.length);
   if (!parsed) return null;
   const startRowId = rows[parsed.startRow];
