@@ -367,4 +367,83 @@ export async function run({ open, photo, video, step, check, seen, api, company,
       await opened.close();
     }
   }
+
+  // The same answer in two more places: forwarded to another room, and asked for in Knowledge.
+  await api('owner', 'POST', '/api/wiki', { title: 'How we hang the lights in rows', type: 'procedure', content: 'Two posts stand at the entrance. The lights hang in rows between them.' });
+  const forwarded = (page) => page.locator('.message-content blockquote').getByRole('link', { name: PICTURE.words }).last();
+  const inKnowledge = (page) => page.getByRole('link', { name: PICTURE.words });
+  const askKnowledge = async (page, delay) => {
+    await page.goto('/knowledge?view=pages');
+    const box = page.getByRole('textbox', { name: 'Ask what the workspace knows' });
+    await box.click();
+    await box.pressSequentially(ROWS, { delay });
+    await page.keyboard.press('Enter');
+  };
+  const leadsToPicture = (link) => async () => await link.getAttribute('href') === PICTURE.url && await link.getAttribute('target') === '_blank';
+  asksForPicture.length = 0;
+
+  await video('The link stays when the answer is forwarded, and Knowledge shows one too', ['member', { person: 'visitor', name: 'The site with the picture (stand-in)' }], async (priya, site) => {
+    await priya.goto(rooms.member);
+    await picture(priya).waitFor();
+    await showPictureSite(site);
+
+    await step(priya, 'Priya, on the left, forwards the answer with the picture');
+    const answer = priya.locator('[data-message-id]').filter({ has: priya.getByRole('link', { name: PICTURE.words }) }).last();
+    await answer.hover();
+    await answer.getByRole('button', { name: 'More message actions' }).click();
+    await priya.getByRole('menuitem', { name: 'Forward' }).click();
+    await check('She can choose a room', () => seen(priya, 'Forward to...'));
+
+    await step(priya, 'She chooses the room design');
+    await priya.getByRole('dialog').getByRole('button', { name: 'design' }).click();
+    await check('The answer is forwarded', () => seen(priya, 'Forwarded to #design'));
+
+    await step(priya, 'In the room, the forwarded answer has the same link');
+    await priya.goto(`/chat?space=${company.spaces.design}`);
+    await forwarded(priya).waitFor();
+    await check('The link leads to the picture and opens in a new tab', () => leadsToPicture(forwarded(priya))());
+    await check('It says where the answer comes from', () => seen(priya, /Forwarded from .* by Defty/));
+
+    await step(priya, 'She points at it. On the right: the other site was not asked for anything');
+    await forwarded(priya).hover();
+    await sleep(1_000);
+    await showPictureSite(site);
+    await check('No picture is in the room, and the other site got no request', async () => await priya.locator(`img[src="${PICTURE.url}"]`).count() === 0 && asksForPicture.length === 0);
+
+    await step(priya, 'She presses it, and the picture opens in a new tab');
+    const [opened] = await Promise.all([priya.waitForEvent('popup'), forwarded(priya).click()]);
+    await opened.waitForLoadState();
+    await opened.close();
+    await showPictureSite(site);
+    await check('The other site got one request', () => asksForPicture.length === 1);
+
+    await step(priya, 'She asks the same in Knowledge');
+    await askKnowledge(priya, 45);
+    await check('The answer comes from the sources', () => seen(priya, 'Answered from sources'));
+
+    await step(priya, 'This answer has the link too');
+    await inKnowledge(priya).hover();
+    await sleep(1_000);
+    await showPictureSite(site);
+    await check('The link leads to the picture and opens in a new tab', () => leadsToPicture(inKnowledge(priya))());
+    await check('Still only the one request from before', () => asksForPicture.length === 1);
+  });
+
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
+    const look = [screen.phone && 'phone', screen.theme ?? 'light'].filter(Boolean).join(', ');
+    const page = await open('member', screen);
+    for (const [place, name, link] of [['forwarded', 'A forwarded answer has the link', forwarded], ['Knowledge', 'An answer in Knowledge has the link', inKnowledge]]) {
+      asksForPicture.length = 0;
+      if (place === 'forwarded') await page.goto(`/chat?space=${company.spaces.design}`);
+      else await askKnowledge(page, 0);
+      await link(page).waitFor();
+      await link(page).scrollIntoViewIfNeeded();
+      await photo(page, `${name}${screen.phone && screen.theme ? ', dark' : ''}`);
+      await link(page).focus();
+      await check(`Nothing was asked from the other site before the press (${place}, ${look})`, async () => await page.locator(`img[src="${PICTURE.url}"]`).count() === 0 && asksForPicture.length === 0);
+      const opened = await press(page);
+      await check(`The press opens the picture (${place}, ${look})`, () => opened.url() === PICTURE.url && asksForPicture.length === 1);
+      await opened.close();
+    }
+  }
 }
