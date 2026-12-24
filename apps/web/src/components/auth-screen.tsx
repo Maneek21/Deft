@@ -34,13 +34,18 @@ const TONES = {
   info: 'border border-[var(--ghost-border)] bg-[var(--surface-container-low)] text-[var(--on-surface-variant)]',
 } as const;
 
-/** A message in a box. Give it role="alert" or "status" where it appears after an action. */
+/** A message in a box. Give it role="alert" where it appears after an action, or put it in an AuthStatus. */
 export function AuthAlert({ tone = 'error', children, ...rest }: HTMLAttributes<HTMLDivElement> & { tone?: keyof typeof TONES }) {
   return (
     <div {...rest} className={`rounded-lg px-4 py-3 text-[13px] leading-[18px] ${TONES[tone]}`}>
       {children}
     </div>
   );
+}
+
+/** Where a message appears after an action. It is on the page, empty, before that, so that a screen reader reads the message out. */
+export function AuthStatus({ children }: { children?: ReactNode }) {
+  return <div role="status" className={children ? undefined : 'sr-only'}>{children}</div>;
 }
 
 /** Shows or hides what is typed. It sits inside the right end of its field, which needs `pr-12` and a `relative` parent. */
