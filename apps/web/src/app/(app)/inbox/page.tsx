@@ -128,7 +128,11 @@ export default function InboxPage() {
   const onScreen = useSyncExternalStore(watchVisibility, () => document.visibilityState === 'visible', () => false);
   useEffect(() => {
     readsNow.current = reads;
-    if (!onScreen) return;
+    // Coming back is opening the page again.
+    if (!onScreen) {
+      autoSeen.current = null;
+      return;
+    }
     const last = autoSeen.current;
     if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
     if (!items.some((item) => item.state === 'open_unseen')) return;

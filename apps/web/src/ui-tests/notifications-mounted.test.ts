@@ -394,6 +394,48 @@ test('what arrives while the page is behind another app is not seen until the pa
   assert.equal(server.posted.filter((one) => one === 'mark-all-seen').length, 1);
 });
 
+test('a page that marked its list as seen once marks what arrived out of sight when it is on the screen again, once', async (t) => {
+  let refuse = false;
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), fails: (p) => refuse && p.endsWith('/mark-all-seen') });
+  const sent = () => server.posted.filter((one) => one === 'mark-all-seen').length;
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  let held: Promise<void> | null = null;
+  await page.route('**/api/attention?*', async (route: any) => { await held; await route.fallback(); });
+  // Read again just before the person leaves, and answered after that.
+  const leaveAndGet = async (rows: Row[], last: string) => {
+    let answer!: () => void;
+    held = new Promise<void>((done) => { answer = done; });
+    const asked = page.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/attention');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await asked;
+    await show('hidden');
+    server.rows = rows;
+    held = null;
+    answer();
+    await row(page, last).waitFor();
+    await page.waitForTimeout(150);
+  };
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(sent(), 1);
+  await leaveAndGet([...listOf(1), ...listOf(2, { state: 'open_unseen' }).slice(1)], 'n2');
+  assert.equal(sent(), 1, 'nobody saw it');
+  await show('visible');
+  await page.waitForTimeout(150);
+  assert.equal(sent(), 2);
+  await readAgain(page);
+  assert.equal(sent(), 2, 'once is enough');
+
+  await leaveAndGet(listOf(3, { state: 'open_unseen' }), 'n3');
+  refuse = true;
+  await show('visible');
+  await page.waitForTimeout(400);
+  assert.equal(sent(), 3, 'a refused one is not sent again and again');
+});
+
 for (const at of ['/inbox', '/bell']) {
   test(`${at}: a person whose access ended sees that, and none of the old rows`, async (t) => {
     let ended = false;
