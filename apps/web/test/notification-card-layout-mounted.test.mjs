@@ -70,8 +70,8 @@ const STATES = {
 const CHIPS = ['Email', 'Chat', 'Tasks', 'Approvals', 'Calendar', 'Agents'];
 
 /** Everything the assertions need, measured in the page. */
-function measure(chipLabels) {
-  const card = [...document.querySelectorAll('h4')].find((node) => /^(Browser|Phone) notifications$/.test(node.textContent.trim())).closest('.rounded-xl');
+function measure({ chipLabels, heading }) {
+  const card = [...document.querySelectorAll('h4')].find((node) => node.textContent.trim() === heading).closest('.rounded-xl');
   const box = (node) => {
     const rect = node.getBoundingClientRect();
     const style = getComputedStyle(node);
@@ -152,7 +152,9 @@ test('Browser notifications card: one height, one text size per kind, the page\'
               await page.evaluate(() => document.fonts.ready);
               // For a person to look at: set DEFT_CARD_SHOTS to a folder and each case leaves a screenshot there.
               if (process.env.DEFT_CARD_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_CARD_SHOTS, `${width}-${theme}-${stateName.replace(/[^a-z]+/g, "-")}.png`) });
-              const m = await page.evaluate(measure, CHIPS);
+              const heading = state.app ? 'Phone notifications' : 'Browser notifications';
+              assert.deepEqual(await page.locator('h4').allTextContents(), [heading]);
+              const m = await page.evaluate(measure, { chipLabels: CHIPS, heading });
               const where = `${width}px ${theme}`;
 
               // One height for every control in the card: the height of the page's own buttons.
