@@ -566,10 +566,13 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT r.task_id FROM task_reactions r JOIN mine ON mine.id = r.task_id WHERE r.org_id = ${org}
       UNION SELECT f.task_id FROM task_attachments f JOIN mine ON mine.id = f.task_id WHERE f.org_id = ${org}
       UNION SELECT f.task_id FROM files f JOIN mine ON mine.id = f.task_id WHERE f.org_id = ${org}
+      UNION SELECT s.task_id FROM task_sign_offs s JOIN mine ON mine.id = s.task_id WHERE s.org_id = ${org}
       UNION SELECT d.task_id FROM task_document_links d JOIN mine ON mine.id = d.task_id WHERE d.org_id = ${org}
+      UNION SELECT s.task_id FROM workflow_web_sends s JOIN mine ON mine.id = s.task_id WHERE s.org_id = ${org}
       UNION SELECT w.source_id FROM wiki_citations w JOIN mine ON mine.id = w.source_id WHERE w.org_id = ${org} AND w.source_type = 'task'
       UNION SELECT x.source_id FROM cross_references x JOIN mine ON mine.id = x.source_id WHERE x.org_id = ${org} AND x.source_type = 'task'
       UNION SELECT x.target_id FROM cross_references x JOIN mine ON mine.id = x.target_id WHERE x.org_id = ${org} AND x.target_type = 'task'
+      UNION SELECT h.task_id FROM task_time_entries h JOIN mine ON mine.id = h.task_id WHERE h.org_id = ${org} AND h.is_deleted = false
       UNION SELECT e.entity_id FROM entity_tags e JOIN mine ON mine.id = e.entity_id WHERE e.org_id = ${org} AND e.entity_type = 'task'
       UNION SELECT c.context_id FROM clips c JOIN mine ON mine.id = c.context_id WHERE c.org_id = ${org} AND c.context_type = 'task' AND c.is_deleted = false
       UNION SELECT e.target_resource_id FROM resource_relation_edges e JOIN mine ON mine.id = e.target_resource_id
@@ -580,6 +583,7 @@ async function sortForUndo(tx: CoreDatabaseTransaction, row: TaskImportRow): Pro
       UNION SELECT ref->>'resource_id' FROM native_reference_states n CROSS JOIN LATERAL jsonb_array_elements(n.current_refs) ref
         JOIN mine ON mine.id = ref->>'resource_id'
         WHERE n.org_id = ${org} AND n.is_deleted = false AND n.current_refs <> '[]'::jsonb AND ref->>'resource_type' = 'task'
+      UNION SELECT mine.id FROM project_updates u JOIN mine ON strpos(u.note, mine.id) > 0 WHERE u.org_id = ${org} AND u.deleted_at IS NULL AND strpos(u.note, 'deft') > 0
       UNION SELECT child.parent_task_id FROM tasks child JOIN mine ON mine.id = child.parent_task_id LEFT JOIN made ON made.id = child.id
         WHERE child.org_id = ${org} AND child.is_deleted = false AND made.id IS NULL
     )

@@ -403,8 +403,8 @@ test('Settings → Links outside: a page that fails says so, asks for no other p
   let down = true;
   const row = (id: string) => ({ ...link(id), file_id: `f-${id}`, file_name: `${id}.txt`, in_trash: false });
   const { tab, seen } = await openPage(browser, '/settings/links', (r) => {
-    if (r.path === '/api/file-links') return { body: { enabled: true, links: [row('one')], next: '5_2' } };
-    if (r.path !== '/api/file-links?after=5_2') return null;
+    if (r.path === '/api/file-links?documents=1') return { body: { enabled: true, links: [row('one')], next: '5_2' } };
+    if (r.path !== '/api/file-links?documents=1&after=5_2') return null;
     return down ? { status: 500, body: { error: 'x', code: 'INTERNAL_ERROR' } } : { body: { enabled: true, links: [row('two')], next: '7_3' } };
   }, { role: 'owner' });
   await tab.getByRole('button', { name: 'Show more' }).click();
@@ -419,7 +419,7 @@ test('Settings → Links outside: a page that fails says so, asks for no other p
   await tab.getByRole('link', { name: 'two.txt' }).waitFor();
   assert.equal(await tab.getByRole('alert').count(), 0);
   await tab.getByRole('button', { name: 'Show more' }).waitFor();
-  assert.deepEqual([...new Set(seen.map((r) => r.path).filter((p) => p.startsWith('/api/file-links')))], ['/api/file-links', '/api/file-links?after=5_2'], 'no page past the one that failed');
+  assert.deepEqual([...new Set(seen.map((r) => r.path).filter((p) => p.startsWith('/api/file-links')))], ['/api/file-links?documents=1', '/api/file-links?documents=1&after=5_2'], 'no page past the one that failed');
   await tab.context().close();
 });
 
@@ -441,14 +441,29 @@ test('Settings → Links outside: why a link doesn’t work, and a file in the t
   await tab.context().close();
 });
 
+test('Settings → Links outside: the link to a doc of someone who left has their name with (left), and says the doc was moved or is in the trash', async () => {
+  const doc = (id: string, more: object) => ({ ...link(id, { works: false, kept: true, maker_left: true, moved: false }), kind: 'document', copied_at: inDays(-1), open_count: 0, last_opened_at: null, in_trash: false, document_id: null, document_title: null, ...more });
+  const { tab } = await openPage(browser, '/settings/links', () => ({ body: { enabled: true, next: null, links: [
+    doc('a', { moved: true, document_id: 'd-a', document_title: 'Depot plan' }), doc('b', { in_trash: true }),
+  ] } }), { role: 'admin', phone: true });
+  const rows = tab.locator('[data-workspace-link]');
+  await rows.first().waitFor();
+  const [moved, trashed] = await rows.allInnerTexts();
+  assert.match(moved!, /^Depot plan[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now: this doc was moved to another drive\./);
+  assert.match(trashed!, /^A doc in the trash[\s\S]*Made by Omar Fenwick \(left\)[\s\S]*Doesn’t work now/);
+  assert.equal(await rows.nth(1).getByRole('button', { name: 'Turn off the link to A doc in the trash, made by Omar Fenwick (left)' }).count(), 1);
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits the phone');
+  await tab.context().close();
+});
+
 test('Settings → Links outside: every link, no name for a file that can’t be opened, the switch, Turn off and more pages', async () => {
   const state = { enabled: true, gone: new Set<string>() };
   const row = (id: string, name: string | null) => ({ ...link(id), file_id: name ? `f-${id}` : null, file_name: name });
   const { tab, seen } = await openPage(browser, '/settings/links', (r) => {
     if (r.method === 'PATCH') { state.enabled = r.body.enabled; return { body: { enabled: state.enabled } }; }
     if (r.method === 'DELETE') { state.gone.add(r.path.split('/').at(-1)!); return { body: { success: true } }; }
-    if (r.path === '/api/file-links') return { body: { enabled: state.enabled, links: [row('1', 'budget.xlsx'), row('2', null)].filter((l) => !state.gone.has(l.id)), next: '5_2' } };
-    if (r.path === '/api/file-links?after=5_2') return { body: { enabled: state.enabled, links: [row('2', null), row('3', 'older.txt')].filter((l) => !state.gone.has(l.id)), next: null } };
+    if (r.path === '/api/file-links?documents=1') return { body: { enabled: state.enabled, links: [row('1', 'budget.xlsx'), row('2', null)].filter((l) => !state.gone.has(l.id)), next: '5_2' } };
+    if (r.path === '/api/file-links?documents=1&after=5_2') return { body: { enabled: state.enabled, links: [row('2', null), row('3', 'older.txt')].filter((l) => !state.gone.has(l.id)), next: null } };
     return null;
   }, { role: 'admin' });
   const rows = tab.locator('[data-workspace-link]');

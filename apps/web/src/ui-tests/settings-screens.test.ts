@@ -29,7 +29,7 @@ const SETTINGS_FILES = [
     .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx') && !file.startsWith('appearance/'))
     .map((file) => `app/(app)/settings/${file}`),
   ...['agent-employee-access-form', 'browser-notification-settings', 'bulk-invite-panel', 'mcp-connection-form',
-    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control'].map((name) => `components/${name}.tsx`),
+    'personal-agents-card', 'personal-agents-switch', 'session-turn-card', 'settings-section-nav', 'settings-steps', 'trust-level-control', 'web-search-setting'].map((name) => `components/${name}.tsx`),
 ];
 const sources = SETTINGS_FILES.map((file) => ({ file, text: readFileSync(src(file), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '') }));
 
@@ -251,7 +251,7 @@ test('the agents page: each agent is Deft’s square with the word for its state
       : undefined,
   });
   await page.until('the agents', () => page.text().includes('Flint'));
-  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', 'Over budget']] as const) {
+  for (const [name, word] of [['Forge', null], ['Fern', 'Paused'], ['Finch', 'Stopped'], ['Flint', null]] as const) {
     const square: any = [...page.document.querySelectorAll('[data-avatar="agent"]')]
       .find((each: any) => each.closest('a')?.textContent.includes(name));
     assert.ok(square, `${name} has an avatar`);
@@ -1368,4 +1368,198 @@ test('template picker: a list that does not load says so and can be tried again;
   const guest = await picker((_method, at) => at === '/api/task-templates' ? { body: { templates: [] } } : undefined, 'guest');
   await guest.page.until('the empty list', () => guest.page.text().includes('No templates available.'));
   assert.doesNotMatch(guest.page.text(), /Save as template/);
+});
+
+const typeKey = async (page: Awaited<ReturnType<typeof show>>, value: string) => {
+  const field: any = await page.until('the key field', () => page.document.querySelector('input[type="password"]'));
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+};
+
+test('web search: says what leaves Deft, keeps a key only when it works, turns off at once and deletes the key after asking', async () => {
+  let state = { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 };
+  let refuse = true;
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: (method, at) => {
+    if (method === 'PUT' && refuse) return { status: 400, body: { error: 'Tavily did not accept this key. Check it and try again.', code: 'KEY_REFUSED' } };
+    if (method === 'PUT') state = { ...state, enabled: true, has_key: true, searches_today: 1 };
+    if (method === 'PATCH') state = { ...state, enabled: !state.enabled };
+    if (method === 'DELETE') state = { ...state, enabled: false, has_key: false };
+    return at.startsWith('/api/web-search') ? { body: state } : undefined;
+  } });
+  await page.until('the setting', () => page.text().includes('Defty sends the words it searches for to Tavily.'));
+  assert.equal(page.all('[role="switch"]').length, 0, 'no switch without a key');
+  assert.equal((page.button('Save and turn on') as any).disabled, true);
+  await typeKey(page, ' tvly-made-up ');
+  await page.click('Save and turn on');
+  await page.until('the refusal', () => page.document.querySelector('[role="alert"]')?.textContent.includes('did not accept this key'));
+  assert.equal(page.document.querySelector('input[type="password"]').value, ' tvly-made-up ', 'what was typed stays');
+  refuse = false;
+  await page.click('Save and turn on');
+  await page.until('the saved key', () => page.text().includes('Tavily key saved. 1 search today.'));
+  assert.deepEqual({ ...page.calls.filter((call) => call.method === 'PUT').at(-1)!.body as object }, { api_key: 'tvly-made-up' });
+  assert.equal(page.document.querySelector('input[type="password"]'), null);
+  const toggle: any = page.document.querySelector('[role="switch"]');
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  toggle.click();
+  await page.until('off', () => page.document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'false');
+  assert.match(page.document.querySelector('[role="status"]').textContent, /Web search is off/);
+  await page.click('Delete key');
+  const dialog: any = await page.until('a confirm box', () => page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  assert.equal(page.calls.filter((call) => call.method === 'DELETE').length, 0);
+  await page.click('Delete key', dialog);
+  await page.until('the empty field', () => page.button('Save and turn on'));
+  assert.deepEqual(page.calls.filter((call) => call.method === 'DELETE').map((call) => call.path), ['/api/web-search/key']);
+});
+
+test('web search: a setting that does not load says so and can be tried again', async () => {
+  let fail = true;
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: () => fail
+    ? { status: 500, body: {} } : { body: { enabled: false, has_key: false, searches_today: 0, searches_per_day: 100 } } });
+  await page.until('the failure', () => page.text().includes('Could not load the web search setting.'));
+  fail = false;
+  await page.click('Try again');
+  await page.until('the setting', () => page.text().includes('Defty can search the web'));
+});
+
+test('web search: turning it on after somebody deleted the key says so and asks for a key', async () => {
+  let state = { enabled: false, has_key: true, searches_today: 0, searches_per_day: 100 };
+  const page = await show('components/web-search-setting.tsx', { named: 'WebSearchSetting', api: (method) => {
+    if (method !== 'PATCH') return { body: state };
+    state = { ...state, has_key: false };
+    return { status: 409, body: { error: 'Add a Tavily key first.', code: 'KEY_REQUIRED' } };
+  } });
+  const toggle: any = await page.until('the switch', () => page.document.querySelector('[role="switch"]'));
+  toggle.click();
+  await page.until('the key field', () => page.button('Save and turn on'));
+  assert.match(page.document.querySelector('[role="alert"]').textContent, /Add a Tavily key first/);
+  assert.doesNotMatch(page.text(), /Web search is on/);
+});
+
+const RULE_PAGE = 'app/(app)/settings/workflows/page.tsx';
+const RULE = { id: 'r1', name: 'Ship on done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, action_type: 'notify',
+  action_config: { kind: 'notify', user_id: 'u1', title: 'It shipped' }, is_active: true, project_id: 'p1', project_name: 'Launch' };
+const ruleApi = (rules: object[]) => (method: string, at: string) => at === '/api/workflows' && method === 'GET' ? { body: rules }
+  : at === '/api/projects' ? { body: [{ id: 'p1', name: 'Launch' }, { id: 'p2', name: 'Website' }] }
+    : at === '/api/members' ? { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] }
+      : at.startsWith('/api/workflows') ? { body: {} } : undefined;
+/** The projects arrive after the form: a choice is there to pick only then. */
+const pickOption = async (page: Awaited<ReturnType<typeof show>>, id: string, value: string) => {
+  const select: any = await page.until(`the choice "${value}" of ${id}`, () => page.document.querySelector(`#${id} option[value="${value}"]`)?.closest('select'));
+  select.value = value;
+  select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+};
+const written = (page: Awaited<ReturnType<typeof show>>, method: string) => page.calls.filter((call) => call.method === method).map((call) => JSON.parse(JSON.stringify(call.body)));
+
+test('task rules: a rule can start from a new task of one project', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([]) });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('#task-rule-name')), 'Welcome');
+  await pickOption(page, 'task-rule-start', 'task.created');
+  await page.until('no status is asked for', () => !page.document.querySelector('[aria-label="Status that starts the rule"]'));
+  await pickOption(page, 'task-rule-project', 'p2');
+  page.all('input[type="checkbox"]')[0].click();
+  fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Hello');
+  await page.click('Create task rule');
+  await page.until('it is sent', () => written(page, 'POST').length === 1);
+  assert.deepEqual(written(page, 'POST')[0], { name: 'Welcome', trigger_type: 'task.created', trigger_config: {}, project_id: 'p2',
+    action_type: 'add_comment', action_config: { kind: 'add_comment', template: 'Hello' }, is_active: true });
+});
+
+test('task rules: editing one keeps what the form does not show', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
+  await page.until('what it does, in words', () => page.text().includes('When a task moves to Done in Launch: notify someone'));
+  await page.click('Edit Ship on done');
+  await page.until('its values', () => (page.document.querySelector('#task-rule-name') as any)?.value === 'Ship on done');
+  await pickOption(page, 'task-rule-project', '');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(written(page, 'PATCH')[0], { name: 'Ship on done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' },
+    project_id: null, action_type: 'notify', action_config: { kind: 'notify', user_id: 'u1', title: 'It shipped' } });
+});
+
+test('task rules: actions the form has no line for stay as they are', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([{ ...RULE, action_type: 'unblock_dependents', action_config: {} }]) });
+  await page.click('Edit Ship on done');
+  await page.until('it says so', () => page.text().includes('This rule has actions that can’t be edited here.'));
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(Object.keys(written(page, 'PATCH')[0] as object).sort(), ['name', 'project_id', 'trigger_config', 'trigger_type']);
+});
+
+const WEB_RULE = { ...RULE, sends_to_address: true, web_address: { url: 'https://hooks.example.com/deft?key=abc', stopped: null, saved_by_name: 'Ada' } };
+
+test('task rules: a rule that only sends to a web address shows its secret once', async () => {
+  const page = await show(RULE_PAGE, {
+    api: (method, at) => method === 'POST' && at === '/api/workflows' ? { status: 201, body: { id: 'r9', web_address_secret: 'the-signing-secret' } } : ruleApi([])(method, at),
+  });
+  await page.click('New task rule');
+  fill(page, await page.until('the form', () => page.document.querySelector('#task-rule-name')), 'Tell the shop');
+  page.all('input[type="checkbox"]')[4].click();
+  await page.until('it asks for the address', () => page.text().includes('To create the rule: enter a web address that starts with https://.'));
+  fill(page, page.document.querySelector('input[type="url"]'), 'https://hooks.example.com/deft');
+  await page.click('Create task rule');
+  await page.until('the secret', () => page.all('input').some((input: any) => input.value === 'the-signing-secret'));
+  assert.deepEqual(written(page, 'POST')[0], { name: 'Tell the shop', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, project_id: null,
+    action_type: 'send_to_address', action_config: {}, web_address: 'https://hooks.example.com/deft', is_active: true });
+  await page.click('I have saved it');
+  await page.until('it is gone', () => !page.all('input').some((input: any) => input.value === 'the-signing-secret'));
+});
+
+test('task rules: saving without a change to the address does not send it', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([WEB_RULE]) });
+  await page.until('where it sends', () => page.text().includes('notify someone, send to hooks.example.com'));
+  await page.click('Edit Ship on done');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.equal('web_address' in (written(page, 'PATCH')[0] as object), false);
+  await page.until('the form is closed', () => !page.document.querySelector('#task-rule-name'));
+  await page.click('Edit Ship on done');
+  (await page.until('its box', () => page.all('input[type="checkbox"]')[4])).click();
+  await page.click('Save task rule');
+  await page.until('it is removed', () => written(page, 'PATCH').length === 2);
+  assert.equal((written(page, 'PATCH')[1] as any).web_address, null);
+});
+
+test('task rules: the last sends say how each went, and a stopped one can be turned on', async () => {
+  const at = '2026-12-20T10:00:00.000Z';
+  const sends = [
+    { id: 's1', kind: 'task.created', time: at, status: 'sent', attempts: 1, response_status: 200, reason: null, task: { key: 'LAU-1', title: 'Paint' } },
+    { id: 's2', kind: 'task.created', time: at, status: 'failed', attempts: 5, response_status: null, reason: 'no_answer', task: null },
+    { id: 's3', kind: 'test', time: at, status: 'failed', attempts: 1, response_status: 404, reason: null, task: null },
+  ];
+  const page = await show(RULE_PAGE, {
+    api: (method, path) => path === '/api/workflows/r1/sends' ? { body: { sends } }
+      : ruleApi([{ ...WEB_RULE, web_address: { ...WEB_RULE.web_address, stopped: 'saver', saved_by_name: 'Bea' } }])(method, path),
+  });
+  await page.until('why it stopped', () => page.text().includes('Sending stopped: Bea is no longer an owner or admin.'));
+  await page.click('Last sends');
+  await page.until('the list', () => page.all('li').length >= 3);
+  for (const line of ['LAU-1 Paint', 'Arrived', 'A task you can’t open', 'Failed, no answer, 5 tries', 'Failed, answer 404']) assert.ok(page.text().includes(line), line);
+  await page.click('Turn sending on');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.deepEqual(written(page, 'PATCH')[0], { web_address_resume: true });
+});
+
+test('task rules: a member reads that a rule sends to a web address, not where', async () => {
+  const page = await show(RULE_PAGE, { role: 'member', api: ruleApi([{ ...RULE, sends_to_address: true }]) } as never);
+  await page.until('the rule', () => page.text().includes('notify someone, send to a web address'));
+  for (const name of ['Last sends', 'Send a test', 'New secret']) assert.equal(page.button(name), undefined, name);
+});
+
+test('task rules: the project of a rule that was deleted is shown as such, and another can be chosen', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([{ ...RULE, project_id: 'p9', project_name: 'Old', project_deleted: true }]) });
+  await page.click('Edit Ship on done');
+  await page.until('its project', () => (page.document.querySelector('#task-rule-project') as any)?.value === 'p9');
+  const options = () => [...page.document.querySelectorAll('#task-rule-project option')].map((one) => one.textContent);
+  await page.until('the other projects', () => options().length > 2);
+  assert.deepEqual(options(), ['All projects', 'Old (deleted)', 'Launch', 'Website']);
+  await pickOption(page, 'task-rule-project', 'p2');
+  await page.click('Save task rule');
+  await page.until('it is sent', () => written(page, 'PATCH').length === 1);
+  assert.equal((written(page, 'PATCH')[0] as any).project_id, 'p2');
+});
+
+test('task rules: the page says who a rule acts for', async () => {
+  const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
+  await page.until('it says so', () => page.text().includes('A rule acts for the person who saved it last.'));
 });

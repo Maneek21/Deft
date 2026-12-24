@@ -66,6 +66,7 @@ import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-a
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
+import { openWebSearch, webSearchForStorage } from '../../lib/web-search.js';
 
 export async function withAgentWorkingSignal<T>(input: {
   spaceId: string; threadId: string | null; agentUserId: string;
@@ -2054,6 +2055,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     if (job.signal?.aborted) forwardJobAbort();
     else job.signal?.addEventListener('abort', forwardJobAbort, { once: true });
     let result: Awaited<ReturnType<typeof runAgentQuery>>;
+    // Only for a person who asked Defty here, by mention or direct message. Not
+    // for a thread it follows or for turning a discussion into tasks.
+    const webSearch = followed || wantsDiscussionTask ? null : await openWebSearch(orgId, userId, { spaceId, message: content }).catch(() => null);
     try {
       if (compiledActionDraft && (compiledActionDraft.actions.length > 0 || compiledActionDraft.clarification)) {
         result = {
@@ -2104,6 +2108,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
                 otherMemberName,
               } : undefined,
               abortSignal: abort.signal,
+              webSearch,
               maxIterations: undefined,
             })),
             new Promise<never>((_, reject) => {
@@ -2181,6 +2186,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // The catch above turns an aborted call into a visible provider-error
     // reply; a cancelled delivery must publish nothing instead.
     throwIfDeliveryLost(delivery);
+    if (webSearch?.asked) {
+      // The finished text, so an address that came in pieces is read whole.
+      result = { ...result, text: webSearch.knownAddressesOnly(result.text),
+        assistantBlocks: result.assistantBlocks?.map((block) => (block.type === 'text' ? { ...block, text: webSearch.knownAddressesOnly(block.text) } : block)) ?? null };
+    }
 
     // A followed message was not explicitly addressed to Defty. Honor the
     // runner's abstention before deterministic fallbacks can draft any writes.
@@ -2239,7 +2249,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // sources: not even the room's own messages it was given (169).
     const roomCitations = result.sharedConversationRefused === true ? []
       : (pendingDraft ? originalRoomContext : roomContext)?.citations ?? [];
-    result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
+    result.citations = [...new Map([...result.citations, ...(result.sharedConversationRefused === true ? [] : webSearch?.sources ?? []), ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
       ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId, audience)
@@ -2481,7 +2491,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const agentReplyContent = withLeftOutLine(replyWithEdits,
+    const agentReplyContent = withLeftOutLine(webSearch?.asked ? webSearch.knownAddressesOnly(replyWithEdits) : replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
 
@@ -2510,6 +2520,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       tokens_in: result.tokensIn,
       tokens_out: result.tokensOut,
       citations: result.citations.length > 0 ? result.citations : undefined,
+      web_search: webSearchForStorage(webSearch),
       pending_actions: pendingActions.length > 0 ? pendingActions : undefined,
       action_compiler_metrics: compiledActionDraft?.metrics,
       action_graph: compiledActionDraft?.graph,
@@ -2569,7 +2580,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
         // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
         const changedEdits = directDocumentEditRefs(editsNow.executed);
-        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model, web_search: webSearchForStorage(webSearch),
           ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);

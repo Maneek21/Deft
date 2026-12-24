@@ -1,6 +1,7 @@
 import {tasks,taskActivity} from '@deft/db/schema';
 import type {AppRunTransaction} from './app-run-repository.js';
 import {reserveNextTaskNumber} from './task-numbering.js';
+import {newTaskChanges,startTaskRules} from './task-rules.js';
 import {taskPrioritySchema,taskStatusSchema} from './task-priority.js';
 /** Transaction-capable extraction of the existing route constructor. Caller
  * retains project/assignee checks and runs its existing notifications afterward. */
@@ -18,5 +19,6 @@ export async function createNativeTask(tx:AppRunTransaction,input:{org_id:string
   priority:(input.priority||'p2') as typeof tasks.$inferInsert.priority,assignee_id:input.assignee_id??undefined,
   created_by:input.user_id,due_date:input.due_date?new Date(input.due_date):undefined,sort_order:input.sort_order??0,
   source_message_id:input.source_message_id||undefined,parent_task_id:input.parent_task_id||undefined,metadata:input.metadata??undefined}).returning();
- if(!task)throw Error('TASK_CREATE_FAILED');await tx.insert(taskActivity).values({org_id:input.org_id,task_id:task.id,user_id:input.user_id,action:'created'});return task;
+ if(!task)throw Error('TASK_CREATE_FAILED');await tx.insert(taskActivity).values({org_id:input.org_id,task_id:task.id,user_id:input.user_id,action:'created'});
+ await startTaskRules(tx,{orgId:input.org_id,actorUserId:input.user_id,changes:newTaskChanges([task])});return task;
 }

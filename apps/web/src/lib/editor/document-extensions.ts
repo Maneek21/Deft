@@ -38,6 +38,7 @@ import { DocumentImageWithView } from './blocks/document-image';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
 import { AgentHighlights } from './agent-highlights';
 import { SuggestionPreview } from './suggestion-preview';
+import { DocumentEmbeds, type EmbedOffer } from './document-embeds';
 
 /** What this person publishes in awareness. */
 export type DocumentUser = { id: string; color: string };
@@ -131,10 +132,10 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
  * (TipTap's advice for Collaboration); a read-only copy never writes ids.
  */
-function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void): Extensions {
+function documentViewExtensions(mode: 'live' | 'read-only', onPersonTagged?: (id: string) => void, embedsAsLinks = false): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
     if (mode === 'live' && extension.name === 'starterKit') return stripInheritedHeadingShortcuts(extension);
-    if (extension.name === 'image') return DocumentImageWithView;
+    if (extension.name === 'image') return embedsAsLinks ? DocumentImageWithView.configure({ embedsAsLinks }) : DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
     if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document', onPersonTagged });
@@ -268,6 +269,10 @@ export function createDocumentExtensions(i: {
   onAgentEdit?: () => void;
   /** Told each person the @ list inserts, for the note on who can't open the document (M2). */
   onPersonTagged?: (id: string) => void;
+  /** Opens the form "/embed" asks for an address with. */
+  onOpenEmbedForm?: () => void;
+  /** An address of Figma, YouTube or Loom was pasted alone on an empty line. */
+  onEmbedOffer?: (offer: EmbedOffer) => void;
 }): Extensions {
   return [
     ...documentViewExtensions('live', i.onPersonTagged),
@@ -290,13 +295,14 @@ export function createDocumentExtensions(i: {
     DocumentImageUpload.configure({ upload: i.upload }),
     AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
     SuggestionPreview,
+    DocumentEmbeds.configure({ onOpen: i.onOpenEmbedForm, onOffer: i.onEmbedOffer }),
   ];
 }
 
 /** A document shown from its stored JSON (content_json): the same schema and views, nothing that edits. */
-export function createDocumentReadOnlyExtensions(i: { onNavigateDocument?: (href: string) => void } = {}): Extensions {
+export function createDocumentReadOnlyExtensions(i: { onNavigateDocument?: (href: string) => void; embedsAsLinks?: boolean } = {}): Extensions {
   return [
-    ...documentViewExtensions('read-only'),
+    ...documentViewExtensions('read-only', undefined, i.embedsAsLinks),
     ...(i.onNavigateDocument ? [DocumentReadOnlyLinkNav.configure({ onNavigateDocument: i.onNavigateDocument })] : []),
   ];
 }

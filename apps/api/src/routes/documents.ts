@@ -145,10 +145,12 @@ import { documentKnowledgePages } from '../lib/document-knowledge.js';
 import {
   assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
+import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
-import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
+import { contentDispositionAttachment } from '../lib/impex-image.js';
+import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
 import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 
@@ -217,6 +219,7 @@ const importQuerySchema = z.object({
   folder_id: idSchema.optional(),
   filename: z.string().trim().min(1).max(300),
   format: importFormatSchema.optional(),
+  again: z.literal('1').optional(),
 });
 const versionNameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 const versionPageSchema = z.object({
@@ -260,6 +263,12 @@ const importIntoSheetCsvSchema = z.object({
   has_header: z.boolean().optional(),
   import_formulas: z.boolean().optional(),
   expected_revision: z.number().int().min(0).optional(),
+}).strict();
+
+const importXlsxQuerySchema = z.object({
+  mode: z.enum(['replace', 'append']).optional(),
+  has_header: z.enum(['0', '1']).optional(),
+  expected_revision: z.string().regex(/^\d{1,15}$/).transform(Number).optional(),
 }).strict();
 
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
@@ -333,7 +342,8 @@ documentRoutes.get('/capabilities', (c) => c.json({
   import_export_enabled: docsImportExportEnabled(),
 }));
 
-// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...
+// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...&again=1
+// (again=1 imports a zip this person already imported into the drive, as a second copy; without it that is 409 ALREADY_IMPORTED.)
 // Streams raw file bytes to staging storage, parses in an isolated Worker, and
 // creates document(s) + initial 'import' versions + audit events.
 documentRoutes.post('/import', async (c) => {
@@ -346,6 +356,7 @@ documentRoutes.post('/import', async (c) => {
       folder_id: c.req.query('folder_id') || undefined,
       filename: c.req.query('filename') || '',
       format: c.req.query('format') || undefined,
+      again: c.req.query('again') || undefined,
     });
     if (!parsed.success) return invalid(c);
 
@@ -356,9 +367,9 @@ documentRoutes.post('/import', async (c) => {
     const authorization = c.req.header('authorization');
     const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
     const reverifySession = bearer && user.sid
-      ? async () => {
+      ? async (reader?: Pick<typeof db, 'select'>) => {
         try {
-          const current = await verifyWebAccess(bearer);
+          const current = await verifyWebAccess(bearer, reader);
           return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
         } catch {
           return false;
@@ -373,6 +384,7 @@ documentRoutes.post('/import', async (c) => {
       folderId: parsed.data.folder_id ?? null,
       filename: parsed.data.filename,
       formatHint: parsed.data.format ?? null,
+      importAgain: parsed.data.again === '1',
       contentLength,
       body: c.req.raw.body,
       signal: c.req.raw.signal,
@@ -762,6 +774,68 @@ documentRoutes.post('/:id/sheet/import-csv', async (c) => {
   }
 });
 
+// GET /api/documents/:id/sheet/export.xlsx (needs view; the current results as an Excel file, formulas left out).
+documentRoutes.get('/:id/sheet/export.xlsx', async (c) => {
+  try {
+    const user = c.get('user');
+    const { bytes, title } = await exportSheetAsXlsx({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': contentDispositionAttachment(title, '.xlsx'),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the spreadsheet');
+  }
+});
+
+/** The uploaded file of an Excel import: the request's body, as it is. */
+function xlsxUpload(c: Context) {
+  const user = c.get('user');
+  const length = Number(c.req.header('content-length') ?? Number.NaN);
+  return {
+    orgId: user.org_id, userId: user.id, documentId: c.req.param('id')!,
+    body: c.req.raw.body, contentLength: Number.isFinite(length) ? length : null, signal: c.req.raw.signal,
+  };
+}
+
+// POST /api/documents/:id/sheet/import-xlsx/preview, the file as the body (needs edit): the first rows and
+// what is left out. Writes nothing.
+documentRoutes.post('/:id/sheet/import-xlsx/preview', async (c) => {
+  try {
+    return c.json({ preview: await previewXlsxImport(xlsxUpload(c)) });
+  } catch (error) {
+    return failed(c, error, 'read the Excel file');
+  }
+});
+
+// POST /api/documents/:id/sheet/import-xlsx?mode=&has_header=&expected_revision=, the file as the body
+// (needs edit; replace or append its first visible tab, values only).
+documentRoutes.post('/:id/sheet/import-xlsx', async (c) => {
+  try {
+    const parsed = importXlsxQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) return invalid(c);
+    const imported = await importXlsxIntoSheet({
+      ...xlsxUpload(c),
+      mode: parsed.data.mode,
+      hasHeader: parsed.data.has_header !== '0',
+      expectedRevision: parsed.data.expected_revision,
+    });
+    return c.json({
+      revision: imported.revision,
+      row_count: imported.rowCount,
+      col_count: imported.colCount,
+      populated_cell_count: imported.populatedCellCount,
+    });
+  } catch (error) {
+    return failed(c, error, 'import the Excel file into the spreadsheet');
+  }
+});
+
 // POST /api/documents/:id/sheet/sort { col_id, direction, preserve_header_row?, expected_state?, expected_revision? }
 // (needs edit; server-mediated permanent row sort; 409 REVISION_CHANGED when the sheet is not the one the sorter read).
 documentRoutes.post('/:id/sheet/sort', async (c) => {
@@ -809,11 +883,13 @@ documentRoutes.post('/:id/move', async (c) => {
     const user = c.get('user');
     const parsed = moveSchema.safeParse(await jsonBody(c));
     if (!parsed.success) return invalid(c);
-    const { movedIds } = await moveDocument({
+    const { movedIds, workingLinksBefore } = await moveDocument({
       orgId: user.org_id, userId: user.id, documentId: c.req.param('id'), driveId: parsed.data.drive_id,
       folderId: parsed.data.folder_id, parentDocumentId: parsed.data.parent_document_id, position: parsed.data.position,
     });
-    return c.json({ moved_ids: movedIds });
+    // A link outside that did not work before and does now, which the person who moved it is told.
+    const linksWorkAgain = await workingDocumentLinkIds(db, user.org_id, movedIds).then((ids) => ids.some((id) => !workingLinksBefore.includes(id)), () => false);
+    return c.json({ moved_ids: movedIds, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'move the document');
   }
@@ -838,7 +914,9 @@ documentRoutes.post('/:id/restore', async (c) => {
     const user = c.get('user');
     if (!(await noBodyOrJson(c))) return invalid(c);
     const { restoredIds } = await restoreDocument({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
-    return c.json({ restored_ids: restoredIds });
+    // Their links outside may work again (lib/document-outside-rule.ts), which the person who restored them is told.
+    const linksWorkAgain = await workingDocumentLinkIds(db, user.org_id, restoredIds).then((ids) => ids.length > 0, () => false);
+    return c.json({ restored_ids: restoredIds, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'restore the document');
   }

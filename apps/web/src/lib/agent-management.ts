@@ -19,6 +19,16 @@ export function canManageAgent(management: AgentManagement | null | undefined): 
   return !management || !management.owner_only || management.can_manage;
 }
 
+/**
+ * The viewer owns this agent and may not manage agents: they see its numbers
+ * and nothing else of its usage page. The API decides the same for
+ * GET /api/agent-employees/:id/usage.
+ */
+export function ownsWithoutManaging(agent: { management?: AgentManagement | null; access_profile?: { owner_user_id?: string | null } | null }, viewerId?: string): boolean {
+  return agent.management?.can_manage === false && !agent.management.owner_only
+    && viewerId !== undefined && agent.access_profile?.owner_user_id === viewerId;
+}
+
 export type PersonalAgentFacts = {
   runtime_kind?: string | null;
   owner_left?: boolean;

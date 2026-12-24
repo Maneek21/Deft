@@ -449,10 +449,16 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'get_team_workload',
     description:
-      'Get current task distribution across team members by status. Shows who has the most work',
+      'Get each person\'s tasks: to do (backlog included), in progress, in review, overdue, due this week, and finished in the last days. A task with a co-assignee counts for both. Shows who has the most work',
     input_schema: {
       type: 'object' as const,
       properties: {
+        days: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 90,
+          description: 'Optional: count tasks finished in this many days (default 7)',
+        },
         project_name: {
           type: 'string',
           description: 'Optional: filter by project name',

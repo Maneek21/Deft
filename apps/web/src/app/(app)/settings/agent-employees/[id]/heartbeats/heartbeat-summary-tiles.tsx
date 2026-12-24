@@ -1,46 +1,18 @@
-import { DollarSign } from 'lucide-react';
-
 export type HeartbeatCostSummary = {
-  total_cents: number;
   total_actions: number;
   turn_count: number;
 };
 
-export function fmtCost(cents: number | null): string {
-  if (cents == null) return '—';
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-/**
- * The last-24h tiles. Cost is shown only when some turn recorded a cost:
- * BYOA runtimes do not report per-turn cost, and a tile reading $0.00 would
- * suggest the agent was free to run.
- */
+/** The scheduled checks of the last 24 hours, and how many of them gave the agent work. */
 export function HeartbeatSummaryTiles({ summary }: { summary: HeartbeatCostSummary }) {
-  const showCost = summary.total_cents > 0;
   return (
-    <div className={`grid ${showCost ? 'grid-cols-3' : 'grid-cols-2'} gap-4 mb-6`}>
-      <div className="deft-soft-card p-4">
-        <div className="text-xs text-[var(--outline)]">
-          24h actions
+    <div className="grid grid-cols-2 gap-4 mb-6">
+      {[['Checks in 24 hours', summary.turn_count], ['Checks that gave it work', summary.total_actions]].map(([label, value]) => (
+        <div key={label} className="deft-soft-card p-4">
+          <div className="text-xs text-[var(--on-surface-variant)]">{label}</div>
+          <div className="text-2xl font-semibold mt-1">{value}</div>
         </div>
-        <div className="text-2xl font-semibold mt-1">{summary.total_actions}</div>
-      </div>
-      {showCost && (
-        <div className="deft-soft-card p-4">
-          <div className="text-xs text-[var(--outline)] flex items-center">
-            <DollarSign size={12} className="mr-1" />
-            24h cost
-          </div>
-          <div className="text-2xl font-semibold mt-1">{fmtCost(summary.total_cents)}</div>
-        </div>
-      )}
-      <div className="deft-soft-card p-4">
-        <div className="text-xs text-[var(--outline)]">
-          24h turns
-        </div>
-        <div className="text-2xl font-semibold mt-1">{summary.turn_count}</div>
-      </div>
+      ))}
     </div>
   );
 }

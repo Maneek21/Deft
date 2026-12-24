@@ -264,6 +264,19 @@ test('paused: an agent-channel poll gets 503 and the pending event is not handed
   assert.equal(contract.status, 200, 'the static contract stays readable');
 });
 
+test('paused: opening a link outside is refused, to a file and to a copy of a document', async () => {
+  const paths = ['/api/file-links/open', '/api/file-links/download', '/api/file-links/document', '/api/file-links/document-image'];
+  const ask = (path: string) => app.request(path, json({ token: 'A'.repeat(43), image: 0 }));
+  _setPausedStartForTest(true);
+  for (const path of paths) {
+    const res = await ask(path);
+    assert.equal(res.status, 503, path);
+    assert.equal((await res.json()).code, 'PAUSED', path);
+  }
+  _setPausedStartForTest(false);
+  for (const path of paths) assert.equal((await ask(path)).status, 404, path);
+});
+
 test('paused: a GET that writes is refused (feed address, public feed); one left open still answers', async () => {
   _setPausedStartForTest(true);
   const { accessToken } = await login();

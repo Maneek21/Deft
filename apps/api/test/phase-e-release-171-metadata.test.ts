@@ -11,7 +11,7 @@ const activeVersion: string = JSON.parse(readRepoFile('package.json')).version;
 const EXPECTED_RELEASE = '0.3.0-preview.171';
 const EXPECTED_SCHEMA_HEAD = '0.3.0-preview.170.1';
 /** The source is ahead of the 171 release: an upgrade was added after it. */
-const SOURCE_SCHEMA_HEAD = '0.3.0-preview.172.9';
+const SOURCE_SCHEMA_HEAD = '0.3.0-preview.172.22';
 const MATRIX_DATE = '2026-12-18';
 
 const ROLLBACK_FLAGS = [
@@ -53,7 +53,7 @@ function extractRelease171ChangelogSection(changelog: string): string {
 }
 
 describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matrix', () => {
-  test('version metadata across package.json, agent-channel.ts, and Hermes manifest stays aligned and keeps schema head at 0.3.0-preview.172.9', () => {
+  test('version metadata across package.json, agent-channel.ts, and Hermes manifest stays aligned and keeps schema head at 0.3.0-preview.172.22', () => {
     assert.match(activeVersion, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/);
 
     const agentChannelSource = readRepoFile('apps', 'api', 'src', 'lib', 'agent-channel.ts');
@@ -65,7 +65,7 @@ describe('Release v0.3.0-preview.171 metadata, changelog, and compatibility matr
     assert.equal(
       agentChannelSource.match(/export const DEFT_SCHEMA_HEAD\s*=\s*'([^']+)';/)?.[1],
       SOURCE_SCHEMA_HEAD,
-      'DEFT_SCHEMA_HEAD must be 0.3.0-preview.172.9',
+      'DEFT_SCHEMA_HEAD must be 0.3.0-preview.172.22',
     );
 
     const hermesManifest = JSON.parse(

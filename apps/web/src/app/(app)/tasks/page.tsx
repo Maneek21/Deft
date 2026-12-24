@@ -23,6 +23,7 @@ import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
 import { TASK_VIEW_PANEL_ID, TaskViewPills } from '@/components/documents/task-view-pills';
+import { HoursLink } from '@/components/hours-link';
 import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -37,6 +38,7 @@ import {
   MousePointerSquareDashed,
   GanttChartSquare,
   CalendarDays,
+  Clock,
   FileText,
   FileUp,
   FileStack,
@@ -54,6 +56,8 @@ import { TaskImportDialog } from '@/components/task-import-dialog';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { OverflowMenu } from '@/components/overflow-menu';
 import { SaveTemplateDialog } from '@/components/save-template-dialog';
+import { ProjectHealthPill, useProjectHealth } from '@/components/project-health';
+import { ProjectUpdateLine } from '@/components/project-updates';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
   normalizeTaskViewConfig,
@@ -65,6 +69,7 @@ import {
 import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
+import type { SignOffMark } from '@/lib/task-sign-offs';
 
 type Task = {
   id: string;
@@ -98,6 +103,7 @@ type Task = {
   subtask_count: number;
   subtask_done_count: number;
   estimation?: string | null;
+  sign_off?: SignOffMark | null;
   created_at: string;
   updated_at: string;
 };
@@ -221,11 +227,13 @@ export default function TasksPage() {
   // changes, the new board is taken before anything is drawn.
   const currentProjectId = searchParams.get('project');
   const isMyTasksView = requestedView === 'my';
+  /** The list across projects is this person's, not the reader's own: a number on Home's Team card opens it. */
+  const personId = isMyTasksView ? searchParams.get('person') || null : null;
   const selectedProject = useMemo(
     () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
     [isMyTasksView, projects, searchParams],
   );
-  const board = isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
   const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, view));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {
@@ -233,6 +241,8 @@ export default function TasksPage() {
     setList(list);
   }
   const { tasks, load: taskLoad } = list;
+  /** The person whose tasks the server did not give this reader. */
+  const [refusedPerson, setRefusedPerson] = useState<string | null>(null);
   const listRef = useRef(list);
   listRef.current = list;
   /** Changes the list of `board` while that is still the one on the screen. */
@@ -371,6 +381,7 @@ export default function TasksPage() {
 
   // A project's Docs tab (?view=docs): behind the server's switch, and only with a project open.
   const projectDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  const projectHealth = useProjectHealth(sessionCacheScope);
   const docsTabOffered = projectDocsEnabled && Boolean(selectedProject) && !isMyTasksView;
   const docsView = docsTabOffered && requestedView === 'docs';
 
@@ -478,6 +489,7 @@ export default function TasksPage() {
   const lostRef = useRef(false);
   // An address without a project waits for the list of projects. When that cannot be read, the remembered board is read.
   const readable = isMyTasksView || (board !== null && (currentProjectId === board || (!currentProjectId && !projectsKnown && projectsAnswered)));
+  const personQuery = personId ? `&person=${encodeURIComponent(personId)}` : '';
   /** True when a list was applied, false when the read failed, null when its answer no longer matters. */
   const readTasks = useCallback(async (at: TablePageAt, move: boolean): Promise<boolean | null> => {
     const requestedRoute = routeRef.current;
@@ -499,7 +511,7 @@ export default function TasksPage() {
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
     if (view === 'table') {
-      const params = taskTableParams({ mine: isMyTasksView, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
+      const params = taskTableParams({ mine: isMyTasksView, personId, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
       params.set('page_size', isMobile ? '50' : '200');
       params.set('without', 'description');
@@ -531,19 +543,20 @@ export default function TasksPage() {
       setTablePage((current) => ({ ...current, serverBacked: false, loading: false, failed: null }));
     }
     // Every task of the project, or every one assigned to this person.
-    const res = await api.get(`${isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`}?without=description`);
+    const res = await api.get(`${isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`}?without=description${personQuery}`);
     if (!current()) return null;
     if (res.status === 403 || res.status === 404) {
       // Not this person's to see any more: nothing of it stays on the screen or in memory.
       forgetBoard(sessionCacheScope, board);
       changeList(() => ({ tasks: [], whole: false, load: 'loading' }));
     }
+    setRefusedPerson(res.status === 403 || res.status === 404 ? personId : null);
     if (!res.ok) return false;
     const data = await res.json();
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -580,7 +593,7 @@ export default function TasksPage() {
       const current = () => wholeRead === taskLoadSeqRef.current && isSameWebSession(session, api.getAccessToken());
       const path = isMyTasksView ? '/api/tasks/my' : `/api/projects/${board}/tasks`;
       try {
-        const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}`);
+        const res = await api.get(`${path}?without=description&ids=${ids.map(encodeURIComponent).join(',')}${personQuery}`);
         if (!current()) return true;
         if (!res.ok) return false;
         const rows = await res.json() as Task[];
@@ -600,7 +613,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, view, changeList, marks, readAgain]);
+  }, [board, isMyTasksView, personQuery, view, changeList, marks, readAgain]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -612,9 +625,11 @@ export default function TasksPage() {
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   const countsSubtasksRef = useRef(false);
+  const signedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
     countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
+    signedTaskIdsRef.current = new Set(tasks.filter((task) => task.sign_off).map((task) => task.id));
   }, [tasks]);
 
   useEffect(() => {
@@ -645,6 +660,10 @@ export default function TasksPage() {
       if (view === 'table' || taskEventNeedsWholeList(payload, scope())) changes.everything();
       else changes.changed(taskEventIds(payload));
     };
+    // No list shows a description, but the mark of a sign-off says whether it changed.
+    const onDescription = (payload: TaskEventPayload) => {
+      if (taskEventIds(payload).some((id) => signedTaskIdsRef.current.has(id))) onTaskEvent(payload);
+    };
     const onDeleted = (payload: TaskEventPayload) => {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
@@ -666,6 +685,7 @@ export default function TasksPage() {
     socket.on('task:created', onTaskEvent);
     socket.on('task:updated', onTaskEvent);
     socket.on('task:bulk_updated', onTaskEvent);
+    socket.on('task:description_changed', onDescription);
     socket.on('task:deleted', onDeleted);
     socket.on('disconnect', onLost);
     socket.on('presence:init', onBack);
@@ -679,6 +699,7 @@ export default function TasksPage() {
       socket.off('task:created', onTaskEvent);
       socket.off('task:updated', onTaskEvent);
       socket.off('task:bulk_updated', onTaskEvent);
+      socket.off('task:description_changed', onDescription);
       socket.off('task:deleted', onDeleted);
     };
   }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
@@ -1327,15 +1348,18 @@ export default function TasksPage() {
     );
   }
 
+  const personName = personId && orgMembers.find((member) => member.id === personId)?.name;
+  const personTitle = personName ? `${personName}’s tasks` : 'Tasks of one person';
   const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
   const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
   // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
   const noProject = !isMyTasksView && !selectedProject && (linkProblem !== null || selectedTask !== null);
   const retryLink = () => { projectsAsked.current = null; setLinkNotice(null); setLinkAttempt((attempt) => attempt + 1); };
-  const note = noProject ? '' : taskLoad === 'error' ? 'Tasks could not load'
+  const personRefused = taskLoad === 'error' && personId !== null && refusedPerson === personId;
+  const note = noProject || personRefused ? '' : taskLoad === 'error' ? 'Tasks could not load'
     : taskLoad === 'loading' ? 'Loading tasks'
-      : `${taskCountNote(filteredTasks, total)}${filtered ? ', filtered' : ''}`;
+      : `${taskCountNote(filteredTasks, total, undefined, Boolean(filters.dateFrom || filters.dateTo))}${filtered ? ', filtered' : ''}`;
   const canAddTasks = canAddTo(selectedProject);
   const hasProjectMenu = Boolean(selectedProject) && user?.role !== 'guest';
   // On a phone the header has room for the icon alone, and beside the project's menu for none: it is in that menu there.
@@ -1374,7 +1398,7 @@ export default function TasksPage() {
           <div className="min-w-0 flex-1">
             {isMyTasksView ? (
               // By touch, as much room around it as the project's name has.
-              <h1 className="deft-page-title flex items-center text-[var(--on-surface)] [@media(pointer:coarse)]:min-h-12">My Tasks</h1>
+              <h1 className="deft-page-title flex items-center text-[var(--on-surface)] [@media(pointer:coarse)]:min-h-12">{personId ? <span className="truncate" title={personTitle}>{personTitle}</span> : 'My Tasks'}</h1>
             ) : (
               <h1 className="deft-place-title min-w-0 text-[var(--on-surface)]">
                 <button
@@ -1399,7 +1423,7 @@ export default function TasksPage() {
             </p>
             <AnchoredOverlay open={projectDropdownOpen} onClose={() => setProjectDropdownOpen(false)} anchorRef={projectButtonRef} width={280} align="start" ariaLabel="Choose a project">
               <FocusFirst>
-                {projects.map((project) => (
+                {projects.map((project) => { const mark = projectHealth.get(project.id); return (
                   <button
                     key={project.id}
                     type="button"
@@ -1409,14 +1433,15 @@ export default function TasksPage() {
                   >
                     <span aria-hidden="true" className="h-3 w-3 flex-shrink-0 rounded-[4px]" style={{ background: project.color || 'var(--outline)' }} />
                     <span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
+                    {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
                     <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
                   </button>
-                ))}
+                ); })}
               </FocusFirst>
             </AnchoredOverlay>
           </div>
 
-          {isMyTasksView && canImport && importButton}
+          {isMyTasksView && !personId && canImport && importButton}
           {!isMyTasksView && (
             <div className="flex flex-shrink-0 items-center gap-2 pt-0.5">
               {selectedProject && canAddTasks && (resolvedConfig?.task_templates?.length ?? 0) > 0 && (
@@ -1460,6 +1485,11 @@ export default function TasksPage() {
           )}
         </header>
 
+        {selectedProject && !isMyTasksView && (
+          <ProjectUpdateLine key={selectedProject.id} sessionScope={sessionCacheScope} projectId={selectedProject.id}
+            openList={searchParams.get('updates') === 'open'} onListClosed={() => { if (searchParams.has('updates')) setQuery({ updates: null }); }} />
+        )}
+
         {/* Views and filters */}
         <TaskFilters
           filters={filters}
@@ -1470,8 +1500,11 @@ export default function TasksPage() {
           viewConfig={currentViewConfig}
           onApplyViewConfig={handleApplyViewConfig}
           viewSwitcher={
-            <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-              onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+            <div className="flex min-w-0 items-center gap-1.5">
+              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+              <HoursLink />
+            </div>
           }
           viewMenu={
             <>
@@ -1507,6 +1540,11 @@ export default function TasksPage() {
                     setQuery({ view: 'docs' });
                     setUserSelectedView(true);
                   },
+                }] : []), ...(user && user.role !== 'guest' ? [{
+                  label: 'Hours',
+                  icon: <Clock size={14} />,
+                  separatorBefore: true,
+                  onSelect: () => router.push('/tasks/hours'),
                 }] : [])]}
               />
             </>
@@ -1514,6 +1552,7 @@ export default function TasksPage() {
           exportButton={(isMyTasksView || (view === 'table' && selectedProject && !docsView)) && (
             <TaskExportButton params={() => taskTableParams({
               mine: isMyTasksView,
+              personId,
               projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
               filters,
               // My Tasks is shown by project and has no sort of its own, and so is its file.
@@ -1566,6 +1605,15 @@ export default function TasksPage() {
                 />
               )}
             </div>
+          ) : personRefused ? (
+            <div role="alert" className="h-full">
+              <EmptyState
+                icon={<CircleAlert size={20} strokeWidth={1.5} aria-hidden="true" />}
+                title="These tasks are not available to you"
+                description="Owners and admins can open the tasks of people in the workspace."
+                action={{ label: 'Open My Tasks', onClick: () => router.push('/tasks?view=my') }}
+              />
+            </div>
           ) : taskLoad === 'error' ? (
             <div role="alert" className="h-full">
               <EmptyState
@@ -1584,8 +1632,8 @@ export default function TasksPage() {
               {groupedByProject.length === 0 && taskLoad === 'ready' && (
                 <EmptyState
                   icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
-                  title={filtered ? 'No tasks match these filters' : 'No tasks assigned to you'}
-                  description={filtered ? 'Take a filter off to see more.' : 'Tasks from every project show up here once they are yours.'}
+                  title={filtered ? 'No tasks match these filters' : personId ? 'No tasks you can see' : 'No tasks assigned to you'}
+                  description={filtered ? 'Take a filter off to see more.' : personId ? 'Tasks assigned to this person show up here.' : 'Tasks from every project show up here once they are yours.'}
                 />
               )}
               {groupedByProject.map((group) => (

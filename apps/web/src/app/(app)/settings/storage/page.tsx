@@ -22,6 +22,7 @@ const KINDS: ReadonlyArray<{ kind: StorageKind; label: string; hint: string }> =
   { kind: 'trash', label: 'Trash', hint: 'Deleted files with all their versions, kept for 30 days.' },
   { kind: 'attachments', label: 'Files in chat, tasks and documents', hint: 'Counted once, even when attached in several places.' },
   { kind: 'clips', label: 'Clips', hint: 'Voice and video recordings.' },
+  { kind: 'downloads', label: 'Downloads of your data', hint: 'Zip files people made of what they can see, kept for 48 hours.' },
 ];
 
 function Amount({ bytes, label }: { bytes: number; label: string }) {
@@ -72,8 +73,8 @@ function Use({ data }: { data: StorageUse }) {
 function Storage({ data }: { data: StorageUse }) {
   const warning = data.hosted ? data.disk?.warning : null;
   const other = data.hosted && data.disk
-    ? 'Everything else on the disk, such as custom emoji and files not attached yet.'
-    : 'Files not attached to anything yet. Custom emoji and files of apps are not counted.';
+    ? 'Everything else on the disk, such as custom emoji and files not attached yet, and copies of docs shared outside.'
+    : 'Files not attached to anything yet, and copies of docs shared outside. Custom emoji and files of apps are not counted.';
   return (
     <div className="flex flex-col gap-4">
       {warning === 'near' && <Callout tone="warn">More than 80% of the file storage is used. When it is full, new files are refused.</Callout>}

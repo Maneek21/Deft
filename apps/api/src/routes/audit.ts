@@ -46,6 +46,8 @@ const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'resource_relation_set',
   // An import of tasks: the project's id and how many tasks and labels.
   'task_import',
+  // A person's download of their own data: its size, whose it was and why it was deleted.
+  'member_export',
   'org',
 ]);
 
@@ -171,13 +173,25 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
 }
 
 /**
- * An export of tasks (lib/task-csv-export.ts) is about a project or a person, kinds that are not on the list above.
+ * An export of tasks (lib/task-csv-export.ts) or of hours (lib/task-time-export.ts) is about a project or a person,
+ * kinds that are not on the list above.
  * Its number of rows and which list it was name nothing in the workspace, so these two are shown, and only these.
  */
 function taskExportDetails(event: AuditEvent): Record<string, unknown> | null {
-  if (event.action !== 'tasks.exported' || !['project', 'user'].includes(event.entity_type)) return null;
+  const lists: Record<string, string[]> = { 'tasks.exported': ['project', 'my_tasks'], 'hours.exported': ['mine', 'project', 'everyone'] };
+  if (!Object.hasOwn(lists, event.action) || !['project', 'user'].includes(event.entity_type)) return null;
   const details = pickFields(event.metadata, ['rows', 'list']);
-  return typeof details?.rows === 'number' && (details.list === 'project' || details.list === 'my_tasks') ? details : null;
+  return typeof details?.rows === 'number' && lists[event.action]!.includes(String(details.list)) ? details : null;
+}
+
+/**
+ * Sign-ins a person ended (lib/sign-ins.ts) are about that person, a kind that is not on the list above.
+ * How many and whether it was every other one name nothing in the workspace, so these two are shown, and only these.
+ */
+function endedSignInsDetails(event: AuditEvent): Record<string, unknown> | null {
+  if (event.action !== 'sign_ins.ended' || event.entity_type !== 'user') return null;
+  const details = pickFields(event.metadata, ['count', 'everywhere_else']);
+  return typeof details?.count === 'number' && typeof details.everywhere_else === 'boolean' ? details : null;
 }
 
 /**
@@ -193,8 +207,8 @@ async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
   return events.map((entry) => {
     const event = entry.actor_type === 'someone_with_a_link' ? { ...entry, actor_name: 'Someone with a link' } : entry;
     if (canRead(event)) return event;
-    const exported = taskExportDetails(event);
-    if (exported) return { ...event, before_state: null, after_state: null, metadata: exported };
+    const details = taskExportDetails(event) ?? endedSignInsDetails(event);
+    if (details) return { ...event, before_state: null, after_state: null, metadata: details };
     if (event.entity_type === 'message') {
       return {
         ...event,

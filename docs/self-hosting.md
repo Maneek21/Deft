@@ -530,7 +530,7 @@ POST https://your-domain.com/api/mcp/v1
 Create an agent employee from Settings -> Agent employees, copy the bearer token,
 and paste the generated MCP config into your runtime. Agent employee tokens act
 as that employee and are governed by the employee's trust level, approval rules,
-health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
+health status, and MCP audit log. Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost. The unhealthy (circuit breaker) state also applies.
 
 Personal tokens and agent employee tokens use the same endpoint, but they are not
 the same authority model. Use personal tokens when a human wants their own AI
@@ -651,6 +651,34 @@ calendar, and auth remain usable. Model-driven extraction and Defty reasoning
 need a provider; deterministic capture paths may still run. A personal MCP client
 can supply its own AI independently of Deft's provider configuration.
 
+### Web search for Defty
+
+Defty can look something up on the web through [Tavily](https://tavily.com). It is off until an
+owner or admin adds the workspace's own Tavily key in **Settings → AI configuration → Web search**.
+Deft tries the key with one search, keeps it encrypted and never shows it again. The switch turns web
+search off at once, and the key can be deleted.
+
+- Defty searches only while it answers a mention or a direct message from an owner, admin or member. It
+  does not search for guests or agents, in threads it follows, or in summaries, standups, plans and
+  other background work.
+- Defty sends the words it searches for to `https://api.tavily.com`: one line of at most 200
+  characters. Deft takes out links into the workspace, ids, task keys, email addresses, anything shaped
+  like a key, and the names of the workspace, the room and the people in the workspace, guests too. When
+  nothing is left, no search is made. Defty is told to search with general words, but the model chooses them.
+- The answer says that it used the web, and when a search did not work. The person who asked, and owners
+  and admins in the room, also see the words and the pages found.
+- An answer that searched links only to the pages it found, to addresses in the question and to Deft
+  itself. Of any other address the text stays.
+- In everything Defty writes, also when somebody forwards it, a picture from another site is shown as a link
+  to it. The picture is not loaded, and the other site is asked only when someone presses the link. Where a
+  link is not possible, the description of the picture stays.
+- Results are outside text: at most 5 pages, each with its title, address and a short excerpt. After a
+  search, Defty changes nothing by itself in that answer. Tasks, messages and other proposals wait for
+  approval, document edits wait as suggestions, and it does not save memories or draft plans. Once it has
+  read something in the workspace after a result, it does not search again in that answer.
+- An answer can make at most 3 searches and a workspace 100 a day, in its own time zone. A search has
+  10 seconds. If it does not work, Defty answers without it.
+
 ## Environment Variables
 
 | Variable | Required | Purpose | Default |
@@ -701,7 +729,7 @@ The hosted service's per-workspace limits (hosted only; each a whole number, any
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE` | `60` | 1 to 10000 | Requests to addresses people give (link previews, calendar feeds) a minute |
 | `DEFT_HOSTED_LIMIT_OUTGOING_PER_HOUR` | `1000` | 1 to 100000 | The same, an hour |
 | `DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES` | `500` | 1 to 1000000 | Scheduled messages waiting at once |
-| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once |
+| `DEFT_HOSTED_LIMIT_REMINDERS` | `2000` | 1 to 1000000 | Reminders waiting at once; one on an event counts once, also when it repeats |
 | `DEFT_HOSTED_LIMIT_STORAGE_PERCENT` | `90` | 1 to 99 | How full the uploads volume may get before a file is refused |
 | `DEFT_HOSTED_LIMIT_STORAGE_FREE_MB` | `200` | 1 to 1000000 | The free space a file write must leave |
 
@@ -715,9 +743,9 @@ Owners and admins see the storage limit in **Settings → Storage** and get one 
 | `DEFT_WORKER_FALLBACK_POLL_MS` | `10000` | Sets the interval between fallback polls while connected, capped at 12000 ms. Without the listener the default is 1000 ms. |
 | `DEFT_WORKER_POLL_INTERVAL_MS` | Unset | An explicit positive interval takes precedence in both modes. |
 | `DEFT_IMPORT_WORKER_ENTRY` | Automatic | Production uses a verified bundle and falls back to source. Set `source` to always use source or `prebuilt` to try the bundle in development. |
-| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports. Each Drive upload counts once. |
-| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file. |
-| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files. |
+| `DEFT_UPLOAD_RATE_LIMIT_PER_MINUTE` | `20` in production | Changes the shared per-user allowance for uploads, document imports and exports, and previews and copies of docs for people outside. Each Drive upload counts once. |
+| `DEFT_FILE_LINK_RATE_LIMIT_PER_MINUTE` | `30` in production | Downloads a minute through one link to a Drive file, or openings of one link to a copy of a doc. |
+| `DEFT_FILE_LINK_ADDRESS_RATE_LIMIT_PER_MINUTE` | `60` in production | Requests a minute from one client address to links to Drive files and to copies of docs. The images of copies are counted apart, with ten times this allowance. |
 
 Forward the `Retry-After` response header through your proxy. If an uncached MCP gateway check receives HTTP 429 with `Retry-After: 1`, wait one second before retrying. Deft permits two concurrent uncached gateway scans per API process and one per source address.
 
@@ -759,6 +787,47 @@ download that version. Uploading a new version does not change it.
   copied again.
 - **Limits.** Downloads through links have four slots of their own, at most two
   for one address, apart from those of signed-in people.
+
+### Links to a copy of a doc for people without an account
+
+Someone who may share a doc, guests excepted, can choose **Share outside** in its
+Share window. Deft first shows the page as people outside will see it, with a list
+of what was left out, and then makes the link. The link shows that copy: later
+changes to the doc don't show until someone chooses **Update the copy**, which
+shows the new page first and keeps the address and the end date. Sheets have no
+such links.
+
+These links follow the rules of links to Drive files above: the same end dates,
+20 at a time for each doc, the same page when a link has stopped, and the same list
+and switch in **Settings → Links outside**. What differs:
+
+- **What is in a copy.** Text, headings, lists, tables, code and images, up to the
+  size a doc may have. People mentioned stay as plain names. Tasks, docs, files,
+  live task views, Knowledge pages and chat messages, and links and addresses that
+  lead into the workspace, are replaced by "Not part of this copy". Comments,
+  suggestions, history, author names, the drive and the folder are never in it.
+  A Figma, YouTube or Loom block is a plain link to that site.
+- **Your addresses.** Deft knows the workspace's own addresses from
+  `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`, `DEFT_PUBLIC_URL` and the address
+  the person making the link has open. A link to another address of yours, such as
+  an old domain, stays in the copy.
+- **Images.** PNG, JPEG, GIF and WebP images of the doc, at most 100, up to 10 MB
+  each and 100 MB together. Others, SVG among them, and images on other sites are
+  left out.
+- **Address.** Links are `/d-shared#<token>` on your web address, and the page uses
+  `POST /api/file-links/document` and `POST /api/file-links/document-image`. The
+  page has a strict content security policy of its own; a proxy must not replace it.
+- **When a link stops.** Also when the doc or its drive goes to the trash, and when
+  the person who made it is still a member and may no longer share the doc.
+- **When someone leaves.** The links to docs the person could still share keep
+  working until their end date, while the doc is in the drive it was in then. The
+  numbers in the question before a removal include them.
+- **What is kept.** The copy is deleted when its link is turned off, when its maker
+  becomes a guest or leaves without the right to share the doc, and within an hour of
+  its end. Copies count in the
+  workspace's storage under **Other**.
+- **Records.** The audit log has an entry when a link is made, updated, copied again,
+  kept because its maker left or turned off, and for each opening.
 
 ### Health checks and a paused start
 
@@ -1034,6 +1103,32 @@ Deft team, exists only on the hosted service.
 
 **Counters.** `/api/metrics` (with `METRICS_SCRAPE_TOKEN`) shows how many
 pings were sent and how many failed: `deft_telemetry_install_pings_total`.
+
+## Agent usage
+
+**Settings → Usage** shows owners and admins, for each connected agent:
+
+- the actions counted today against its daily limit, and when that count starts again (midnight UTC,
+  shown in the reader's own time);
+- the recorded actions of the last 7 and 30 days, with how many waited for approval, were refused or
+  failed. Work that only waits for an agent is not counted;
+- when it was last active.
+
+Today's number is the count the daily limit is held to. It is kept apart from the recorded actions and
+starts at 0 again after **Reset action count**, so it can differ from the other two.
+
+Of a member's own Claude or Codex, the page shows today's count and when it was last seen. An agent
+that is or was an owner or admin shows its numbers to the workspace owner only. An agent's own page
+shows the same numbers. A member who owns an agent sees that page without the log of its scheduled
+checks, and the numbers of their own Claude and Codex in **Settings → Personal AI connections**.
+Members and guests cannot open **Usage**.
+
+For Defty, the page shows answers in chat and their tokens for each of the last 30 days, in the
+workspace's time zone, and by model. Other AI work, such as summaries, writing help and sorting
+messages, is not recorded and not shown. With Claude models, the tokens in leave out what was read
+from or saved to the prompt cache.
+
+The page shows no cost. Connected agents run on their owner's plan and report nothing about it.
 
 ## Storage use
 

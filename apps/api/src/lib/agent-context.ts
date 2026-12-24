@@ -1,4 +1,5 @@
 import { employeeOwnerSql } from './agent-owner-rule.js';
+import { signOffForAgent } from './task-sign-offs.js';
 import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
@@ -50,7 +51,8 @@ import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
-import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
+import { eq, and, ilike, desc, sql, lt, gte, inArray, or, type SQL } from 'drizzle-orm';
+import { unionAll } from 'drizzle-orm/pg-core';
 import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition, startContextEmbedding, type ContextEmbedding } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
@@ -64,6 +66,7 @@ import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { visibleProjectSql } from './project-visibility.js';
+import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -89,7 +92,10 @@ import {
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
-import { calendarDayInZone, eventOnDaysSql, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { withMeetingChannels } from './meeting-link.js';
+import { DAYS_ROW_LIMIT, eventsOnDays } from './event-repeat.js';
+import { calendarDayInZone, getDayBoundaries, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { finishedDaysAsked, workloadByPerson, workloadDays } from './team-workload.js';
 import { deftyMessageCitation, deftyMessageSourceLabel } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
@@ -897,6 +903,7 @@ async function executeToolCallFor(
             url: `/tasks?task=${encodeURIComponent(`${child.project_prefix}-${child.number}`)}`,
           })),
           allowed_next_statuses: allowedNextStatuses(task.status, resolvedConfig),
+          sign_off: await signOffForAgent(orgId, task.id),
           comments,
           activity,
         },
@@ -911,10 +918,10 @@ async function executeToolCallFor(
       const day = params.date ? String(params.date).slice(0, 10) : today;
       const bounds = getDayBoundaries(tz, (Date.parse(day) - Date.parse(today)) / 86_400_000);
 
+      const days = { ...bounds, from: day, to: day };
       const conditions: any[] = [
         inArray(events.source, ['google_calendar', 'ics', 'native']),
         eq(events.event_type, 'calendar_event'),
-        eventOnDaysSql({ ...bounds, from: day, to: day }),
         agentEmployeeId
           ? liveEmployeeCalendarEventCondition(orgId, agentEmployeeId)
           : liveHumanCalendarEventCondition(orgId, _userId),
@@ -924,9 +931,14 @@ async function executeToolCallFor(
         conditions.push(ilike(events.title, `%${params.query}%`));
       }
 
-      const results = await db.select({
+      const read = (onDays: SQL) => db.select({
         title: events.title, url: events.url, timestamp: events.timestamp, source: events.source, metadata: events.metadata,
-      }).from(events).where(and(...conditions)).orderBy(events.timestamp).limit(20);
+      }).from(events).where(and(...conditions, onDays)).orderBy(events.timestamp).limit(DAYS_ROW_LIMIT);
+      const rows = (await eventsOnDays(days, (single, repeating) => unionAll(read(single), read(repeating)))).slice(0, 20);
+      // An employee reads as its own member of the workspace, as the condition above does.
+      const [employee] = agentEmployeeId ? await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
+        .where(and(eq(agentEmployees.id, agentEmployeeId), eq(agentEmployees.org_id, orgId))).limit(1) : [];
+      const results = await withMeetingChannels({ orgId, userId: agentEmployeeId ? employee?.user_id ?? '' : _userId }, rows);
 
       results.forEach(e => citations.push({ type: 'event', id: e.url || '', title: e.title || 'Calendar event' }));
       return { result: results, citations };
@@ -1050,11 +1062,7 @@ async function executeToolCallFor(
     }
 
     case 'get_team_workload': {
-      const conditions: any[] = [
-        eq(tasks.org_id, orgId),
-        eq(tasks.is_deleted, false),
-        ...(await taskReadConditions()),
-      ];
+      const conditions: any[] = await taskReadConditions();
 
       const scopedProjectIds = Array.isArray(params.project_ids)
         ? [...new Set(params.project_ids.filter((value): value is string => typeof value === 'string' && value.length > 0))]
@@ -1074,50 +1082,21 @@ async function executeToolCallFor(
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
       }
 
-      // Only include tasks that have an assignee
-      conditions.push(sql`${tasks.assignee_id} IS NOT NULL`);
-
-      const rows = await db
-        .select({
-          assignee_id: tasks.assignee_id,
-          user_name: users.name,
-          status: tasks.status,
-          count: sql<number>`count(*)`,
-        })
-        .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .innerJoin(users, eq(tasks.assignee_id, users.id))
-        .where(and(...conditions))
-        .groupBy(tasks.assignee_id, users.name, tasks.status);
-
-      // Aggregate by user into flat { user_name, todo, in_progress, in_review, done, total }
-      const workloadMap = new Map<
-        string,
-        { user_name: string; todo: number; in_progress: number; in_review: number; done: number; total: number }
-      >();
-
-      for (const row of rows) {
-        const key = row.assignee_id!;
-        if (!workloadMap.has(key)) {
-          workloadMap.set(key, {
-            user_name: row.user_name,
-            todo: 0,
-            in_progress: 0,
-            in_review: 0,
-            done: 0,
-            total: 0,
-          });
-        }
-        const entry = workloadMap.get(key)!;
-        const cnt = Number(row.count);
-        entry.total += cnt;
-        if (row.status === 'todo' || row.status === 'backlog') entry.todo += cnt;
-        else if (row.status === 'in_progress') entry.in_progress += cnt;
-        else if (row.status === 'in_review') entry.in_review += cnt;
-        else if (row.status === 'done') entry.done += cnt;
-      }
-
-      const result = [...workloadMap.values()].sort((a, b) => b.total - a.total);
+      const workload = await workloadByPerson(orgId, {
+        readable: conditions, days: await workloadDays(orgId), finishedDays: finishedDaysAsked(params.days),
+      });
+      // Active people of the workspace, as on the Team card, and agents.
+      const names = workload.size === 0 ? [] : await db.select({ id: users.id, name: users.name })
+        .from(users)
+        .leftJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId)))
+        .where(and(
+          inArray(users.id, [...workload.keys()]),
+          or(eq(orgMembers.is_active, true), eq(users.kind, 'agent'), eq(users.is_agent, true)),
+        ));
+      const result = names.map(({ id, name }) => {
+        const { todo, in_progress, in_review, open, overdue, due_this_week, done } = workload.get(id)!;
+        return { user_name: name, todo, in_progress, in_review, overdue, due_this_week, done, total: open + done };
+      }).sort((a, b) => b.total - a.total || a.user_name.localeCompare(b.user_name));
       return { result, citations };
     }
 
@@ -1258,6 +1237,10 @@ async function executeToolCallFor(
             new_value: a.new_value,
             at: a.created_at,
           })),
+          // The project above is one the asker and everyone who reads the answer can open.
+          // Defty reads as the asker; any other agent reads as itself.
+          latest_update: await latestProjectUpdateText({ orgId, userId: _userId }, project.id,
+            { audience, employeeId: await answersAsDefty(orgId, agentEmployeeId) ? undefined : agentEmployeeId }),
         },
         citations,
       };

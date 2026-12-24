@@ -508,6 +508,54 @@ test('F-cap-2: someone who may not manage an agent gets no usage link and no rec
   await tab.close();
 });
 
+test('someone who owns an agent and does not manage agents sees its page without the checks, by a link in the list', async () => {
+  const fleet = await bundle('src/app/(app)/settings/agent-employees/page.tsx');
+  const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
+  const profile = (owner: string) => ({ access_profile: { owner_user_id: owner, owner_name: 'Somebody', preset: 'private' } });
+  const cannot = (ownerOnly = false) => ({ management: { owner_only: ownerOnly, can_manage: false } });
+  const mine = agent('mine', 'My Agent', 'admin', { daily_action_count: 7, ...cannot(), ...profile('viewer') });
+  const list = [
+    mine,
+    agent('theirs', 'Their Agent', 'admin', { ...cannot(), ...profile('someone-else') }),
+    agent('kept', 'Kept Agent', 'admin', { ...cannot(true), ...profile('viewer') }),
+  ];
+  const listed = await mount(fleet, 'member' as never, {}, (method, p) => (method === 'GET' && p === '/api/agent-employees' ? { body: list } : undefined));
+  await listed.tab.getByRole('link', { name: 'Usage for My Agent' }).waitFor();
+  assert.deepEqual(await listed.tab.locator('a[href$="/heartbeats"]').evaluateAll((links: HTMLAnchorElement[]) => links.map((link) => link.getAttribute('href'))),
+    ['/settings/agent-employees/mine/heartbeats'], 'nobody else’s, and none for the workspace owner only');
+  assert.equal(await listed.tab.getByRole('button', { name: /^(Pause|Resume|Delete) My Agent/ }).count(), 0, 'the link brings no controls');
+  await listed.tab.close();
+
+  const asked: string[] = [];
+  const counts = { actions: 12, waited: 0, refused: 0, failed: 0 };
+  const page = await mount(heartbeats, 'member' as never, { id: 'mine' }, (_method, p) => {
+    asked.push(p);
+    if (p.endsWith('/usage')) return { body: { agent: { ...mine, last_7_days: counts, last_30_days: counts, last_active_at: null }, resets_at: '2026-12-24T00:00:00Z' } };
+    if (p.endsWith('/heartbeats')) return { status: 403, body: { error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' } };
+    return p === '/api/agent-employees/mine' ? { body: mine } : undefined;
+  });
+  await page.tab.getByRole('heading', { level: 1, name: 'Usage for My Agent' }).waitFor();
+  await page.tab.locator('[data-agent-usage]').getByText('Last 30 days').waitFor();
+  await page.tab.getByText('7 / 40').waitFor();
+  assert.equal(asked.filter((p) => p.endsWith('/heartbeats')).length, 0, 'the checks are not asked for');
+  assert.equal(await page.tab.getByRole('alert').count(), 0);
+  assert.equal(await page.tab.getByRole('combobox', { name: 'Filter by outcome' }).count(), 0);
+  assert.doesNotMatch(await page.tab.locator('body').innerText(), /check|Loading/i);
+  assert.equal(await page.tab.getByRole('button', { name: /Reset action count|Restart/ }).count(), 0);
+  assert.deepEqual(page.errors, []);
+  await page.tab.close();
+
+  // Not its owner: the refusal alone, and no numbers above it.
+  const refused = await mount(heartbeats, 'member' as never, { id: 'theirs' }, (_method, p) => {
+    if (p.endsWith('/heartbeats') || p.endsWith('/usage')) return { status: 403, body: { error: 'Only people who can manage this agent can see its usage.', code: 'FORBIDDEN' } };
+    return p === '/api/agent-employees/theirs' ? { body: list[1] } : undefined;
+  });
+  await refused.tab.getByRole('alert').getByText('Only people who can manage this agent can see its usage.').waitFor();
+  assert.equal(await refused.tab.locator('[data-agent-usage]').count(), 0);
+  assert.equal(await refused.tab.getByText('No checks yet').count(), 0);
+  await refused.tab.close();
+});
+
 test('F-cap-2: the usage page marks the limit beside the reset, asks before resetting, and Cancel sends nothing', async () => {
   const heartbeats = await bundle('src/app/(app)/settings/agent-employees/[id]/heartbeats/page.tsx');
   let current = agent('capped', 'Capped Agent', 'admin', { daily_action_count: 40 });
@@ -654,6 +702,109 @@ test('U3: a timed-out import says nothing was added and to try again, keeps the 
   await importButton.click();
   await tab.getByText('The file could not be read.', { exact: true }).waitFor();
   assert.equal(imports, 4, 'another code keeps the server\u2019s words, also one named like an object\u2019s own');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('importing a zip: a second try asks first, and the report names what was skipped and left out in a list that can be copied', async () => {
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(Page.DocumentImportDialog, {
+    open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {},
+  })`);
+  let imports = 0;
+  const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+    if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+    if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
+    if (method !== 'POST' || p !== '/api/documents/import') return undefined;
+    imports += 1;
+    if (imports === 1) return { status: 409, body: { error: 'You already imported this zip into this drive on 3 December 2026. 18 docs from it are still here. Nothing was added now.', code: 'ALREADY_IMPORTED' } };
+    const doc = (id: number) => ({ id: `doc-${id}`, title: `Doc ${id}`, drive_id: 'drive-1', folder_id: null, parent_document_id: null, version_id: 'v' });
+    return { status: 201, body: { import: {
+      format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: 'folder', documents: Array.from({ length: 18 }, (_, i) => doc(i + 1)),
+      folders_created: 1, images_imported: 2, skipped_csvs: ['People.csv'], skipped_other_files: ['Budget.xlsx', 'Offer.pdf'],
+      skipped: [{ name: 'Budget.xlsx', reason: 'spreadsheet', detail: 'Excel or other spreadsheet file' }, { name: 'Offer.pdf', reason: 'pdf', detail: 'PDF file' }, { name: 'People.csv', reason: 'csv', detail: 'CSV file' }],
+      notes: [{ name: 'Plan.docx', detail: 'Left out: 2 comments' }],
+      dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+    } } };
+  });
+  const urls: string[] = [];
+  tab.on('request', (request: any) => { if (request.method() === 'POST') urls.push(request.url()); });
+  await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { window.__copied = text; } } })`);
+  await tab.getByText('How to get a zip of your docs', { exact: true }).click();
+  await tab.getByText('In Google Drive, choose the files or a folder, then Download. Google makes a zip of Word files.', { exact: true }).waitFor();
+  await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await tab.getByRole('button', { name: 'Import', exact: true }).click();
+  await tab.getByRole('alert').getByText(/already imported this zip/).waitFor();
+  await tab.getByRole('button', { name: 'Import a second copy', exact: true }).click();
+  await tab.getByText('18 docs imported, 3 files skipped.', { exact: true }).waitFor();
+  assert.deepEqual(urls.map((url) => new URL(url).searchParams.get('again')), [null, '1']);
+  const list = tab.getByRole('group', { name: 'Files and reasons' });
+  for (const line of ['Budget.xlsx', 'PDF file', 'People.csv', 'Left out: 2 comments']) assert.equal(await list.getByText(line, { exact: false }).count(), 1, line);
+  await tab.getByRole('button', { name: 'Copy list', exact: true }).click();
+  await tab.getByText('List copied.', { exact: true }).waitFor();
+  assert.equal(await tab.evaluate(() => (window as any).__copied), 'Budget.xlsx: Excel or other spreadsheet file\nOffer.pdf: PDF file\nPeople.csv: CSV file\nPlan.docx: Left out: 2 comments');
+  assert.deepEqual(errors, []);
+  await tab.close();
+});
+
+test('importing a zip: an answer without the lists of an older server still shows, and a list the browser does not copy is selected instead', async () => {
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(Page.DocumentImportDialog, {
+    open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {},
+  })`);
+  const older = {
+    format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: null, folders_created: 0, images_imported: 0, skipped_csvs: [], skipped_other_files: [],
+    documents: [{ id: 'doc-1', title: 'Doc 1', drive_id: 'drive-1', folder_id: null, parent_document_id: null, version_id: 'v' }],
+    dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+  };
+  for (const [report, summary] of [
+    [older, '1 doc imported.'],
+    [{ ...older, skipped: [{ name: 'Offer.pdf', reason: 'pdf', detail: 'PDF file' }], notes: [] }, '1 doc imported, 1 file skipped.'],
+  ] as const) {
+    const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+      if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+      if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: [] } };
+      return method === 'POST' && p === '/api/documents/import' ? { status: 201, body: { import: report } } : undefined;
+    });
+    await tab.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refused'); } } })`);
+    await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+    await tab.getByRole('button', { name: 'Import', exact: true }).click();
+    await tab.getByText(summary, { exact: true }).waitFor({ timeout: 5_000 });
+    const copy = tab.getByRole('button', { name: 'Copy list', exact: true });
+    if (report === older) assert.equal(await copy.count(), 0);
+    else {
+      await copy.click();
+      await tab.getByRole('status').getByText('Couldn’t copy it. The list is selected: copy it yourself.', { exact: true }).waitFor();
+      assert.match(await tab.evaluate(() => String(window.getSelection())), /Offer\.pdf\s*PDF file/);
+    }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  }
+});
+
+test('importing a zip: the drive behind the window shows the new documents as soon as they are in', async () => {
+  // Beside the window, the drive's tree as the sidebar and the drive page read it.
+  const sidebar = JSON.stringify(path.join(web, 'src/components/drive/drive-sidebar.tsx'));
+  const dialog = await bundle('src/components/documents/document-import-dialog.tsx', `createElement(() => {
+    const tree = require(${sidebar}).useDriveTree('drive-1');
+    return createElement('div', null,
+      createElement('p', { id: 'tree' }, (tree.data?.folders ?? []).map((folder) => folder.name).join()),
+      createElement(Page.DocumentImportDialog, { open: true, defaultDriveId: 'drive-1', scope: 'mounted-session', onClose() {}, onImported() {} }));
+  })`);
+  let imported = false;
+  const { tab, errors } = await mount(dialog, 'admin', {}, (method, p) => {
+    if (method === 'GET' && p === '/api/drives') return { body: { drives: [] } };
+    if (method === 'GET' && p === '/api/drives/drive-1/tree') return { body: { folders: imported ? [{ id: 'folder', name: 'Handbook', parent_folder_id: null }] : [], documents: [] } };
+    if (method !== 'POST' || p !== '/api/documents/import') return undefined;
+    imported = true;
+    return { status: 201, body: { import: {
+      format: 'notion_zip', partial: false, drive_id: 'drive-1', container_folder_id: 'folder', folders_created: 1, images_imported: 0, skipped_csvs: [], skipped_other_files: [],
+      documents: [{ id: 'doc-1', title: 'Doc 1', drive_id: 'drive-1', folder_id: 'folder', parent_document_id: null, version_id: 'v' }],
+      skipped: [], notes: [], dropped_unsafe_count: 0, dropped_remote_images: 0, split_documents_count: 0, warnings: [],
+    } } };
+  });
+  await tab.locator('input[type="file"]').setInputFiles({ name: 'Drive.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') });
+  await tab.getByRole('button', { name: 'Import', exact: true }).click();
+  await tab.getByText('1 doc imported.', { exact: true }).waitFor();
+  await tab.locator('#tree').getByText('Handbook', { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
   assert.deepEqual(errors, []);
   await tab.close();
 });

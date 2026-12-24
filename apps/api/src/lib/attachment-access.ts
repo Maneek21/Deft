@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { documentAttachments, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { driveFiles, driveFileVersions } from '@deft/db/drive-files';
 import {
@@ -161,6 +161,25 @@ export async function keptLinkFile(link: { orgId: string; fileId: string; driveF
   const [drive] = await db.select({ id: drives.id }).from(drives)
     .where(and(eq(drives.org_id, link.orgId), eq(drives.id, link.driveId), eq(drives.is_deleted, false))).limit(1);
   return drive && await onlyInItsDrive(file, at, link.orgId) ? file : null;
+}
+
+/**
+ * A picture of a kept link's copy (lib/document-outside-links.ts), which the
+ * caller has found among the link's own: whether the file is still one of
+ * exactly that document's and of nothing but documents, while the document is
+ * live in the live drive it was in when the link's maker left.
+ */
+export async function keptLinkPicture(link: { orgId: string; fileId: string; documentId: string; driveId: string }): Promise<boolean> {
+  const [found] = await db.select({ id: files.id }).from(files)
+    .innerJoin(documentAttachments, and(eq(documentAttachments.org_id, files.org_id), eq(documentAttachments.file_id, files.id), eq(documentAttachments.document_id, link.documentId)))
+    .innerJoin(documents, and(eq(documents.org_id, files.org_id), eq(documents.id, documentAttachments.document_id), eq(documents.is_deleted, false), eq(documents.drive_id, link.driveId)))
+    .innerJoin(drives, and(eq(drives.org_id, files.org_id), eq(drives.id, documents.drive_id), eq(drives.is_deleted, false)))
+    .where(and(eq(files.org_id, link.orgId), eq(files.id, link.fileId), ne(files.processing_status, 'blocked'), isNull(files.message_id), isNull(files.task_id),
+      sql`NOT EXISTS (SELECT 1 FROM message_attachments WHERE message_attachments.org_id = ${link.orgId} AND message_attachments.file_id = ${link.fileId})`,
+      sql`NOT EXISTS (SELECT 1 FROM task_attachments WHERE task_attachments.org_id = ${link.orgId} AND task_attachments.file_id = ${link.fileId})`,
+      sql`NOT EXISTS (SELECT 1 FROM drive_file_versions WHERE drive_file_versions.org_id = ${link.orgId} AND drive_file_versions.file_id = ${link.fileId})`))
+    .limit(1);
+  return Boolean(found);
 }
 
 /** A guest never reads a drive file's older versions, whatever their role on the drive (as a document's history). */

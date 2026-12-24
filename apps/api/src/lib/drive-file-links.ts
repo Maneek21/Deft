@@ -14,7 +14,7 @@
 // linkWorksSql asks, at every use, whether they could still make it, and the
 // links of someone who becomes a guest are turned off (endMemberFileLinksInTx).
 // When someone leaves, the links they could still make then are kept until
-// their end date (stayingFileLinks, keepFileLinksInTx): kept_in_drive_id is
+// their end date (stayingLinks, keepFileLinksInTx): kept_in_drive_id is
 // set, and from then on a link hangs on its file being in that drive and on
 // nobody. A link is not a role: nothing but openFileLink and
 // startFileLinkDownload reads a token.
@@ -31,6 +31,7 @@ import { logAuditEvent } from './audit.js';
 import { getVisibleAttachment, keptLinkFile } from './attachment-access.js';
 import { db } from './db.js';
 import { roleAtLeast, visibleDriveFileIdSql, visibleDriveIdSql } from './document-access.js';
+import { endMemberDocumentLinksInTx, stayingDocumentLinks, sweepEndedDocumentLinks } from './document-outside-rule.js';
 import { DriveFileRefusal, driveFileForViewer } from './drive-files.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
@@ -47,7 +48,7 @@ export const FILE_LINK_PAGE = 50;
 /** Every refused open or download is answered this long after it arrived, so its time says nothing about why. */
 export const LINK_REFUSAL_MS = 300;
 
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 /** The link's address in the web app. The token is after `#`. */
 const pathOf = (token: string) => `/f/link#${token}`;
 
@@ -285,8 +286,8 @@ export async function fileHasWorkingLink(orgId: string, fileId: string): Promise
 // ---------------------------------------------------------------------------
 // When the maker leaves, and when a link has ended
 
-/** A link that outlives its maker's membership, and the drive its file was in when they left. */
-export type StayingFileLink = { id: string; drive_id: string };
+/** A link that outlives its maker's membership, and the drive its file or document was in when they left. Ids are random, so one names a link of one kind. */
+export type StayingLink = { id: string; drive_id: string };
 
 /** The live links of `userId` that still hang on them: one kept from an earlier membership is not theirs any more. */
 const theirLinks = (orgId: string, userId: string) => and(
@@ -301,7 +302,7 @@ const theirLinks = (orgId: string, userId: string) => and(
  * read, asked before a removal changes anything, since what it changes takes
  * these rights away.
  */
-export async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingFileLink & { ready: boolean | null }>> {
+async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingLink & { ready: boolean | null }>> {
   return reader.select({
     id: driveFileLinks.id, drive_id: driveFiles.drive_id,
     ready: driveFilesEnabled() ? sql<boolean | null>`(${driveFiles.is_deleted} = false AND ${files.processing_status} <> 'blocked')` : sql<boolean | null>`NULL::boolean`,
@@ -309,6 +310,11 @@ export async function stayingFileLinks(reader: Reader, orgId: string, userId: st
     .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
     .innerJoin(files, and(eq(files.org_id, driveFileLinks.org_id), eq(files.id, driveFileLinks.file_id)))
     .where(and(theirLinks(orgId, userId), makerMayShareSql(), makerEditsSql(sql`${driveFiles.drive_id}`)));
+}
+
+/** stayingFileLinks and, for copies of documents, stayingDocumentLinks. */
+export async function stayingLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingLink & { ready: boolean | null }>> {
+  return [...await stayingFileLinks(reader, orgId, userId), ...await stayingDocumentLinks(reader, orgId, userId)];
 }
 
 /** The links' files first, then the links, so deleting a file never waits on a change to its links while that waits on it. */
@@ -320,8 +326,8 @@ async function lockLinkedFilesInTx(tx: Tx, orgId: string, userId: string): Promi
   return true;
 }
 
-/** Someone leaves: `staying` (stayingFileLinks, asked before) stand on their own from now on, unless one was turned off meanwhile. */
-async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying: readonly StayingFileLink[]): Promise<void> {
+/** Someone leaves: `staying` (stayingLinks, asked before) stand on their own from now on, unless one was turned off meanwhile. */
+async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying: readonly StayingLink[]): Promise<void> {
   const { rows } = await tx.execute<{ id: string; drive_file_id: string }>(sql`UPDATE drive_file_links
     SET kept_in_drive_id = staying.drive_id, updated_at = now()
     FROM jsonb_to_recordset(${JSON.stringify(staying.map(({ id, drive_id }) => ({ id, drive_id })))}::jsonb) AS staying(id text, drive_id text)
@@ -340,11 +346,13 @@ async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying:
  * every other live link that hangs on them is turned off, and stays off if
  * they come back. Called by lib/drives.ts endDriveAccessOnDepartureInTx
  * (every way out) and routes/members.ts PATCH /:id (the change to guest),
- * after what else they lock.
+ * after what else they lock. Their links to copies of documents go first
+ * (lib/document-outside-rule.ts).
  */
 export async function endMemberFileLinksInTx(
-  tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest', staying: readonly StayingFileLink[] = [],
+  tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest', staying: readonly StayingLink[] = [],
 ): Promise<void> {
+  await endMemberDocumentLinksInTx(tx, orgId, userId, reason, staying);
   if (!(await lockLinkedFilesInTx(tx, orgId, userId))) return;
   if (staying.length > 0) await keepFileLinksInTx(tx, orgId, userId, staying);
   const off = await tx.update(driveFileLinks).set({ turned_off_at: sql`now()`, token_encrypted: null, updated_at: sql`now()` })
@@ -359,8 +367,9 @@ export async function endMemberFileLinksInTx(
 /** How long a link that ended or was turned off is kept. */
 const ENDED_LINK_DAYS = 90;
 
-/** The cleanup, for every workspace: the stored token of a link that ended is cleared, and one that ended over ENDED_LINK_DAYS ago is deleted; at most `limit` each a run. */
+/** The cleanup, for every workspace: the stored token of a link that ended is cleared, and one that ended over ENDED_LINK_DAYS ago is deleted, and so is every link to a copy of a document that ended; at most `limit` each a run. */
 export async function sweepEndedFileLinks(limit = 1000): Promise<void> {
+  await sweepEndedDocumentLinks(limit);
   await db.execute(sql`UPDATE drive_file_links SET token_encrypted = NULL WHERE id IN (
     SELECT ended.id FROM drive_file_links ended WHERE ended.token_encrypted IS NOT NULL AND ended.expires_at <= now()
     ORDER BY ended.id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`);
@@ -403,21 +412,20 @@ export function workspaceFileLinksQuery(actor: DriveActor, after: FileLinkCursor
 }
 
 /**
- * The workspace's live links, newest first, a page at a time. A file the
- * viewer can't open themselves has neither its name nor its id; `in_trash`
- * says why, to someone who can edit its drive.
+ * The workspace's live links to files, newest first: one page and one row
+ * more, for lib/document-outside-links.ts listWorkspaceLinks, which puts them
+ * together with those to documents. A file the viewer can't open themselves
+ * has neither its name nor its id; `in_trash` says why, to someone who can
+ * edit its drive.
  */
 export async function listWorkspaceFileLinks(actor: DriveActor, after: FileLinkCursor | null) {
   const enabled = await fileLinksEnabled(db, actor.org_id);
   const found = await workspaceFileLinksQuery(actor, after);
-  const page = found.slice(0, FILE_LINK_PAGE);
-  const last = page.at(-1);
   return {
     enabled,
-    links: page.map(({ micros: _micros, can_open, file_id, file_name, ...row }) => ({
+    links: found.map(({ can_open, file_id, file_name, ...row }) => ({
       ...withIsoDates(row), moved: can_open && row.moved, file_id: can_open ? file_id : null, file_name: can_open ? file_name : null,
     })),
-    next: found.length > FILE_LINK_PAGE && last ? `${last.micros}_${last.id}` : null,
   };
 }
 

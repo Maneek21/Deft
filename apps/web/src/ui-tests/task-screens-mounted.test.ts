@@ -7,6 +7,7 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { dateKeys } from '../../test/mounted/date-keys';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 import { chatDraftKey } from '../lib/chat-drafts';
+import { personTasksHref } from '../lib/task-surface-url';
 import { descriptionImports, literalDescriptions } from '../../../../packages/shared/test/helpers/description-imports';
 
 // The Tasks screens (170) in a browser: the real page, with the network, socket and sign-in replaced (test/mounted).
@@ -105,6 +106,7 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (ofProject || bare === '/api/tasks/my') return { body: asked(ofProject ? data.tasks.filter((t) => t.project_id === ofProject[1]) : data.tasks, full) };
   if (bare === '/api/projects/p1/velocity') return { body: { average: 0 } };
   if (bare.endsWith('/dependencies')) return { body: { blocks: [], blocked_by: [], relates_to: [] } };
+  if (bare.endsWith('/sign-offs')) return { body: { requests: [], can_ask: true } };
   if (bare.endsWith('/references')) return { body: { references: [] } };
   if (bare.endsWith('/module-records')) return { body: { links: [], total: 0, limit: 25, offset: 0, next_offset: null } };
   if (bare.startsWith('/api/')) return { body: [] };
@@ -232,6 +234,33 @@ test('on a phone Import CSV is in the menu of a project beside Save as template,
   assert.equal(await page.getByLabel('Add the tasks to').inputValue(), 'p1');
   const { page: mine } = await open(t, { at: '/tasks?view=my', width: 390 });
   await mine.getByRole('button', { name: 'Import CSV' }).waitFor();
+});
+
+test('import, export, hours and the project update stand together at each width, and a phone has one main button and one menu', async (t) => {
+  const update = { id: 'pu1', health: 'at_risk', note: '<p>The paper is late, and the press has asked for a new date twice this week already.</p>', author_id: 'u-priya', author_name: 'Priya Shah',
+    author_avatar: null, edited: false, created_at: new Date().toISOString(), can_edit: false, can_delete: false };
+  const answers = { 'GET /api/projects/p1/updates': { updates: [update], next_cursor: null, can_post: true, archived: false } };
+  // The page's panel on screens of 1440 and 1024 px with the side menu open, and a phone.
+  for (const width of [1190, 774, 390]) {
+    const phone = width === 390;
+    const { page, errors } = await open(t, { width, answers, touch: phone, at: '/tasks?project=p1&view=table' });
+    const button = (name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' });
+    const row = [button('New task'), button('Project actions'), button('Add an update'), page.getByText('At risk')];
+    if (phone) {
+      for (const name of ['Import CSV', 'Paste tasks', 'Templates']) assert.equal(await button(name).filter({ visible: true }).count(), 0, name);
+      assert.equal(await page.locator('header .deft-btn').filter({ visible: true }).count(), 1);
+      await button(/view/i).filter({ hasText: 'Table' }).click();
+      await page.getByRole('menuitem', { name: 'Hours' }).or(page.getByRole('menuitemradio', { name: 'Hours' })).waitFor();
+      await page.keyboard.press('Escape');
+    } else row.push(button('Import CSV'), button('Paste tasks'), button('Export CSV'), page.getByRole('link', { name: 'Hours' }));
+    const places = [];
+    for (const one of row) places.push(await box(one.first()));
+    for (const [i, a] of places.entries()) {
+      assert.ok(a.x >= 0 && a.x + a.width <= width, `${width}: ${i} is inside`);
+      for (const b of places.slice(i + 1)) assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, `${width}: nothing covers ${i}`);
+    }
+    assert.deepEqual(errors, []);
+  }
 });
 
 test('Import CSV on an address that names no project is there only for someone it works for', async (t) => {
@@ -903,7 +932,8 @@ for (const retry of [false, true]) {
       await hold(page, 'POST /api/tasks/t4/comments');
       await (retry ? panel.getByRole('button', { name: 'Retry' }) : send).click();
       await panel.getByRole('button', { name: 'Sending...' }).waitFor();
-      await words.click();
+      // Not where the first click was: two clicks there this soon are a double click, which selects the word.
+      await words.click({ position: { x: 60, y: 12 } });
       for (const key of keys) await page.keyboard.press(key);
       // The browser tells the editor of a moved cursor a moment after the key, later than this can type.
       await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
@@ -3179,4 +3209,113 @@ test('a date typed into the due date filter stays as typed, and the list follows
   const until = await page.evaluate(() => (window as any).__deftApiCalls.map((c: any) => /date_to=([^&]*)/.exec(c.path)?.[1]).filter(Boolean));
   assert.ok(until.every((date: string) => date === '2027-01-15'), until.join(' '));
   assert.deepEqual(errors, []);
+});
+
+const REQUEST = {
+  id: 'r1', status: 'waiting', version: 'f1', changed: null, person: { id: 'u-priya', name: 'Priya Shah' }, asked_by: { id: 'u-leo', name: 'Leo Brandt' },
+  file: { id: 'f1', name: 'poster.pdf' }, note: 'Print tonight', comment: null, asked_at: '2026-12-01T09:00:00.000Z', closed_at: null, person_unavailable: false, can_answer: true, can_take_back: false,
+};
+const SIGNED = { ...REQUEST, status: 'signed_off', closed_at: '2026-12-02T09:00:00.000Z', can_answer: false };
+const POSTER = { id: 'f1', filename: 'poster.pdf', mime_type: 'application/pdf', size_bytes: 2048, storage_key: 'k', created_at: '2026-12-01T09:00:00.000Z', can_remove: true };
+const answers = (page: any, next: Record<string, unknown>) => page.evaluate((more: any) => { Object.assign((window as any).__deftTestData.answers, more); }, next);
+const cardMark = (page: any) => page.locator('[data-task-card="t4"] [data-sign-off]').first();
+const OPEN_TASK = '/tasks?project=p1&view=board&task=FEST-4';
+
+test('after a change here the open task and its card say Changed since, without the live connection', async (t) => {
+  for (const change of ['title', 'file'] as const) {
+    const changed = { ...SIGNED, changed: change === 'file' ? 'file_gone' : 'text', file: change === 'file' ? { id: null, name: 'poster.pdf' } : null };
+    const { page, errors } = await open(t, {
+      at: OPEN_TASK, tasks: [{ ...TASKS[0], sign_off: { state: 'signed_off', person_name: 'Priya Shah' } }, ...TASKS.slice(1)],
+      answers: { 'GET /api/tasks/t4/sign-offs': { requests: [{ ...SIGNED, ...(change === 'title' ? { file: null } : {}) }], can_ask: true }, 'GET /api/tasks/t4/attachments': [POSTER] },
+    });
+    const panel = panelOf(page);
+    await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    assert.equal(await cardMark(page).getAttribute('data-sign-off'), 'signed_off');
+    await answers(page, { 'GET /api/tasks/t4/sign-offs': { requests: [changed], can_ask: true } });
+    if (change === 'title') {
+      await panel.getByRole('tab', { name: /^Activity/ }).click();
+      await panel.getByText('No activity yet').waitFor();
+      await answers(page, { 'GET /api/tasks/t4/activity': [{ id: 'a1', action: 'title_changed', field: 'title', old_value: 'Saddle stitch and trim', new_value: 'Fold and trim', user_name: 'Priya Shah', user_id: 'u-priya', created_at: '2026-12-03T09:00:00.000Z' }] });
+      await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+      await panel.getByLabel('Task title').fill('Fold and trim');
+      await panel.getByText('Saddle stitch and trim').waitFor();
+    } else {
+      await panel.getByRole('tab', { name: /^Attachments/ }).click();
+      await panel.getByRole('button', { name: 'Remove poster.pdf' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+    }
+    await panel.getByText(/Changed since/).waitFor();
+    await panel.getByRole('button', { name: 'Ask again' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a guest who is asked finds the file and the two buttons on the task, and signs off', async (t) => {
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, {
+      at: OPEN_TASK, width, user: { role: 'guest' }, projects: [{ ...PROJECT, can_add_tasks: false }],
+      answers: { 'GET /api/tasks/t4/sign-offs': { requests: [REQUEST], can_ask: false }, 'GET /api/tasks/t4/attachments': [{ ...POSTER, can_remove: false }] },
+    });
+    const part = panelOf(page).getByRole('region', { name: 'Sign-off' });
+    await part.getByText('Waiting for Priya Shah to sign off.').waitFor();
+    await part.getByRole('button', { name: 'poster.pdf' }).waitFor();
+    await part.getByText('Print tonight').waitFor();
+    assert.deepEqual(await part.getByRole('button').allTextContents(), ['poster.pdf', 'Sign off', 'Ask for changes', 'Show history']);
+    await answers(page, { 'GET /api/tasks/t4/sign-offs': { requests: [SIGNED], can_ask: false } });
+    await part.getByRole('button', { name: 'Sign off', exact: true }).press('Enter');
+    await part.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    assert.equal(await sent(page, 'POST', '/api/tasks/t4/sign-offs/r1/answer'), 1);
+    assert.deepEqual(await part.getByRole('button').allTextContents(), ['poster.pdf', 'Show history']);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a person\'s list is named after them, asks for their tasks and holds what the number counted', async (t) => {
+  const { page, errors } = await open(t, {
+    at: '/tasks?view=my&person=u-mei&status=backlog,todo,in_progress,in_review&dateTo=2026-12-13',
+    answers: { 'GET /api/members': [{ id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }] },
+    tasks: [
+      { ...task(4, 'Saddle stitch and trim', 'todo'), due_date: '2026-12-13T00:00:00.000Z' }, { ...task(3, 'Print run on Press 2', 'backlog'), due_date: '2026-12-01T00:00:00.000Z' },
+      { ...task(5, 'Later', 'todo'), due_date: '2026-12-14T00:00:00.000Z' }, { ...task(6, 'Finished', 'done'), due_date: '2026-12-01T00:00:00.000Z' }, task(7, 'No date', 'todo'),
+    ],
+  });
+  await page.getByRole('heading', { level: 1, name: 'Mei Tan’s tasks' }).waitFor();
+  await page.getByText(/^2 tasks.*, filtered$/).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Import CSV' }).count(), 0, 'an import is not into a person');
+  const asked = await page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path.startsWith('/api/tasks/my')).map((call: any) => new URLSearchParams(call.path.split('?')[1]).get('person')));
+  assert.ok(asked.length > 0 && asked.every((person: string) => person === 'u-mei'), String(asked));
+  assert.deepEqual(errors, []);
+});
+
+test('the numbers of the Team card open exactly the tasks they count, and the line above speaks of no other day', async (t) => {
+  // The workspace is a day ahead of this reader: what its card calls overdue is due today here.
+  const day = (offset: number) => new Date(Date.now() + (offset + 1) * 86_400_000).toISOString().slice(0, 10);
+  const days = { today: day(0), yesterday: day(-1), week_end: day(7) };
+  const due = (id: number, status: string, offset: number | null) => ({ ...task(id, `Task ${id}`, status), due_date: offset === null ? null : `${day(offset)}T00:00:00.000Z` });
+  const tasks = [
+    due(1, 'todo', -1), due(2, 'backlog', -5), due(3, 'in_progress', 0), due(4, 'backlog', 7), due(5, 'in_review', 8), due(6, 'todo', null), due(7, 'done', 0), due(8, 'cancelled', -1),
+  ];
+  const opens = { overdue: ['Task 1', 'Task 2'], due_this_week: ['Task 3', 'Task 4'], active: ['Task 1', 'Task 3', 'Task 5', 'Task 6'] } as const;
+  for (const [count, titles] of Object.entries(opens)) {
+    const { page, errors } = await open(t, {
+      at: personTasksHref('u-mei', count as keyof typeof opens, days), tasks,
+      answers: { 'GET /api/members': [{ id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }] },
+    });
+    const line = await page.getByText(new RegExp(`^${titles.length} tasks.*, filtered$`)).innerText();
+    if (count !== 'active') assert.equal(line, `${titles.length} tasks, filtered`, count);
+    for (const { title } of tasks) assert.equal(await page.getByText(title, { exact: true }).count() > 0, (titles as readonly string[]).includes(title), `${count}: ${title}`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+test('a person\'s list that is not this reader\'s to open says so, and leads to their own', async (t) => {
+  const { page } = await open(t, { at: '/tasks?view=my&person=u-mei', refused: { 'GET /api/tasks/my': { status: 403, body: { error: 'No', code: 'FORBIDDEN' } } } });
+  await page.getByText('These tasks are not available to you').waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.refused = {}; });
+  await page.getByRole('button', { name: 'Open My Tasks' }).click();
+  await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
+  await page.getByText('Saddle stitch and trim').first().waitFor();
 });

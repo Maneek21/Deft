@@ -45,14 +45,14 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type TaskCsvFile = { name: string; size: number; body: ReadableStream<Uint8Array> };
 
 /** People with an export being written or downloaded (one API process serves a workspace). */
-const exporting = new Set<string>();
+export const exporting = new Set<string>();
 
 let beingMade = 0;
 /** Those waiting for room, the first one first. */
 const queue: Array<() => void> = [];
 
 /** Waits a moment for room to make an export. The answer gives the room back. */
-async function takeTurn(signal?: AbortSignal): Promise<() => void> {
+export async function takeTurn(signal?: AbortSignal): Promise<() => void> {
   signal?.throwIfAborted();
   if (beingMade < MADE_AT_ONCE) beingMade += 1;
   else {
@@ -120,13 +120,13 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
       actorId: user.id,
       action: 'tasks.exported',
       entityType: inProject ? 'project' : 'user',
-      entityId: inProject ? query.projectId! : user.id,
-      metadata: { rows, list: query.mine ? 'my_tasks' : 'project' },
+      entityId: inProject ? query.projectId! : query.personId ?? user.id,
+      metadata: { rows, list: !query.mine ? 'project' : query.personId ? 'person_tasks' : 'my_tasks' },
     }, db);
 
     const { size } = await out.stat();
     return {
-      name: `${query.mine ? 'my-tasks' : fileNamePart(projectName ?? '')}-tasks-${days.today}`,
+      name: `${!query.mine ? fileNamePart(projectName ?? '') : query.personId ? 'person' : 'my-tasks'}-tasks-${days.today}`,
       size,
       body: readAndClose(file, size, () => exporting.delete(user.id)),
     };
@@ -139,10 +139,10 @@ export async function exportTasksCsv(query: TaskTableQuery, user: Viewer, reques
   }
 }
 
-type TemporaryFile = { handle: FileHandle; close: () => Promise<void> };
+export type TemporaryFile = { handle: FileHandle; close: () => Promise<void> };
 
 /** A file only this handle can reach: its name is gone at once, and its bytes when the handle closes. */
-async function openTemporaryFile(): Promise<TemporaryFile> {
+export async function openTemporaryFile(): Promise<TemporaryFile> {
   const path = join(tmpdir(), `deft-tasks-${randomUUID()}.csv`);
   const handle = await open(path, 'wx+', 0o600);
   const closeHandle = () => handle.close().catch(() => undefined);
@@ -159,7 +159,7 @@ async function openTemporaryFile(): Promise<TemporaryFile> {
   return { handle, close: closeHandle };
 }
 
-function readAndClose(file: TemporaryFile, size: number, onClosed: () => void): ReadableStream<Uint8Array> {
+export function readAndClose(file: TemporaryFile, size: number, onClosed: () => void): ReadableStream<Uint8Array> {
   let position = 0;
   let closed = false;
   let stalled: NodeJS.Timeout | undefined;
@@ -352,7 +352,7 @@ async function csvPage(tx: Tx, ids: string[], user: Viewer, tz: string): Promise
   }).join('');
 }
 
-function csvLine(values: ReadonlyArray<string | null | undefined>): string {
+export function csvLine(values: ReadonlyArray<string | null | undefined>): string {
   return `${values.map((value) => escapeCsvField(neutralizeCsvCell(value ?? ''))).join(',')}\r\n`;
 }
 
@@ -377,6 +377,6 @@ function dayInZone(tz: string): (value: Date | null) => string {
   };
 }
 
-function fileNamePart(name: string): string {
+export function fileNamePart(name: string): string {
   return name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'project';
 }

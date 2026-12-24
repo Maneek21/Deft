@@ -139,7 +139,7 @@ type ShareLink = {
 type OffboardingPreview = {
   /** A live, unfrozen personal drive with a document in it: the remover chooses to hand it on or freeze it. */
   personal_drive_with_documents?: boolean;
-  /** The links outside that outlive the membership: those that work, those that don't while their file is in the trash or blocked, and whether links are on for the workspace. */
+  /** The links outside that outlive the membership: those that work, those that don't while their file or doc is in the trash or blocked, and whether links are on for the workspace. */
   links_outside?: { kept: number; waiting: number; on: boolean };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
@@ -220,7 +220,7 @@ function stayingLinksText(links: OffboardingPreview['links_outside']): string | 
   if (waiting > 0) {
     const one = waiting === 1;
     const what = kept > 0 ? `${waiting} more link${one ? '' : 's'}` : `${counted(waiting, 'link')} outside they made`;
-    said.push(`${what} ${one ? 'doesn’t' : 'don’t'} work now, because ${one ? 'its' : 'their'} file is in the trash or blocked.`);
+    said.push(`${what} ${one ? 'doesn’t' : 'don’t'} work now, because ${one ? 'its' : 'their'} file or doc is in the trash or blocked.`);
     said.push(`${one ? 'It works' : 'They work'} again if that changes${on ? '' : ' and links outside are on again'}.`);
   }
   if (!on) said.push('No link works while links outside are off.');
@@ -416,7 +416,7 @@ export default function MembersPage() {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<DirectoryMember[]>([]);
-  // The directory says paused and stopped; the agents' own list adds over budget.
+  // The directory says paused and stopped; the agents' own list adds what its program says.
   const agentStates = useAgentStates(members.some((member) => member.agent));
   // Only their owner changes the role of a personal agent, removes it or gives it work.
   const othersPersonalAgents = useOthersPersonalAgents(members.some((member) => member.agent));

@@ -12,6 +12,7 @@
 // Nothing here reads a person's name from an id: the page does that through
 // the viewer's own members list (lib/collab-people.ts).
 
+import { embedPlainLink } from '@deft/doc-schema/embeds';
 import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 
 /** A TipTap block, as the review route sends it. */
@@ -77,11 +78,13 @@ export function suggestionPreviewModel(review: SuggestionReview | null | undefin
   return { blocks: review.blocks, selected, activeIndex };
 }
 
-/** A block as plain text, for the tracked-changes view: lines for list items and rows, an image's alt. */
+/** A block as plain text, for the tracked-changes view: lines for list items and rows, an image's alt, an embed's name and address. */
 export function blockText(node: ReviewNode | null | undefined): string {
   if (!node || typeof node !== 'object') return '';
   if (node.type === 'text') return typeof node.text === 'string' ? node.text : '';
   if (node.type === 'hardBreak') return '\n';
+  const embed = embedPlainLink(node);
+  if (embed) return `${embed.text}: ${embed.href}`;
   if (node.type === 'image') return typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
   const children = Array.isArray(node.content) ? node.content : [];
   const inline = children.every((child) => child?.type === 'text' || child?.type === 'hardBreak' || child?.type === 'nativeMention');

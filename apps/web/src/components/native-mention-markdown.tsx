@@ -8,6 +8,7 @@ import { NativeMentionKindSchema } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { markdownTypeArguments } from '@deft/shared/rich-text';
 import { isSafeChatHref } from '@/lib/chat-links';
+import { isOwnPicture, pictureLink, pictureWords } from '@/lib/own-pictures';
 import { NativeReferenceChip } from './native-reference-chip';
 // Built from the shared kind list, so a kind added there (as `document` was) is read here too.
 // Each kind is matched literally, whatever characters it has.
@@ -96,7 +97,7 @@ function typedEmptyLines() {
     tree.children = kept;
   };
 }
-type HtmlNode = { type: string; tagName?: string; value?: string; children?: HtmlNode[] };
+export type HtmlNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HtmlNode[] };
 /** The formatter writes a line break after every `<br>`. A chat message keeps line breaks, so that drew a second one. */
 function oneLinePerBreak() {
   return (tree: HtmlNode) => {
@@ -105,6 +106,27 @@ function oneLinePerBreak() {
       node.children?.forEach(walk);
     };
     walk(tree);
+  };
+}
+/**
+ * A picture from another site becomes a link to it, so that site is asked only when the link is pressed. Inside a link,
+ * or when its address cannot be a link, it becomes its description.
+ */
+function ownPictures({ resolveHref }: { resolveHref?: (href: string) => string | null }) {
+  return (tree: HtmlNode) => {
+    const walk = (node: HtmlNode, linked: boolean) => {
+      const inLink = linked || node.tagName === 'a';
+      node.children = node.children?.map((child) => {
+        if (child.tagName !== 'img') return child;
+        const { src, alt } = (child.properties ?? {}) as { src?: string; alt?: string };
+        if (isOwnPicture(src)) return child;
+        const link = inLink ? null : pictureLink(src, alt, resolveHref);
+        return link ? { type: 'element', tagName: 'a', properties: { href: link.href, target: '_blank' }, children: [{ type: 'text', value: link.words }] }
+          : { type: 'text', value: pictureWords(alt) };
+      });
+      node.children?.forEach((child) => walk(child, inLink));
+    };
+    walk(tree, false);
   };
 }
 // If formatting one message fails, that message is shown as plain text, exactly as written (React text, never
@@ -118,14 +140,15 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null;
 }) {
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
   const components = useMemo<Components>(() => ({
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-      a: ({ href, children }) => {
+      // A link has a `target` of its own only when it stands for a picture: the sanitizer leaves none in the text.
+      a: ({ href, target: ownTarget, children }) => {
       if (chat && href?.startsWith('/deft-display/')) return <span
         className="rounded px-1 font-medium" style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}>{children}</span>;
       const match = href?.match(NATIVE_REFERENCE_HREF);
@@ -135,10 +158,21 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
         <NativeReferenceChip kind={kind.data} id={id.data} /></span>;
       const target = href && (resolveHref ? resolveHref(href) : href);
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
-      return safe ? <a href={target} target={chat && !target.startsWith('/') ? '_blank' : undefined}
-        rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
+      const newTab = (chat || ownTarget === '_blank') && !target?.startsWith('/');
+      return safe ? <a href={target} target={newTab ? '_blank' : undefined}
+        rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema]]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
+}
+/** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */
+export function chatMarkdownTree(content: string): HtmlNode {
+  let read: HtmlNode = { type: 'root', children: [{ type: 'text', value: content }] };
+  // A plain function without hooks: the tree is taken after the sanitizer, and what it draws is not used.
+  try {
+    ReactMarkdown({ children: content, remarkPlugins: [remarkGfm, nativeReferences, [messageFormatting, { chat: true, linkifyTasks: true, broadcasts: false }]],
+      rehypePlugins: [[rehypeSanitize, defaultSchema], () => (tree: HtmlNode) => { read = tree; }] });
+  } catch { /* As in chat: shown as written. */ }
+  return read;
 }

@@ -5,6 +5,7 @@ import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibilit
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
+import { signOffNoticeVisibleSql } from './task-sign-off-sql.js';
 import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql, visibleDriveIdSql } from './document-access.js';
@@ -183,6 +184,8 @@ export function planOnceSql(condition: SQL): SQL {
  * up by primary key) is still pending: the rule its attention item follows
  * (lib/attention.ts). The edit check is the same document check, asked once
  * at a role that depends on the row (visibleDocumentIdViewOrEditSql).
+ * A notice about a sign-off of a task (`metadata.sign_off_id`) is shown only
+ * while the reader may see that task (signOffNoticeVisibleSql), in every role.
  * These checks stand outside the mention/source CASE, so they hold whichever
  * branch the notification takes, a mention delivery included. A notification
  * that names none of these (reminders without a source, system notices) is
@@ -201,11 +204,11 @@ export function nativeNotificationAccessSql(
  * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
  * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
  */
-export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work', boolean>>;
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff', boolean>>;
 
 /** Any notice: the whole rule. */
 export const EVERY_NOTICE: NoticeShape = Object.freeze({
-  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true,
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true,
 });
 
 /**
@@ -227,6 +230,7 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
       SELECT bool_or(right(noticed_key, 7) = 'task_id' OR right(noticed_key, 10) = 'project_id'
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
       FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
+    signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
   };
 }
 
@@ -235,7 +239,7 @@ export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unkn
   const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
   return Object.freeze({
     wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
-    document: names('document'), drive: names('drive'), work: names('work'),
+    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'),
   });
 }
 
@@ -244,7 +248,7 @@ export const notificationShapeColumns = noticeShapeColumns(
   sql`${notifications.metadata}`, sql`${notifications.link}`, sql`${notifications.type}`,
 );
 
-/** The place, mention delivery, document and drive a notice names; each null when it names none. */
+/** The place, mention delivery, document, drive and sign-off a notice names; each null when it names none. */
 function noticeReferences(metadata: SQL, link: SQL) {
   return {
     spaceId: sql`coalesce(${metadata}->>'space_id',
@@ -255,6 +259,7 @@ function noticeReferences(metadata: SQL, link: SQL) {
     driveId: sql`(${metadata}->>'drive_id')`,
     documentId: sql`(${metadata}->>'document_id')`,
     deliveryId: sql`${metadata}->>'native_mention_delivery_id'`,
+    signOffId: sql`(${metadata}->>'sign_off_id')`,
   };
 }
 
@@ -293,7 +298,7 @@ function noticeAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL, type: SQL, leave: Readonly<{ delivery: boolean; document: boolean }>,
   shape: NoticeShape,
 ): { condition: SQL; left: NoticeLeftChecks } {
-  const { spaceId, messageId, driveId, documentId, deliveryId } = noticeReferences(metadata, link);
+  const { spaceId, messageId, driveId, documentId, deliveryId, signOffId } = noticeReferences(metadata, link);
   // A reviewer's notice of a request for access (owner review (c)); never null.
   const accessRequest = sql`COALESCE(${type}::text = 'document_access_request' AND ${metadata}->>'subtype' = 'access_request', false)`;
   const requestPending = sql`COALESCE((SELECT notice_request.status = 'pending' FROM document_access_requests notice_request
@@ -333,7 +338,7 @@ function noticeAccessSql(
     THEN ${deliveryCheck}
     ELSE ${place}
     END)` : sql`(${place})`;
-  const condition = sql`(${outside.length ? sql`NOT (${sql.join(outside, sql` OR `)}) AND ` : sql``}${
+  const named = sql`(${outside.length ? sql`NOT (${sql.join(outside, sql` OR `)}) AND ` : sql``}${
     shape.wiki ? sql`(${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND ` : sql``}${placeAndDelivery}${
     documentWhens.length ? sql`
     AND (CASE ${sql.join(documentWhens, sql`
@@ -341,6 +346,8 @@ function noticeAccessSql(
       ELSE true END)` : sql``}${
     shape.work ? sql`
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
+  const condition = !shape.signOff ? named
+    : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
   return {
     condition,
     left: {

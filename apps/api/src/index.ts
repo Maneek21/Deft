@@ -21,6 +21,7 @@ import {
 import { authRoutes } from './routes/auth.js';
 import { twoStepRoutes } from './routes/two-step.js';
 import { accountMailRoutes } from './routes/account-mail.js';
+import { signInRoutes } from './routes/sign-ins.js';
 import { spaceRoutes } from './routes/spaces.js';
 import { messageRoutes } from './routes/messages.js';
 import { notificationRoutes } from './routes/notifications.js';
@@ -30,15 +31,20 @@ import { pushRoutes } from './routes/push.js';
 import { huddleRoutes } from './routes/huddles.js';
 import { orgRoutes } from './routes/org.js';
 import { storageRoutes } from './routes/storage.js';
+import { usageRoutes } from './routes/usage.js';
 import { icsRoutes, icsPublicRoutes } from './routes/ics.js';
 import { inviteRoutes } from './routes/invites.js';
 import { uploadRoutes, fileServingRoutes } from './routes/upload.js';
 import { avatarRoutes } from './routes/avatars.js';
 import { workspaceRoutes } from './routes/workspace.js';
+import { webSearchRoutes } from './routes/web-search.js';
 import { memberRoutes } from './routes/members.js';
 import { projectRoutes } from './routes/projects.js';
 import { taskRoutes } from './routes/tasks.js';
 import { taskImportRoutes } from './routes/task-imports.js';
+import { timeRoutes } from './routes/time.js';
+import { taskSignOffRoutes } from './routes/task-sign-offs.js';
+import { memberExportDownloadRoutes, memberExportRoutes } from './routes/member-exports.js';
 import { agentRoutes } from './routes/agent.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { searchRoutes } from './routes/search.js';
@@ -67,6 +73,7 @@ import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
 import { driveFileRoutes, mcpDriveUploadRoutes } from './routes/drive-files.js';
 import { createPublicFileLinkRoutes, driveFileLinkRoutes, fileLinkAdminRoutes } from './routes/drive-file-links.js';
+import { documentOutsideLinkRoutes } from './routes/document-outside-links.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { linkedDocumentRoutes } from './routes/linked-documents.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
@@ -80,6 +87,7 @@ import { eventRoutes } from './routes/events.js';
 import { wikiRoutes } from './routes/wiki.js';
 import { agentEmployeeRoutes } from './routes/agent-employees.js';
 import { personalAgentRoutes } from './routes/personal-agents.js';
+import { projectHealthRoutes, projectUpdateRoutes } from './routes/project-updates.js';
 import { mcpConnectionRoutes } from './routes/mcp-connections.js';
 import { mcpAccessRoutes } from './routes/mcp-access.js';
 import { agentChannelRoutes } from './routes/agent-channel.js';
@@ -98,6 +106,7 @@ import { taskTemplateLibraryRoutes } from './routes/task-template-library.js';
 import { workIntentRoutes } from './routes/work-intents.js';
 import { workRecordRoutes } from './routes/work-records.js';
 import { moduleRoutes } from './routes/modules.js';
+import { spaceSectionRoutes } from './routes/space-sections.js';
 import { resourceRoutes } from './routes/resources.js';
 import { appRoutes } from './routes/apps.js';
 import { appActionRoutes } from './routes/app-actions.js';
@@ -253,6 +262,9 @@ app.route('/api/auth/two-step', twoStepRoutes);
 // The web app reports use here all day, so it never spends the budget of sign-in.
 app.use('/api/auth/email/*', defaultLimiter);
 app.route('/api/auth/email', accountMailRoutes);
+// Where a person is signed in; ending sign-ins has its own limit (middleware/rate-limit.ts).
+app.use('/api/auth/sign-ins/*', defaultLimiter);
+app.route('/api/auth/sign-ins', signInRoutes);
 app.route('/api/auth', authRoutes);
 
 // The old MCP address: switched off, names the current one
@@ -308,10 +320,16 @@ app.route('/api/invites', inviteRoutes);
 
 // Download links for files in drives: whoever has the token opens the link and
 // downloads its file with no session. The token travels in the POST body, never
-// in a URL. Exactly these two POSTs are open (request-gate.ts), with their own
-// limits per client address and per link; the routes to manage links are
-// mounted after authMiddleware below.
+// in a URL. The same for links to a copy of a document. Exactly these four
+// POSTs are open (request-gate.ts), with their own limits per client address
+// and per link; the routes to manage links are mounted after authMiddleware
+// below.
 app.route('/api/file-links', createPublicFileLinkRoutes());
+
+// A person's download of their own data: the browser sends a form with a pass
+// that works once (routes/member-exports.ts). Exactly this POST is open.
+app.on('POST', '/api/member-exports/download', defaultLimiter);
+app.route('/api/member-exports', memberExportDownloadRoutes);
 
 // Browser errors, reported by the web app to its own cell, signed in or not.
 // Hosted cells scrub and forward them; every other install keeps nothing.
@@ -380,7 +398,9 @@ app.route('/api/push', pushRoutes);
 app.route('/api/huddles', huddleRoutes);
 app.route('/api/org', orgRoutes);
 app.route('/api/storage', storageRoutes);
+app.route('/api/usage', usageRoutes);
 app.route('/api/workspace', workspaceRoutes);
+app.route('/api/web-search', webSearchRoutes);
 app.route('/api/ics', icsRoutes);
 app.route('/api/upload', uploadRoutes);
 app.route('/api/files/emoji', emojiFileRoutes);
@@ -390,6 +410,8 @@ app.route('/api/support', supportRoutes);
 app.route('/api/projects', projectRoutes);
 app.route('/api/tasks', taskRoutes);
 app.route('/api/task-imports', taskImportRoutes);
+app.route('/api/time', timeRoutes);
+app.route('/api/tasks', taskSignOffRoutes);
 app.route('/api/agent', agentRoutes);
 app.route('/api/dashboard', dashboardRoutes);
 app.route('/api/search', searchRoutes);
@@ -432,6 +454,8 @@ app.route('/api', linkedDocumentRoutes);
 app.route('/api/documents/:id/comments', documentCommentRoutes);
 // B3: requests for access to a document, before the document routes too.
 app.route('/api/documents/:id/access-requests', documentAccessRequestRoutes);
+// Links to a copy of a document, before the document routes too.
+app.route('/api/documents/:id/outside-links', documentOutsideLinkRoutes);
 app.route('/api/documents', documentRoutes);
 // Drives S4: a document's live task view, its rows read for each viewer.
 app.route('/api/task-views', taskViewRoutes);
@@ -442,6 +466,7 @@ app.route('/api/calendar', calendarRoutes);
 app.route('/api/events', eventRoutes);
 app.route('/api/agent-employees', agentEmployeeRoutes);
 app.route('/api/personal-agents', personalAgentRoutes);
+app.route('/api/member-exports', memberExportRoutes);
 app.route('/api/mcp-connections', mcpConnectionRoutes);
 app.route('/api/mcp-access', mcpAccessRoutes);
 app.route('/api/oauth', oauthProtectedRoutes);
@@ -450,12 +475,16 @@ app.route('/api/agent-plans', agentPlanRoutes);
 app.route('/api/skills', skillsRoutes);
 // Task 4.11 — /api/projects/:id/apply-template (template bulk-create)
 app.route('/api/projects', taskTemplateRoutes);
+// How a project is doing: /api/projects/:id/updates, and the mark of each project
+app.route('/api/projects', projectUpdateRoutes);
+app.route('/api/project-health', projectHealthRoutes);
 // /api/task-templates — the workspace's own templates (make, change, delete), then list + detail
 app.route('/api/task-templates', taskTemplateLibraryRoutes);
 app.route('/api/task-templates', taskTemplateRoutes);
 app.route('/api/work-intents', workIntentRoutes);
 app.route('/api/work-records', workRecordRoutes);
 app.route('/api/modules', moduleRoutes);
+app.route('/api/space-sections', spaceSectionRoutes);
 if (APPS_ENABLED) {
   app.route('/api/resources', resourceRoutes);
   app.route('/api/apps/public', appPublicManagementRoutes);

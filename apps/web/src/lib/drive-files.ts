@@ -211,9 +211,12 @@ export async function uploadDriveFile(target: { driveId: string; folderId?: stri
   }
 }
 
-/** The bytes of a version (the current one without `versionId`) as a Blob of `type`, which the caller chose from its own allowlist. */
+/**
+ * The bytes of a version (the current one without `versionId`) as a Blob of `type`, which the caller chose from its own
+ * allowlist. `onProgress` is told how many bytes have arrived.
+ */
 export async function fetchDriveFileBlob(fileId: string, type: string, versionId?: string | null, signal?: AbortSignal,
-  purpose: 'download' | 'preview' = 'download'): Promise<Blob> {
+  purpose: 'download' | 'preview' = 'download', onProgress?: (received: number) => void): Promise<Blob> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const res = await api.fetch(driveFileContentPath(fileId, versionId, purpose), { signal });
     // 503: the file is busy for a moment (FILE_BUSY); try again shortly.
@@ -222,7 +225,16 @@ export async function fetchDriveFileBlob(fileId: string, type: string, versionId
       const body = await res.json().catch(() => null) as { error?: unknown } | null;
       throw new Error(typeof body?.error === 'string' ? body.error : 'Could not open the file.');
     }
-    return new Blob([await res.arrayBuffer()], { type });
+    if (!onProgress || !res.body) return new Blob([await res.arrayBuffer()], { type });
+    const reader = res.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let received = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      chunks.push(part.value);
+      received += part.value.byteLength;
+      onProgress(received);
+    }
+    return new Blob(chunks, { type });
   }
   throw new Error('Could not open the file.');
 }

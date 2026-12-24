@@ -5,6 +5,7 @@ import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel 
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
+import { eventKey } from '@/lib/event-repeat';
 
 const ALL_DAY_MIN = 32;
 /** A box this short (up to 45 minutes) has room for one line of title above its time. */
@@ -49,11 +50,11 @@ export function WeekView({
       for (const e of bucket.events) {
         const tint = getEventTint(e.source);
         if (isAllDayEvent(e)) {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
+          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e });
         } else if (e.metadata?.start) {
-          timed.push({ id: e.id, title: e.title, ...eventSpan(e.metadata), tint, event: e });
+          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata), tint, event: e });
         } else {
-          allDay.push({ id: e.id, title: e.title, type: 'event', tint, event: e });
+          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e });
         }
       }
       for (const t of bucket.tasks) {

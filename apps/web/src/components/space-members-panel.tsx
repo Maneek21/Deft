@@ -465,7 +465,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose, agen
           </p>
           {pendingAgentState && (
             <p style={{ color: 'var(--on-surface)' }}>
-              {pendingAgentState === 'Over budget' ? 'It is over its budget for today' : `It is ${pendingAgentState.toLowerCase()} now`}, so it will not answer yet.
+              It is {pendingAgentState.toLowerCase()} now, so it will not answer yet.
             </p>
           )}
         </div>

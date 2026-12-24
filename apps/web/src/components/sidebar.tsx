@@ -70,6 +70,7 @@ import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
+import { ProjectHealthPill, useProjectHealth } from './project-health';
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -87,6 +88,7 @@ import { PersonAvatar } from './person-avatar';
 import { SearchButton } from './search-button';
 import { NotificationBell } from './notification-bell';
 import { DoNotDisturbSign } from './app-header';
+import { SpaceSections } from './space-sections';
 
 type AgentEmployee = AgentEmployeeHealth & {
   id: string;
@@ -95,8 +97,6 @@ type AgentEmployee = AgentEmployeeHealth & {
   role: string;
   avatar_url: string | null;
   is_active: boolean;
-  daily_cost_cents?: number;
-  daily_budget_cents?: number;
   personal_agent?: string | null;
   access_profile?: { owner_user_id?: string | null } | null;
 };
@@ -232,10 +232,15 @@ function ChatSidebarContent({
 
   return (
     <>
-      {/* Spaces */}
-      <div className="flex flex-col gap-px px-2 pb-1.5">
+      {/* The person's own sections, then Spaces */}
+      <SpaceSections spaces={publicSpaces} onFailed={onChatOpened} news={(space) => {
+        const unread = Math.max(unreadCounts.get(space.id) || 0, mentionCounts.get(space.id) || 0);
+        const open = activeSpaceId === space.id && pathname.startsWith('/chat');
+        return { unread, stays: open || unread > 0 || (HUDDLES_ENABLED && activeHuddles.has(space.id)) };
+      }} header={(newSection) => (
         <GroupLabel actions={(
           <>
+            {newSection}
             {canBrowsePublicSpaces(user?.role) && (
               <button
                 onClick={() => setBrowseSpacesOpen(true)}
@@ -251,20 +256,20 @@ function ChatSidebarContent({
             </button>
           </>
         )}>Spaces</GroupLabel>
-        {publicSpaces.map((space) => {
+      )} renderSpace={(space, options) => {
           const active = activeSpaceId === space.id && pathname.startsWith('/chat');
           const unread = unreadCounts.get(space.id) || 0;
           const mentions = mentionCounts.get(space.id) || 0;
           const hasUnread = unread > 0 || mentions > 0;
 
           return (
-            <div key={space.id} className="relative">
+            <>
               <Link
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`deft-nav-row ${rowWeight(hasUnread)}`}
-                style={{ paddingRight: HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined }}
+                style={{ paddingRight: `calc(${HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem + 10px' : '10px'} + var(--row-options, 0px))` }}
               >
                 {space.type === 'private'
                   ? <Lock size={16} strokeWidth={1.5} aria-label="Private channel" role="img" />
@@ -290,10 +295,10 @@ function ChatSidebarContent({
                   {activeHuddles.get(space.id)!.participants.length}
                 </button>
               )}
-            </div>
+              {options(HUDDLES_ENABLED && activeHuddles.has(space.id) ? '3.25rem' : undefined)}
+            </>
           );
-        })}
-      </div>
+        }} />
 
       {/* DMs */}
       <div className="flex flex-col gap-px px-2 pb-1.5">
@@ -480,7 +485,8 @@ function ChatSidebarContent({
 
 // ── Tasks sidebar content (My Tasks + Projects) ──────────────────────
 function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
-  const { user } = useAuth();
+  const { user, sessionCacheScope } = useAuth();
+  const projectHealth = useProjectHealth(sessionCacheScope);
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -499,7 +505,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     load();
   }, [user]);
 
-  const isMyTasksActive = currentView === 'my';
+  const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
 
   return (
@@ -525,7 +531,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
             <Plus size={14} strokeWidth={1.5} />
           </button>
         )}>Projects</GroupLabel>
-        {projects.map((project) => (
+        {projects.map((project) => { const mark = projectHealth.get(project.id); return (
           <button
             key={project.id}
             onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
@@ -540,11 +546,12 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
               {project.prefix.charAt(0)}
             </span>
             <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
             <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
               {project.total_tasks}
             </span>
           </button>
-        ))}
+        ); })}
       </div>
 
       {createProjectOpen && typeof document !== 'undefined' && createPortal(

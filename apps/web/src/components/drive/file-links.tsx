@@ -16,7 +16,7 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
 
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
@@ -26,7 +26,7 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 /** The link in a field, with Copy. */
-function LinkField({ url }: { url: string }): JSX.Element {
+export function LinkField({ url }: { url: string }): JSX.Element {
   const [copied, setCopied] = useState<boolean | null>(null);
   const field = useRef<HTMLInputElement>(null);
   return (
@@ -46,7 +46,7 @@ function LinkField({ url }: { url: string }): JSX.Element {
   );
 }
 
-const absolute = (path: string) => `${window.location.origin}${path}`;
+export const absolute = (path: string) => `${window.location.origin}${path}`;
 
 /** Makes a link to the file's current version, then shows it. */
 export function ShareOutsideDialog({ file, onClose }: { file: { id: string; name: string; version_count: number }; onClose: () => void }): JSX.Element {

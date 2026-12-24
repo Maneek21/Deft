@@ -39,7 +39,6 @@ import {
   spaces,
   spaceMembers,
   taskActivity,
-  workflowRules,
   users,
   orgMembers,
 } from '@deft/db/schema';
@@ -66,6 +65,7 @@ import { enqueue, QUEUE_NAMES } from '../queues.js';
 import { canAddTasksToProjectSql } from '../project-visibility.js';
 import { projectVisibleToAudienceSql, taskVisibleToAudienceSql } from '../defty-audience.js';
 import { resolveAssigneeWithMatches } from '../resolve-assignee.js';
+import { startTaskRules } from '../task-rules.js';
 import { createTaskBundle, validateTaskBundleSubtasks, type TaskBundleSubtaskInput } from '../task-bundle.js';
 import { isTaskStatus, taskPriorityError } from '../task-priority.js';
 import { visibleTaskCondition } from '../task-visibility.js';
@@ -873,7 +873,7 @@ export async function executeTaskUpdate(
     let row: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     const editedMeanwhile: { task: typeof tasks.$inferSelect | null } = { task: null };
 
-    if (typeof update.description === 'string' || typeof update.status === 'string' || (opts?.basis && Object.keys(update).length > 0)) {
+    if (typeof update.description === 'string' || typeof update.status === 'string' || 'assignee_id' in update || (opts?.basis && Object.keys(update).length > 0)) {
       const txResult = await db.transaction(async (tx) => {
         const lockQuery = tx.select().from(tasks)
           .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
@@ -939,6 +939,13 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        await startTaskRules(tx, {
+          orgId: ctx.org_id, actorUserId: shadowUserId,
+          changes: [
+            ...(statusActuallyChanged && committedNextStatus ? [{ taskId: saved[0].id, start: 'task.status_changed' as const, status: committedNextStatus }] : []),
+            ...(update.assignee_id ? [{ taskId: saved[0].id, start: 'task.assigned' as const }] : []),
+          ],
+        });
         if (typeof update.description === 'string') {
           notices = await saveAgentMentions(tx, ctx.org_id, ctx.employee_id, [{
             kind: 'task', id: saved[0].id, previous: before.description, content: saved[0].description,
@@ -1009,31 +1016,6 @@ export async function executeTaskUpdate(
         actorUserId: shadowUserId,
         finishedBy: giver,
       });
-
-      try {
-        const matchingRules = await db
-          .select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
-          .from(workflowRules)
-          .where(and(
-            eq(workflowRules.org_id, ctx.org_id),
-            eq(workflowRules.trigger_type, 'task.status_changed'),
-            eq(workflowRules.is_active, true),
-          ));
-
-        for (const rule of matchingRules) {
-          const cfg = (rule.trigger_config ?? {}) as Record<string, unknown>;
-          const toStatus = (cfg as any).to_status;
-          if (toStatus && toStatus !== committedNextStatus) continue;
-          await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
-            workflow_id: rule.id,
-            task_id: args.task_id,
-            actor_user_id: shadowUserId,
-            org_id: ctx.org_id,
-          });
-        }
-      } catch (err) {
-        console.error('[mcp task_update] Failed to enqueue workflow-execute:');
-      }
 
       try {
         const { emitOrgTaskEvent } = await import('../../socket.js');

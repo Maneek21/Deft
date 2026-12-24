@@ -1,14 +1,17 @@
 'use client';
 import { useCallback, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Link from 'next/link';
 import { Users, X } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps, WidgetContext } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { OneOnePrep } from '../lib/facade';
 import { normalizePrepList, resolvePrepReportName } from '../lib/dashboard-helpers';
 import { useDialogA11y } from '../lib/use-dialog-a11y';
-import { HOME_NOTE, HOME_ROW } from '../lib/shared';
+import { HOME_NOTE } from '../lib/shared';
 import { PersonAvatar } from '@/components/person-avatar';
+import { formatDayRange } from '@/lib/due-date';
+import { personTasksHref } from '@/lib/task-surface-url';
 import { formatDateTime } from '@/lib/time';
 
 const TEAM_LEGEND = [
@@ -17,8 +20,21 @@ const TEAM_LEGEND = [
   { label: 'Overloaded', color: 'var(--status-red)' },
 ] as const;
 
+const TASK_COUNTS = [
+  { key: 'overdue', label: 'Overdue', said: 'overdue', width: 'w-[52px]' },
+  { key: 'due_this_week', label: 'This week', said: 'due this week', width: 'w-[64px]' },
+  { key: 'active', label: 'Active', said: 'active', width: 'w-[48px]' },
+] as const;
+
+/**
+ * In a narrow card a person's name takes the line above their numbers. A row
+ * laid out as a grid is no table row to a screen reader, so each part of the
+ * table says what it is (`role`).
+ */
+const NARROW_ROW = '@max-[300px]:grid @max-[300px]:grid-cols-3';
+
 function TeamWidget(_props: WidgetProps) {
-  const { teamHealth, teamLoading, teamError, oneonePreps } = useDashboardData();
+  const { teamHealth, teamError, teamWorkload, teamWorkloadError, oneonePreps } = useDashboardData();
   const [prepModal, setPrepModal] = useState<OneOnePrep | null>(null);
   const prepPanelRef = useRef<HTMLDivElement>(null);
   const prepOpenerRef = useRef<HTMLElement | null>(null);
@@ -32,20 +48,17 @@ function TeamWidget(_props: WidgetProps) {
     returnFocusRef: prepOpenerRef,
   });
 
-  if (teamLoading) {
-    return <p className={HOME_NOTE}>Loading team health…</p>;
+  if (teamWorkloadError) {
+    return <p role="alert" className={HOME_NOTE}>{teamWorkloadError}</p>;
   }
-  if (teamError) {
-    return (
-      <p role="alert" className={HOME_NOTE}>
-        Couldn’t load team health.
-      </p>
-    );
+  if (!teamWorkload) {
+    return <p role="status" className={HOME_NOTE}>Loading the team’s tasks…</p>;
   }
-  if (!teamHealth || teamHealth.healthCards.length === 0) {
-    return <p className={HOME_NOTE}>No team data yet.</p>;
+  if (teamWorkload.people.length === 0) {
+    return <p className={HOME_NOTE}>No one else is in this workspace yet.</p>;
   }
 
+  const healthCards = teamHealth?.healthCards ?? [];
   const wins = normalizePrepList(prepModal?.prep_content?.wins);
   const currentFocus = normalizePrepList(prepModal?.prep_content?.currentFocus);
   const concerns = normalizePrepList(prepModal?.prep_content?.concerns);
@@ -54,44 +67,85 @@ function TeamWidget(_props: WidgetProps) {
     ? prepModal.prep_content.summary.trim()
     : '';
   const modalReportName = prepModal
-    ? resolvePrepReportName(prepModal, teamHealth.healthCards)
+    ? resolvePrepReportName(prepModal, healthCards)
     : '';
 
   return (
     <>
-      <div className="flex flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-[12px] text-[var(--on-surface-variant)]">
-          <div className="flex items-center gap-2.5">
-            {TEAM_LEGEND.map((item) => (
-              <span key={item.label} className="inline-flex items-center gap-1">
-                <span className="h-1.5 w-1.5 rounded-full" style={{ background: item.color }} />
-                {item.label}
-              </span>
-            ))}
-          </div>
-          {teamHealth.created_at && (
-            <span className="deft-num">
-              As of {formatDateTime(teamHealth.created_at)}
-            </span>
-          )}
-        </div>
-
-        {teamHealth.healthCards.map(c => {
-          const dot = c.status === 'green' ? 'var(--status-green)' :
-            c.status === 'yellow' ? 'var(--status-amber)' : 'var(--status-red)';
-          const health = TEAM_LEGEND[c.status === 'green' ? 0 : c.status === 'yellow' ? 1 : 2].label;
-          return (
-            <div key={c.userId} className={HOME_ROW}>
-              <PersonAvatar name={c.name} size={22} />
-              <span className="min-w-0 flex-1 truncate">{c.name}</span>
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} />
-              <span className="deft-label">{health}</span>
-              <span className="deft-label deft-num">
-                {c.activeTasks}t
-              </span>
+      <div className="@container flex flex-col">
+        {healthCards.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 text-[12px] text-[var(--on-surface-variant)]">
+            <div className="flex items-center gap-2.5">
+              {TEAM_LEGEND.map((item) => (
+                <span key={item.label} className="inline-flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: item.color }} />
+                  {item.label}
+                </span>
+              ))}
             </div>
-          );
-        })}
+            {teamHealth?.created_at && (
+              <span className="deft-num">
+                Health as of {formatDateTime(teamHealth.created_at)}
+              </span>
+            )}
+          </div>
+        )}
+        {teamError && <p role="alert" className={HOME_NOTE}>Couldn’t load team health.</p>}
+
+        <table role="table" aria-label="Tasks of each person" className="w-full table-fixed border-collapse text-[14px] leading-5 text-[var(--on-surface)] @max-[300px]:block">
+          <thead role="rowgroup" className="@max-[300px]:block">
+            <tr role="row" className={`border-b border-[var(--ghost-border)] ${NARROW_ROW}`}>
+              <th scope="col" role="columnheader" className="deft-label py-1 text-left @max-[300px]:sr-only">Person</th>
+              {TASK_COUNTS.map(({ key, label, width }) => (
+                <th key={key} scope="col" role="columnheader" className={`deft-label whitespace-nowrap py-1 text-right ${width} @max-[300px]:w-auto`}>{label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody role="rowgroup" className="@max-[300px]:block">
+            {teamWorkload.people.map((person) => {
+              const card = healthCards.find((entry) => entry.userId === person.user_id);
+              const health = card && TEAM_LEGEND[card.status === 'green' ? 0 : card.status === 'yellow' ? 1 : 2];
+              return (
+                <tr key={person.user_id} role="row" className={`border-b border-[var(--ghost-border)] last:border-b-0 ${NARROW_ROW}`}>
+                  <th scope="row" role="rowheader" className="py-1 text-left font-normal @max-[300px]:col-span-3 @max-[300px]:pb-0">
+                    <span className="flex min-h-8 items-center gap-2.5">
+                      <PersonAvatar name={person.name} size={22} />
+                      <span className="min-w-0 flex-1">
+                        <span className="line-clamp-2 break-words" title={person.name}>{person.name}</span>
+                        {health && (
+                          <span className="deft-label flex items-center gap-1">
+                            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ background: health.color }} />
+                            {health.label}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                  </th>
+                  {TASK_COUNTS.map(({ key, said }) => {
+                    const count = person[key];
+                    const late = key === 'overdue' && count > 0;
+                    return (
+                      <td key={key} role="cell" className="p-0 text-right">
+                        {count === 0 ? <span className="text-[var(--outline)]">0</span> : (
+                          <Link
+                            href={personTasksHref(person.user_id, key, teamWorkload)}
+                            aria-label={`${person.name}: ${count} ${said}`}
+                            className={`inline-flex min-h-8 min-w-8 items-center justify-end underline decoration-[var(--outline-variant)] underline-offset-[3px] hover:decoration-current max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${late ? 'font-semibold text-[var(--status-red)]' : 'text-[var(--on-surface)]'}`}
+                          >
+                            {count}
+                          </Link>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className={HOME_NOTE}>
+          Counts tasks you can see. This week is {formatDayRange(teamWorkload.today, teamWorkload.week_end)}. A task with two people counts for both.
+        </p>
         {oneonePreps.length > 0 && (
           <div className="mt-1 flex flex-col items-start gap-1 border-t border-[var(--ghost-border)] pt-2">
             {oneonePreps.map(prep => (
@@ -103,7 +157,7 @@ function TeamWidget(_props: WidgetProps) {
                   setPrepModal(prep);
                 }}
                 className="deft-btn deft-btn-ghost deft-btn-sm">
-                <Users size={13} /> 1:1 prep · {resolvePrepReportName(prep, teamHealth.healthCards)}
+                <Users size={13} /> 1:1 prep · {resolvePrepReportName(prep, healthCards)}
               </button>
             ))}
           </div>
@@ -175,7 +229,7 @@ export const teamDefinition: WidgetDefinition = {
   apiVersion: 1,
   id: 'deft.team',
   title: 'Team',
-  description: 'Team health signals, visible to managers.',
+  description: 'Each person’s overdue, due-this-week and active tasks, and team health. For owners and admins.',
   category: 'team',
   defaultSize: { w: 4, h: 4 },
   minSize: { w: 3, h: 3 },
