@@ -1,0 +1,53 @@
+# Deft phone apps: how the parts fit
+
+Three parts share this contract. Change it only together with every part that uses it.
+
+| Part | Folder |
+|---|---|
+| iPhone app (Swift, WKWebView) | `mobile/ios` |
+| Android app (Kotlin, WebView) | `mobile/android` |
+| Push relay (Node, TypeScript) | `mobile/push-relay` |
+
+`mobile/` is not part of the pnpm workspace. Each part has its own lockfile, and the server image does not change because of it.
+
+## The app
+
+The app shows the web app of one Deft server, whose address the person types on a native first screen. It is not tied to one server: `https://` addresses only (plain `http://` only in debug builds, for `localhost` and `10.0.2.2`). The session lives in the web view's own storage, as in a browser. Links to any other origin open in the phone's browser.
+
+Application id on both platforms: `ing.deft.app`.
+
+## The bridge: `window.deftApp`
+
+Added at document start, in the main frame only, and only on the exact origin of the saved server. Never in frames, never on another origin; the native side checks the origin again on every call.
+
+```ts
+interface DeftApp {
+  version: 1;
+  platform: 'ios' | 'android';
+  call(method: string, params?: object): Promise<unknown>; // rejects with { code, message }
+}
+```
+
+| Method | Params | Result |
+|---|---|---|
+| `push.state` | none | `{ permission: 'granted' \| 'denied' \| 'prompt', subscription: Subscription \| null }` |
+| `push.enable` | `{ applicationServerKey: string }` (base64url, as `/api/push/status` gives it) | `{ subscription: Subscription }`; asks for permission first |
+| `push.disable` | none | `{}`; forgets the keys and the device token, removes shown notifications |
+
+`Subscription` is what a browser's `PushSubscription.toJSON()` gives: `{ endpoint, keys: { p256dh, auth } }`, base64url without padding. The page sends it to the existing `POST /api/push/subscribe`. Error codes: `PERMISSION_DENIED`, `PUSH_UNAVAILABLE`, `RELAY_FAILED`, `UNKNOWN_METHOD`, `BAD_PARAMS`.
+
+The app dispatches `deft-app:push-changed` on `window` when the device token changed; the page then reads `push.state` and subscribes again. Signing out: the page deletes this device with `DELETE /api/push/:id`, then calls `push.disable`, also when the delete fails. Every `push.enable` after that makes new keys and a new endpoint.
+
+## Push
+
+The Deft server keeps sending ordinary Web Push (RFC 8030, VAPID RFC 8292, `aes128gcm` RFC 8291). The endpoint is on the relay instead of a browser's push service.
+
+1. The app makes a P-256 key pair and a 16-byte auth secret. The private key never leaves the phone.
+2. `POST {relay}/v1/devices` with `{ platform: 'apns' | 'fcm', token, sandbox?: boolean, application_server_key }` answers `201 { endpoint }`.
+3. The endpoint is `{relay}/v1/push/{sealed}`: the fields of step 2, sealed with a key only the relay has (AEAD, with a key id so keys can be rotated). The relay stores nothing about devices.
+4. The server posts the encrypted message to the endpoint. The relay checks the VAPID token (ES256 signature, `aud` is the relay's origin, `exp` at most 24 hours ahead, key equal to the sealed `application_server_key`), then passes the body on unread.
+5. The phone decrypts and shows it. The plain text is Deft's existing push payload: `{ title, body, tag, url }`. A tap opens `url` on the saved server, same origin only.
+
+To Apple: `{ aps: { alert: { title: 'Deft', body: 'Open Deft to review.' }, 'mutable-content': 1, sound: 'default' }, d: '<base64url body>' }`; a notification service extension replaces the text. If it cannot decrypt, the general text stays. To Google: a high-priority data message `{ d }`; the app shows the notification itself, with the same general text as fallback.
+
+Relay answers: `201` accepted; `400` malformed; `401`/`403` VAPID missing or wrong; `410` when Apple or Google says the device is gone (Deft then deletes the subscription); `413` over 2,800 bytes; `429` with `Retry-After`; `502`/`503` when Apple or Google fails, so Deft tries again. The relay never logs a token, an endpoint or a body.
