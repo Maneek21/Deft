@@ -137,6 +137,9 @@ test('Save to Knowledge from an answer of Defty, and from a forward of one; a pe
     [answer, LINK],
     [await say(f.requesterId, { forwarded: true, forwarded_answer: true }), LINK],
     [await say(f.requesterId, { forwarded_from: { message_id: answer } }), LINK],
+    // The mark of a reply is on what a connected agent says too.
+    [await say(f.requesterId, { is_agent_reply: true }), CAT],
+    [await say(f.requesterId, { forwarded_from: { message_id: await say(f.requesterId, { is_agent_reply: true }) } }), CAT],
     [await say(f.requesterId, null), CAT],
     [await say(f.requesterId, { forwarded: true }), CAT],
   ] as const) {

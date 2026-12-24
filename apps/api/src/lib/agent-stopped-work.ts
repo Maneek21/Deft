@@ -601,11 +601,11 @@ export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promi
     if (isUnknown) unknownActionRows.push(row.action);
     else knownActionRows.push(row.action);
   }
-  const closed = new Set<string>([
-    ...expiredRuns,
-    ...await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON),
-    ...await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON),
-  ]);
+  await waitNoLonger();
+  const closedKnown = await closePendingActionsInTx(tx, scope.orgId, knownActionRows, ASKER_LOST_ACCESS_REASON);
+  await waitNoLonger();
+  const closedUnknown = await closePendingActionsInTx(tx, scope.orgId, unknownActionRows, UNKNOWN_ASKER_REASON);
+  const closed = new Set<string>([...expiredRuns, ...closedKnown, ...closedUnknown]);
   const actions = actionBatch.flatMap((row) => (closed.has(row.action.id) ? [{ id: row.action.id, delivery_id: row.delivery_id, requested: !ended || Boolean(row.delivery_id || row.action.message_id) }] : []));
 
   const hasMore = moreEvents || moreActions || (switchedOff !== null && (switchedOff.length === AGENT_BATCH || jobs.length === BATCH));

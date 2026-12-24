@@ -1,5 +1,5 @@
 import { isSafeChatHref } from './chat-links';
-import { otherSite } from './link-site';
+import { otherSite } from '@deft/shared/link-site';
 
 /** Where the server is, when it is not at the page's own address. */
 const API_BASE = process.env.NEXT_PUBLIC_API_URL;

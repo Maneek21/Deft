@@ -2,7 +2,7 @@ import { NativeMentionKindSchema, nativeMentionTokensToHtml, type NativeMentionK
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
 import { chatMarkdownTree, type HtmlNode } from '@/components/native-mention-markdown';
 import { decorateSpaceChatHtml, isSafeChatHref } from './chat-links';
-import { ADDRESS_LENGTH, asAddress, otherSite } from './link-site';
+import { ADDRESS_LENGTH, asAddress, otherSite } from '@deft/shared/link-site';
 import { sanitizeHtml } from './sanitize';
 
 /**
