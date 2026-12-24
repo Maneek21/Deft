@@ -2486,14 +2486,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
     // A step that was asked for and has no card is named. Without any card the reply already asks for what is missing.
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
-    const proposedNames = pendingActions.map((action: any) => String(action.action));
-    const turnedDown = rawPendingActions.map((action: any) => String(action.action)).filter((name: string) => {
-      const at = proposedNames.indexOf(name);
-      return at < 0 || proposedNames.splice(at, 1).length === 0;
-    });
-    // One that asked for approval waits on its card.
+    // Each kind of write that was prepared more often than it was proposed: what it was about tells which ones have a card.
+    const countOf = (actions: any[], name: unknown) => actions.filter((action) => action.action === name).length;
+    const ownCards = pendingActions.filter((action: any) => !triggerEdits?.pending.includes(action));
+    const turnedDown = rawPendingActions.filter((action: any) => countOf(rawPendingActions, action.action) > countOf(ownCards, action.action));
+    // One that asked for approval waits on its card, and the refusal of a shared conversation already speaks of its edit.
     const waiting = new Set(pendingActions.map((action: any) => action.existing_action_id).filter(Boolean));
-    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId) ? [String(action.action)] : [])];
+    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.filter((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId)
+      && !(result.sharedConversationRefused && action.action === DOCUMENT_EDIT_ACTION))]
+      .map((action: any) => ({ action: String(action.action), params: action.params }));
     // An answer to Defty's question can also take a part of the request back.
     const takesBack = Boolean(pendingDraft) && /\b(?:no|not|don['’]?t|only|just|instead|skip|forget|never ?mind|without|cancel)\b/i.test(toPlainText(cleanContent));
     const agentReplyContent = readOnlyRequest || takesBack || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent

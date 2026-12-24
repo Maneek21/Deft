@@ -68,12 +68,13 @@ const status = { name: 'update_task_status', input: { task_identifier: 'BCN-17',
 const post = { name: 'post_message', input: { space_name: 'random', content: 'Test C is up next.' } };
 const NOTE = /not on a card yet|I may have missed/;
 
-async function ask(content: string, script: typeof turns): Promise<{ text: string; cards: Array<{ action: string; approval_status: string }> }> {
+type Run = (requestId: string) => Promise<Record<string, unknown>>;
+async function ask(content: string, script: typeof turns, run?: Run): Promise<{ text: string; cards: Array<{ action: string; approval_status: string }> }> {
   turns = script;
   asked = 0;
   const messageId = randomUUID();
   await client.query('INSERT INTO messages (id,org_id,space_id,user_id,content) VALUES ($1,$2,$3,$4,$5)', [messageId, orgId, dmId, ownerId, content]);
-  await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId: ownerId, content } }, { io: null });
+  await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 0, data: { orgId, spaceId: dmId, messageId, userId: ownerId, content } }, { io: null, ...(run ? { runQuery: (async () => run(messageId)) as never } : {}) });
   const { rows } = await client.query("SELECT id, content FROM messages WHERE space_id = $1 AND metadata->>'reply_to_message_id' = $2", [dmId, messageId]);
   assert.equal(rows.length, 1);
   const cards = (await client.query('SELECT action, approval_status FROM agent_actions WHERE message_id = $1 ORDER BY action', [rows[0].id])).rows;
@@ -130,4 +131,40 @@ test('one plain step is answered as before', skip, async () => {
   const { text: reply, cards } = await ask('Move BCN-17 to To do', [{ calls: [status] }, { text }]);
   assert.deepEqual(cards.map((card) => card.action), ['update_task_status']);
   assert.equal(reply, 'Drafted for approval: BCN-17 "Test C" → To do.');
+});
+
+test('a refused write is named beside a card of the same action, whichever was asked first', skip, async () => {
+  const lost = { name: 'post_message', input: { space_name: 'nowhere', content: 'Test C is up next.' } };
+  for (const calls of [[post, lost], [lost, post]]) {
+    const { text: reply, cards } = await ask('Post a summary in #random and #nowhere', [{ calls }, { text }]);
+    assert.deepEqual(cards.map((card) => card.action), ['post_message']);
+    assert.ok(reply.endsWith('This step is not on a card yet:\n- post message (#nowhere)\n\nAsk me for it again on its own.'), reply);
+  }
+});
+
+test('a write that the runner turns down is named with the task it was about', skip, async (t) => {
+  const comment = (key: string, content: string) => ({ name: 'comment_on_task', input: { task_identifier: key, content } });
+  const lost = comment('BCN-18', `[[deft:person:${randomUUID()}]] it is next`);
+  const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  t.after(() => { if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before; });
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  const { text: reply, cards } = await ask('Say on BCN-17 and BCN-18 that it is next', [{ calls: [comment('BCN-17', 'It is next.'), lost] }, { text }]);
+  assert.deepEqual(cards.map((card) => card.action), ['comment_on_task']);
+  assert.ok(reply.endsWith('This step is not on a card yet:\n- comment on task (BCN-18)\n\nAsk me for it again on its own.'), reply);
+});
+
+test('a write that waits on its card is not named, one that failed without a card is', skip, async () => {
+  const actionId = randomUUID();
+  const { text: reply, cards } = await ask('Sort out BCN-17 and tell the team', [], async () => {
+    const params = { task_identifier: 'BCN-17', priority: 'p1' };
+    await client.query("INSERT INTO agent_actions (id,org_id,user_id,conversation_id,action,params,approval_tier,approval_status) VALUES ($1,$2,$3,$4,'set_priority',$5,'quick','pending')", [actionId, orgId, ownerId, dmId, JSON.stringify(params)]);
+    return {
+      text, assistantBlocks: [], model: 'made-up', tokensIn: 0, tokensOut: 0, citations: [], metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
+      pendingActions: [{ action: 'set_priority', params, approval_tier: 'quick', existing_action_id: actionId }],
+      // What a run keeps of a call can say less than the card.
+      executedActions: [{ actionId, action: 'set_priority', params: {}, success: false }, { actionId: randomUUID(), action: 'set_due_date', params: { task_identifier: 'BCN-17' }, success: false, error: 'x' }],
+    };
+  });
+  assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
+  assert.ok(reply.endsWith('This step is not on a card yet:\n- set due date (BCN-17)\n\nAsk me for it again on its own.'), reply);
 });
