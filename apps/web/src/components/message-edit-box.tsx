@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Check, X } from 'lucide-react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -9,6 +9,9 @@ import { NativeMention } from '@/lib/editor/native-mention-extension';
 
 /** A message's own editor, in its place in the room or the thread. */
 export function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
+  // The editor keeps the key handler it was given, maybe from an earlier drawing: it calls what is right now.
+  const actions = useRef({ onSave, onCancel });
+  actions.current = { onSave, onCancel };
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -22,8 +25,8 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
     editorProps: {
       attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
       handleKeyDown(_view, event) {
-        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSave(); return true; }
-        if (event.key === 'Escape') { event.stopPropagation(); onCancel(); return true; }
+        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); actions.current.onSave(); return true; }
+        if (event.key === 'Escape') { event.stopPropagation(); actions.current.onCancel(); return true; }
         return false;
       },
     },

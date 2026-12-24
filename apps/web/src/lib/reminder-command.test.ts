@@ -34,6 +34,10 @@ test('words that are no time set nothing and say what works', () => {
   setUserTimezone('America/New_York');
   for (const args of ['check email', 'someday call Kai', '', '0m tea', '30 check email', '5 months review', 'today check email',
     'tomorrow at 9 call Kai', 'tomorrow 25:00 call Kai', 'tomorrow 9:75 call Kai', 'tomorrow 13pm call Kai', 'tomorrow 9.30am call Kai',
+    'tomorrow 3 check mail', 'tomorrow 2 reports', 'tomorrow 9-10 standup', 'today 3 check mail', 'tomorrow 12 noon call Kai',
+    'tomorrow at midnight', 'tomorrow midnight call Kai', 'midnight call Kai', 'tomorrow 12:00 midnight call Kai',
+    '3:30 p. m. call Kai', '3:30 p call Kai', '3:30 pm, call Kai', '3:30 p.m., call Kai', 'tomorrow 3:30 p.m., call Kai', '3:30 tomorrow p.m. call Kai', '13:30 a.m. tea',
+    '1h 30 check mail', '5m 30s check mail', '1 hour and 30 minutes call Kai', '1h 30m 20s tea', '1h 30 min. tea',
     'tomorrowish call Kai', '999999999999999h tea']) {
     assert.equal(read(args), REMINDER_HELP, args);
   }
@@ -53,7 +57,22 @@ test('a day and a clock time are read in the time zone of the profile', () => {
     // 9 AM has passed today: the next one.
     ['9am check email', '2026-12-25T14:00:00.000Z', 'check email'],
     ['12am sleep', '2026-12-25T05:00:00.000Z', 'sleep'],
-    ['tomorrow 2 reports', '2026-12-25T14:00:00.000Z', '2 reports'],
+    ['tomorrow call Kai', '2026-12-25T14:00:00.000Z', 'call Kai'],
+    ['tomorrow call Kai at 3', '2026-12-25T14:00:00.000Z', 'call Kai at 3'],
+    ['tomorrow 9am 2 reports', '2026-12-25T14:00:00.000Z', '2 reports'],
+    ['tomorrow 3:30 p.m. call Kai', '2026-12-25T20:30:00.000Z', 'call Kai'],
+    ['3:30 p.m. call Kai', '2026-12-24T20:30:00.000Z', 'call Kai'],
+    ['today 5:00 p.m. check', '2026-12-24T22:00:00.000Z', 'check'],
+    ['tomorrow at 9:30 A.M. call Kai', '2026-12-25T14:30:00.000Z', 'call Kai'],
+    ['3 P.M. tomorrow call Kai', '2026-12-25T20:00:00.000Z', 'call Kai'],
+    ['3PM call Kai', '2026-12-24T20:00:00.000Z', 'call Kai'],
+    ['tomorrow 3p.m. p.m. report', '2026-12-25T20:00:00.000Z', 'p.m. report'],
+    ['15:30 a call with Kai', '2026-12-24T20:30:00.000Z', 'a call with Kai'],
+    ['15:30 plan the week', '2026-12-24T20:30:00.000Z', 'plan the week'],
+    ['tomorrow noon', '2026-12-25T17:00:00.000Z', 'Reminder'],
+    ['tomorrow at Noon call Kai', '2026-12-25T17:00:00.000Z', 'call Kai'],
+    ['noon tomorrow call Kai', '2026-12-25T17:00:00.000Z', 'call Kai'],
+    ['today noon call Kai', '2026-12-24T17:00:00.000Z', 'call Kai'],
   ] as const) assert.deepEqual(read(args), [at, text], args);
   assert.equal(read('today 9am check email'), 'That time has already passed. Try a later one.');
   // The same moment is already the 25th in Kiritimati.

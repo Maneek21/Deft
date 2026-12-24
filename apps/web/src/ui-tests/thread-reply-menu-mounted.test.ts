@@ -47,6 +47,7 @@ const SERVER = `(() => {
   const message = (id, user, name, content, s, more = {}) => ({ id, space_id: 's1', content, user_id: user, user_name: name, user_kind: 'human', user_avatar: null,
     is_deleted: false, is_pinned: false, edited_at: null, created_at: at(s), reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], ...more });
   const root = message('m1', 'u-lee', 'Lee Moreau', '<p>Meet <s>Monday</s> Tuesday</p>', 0, { reply_count: 2, latest_reply_at: at(2) });
+  const later = message('m2', 'u-priya', 'Priya Shah', '<p>I will write</p>', 3);
   const replies = [
     message('r1', 'u-priya', 'Priya Shah', '<p>I will <s>call</s> write</p>', 1, { parent_id: 'm1' }),
     message('r2', 'u-lee', 'Lee Moreau', '<p>Thanks, see you there</p>', 2, { parent_id: 'm1' }),
@@ -55,14 +56,14 @@ const SERVER = `(() => {
   window.__deftApiOverride = (method, path) => {
     const own = window.__answers[method + ' ' + path];
     if (own) return own;
-    if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root] } };
+    if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root, later] } };
     if (method === 'GET' && path === '/api/messages/m1/thread') return { body: { parent: root, replies } };
     return undefined;
   };
 })();`;
 
-async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark' } = {}) {
-  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0 } = {}) {
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: phone ? 390 : 1440, height: height || (phone ? 844 : 900) }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
@@ -166,6 +167,64 @@ for (const phone of [false, true]) {
   });
 }
 
+for (const place of ['room', 'thread'] as const) {
+  // Priya wrote m2 in the room, and r1 in the thread.
+  const openEdit = async () => {
+    const opened = await open({ thread: place === 'thread' });
+    const { page } = opened;
+    const id = place === 'thread' ? 'r1' : 'm2';
+    const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
+    await message.hover();
+    await message.getByRole('button', { name: 'More message actions' }).click();
+    await pick(page, 'Edit');
+    const box = message.getByRole('textbox', { name: 'Edit message' });
+    await box.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+    return { ...opened, id, box };
+  };
+  const patches = (page: any) => page.evaluate(() => (window as any).__deftLastPatch);
+
+  test(`${place}: Enter saves the words as they are now`, async () => {
+    const { page, errors, close, id, box } = await openEdit();
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await box.waitFor({ state: 'detached' });
+      assert.match((await patches(page)).content, /to them<\/p>$/);
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`]);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: Enter in the same moment as the last word still sends that word`, async () => {
+    const { page, errors, close, id, box } = await openEdit();
+    try {
+      // The editor has read the word, and the key comes before the page has drawn again.
+      await page.evaluate(async () => {
+        document.execCommand('insertText', false, ' at once');
+        await Promise.resolve();
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      await box.waitFor({ state: 'detached' });
+      assert.match((await patches(page)).content, /at once<\/p>$/);
+      assert.deepEqual(await calls(page, 'PATCH'), [`/api/messages/${id}`]);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${place}: Escape after typing sends nothing and leaves the message as it was`, async () => {
+    const { page, errors, close, box } = await openEdit();
+    try {
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await calls(page, 'PATCH'), []);
+      assert.equal(await page.getByText('to them').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
 test('another person\'s edit and delete show live', async () => {
   const { page, errors, close } = await open();
   try {
@@ -234,6 +293,42 @@ test('the rest of the menu: quote goes with the next reply, remind, save, forwar
   } finally { await close(); }
 });
 
+test('Remind me brings its first time into view in a low window', async () => {
+  const { page, errors, close } = await open({ height: 420 });
+  try {
+    await openMenu(page, 'r2');
+    const remind = menuOf(page).getByRole('menuitem', { name: 'Remind me', exact: true });
+    // At the very bottom of the menu, so that the times open under its edge.
+    await remind.evaluate((el: HTMLElement) => el.scrollIntoView({ block: 'end' }));
+    await remind.click();
+    const first = menuOf(page).getByRole('menuitem', { name: 'In 20 minutes', exact: true });
+    await first.waitFor();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await first.evaluate((el: HTMLElement) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return [top + 2, top + height - 2].every((y) => el.contains(document.elementFromPoint(left + width / 2, y)));
+    }), true);
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('Escape in the emoji list of a reply without reactions goes back to its menu button', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await openMenu(page, 'r1');
+    await pick(page, 'React');
+    const search = page.getByRole('textbox', { name: 'Search emoji' });
+    await search.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search emoji');
+    await page.keyboard.press('Escape');
+    await search.waitFor({ state: 'detached' });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-thread-reply]')?.getAttribute('data-thread-reply')), 'r1');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'More message actions');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
 for (const [phone, theme] of [[false, 'light'], [true, 'dark']] as const) {
   test(`struck-through words are struck through in the room and the thread (${phone ? 'phone' : 'laptop'}, ${theme})`, async () => {
     const { page, close } = await open({ phone, theme });
@@ -254,6 +349,11 @@ test('/remind: words that are no time set nothing and stay in the box; a time is
     await page.keyboard.press('Enter');
     await page.getByRole('alert').getByText('When? Try "/remind 30m check email" or "/remind tomorrow 9am check email".').waitFor();
     assert.equal((await box.innerText()).trim(), '/remind check email');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('/remind tomorrow 3 check email');
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').getByText('When? Try').waitFor();
+    assert.equal((await box.innerText()).trim(), '/remind tomorrow 3 check email');
     assert.deepEqual((await calls(page, 'POST')).filter((path) => path === '/api/reminders' || path === '/api/messages/s1'), []);
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('/remind tomorrow 9am check email');

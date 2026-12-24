@@ -382,7 +382,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // The times open under Remind me, maybe past the menu's edge: bring the first one into view.
   useEffect(() => {
     if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-choices] button')?.scrollIntoView({ block: 'nearest' }));
+    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-choices] button + button')?.scrollIntoView({ block: 'nearest' }));
     return () => window.cancelAnimationFrame(frame);
   }, [reminderMenuId]);
 
@@ -758,12 +758,15 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   };
 
   // The box is gone, so the keyboard goes back to the reply's "…", unless it has moved on.
-  const endEdit = (id: string) => {
-    setEditingId(null);
+  const focusMenuButton = (id: string) => {
     requestAnimationFrame(() => {
       if (document.activeElement !== document.body) return;
       listRef.current?.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(id)}"] [data-reply-more]`)?.focus({ preventScroll: true });
     });
+  };
+  const endEdit = (id: string) => {
+    setEditingId(null);
+    focusMenuButton(id);
   };
 
   const handleDelete = async (id: string) => {
@@ -1047,7 +1050,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
                         onSelect={(emoji) => handleReaction(msg.id, emoji)}
-                        onClose={() => setEmojiPickerMsgId(null)}
+                        // Without a reaction the button beside it goes too, and the focus with it.
+                        onClose={() => { setEmojiPickerMsgId(null); focusMenuButton(msg.id); }}
                       />
                     )}
                   </div>
