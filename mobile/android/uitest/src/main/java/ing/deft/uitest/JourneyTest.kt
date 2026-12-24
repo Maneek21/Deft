@@ -259,7 +259,7 @@ class JourneyTest {
 
     private fun start() {
         shell("am start -n $APP/.MainActivity")
-        check(device.wait(Until.hasObject(By.pkg(APP)), 15_000)) { "the app did not start" }
+        check(device.wait(Until.hasObject(By.pkg(APP)), 15_000)) { "the app did not start; in front: ${device.currentPackageName}, ${shell("dumpsys window displays").lines().filter { "mCurrentFocus" in it }}" }
     }
 
     /** Ends the process as the system does when it needs memory: notifications stay. */
