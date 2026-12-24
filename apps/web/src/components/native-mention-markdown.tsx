@@ -140,8 +140,8 @@ class PlainTextIfFormattingFails extends Component<{ content: string; children: 
       : this.props.children;
   }
 }
-export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref }: {
-  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null;
+export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, broadcasts = true, asTyped = false, ownPicturesOnly = false, resolveHref, resolvePicture = resolveHref }: {
+  content: string; chat?: boolean; linkifyTasks?: boolean; broadcasts?: boolean; /** A person's own text, not an agent's answer. */ asTyped?: boolean; /** A picture from another site is shown as a link to it, and that site is not asked before the link is pressed. */ ownPicturesOnly?: boolean; resolveHref?: (href: string) => string | null; /** The same, for a link that stands for a picture only. */ resolvePicture?: (href: string) => string | null;
 }) {
   // The same components while their inputs stay: a new `a` each render would be a new kind of element, so every link
   // and chip would be drawn again on any re-render of the list (a hover), losing what was placed after it.
@@ -163,7 +163,7 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
         rel={newTab ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
     } }), [chat, resolveHref]);
   return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks, broadcasts }], ...(asTyped ? [typedEmptyLines] : [])]}
-    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
+    rehypePlugins={[...(chat ? [oneLinePerBreak] : []), [rehypeSanitize, defaultSchema], ...(ownPicturesOnly ? [[ownPictures, { resolveHref: resolvePicture }] as [typeof ownPictures, Parameters<typeof ownPictures>[0]]] : [])]}
     components={components}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
 }
 /** A chat message as the sanitized tree it is drawn from, for a place that shows its words and links in its own way (a pin). */

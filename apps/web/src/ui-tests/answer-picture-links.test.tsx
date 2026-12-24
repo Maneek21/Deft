@@ -85,6 +85,12 @@ test('a description that names another site is followed by the site of the link'
   assert.equal(pictureLink('https://pics.test/1.png', 'pics.test', () => 'https://other.test/2')?.words, '[Image] pics.test (other.test)', 'the site the link leads to');
 });
 
+test('in the channel only the link of a picture follows the rule for the links of an answer', () => {
+  const channel = (content: string) => markup(renderToStaticMarkup(<NativeMentionMarkdown chat ownPicturesOnly content={content} resolvePicture={(href) => resolveAgentCitationLink(href, [], false)} />));
+  assert.equal(channel('![a task](https://pics.test/tasks/1) [a page](https://pics.test/tasks/1)'), `<p>[Image] a task ${link('https://pics.test/tasks/1', 'a page')}</p>`);
+  assert.equal(channel('![a cat](https://pics.test/1.png)'), `<p>${link('https://pics.test/1.png', '[Image] a cat')}</p>`);
+});
+
 test('outside chat the link of a picture opens in a new tab, and other links stay as they are', () => {
   assert.equal(markup(renderToStaticMarkup(<NativeMentionMarkdown ownPicturesOnly content="![a cat](https://pics.test/1.png) [page](https://pages.test/)" />)),
     `<p>${link('https://pics.test/1.png', '[Image] a cat')} <a href="https://pages.test/">page</a></p>`);

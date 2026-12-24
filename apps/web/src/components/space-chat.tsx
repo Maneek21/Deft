@@ -2,6 +2,7 @@
 import { NativeMentionMarkdown } from './native-mention-markdown';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
+import { resolveAgentCitationLink } from '@/lib/agent-citations';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { SentBySchedule } from '@/components/sent-by-schedule';
@@ -468,7 +469,7 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false, answer?: Record<string, unknown>) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
@@ -490,7 +491,8 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
+    resolvePicture={answer?.is_agent_reply === true ? (href) => resolveAgentCitationLink(href, answer.citations as AgentCitation[] | undefined, Boolean(answer.web_search)) : undefined} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -1936,7 +1938,7 @@ export function SpaceChat({
                   <X size={16} strokeWidth={1.7} />
                 </button>
               </div>
-              <div className="max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }} dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(recapSummary)) }} />
+              <div className="message-content max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={recapSummary} chat linkifyTasks broadcasts={false} ownPicturesOnly /></div>
             </div>
           )}
           <div className={clearOfPanel}>
@@ -2624,7 +2626,7 @@ const MessageRow = memo(function MessageRow({
           >
             {settledNote
               ? <span className="message-content">{settledNote}</span>
-              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty)}
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty, msgMeta)}
           </span>
         </div>
       )}
@@ -2897,7 +2899,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -3069,7 +3071,7 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty, msgMeta)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}

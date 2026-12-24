@@ -30,6 +30,7 @@ const MESSAGES = [
   message('html', 'Defty', 'agent', 4, '<p>Html <img src="https://evil.test/4.png" alt="a dog"> <img src="//evil.test/5.png"> <img src="/api/files/ours2.png" alt="ours"></p>', null),
   message('nameless', 'Defty', 'agent', 6, 'An answer.', { is_agent_reply: true, model: '', web_search: {} }),
   message('linked', 'Defty', 'agent', 5, 'Inside [![a bird](https://evil.test/6.png)](https://pages.test/bird)', { is_agent_reply: true }),
+  message('own', 'Defty', 'agent', 5, 'Local ![a task](https://evil.test/tasks/7)', { is_agent_reply: true }),
   message('between', 'Nadia', 'human', 7, 'Thanks'),
   message('nameless2', 'Defty', 'agent', 8, 'Another answer.', { is_agent_reply: true, model: '', web_search: {} }),
 ];
@@ -59,6 +60,7 @@ const { messages, surface } = window.__page;
 window.__deftApiOverride = (_method, bare) => {
   if (bare === '/api/messages/s1') return { body: { messages, next_cursor: null } };
   if (bare === '/api/spaces/s1') return { body: { id: 's1', name: 'launch', type: 'public' } };
+  if (bare === '/api/spaces/s1/recap') return { body: { summary: window.__page.recap, model: 'm', message_count: 2 } };
   if (bare === '/api/messages/first/thread') return { body: { parent: messages[0], replies: messages.slice(1) } };
   return undefined;
 };
@@ -108,7 +110,7 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 /** The page with these messages, every request it and the tabs it opens make, and those for another site. */
-async function open(surface: 'channel' | 'thread', messages: object[], last: string) {
+async function open(surface: 'channel' | 'thread', messages: object[], last: string, recap = '') {
   const page = await browser.newPage();
   const asked: string[] = [];
   // The whole context, so that the tab a link opens counts too.
@@ -118,7 +120,7 @@ async function open(surface: 'channel' | 'thread', messages: object[], last: str
     return new URL(route.request().url()).pathname === '/chat' ? route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }) : route.fulfill({ status: 404, body: '' });
   });
   await page.goto('http://127.0.0.1/chat?space=s1');
-  await page.evaluate((value: object) => { (window as any).__page = value; }, { messages, surface });
+  await page.evaluate((value: object) => { (window as any).__page = value; }, { messages, surface, recap });
   await page.evaluate(() => localStorage.setItem('deft-access-token', 'mounted-test-token'));
   await page.addScriptTag({ content: code });
   await page.getByText(last).waitFor({ timeout: 15_000 });
@@ -151,6 +153,7 @@ for (const surface of ['channel', 'thread'] as const) {
     const text: string = await page.evaluate(() => document.body.innerText);
     assert.match(text, /Markdown \[Image\] a cat \[Image\] \[Image\] r/);
     assert.match(text, /Html \[Image\] a dog \[Image\]/);
+    assert.match(text, /Local \[Image\] a task/, 'an address of a place in Deft that the answer did not find is words');
     const links = await linksOf(page);
     assert.deepEqual(links.slice(0, 2), [outside('https://pages.test/tasks/tax', 'the page'), outside('https://pages.test/docs', 'the other')]);
     assert.deepEqual(links.slice(-4), [
@@ -186,6 +189,18 @@ for (const surface of ['channel', 'thread'] as const) {
     await page.close();
   });
 }
+
+test('channel: the summary of what was missed has the same links', async () => {
+  const { page, outsideAsked, press } = await open('channel', [MESSAGES[0]!], 'Hello',
+    '**Decided:** the poster ![the poster](https://evil.test/11.png)\n\n- Nadia sent ![](https://evil.test/12.png) and <img src="https://evil.test/13.png">');
+  await page.getByRole('button', { name: 'Catch up on this space' }).click();
+  await page.getByText('Decided:').waitFor();
+  assert.deepEqual(await linksOf(page), [outside('https://evil.test/11.png', '[Image] the poster'), outside('https://evil.test/12.png', '[Image] evil.test')]);
+  assert.deepEqual(outsideAsked(), []);
+  assert.ok(!(await page.evaluate(() => document.body.innerText)).includes('!['));
+  await press('[Image] the poster', 'https://evil.test/11.png');
+  await page.close();
+});
 
 test('thread: a link keeps the focus while somebody types and a new reply arrives', async () => {
   const { page } = await open('thread', MESSAGES, 'Another answer.');
