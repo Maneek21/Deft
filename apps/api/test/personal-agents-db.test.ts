@@ -383,6 +383,92 @@ test('on while they are on changes nothing and cancels nothing', options, async 
   assert.equal((await rows(sql`SELECT 1 FROM audit_log WHERE org_id = ${ws.orgId} AND action = 'org.personal_agents'`)).length, 0);
 });
 
+/** A connection of its own, for a lock that is held while a request runs. */
+async function holding(statement: string, values: unknown[], run: (release: () => Promise<unknown>) => Promise<void>) {
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({ connectionString: safeTestDatabaseUrl()! });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(statement, values);
+    await run(() => client.query('COMMIT'));
+  } finally { await client.end(); }
+}
+const pressOn = (person: string) => web(person, 'PUT', '/personal/setting', { enabled: true });
+const presses = async () => (await rows(sql`SELECT after_state -> 'personal_agents' AS on FROM audit_log WHERE org_id = ${ws.orgId} AND action = 'org.personal_agents' ORDER BY created_at`)).map((row) => row.on);
+const SWITCHED_OFF = { error: 'Personal agents were switched off meanwhile, so they stay off.', code: 'SWITCHED_OFF' };
+
+test('off while on still cancels old work: off stays, and the next on turns them on', options, async () => {
+  const { work } = await offWithWork();
+  await holding('SELECT 1 FROM agent_channel_events WHERE id = $1 FOR UPDATE', [work[0]!.event], async (release) => {
+    let answered = false;
+    const first = pressOn(admin).finally(() => { answered = true; });
+    // It has begun, and its cancelling waits for the question.
+    for (let n = 0; (await rows(sql`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database() AND a.query LIKE '%agent_channel_events%'`)).length === 0; n += 1) {
+      assert.ok(n < 200 && !answered, 'the first request waits');
+      await new Promise((again) => { setTimeout(again, 25); });
+    }
+    const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
+    assert.equal(await switchPersonalAgentsOff(ws.orgId, owner), true);
+    assert.equal(answered, false);
+    await release();
+    const beaten = await first;
+    assert.deepEqual([beaten.status, beaten.body], [409, SWITCHED_OFF]);
+  });
+  assert.deepEqual([await enabled(), await presses()], [false, [false, false]]);
+  // An off from before it began does not count. Two at once turn them on once.
+  assert.deepEqual((await Promise.all([pressOn(admin), pressOn(owner)])).map((answer) => answer.status), [200, 200]);
+  assert.deepEqual([await enabled(), await ended(work[0]!), await presses()], [true, true, [false, false, true]]);
+});
+
+/** While `run` runs, the clock is `ms` ahead from the first statement that `when` picks. */
+async function clockAheadFrom(when: (statement: string) => boolean, ms: number, run: () => Promise<unknown>) {
+  const { default: pg } = await import('pg');
+  const [query, now] = [pg.Client.prototype.query, Date.now];
+  let ahead = 0;
+  Date.now = () => now() + ahead;
+  pg.Client.prototype.query = function (this: object, ...args: unknown[]) {
+    if (when(String((args[0] as { text?: string })?.text ?? args[0]).toLowerCase())) ahead = ms;
+    return (query as (...all: unknown[]) => unknown).apply(this, args);
+  } as never;
+  try { await run(); } finally { pg.Client.prototype.query = query; Date.now = now; }
+}
+const UNFINISHED = { error: 'Personal agents are still off: their old requests could not all be cancelled. Try again.', code: 'TRY_AGAIN' };
+
+test('on gives up after 20 seconds between two batches, and the next press goes on from there', options, async () => {
+  const { agent, work } = await offWithWork();
+  const dm = await dmOf(agent), message = await ws.say(dm, mei);
+  await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${dm}, ${mei}, '{}', 'some-' || n || ${ws.orgId}, 'pending' FROM generate_series(1, 1400) n`);
+  const left = async () => (await rows(sql`SELECT count(*)::int AS n FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'pending'`))[0].n;
+  await clockAheadFrom((statement) => statement.includes('update "agent_channel_events"'), 20_000, async () => {
+    const first = await pressOn(admin);
+    assert.deepEqual([first.status, first.body], [503, UNFINISHED]);
+  });
+  assert.deepEqual([await enabled(), await left()], [false, 901], 'one batch of 500 is done');
+  assert.equal((await pressOn(admin)).status, 200);
+  assert.deepEqual([await enabled(), await left(), await ended(work[0]!)], [true, 0, true]);
+});
+
+test('on does not wait longer than that for something another request holds', options, async () => {
+  const { work } = await offWithWork();
+  for (const [statement, value] of [
+    ['SELECT 1 FROM agent_channel_events WHERE id = $1 FOR UPDATE', work[0]!.event],
+    ['SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))', `personal-agent-work:${ws.orgId}`],
+    ['SELECT 1 FROM orgs WHERE id = $1 FOR UPDATE', ws.orgId],
+  ] as const) {
+    await holding(statement, [value], async (release) => {
+      await clockAheadFrom((text) => text.includes('count(*)') && text.includes('audit_log'), 19_500, async () => {
+        const kept = await Promise.race([pressOn(admin), new Promise<null>((late) => { setTimeout(late, 8_000, null); })]);
+        await release();
+        assert.deepEqual([kept?.status, kept?.body], [503, UNFINISHED], statement);
+      });
+    });
+    assert.equal(await enabled(), false);
+  }
+  assert.equal((await pressOn(admin)).status, 200);
+});
+
 test('two admins and a sweep at the same moment leave nothing old and nothing stuck, 20 times', options, async () => {
   const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
   const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');

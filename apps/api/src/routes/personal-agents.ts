@@ -105,6 +105,9 @@ personalAgentRoutes.put('/setting', async (c) => {
     if (result === 'unfinished') {
       return c.json({ error: 'Personal agents are still off: their old requests could not all be cancelled. Try again.', code: 'TRY_AGAIN' }, 503);
     }
+    if (result === 'switched_off') {
+      return c.json({ error: 'Personal agents were switched off meanwhile, so they stay off.', code: 'SWITCHED_OFF' }, 409);
+    }
     return c.json({ enabled: body.data.enabled });
   } catch {
     return failed(c);

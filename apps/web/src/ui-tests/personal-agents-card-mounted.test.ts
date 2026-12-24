@@ -149,6 +149,15 @@ test('when old requests could not all be cancelled the switch stays off and says
   assert.equal(await tab.getByRole('alert').count(), 0);
 });
 
+test('when somebody switched them off meanwhile the switch shows off and says so', async () => {
+  const words = 'Personal agents were switched off meanwhile, so they stay off.';
+  const tab = await mount({ view: { enabled: false }, calls: [], answer: (method) => (method === 'PUT' ? { status: 409, body: { error: words, code: 'SWITCHED_OFF' } } : undefined) }, 'switch');
+  const control = tab.getByRole('switch', { name: 'Personal agents' });
+  await control.click();
+  await tab.getByRole('alert').filter({ hasText: words }).waitFor();
+  assert.deepEqual([await control.getAttribute('aria-checked'), await control.isEnabled()], ['false', true]);
+});
+
 test('a long name without a space wraps inside the card on a phone', async () => {
   const name = `Claude (${'W'.repeat(60)})`;
   const tab = await mount({ view: view({ agents: [claude({ name, status: { ...ready, title: `${name} is connected` } })] }), calls: [] });

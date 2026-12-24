@@ -440,6 +440,11 @@ export async function lockPersonalAgentWork(tx: Tx, orgId: string, hold: 'batch'
   await tx.execute(hold === 'switch' ? sql`SELECT pg_advisory_xact_lock(${key})` : sql`SELECT pg_advisory_xact_lock_shared(${key})`);
 }
 
+/** In this transaction, a wait for a lock fails once `until` has come. */
+export async function waitForLocksUntil(tx: Tx, until: number): Promise<void> {
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${String(Math.max(1_000, until - Date.now()))}, true)`);
+}
+
 /** Whether personal agents of this workspace, which has them off, still have something waiting. */
 export async function personalAgentWorkWaits(reader: Reader, orgId: string): Promise<boolean> {
   const [waiting] = await reader.select({ id: agentEmployees.id }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), switchedOffWithWorkSql())).limit(1);
@@ -686,15 +691,19 @@ export async function closeDeletedMessageProposalsInTx(tx: Tx, orgId: string, me
  * After a workspace turned personal agents off: cancel what waits for them,
  * each batch in a transaction of its own. The switch is read again in every
  * batch, so nothing is cancelled once they are on again. What a stopped or
- * failed call leaves over, the sweep cancels in the same way.
+ * failed call leaves over, the sweep cancels in the same way. With `until`, no
+ * batch begins after that time (but one always runs), and none waits longer for a lock.
  */
-export async function cancelPersonalAgentWork(orgId: string): Promise<number> {
+export async function cancelPersonalAgentWork(orgId: string, until?: number): Promise<number> {
   let count = 0;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const work = await db.transaction((tx) => closeStoppedAgentWorkInTx(tx, { orgId, personalOff: true }));
+    const work = await db.transaction(async (tx) => {
+      if (until !== undefined) await waitForLocksUntil(tx, until);
+      return closeStoppedAgentWorkInTx(tx, { orgId, personalOff: true });
+    });
     await finishStoppedAgentWork(work);
     count += work.requests;
-    if (!work.hasMore) break;
+    if (!work.hasMore || (until !== undefined && Date.now() >= until)) break;
   }
   return count;
 }
