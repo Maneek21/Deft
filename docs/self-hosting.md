@@ -815,12 +815,15 @@ and switch in **Settings → Links outside**. What differs:
   `POST /api/file-links/document` and `POST /api/file-links/document-image`. The
   page has a strict content security policy of its own; a proxy must not replace it.
 - **When a link stops.** Also when the doc or its drive goes to the trash, and when
-  the person who made it may no longer share the doc.
+  the person who made it is still a member and may no longer share the doc.
+- **When someone leaves.** The links to docs the person could still share keep
+  working until their end date, while the doc is in the drive it was in then.
 - **What is kept.** The copy is deleted when its link is turned off, when its maker
-  leaves or becomes a guest, and within an hour of its end. Copies count in the
+  becomes a guest or leaves without the right to share the doc, and within an hour of
+  its end. Copies count in the
   workspace's storage under **Other**.
-- **Records.** The audit log has an entry when a link is made, updated, copied again
-  or turned off, and for each opening.
+- **Records.** The audit log has an entry when a link is made, updated, copied again,
+  kept because its maker left or turned off, and for each opening.
 
 ### Health checks and a paused start
 

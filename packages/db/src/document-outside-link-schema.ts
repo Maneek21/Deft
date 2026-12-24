@@ -23,6 +23,8 @@ export const documentOutsideLinks = pgTable('document_outside_links', {
   expires_at: timestamp('expires_at').notNull(),
   open_count: integer('open_count').default(0).notNull(),
   last_opened_at: timestamp('last_opened_at'),
+  /** Set when its maker left: the drive the document was in then. Null while the link hangs on its maker. */
+  kept_in_drive_id: text('kept_in_drive_id'),
   created_at: timestamp('created_at').defaultNow().notNull(),
   updated_at: timestamp('updated_at').defaultNow().notNull().$onUpdate(() => new Date()),
 }, (t) => [

@@ -14,7 +14,7 @@
 // linkWorksSql asks, at every use, whether they could still make it, and the
 // links of someone who becomes a guest are turned off (endMemberFileLinksInTx).
 // When someone leaves, the links they could still make then are kept until
-// their end date (stayingFileLinks, keepFileLinksInTx): kept_in_drive_id is
+// their end date (stayingLinks, keepFileLinksInTx): kept_in_drive_id is
 // set, and from then on a link hangs on its file being in that drive and on
 // nobody. A link is not a role: nothing but openFileLink and
 // startFileLinkDownload reads a token.
@@ -31,7 +31,7 @@ import { logAuditEvent } from './audit.js';
 import { getVisibleAttachment, keptLinkFile } from './attachment-access.js';
 import { db } from './db.js';
 import { roleAtLeast, visibleDriveFileIdSql, visibleDriveIdSql } from './document-access.js';
-import { endMemberDocumentLinksInTx, sweepEndedDocumentLinks } from './document-outside-rule.js';
+import { endMemberDocumentLinksInTx, stayingDocumentLinks, sweepEndedDocumentLinks } from './document-outside-rule.js';
 import { DriveFileRefusal, driveFileForViewer } from './drive-files.js';
 import { driveFilesEnabled } from './drive-files-flag.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
@@ -286,8 +286,8 @@ export async function fileHasWorkingLink(orgId: string, fileId: string): Promise
 // ---------------------------------------------------------------------------
 // When the maker leaves, and when a link has ended
 
-/** A link that outlives its maker's membership, and the drive its file was in when they left. */
-export type StayingFileLink = { id: string; drive_id: string };
+/** A link that outlives its maker's membership, and the drive its file or document was in when they left. Ids are random, so one names a link of one kind. */
+export type StayingLink = { id: string; drive_id: string };
 
 /** The live links of `userId` that still hang on them: one kept from an earlier membership is not theirs any more. */
 const theirLinks = (orgId: string, userId: string) => and(
@@ -301,7 +301,7 @@ const theirLinks = (orgId: string, userId: string) => and(
  * that is undone. A plain read, asked before a removal changes anything,
  * since what it changes takes these rights away.
  */
-export async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingFileLink & { ready: boolean }>> {
+async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingLink & { ready: boolean }>> {
   return reader.select({
     id: driveFileLinks.id, drive_id: driveFiles.drive_id,
     ready: driveFilesEnabled() ? sql<boolean>`(${driveFiles.is_deleted} = false AND ${files.processing_status} <> 'blocked')` : sql<boolean>`false`,
@@ -309,6 +309,11 @@ export async function stayingFileLinks(reader: Reader, orgId: string, userId: st
     .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
     .innerJoin(files, and(eq(files.org_id, driveFileLinks.org_id), eq(files.id, driveFileLinks.file_id)))
     .where(and(theirLinks(orgId, userId), makerMayShareSql(), makerEditsSql(sql`${driveFiles.drive_id}`)));
+}
+
+/** stayingFileLinks and, for copies of documents, stayingDocumentLinks. */
+export async function stayingLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingLink & { ready: boolean }>> {
+  return [...await stayingFileLinks(reader, orgId, userId), ...await stayingDocumentLinks(reader, orgId, userId)];
 }
 
 /** The links' files first, then the links, so deleting a file never waits on a change to its links while that waits on it. */
@@ -320,8 +325,8 @@ async function lockLinkedFilesInTx(tx: Tx, orgId: string, userId: string): Promi
   return true;
 }
 
-/** Someone leaves: `staying` (stayingFileLinks, asked before) stand on their own from now on, unless one was turned off meanwhile. */
-async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying: readonly StayingFileLink[]): Promise<void> {
+/** Someone leaves: `staying` (stayingLinks, asked before) stand on their own from now on, unless one was turned off meanwhile. */
+async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying: readonly StayingLink[]): Promise<void> {
   const { rows } = await tx.execute<{ id: string; drive_file_id: string }>(sql`UPDATE drive_file_links
     SET kept_in_drive_id = staying.drive_id, updated_at = now()
     FROM jsonb_to_recordset(${JSON.stringify(staying.map(({ id, drive_id }) => ({ id, drive_id })))}::jsonb) AS staying(id text, drive_id text)
@@ -344,9 +349,9 @@ async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying:
  * (lib/document-outside-rule.ts).
  */
 export async function endMemberFileLinksInTx(
-  tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest', staying: readonly StayingFileLink[] = [],
+  tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest', staying: readonly StayingLink[] = [],
 ): Promise<void> {
-  await endMemberDocumentLinksInTx(tx, orgId, userId, reason);
+  await endMemberDocumentLinksInTx(tx, orgId, userId, reason, staying);
   if (!(await lockLinkedFilesInTx(tx, orgId, userId))) return;
   if (staying.length > 0) await keepFileLinksInTx(tx, orgId, userId, staying);
   const off = await tx.update(driveFileLinks).set({ turned_off_at: sql`now()`, token_encrypted: null, updated_at: sql`now()` })

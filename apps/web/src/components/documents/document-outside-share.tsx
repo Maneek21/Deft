@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import {
   atMost, documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
 } from '@/lib/document-outside-links';
-import { FILE_LINK_DAY_OPTIONS, whyNotWorking, type MadeFileLink } from '@/lib/file-links';
+import { FILE_LINK_DAY_OPTIONS, linkMaker, whyNotWorking, type MadeFileLink } from '@/lib/file-links';
 import { protectedFilePath } from '@/lib/protected-file';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -159,7 +159,7 @@ function LinkRow({ link, enabled, onCopy, onUpdate, onTurnOff }: {
   link: DocumentLink; enabled: boolean; onCopy: () => void; onUpdate: () => void; onTurnOff: () => void;
 }): JSX.Element {
   const ends = formatFullDate(link.expires_at);
-  const who = link.created_by_name ?? 'someone';
+  const who = linkMaker(link);
   const which = `the link that ends ${ends}, made by ${who}`;
   return (
     <li data-document-link="" className="flex min-w-0 flex-col gap-1 border-b py-3 first:pt-1 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--ghost-border)' }}>

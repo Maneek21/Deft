@@ -15,8 +15,9 @@
 //   document, which is what sharing it needs, and a person who is not a guest.
 //   Spreadsheets have no links.
 // - The images stay the document's own files. A link names them by number; it
-//   gives one only while the link works and its maker may read the file, with
-//   the type its bytes were checked to have.
+//   gives one only while the link works and its maker may read the file (or,
+//   for a link kept when its maker left, while the file is still the
+//   document's), with the type its bytes were checked to have.
 //
 // Locks: the actor, then the document's drive and the document
 // (lib/document-shares.ts lockPageInTx), then its links.
@@ -27,7 +28,7 @@ import { documentOutsideLinkImages, documentOutsideLinks } from '@deft/db/docume
 import { files, orgMembers, orgs, users } from '@deft/db/schema';
 import { nativeMentionRef } from '@deft/shared';
 import { COLLAB_LIMITS } from '../collab/limits.js';
-import { getVisibleAttachment } from './attachment-access.js';
+import { getVisibleAttachment, keptLinkPicture } from './attachment-access.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentIdSql, visibleDriveIdSql } from './document-access.js';
@@ -194,6 +195,13 @@ const linkColumns = () => ({
   id: documentOutsideLinks.id, created_by_name: users.name, created_at: documentOutsideLinks.created_at, expires_at: documentOutsideLinks.expires_at,
   copied_at: documentOutsideLinks.copied_at, open_count: documentOutsideLinks.open_count, last_opened_at: documentOutsideLinks.last_opened_at,
   works: sql<boolean>`${documentLinkWorksSql()}`,
+  kept: sql<boolean>`(${documentOutsideLinks.kept_in_drive_id} IS NOT NULL)`,
+  // Its maker left, and is not back.
+  maker_left: sql<boolean>`(${documentOutsideLinks.kept_in_drive_id} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM org_members link_maker_here
+    WHERE link_maker_here.org_id = ${documentOutsideLinks.org_id} AND link_maker_here.user_id = ${documentOutsideLinks.created_by} AND link_maker_here.is_active = true))`,
+  // Kept, and its document is in another drive now.
+  moved: sql<boolean>`EXISTS (SELECT 1 FROM documents moved_document WHERE moved_document.org_id = ${documentOutsideLinks.org_id}
+    AND moved_document.id = ${documentOutsideLinks.document_id} AND moved_document.drive_id <> ${documentOutsideLinks.kept_in_drive_id})`,
 });
 type LinkRow = { created_at: Date; expires_at: Date; copied_at: Date; last_opened_at: Date | null };
 const withIsoDates = <T extends LinkRow>(row: T) => ({
@@ -212,7 +220,7 @@ async function requireWorkingLink(reader: Reader, actor: DriveActor, documentId:
   return link;
 }
 
-/** A document's live links, newest first; `works` is false while the maker can't share it. */
+/** A document's live links, newest first; `works` is false while the maker can't share it or, for a kept one, while the document is elsewhere (`moved`). */
 export async function listDocumentLinks(actor: DriveActor, documentId: string) {
   await requireSharer(db, actor, documentId);
   const enabled = await fileLinksEnabled(db, actor.org_id);
@@ -346,7 +354,7 @@ export function workspaceDocumentLinksQuery(actor: DriveActor, after: FileLinkCu
 export async function listWorkspaceLinks(actor: DriveActor, after: FileLinkCursor | null, withDocuments: boolean) {
   const { enabled, links: fileLinks } = await listWorkspaceFileLinks(actor, after);
   const documentLinks = (withDocuments ? await workspaceDocumentLinksQuery(actor, after) : []).map(({ can_open, document_id, document_title, ...row }) => ({
-    ...withIsoDates(row), kind: 'document' as const, document_id: can_open ? document_id : null, document_title: can_open ? document_title.trim() || 'Untitled' : null,
+    ...withIsoDates(row), moved: can_open && row.moved, kind: 'document' as const, document_id: can_open ? document_id : null, document_title: can_open ? document_title.trim() || 'Untitled' : null,
   }));
   const all = [...fileLinks.map((link) => ({ ...link, kind: 'file' as const })), ...documentLinks]
     .sort((a, b) => Number(b.micros) - Number(a.micros) || (a.id < b.id ? 1 : -1));
@@ -405,7 +413,8 @@ export async function openDocumentLink(link: { id: string; org_id: string }) {
 /** documentLinkImage's query. */
 export function documentLinkImageQuery(token: string, position: number) {
   return db.select({
-    org_id: documentOutsideLinks.org_id, created_by: documentOutsideLinks.created_by, file_id: documentOutsideLinkImages.file_id,
+    org_id: documentOutsideLinks.org_id, created_by: documentOutsideLinks.created_by, document_id: documentOutsideLinks.document_id,
+    kept_in_drive_id: documentOutsideLinks.kept_in_drive_id, file_id: documentOutsideLinkImages.file_id,
     mime_type: documentOutsideLinkImages.mime_type, content_sha256: documentOutsideLinkImages.content_sha256,
     storage_key: files.storage_key, size_bytes: files.size_bytes,
   }).from(documentOutsideLinks)
@@ -415,9 +424,12 @@ export function documentLinkImageQuery(token: string, position: number) {
     .where(and(eq(documentOutsideLinks.token_hash, hashToken(token)), documentLinkWorksSql())).limit(1);
 }
 
-/** An image of a working link's copy, by its number, while the link's maker may read the file; else null. */
+/** An image of a working link's copy, by its number, while the link's maker may read the file or, for a kept link, while it is still the document's; else null. */
 export async function documentLinkImage(token: string, position: number) {
   const [image] = await documentLinkImageQuery(token, position);
-  if (!image || !(await getVisibleAttachment(image.file_id, image.org_id, image.created_by))) return null;
-  return image;
+  if (!image) return null;
+  const readable = image.kept_in_drive_id === null
+    ? await getVisibleAttachment(image.file_id, image.org_id, image.created_by)
+    : await keptLinkPicture({ orgId: image.org_id, fileId: image.file_id, documentId: image.document_id, driveId: image.kept_in_drive_id });
+  return readable ? image : null;
 }

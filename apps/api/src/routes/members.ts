@@ -62,7 +62,7 @@ import {
   canHoldDocumentAccessLocked, endDriveAccessOnDepartureInTx, finishDriveHandover, finishDriveLosses, handOverPersonalDriveInTx,
   personalDriveToHandOverInTx, PrincipalCannotHoldAccessError, type DriveHandover,
 } from '../lib/drives.js';
-import { endMemberFileLinksInTx, fileLinksEnabled, stayingFileLinks, type StayingFileLink } from '../lib/drive-file-links.js';
+import { endMemberFileLinksInTx, fileLinksEnabled, stayingLinks, type StayingLink } from '../lib/drive-file-links.js';
 import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.js';
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
@@ -193,11 +193,11 @@ type DepartureWork = { stopped: StoppedAgentWork; pausedEmployeeIds: string[]; s
  * authorized. The closed room actions, the document access loss and the work
  * agents were doing for them are pushed onto `closedActions`,
  * `documentLosses` and `stoppedWork`, for afterWorkspaceAccessEnded.
- * `stayingLinks` are the links outside that outlive the membership: the
- * caller asks stayingFileLinks before it changes anything.
+ * `linksThatStay` are the links outside that outlive the membership: the
+ * caller asks stayingLinks before it changes anything.
  */
 async function endWorkspaceAccess(
-  tx: Tx, orgId: string, memberId: string, revokedAt: Date, stayingLinks: readonly StayingFileLink[], closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
+  tx: Tx, orgId: string, memberId: string, revokedAt: Date, linksThatStay: readonly StayingLink[], closedActions: string[] = [], documentLosses: PendingAccessLoss[] = [],
   stoppedWork: DepartureWork[] = [],
 ): Promise<string[]> {
   // Lock their agents before closing requests and then proposals. The
@@ -288,7 +288,7 @@ async function endWorkspaceAccess(
   // one departure seam (lib/drives.ts), shared with deleting an agent: it
   // freezes their personal drive, unless a removal handed it on already.
   if (pausedAccounts.length) documentLosses.push(await accessLossInTx(tx, { orgId, userIds: pausedAccounts }));
-  documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, stayingLinks));
+  documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, memberId, linksThatStay));
   return sessions.map(session => session.id);
 }
 
@@ -404,7 +404,7 @@ async function revokeMemberWorkspaceAccess(
         const refusal = await authorizeMembershipOperation(tx, { orgId, actor, locked, targetUserId: memberId });
         if (refusal) throw new MembershipGuardError(refusal);
         // Before anything changes: the handover, the membership and the rooms all take rights away.
-        const stayingLinks = await stayingFileLinks(tx, orgId, memberId);
+        const linksThatStay = await stayingLinks(tx, orgId, memberId);
         if (replacementUserId) {
           reassigned = await reassignMemberOwnership(tx, orgId, memberId, replacementUserId, {
             actorId: actor.userId, handOver: handOverPersonalDrive, handovers,
@@ -412,7 +412,7 @@ async function revokeMemberWorkspaceAccess(
         }
         await recordMembershipChange(tx, { orgId, targetUserId: memberId, locked, change: { isActive: false } });
         await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, locked.membership.id));
-        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, stayingLinks, closedActions, documentLosses, stoppedWork);
+        return endWorkspaceAccess(tx, orgId, memberId, revokedAt, linksThatStay, closedActions, documentLosses, stoppedWork);
       });
     } catch (error) {
       if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
@@ -600,7 +600,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     cannotHoldDriveRows,
     hiddenSpaceRows,
     visiblePrimaryTaskCountRows,
-    stayingLinks,
+    linksThatStay,
     linksOn,
   ] = await Promise.all([
     db.select({
@@ -728,7 +728,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     db.select({ count: sql<number>`count(*)::int` })
       .from(tasks)
       .where(and(openPrimaryTask, visibleTaskSql(viewerId))),
-    stayingFileLinks(db, orgId, memberId),
+    stayingLinks(db, orgId, memberId),
     fileLinksEnabled(db, orgId),
   ]);
   const hiddenSpaces: Record<string, number> = {};
@@ -739,7 +739,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
 
   return {
     // The links outside that keep working until their end date, and whether links are on for the workspace now.
-    links_outside: { kept: stayingLinks.filter((link) => link.ready).length, on: linksOn },
+    links_outside: { kept: linksThatStay.filter((link) => link.ready).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
@@ -1841,12 +1841,12 @@ memberRoutes.delete('/invites/:id', async (c) => {
         const user = locked.account;
         const membership = locked.membership;
         if (user && membership?.is_active && !user.password_hash && membership.role !== 'owner') {
-          const stayingLinks = await stayingFileLinks(tx, currentUser.org_id, userId);
+          const linksThatStay = await stayingLinks(tx, currentUser.org_id, userId);
           await recordMembershipChange(tx, { orgId: currentUser.org_id, targetUserId: userId, locked, change: { isActive: false } });
           await tx.update(orgMembers).set({ is_active: false, updated_at: revokedAt }).where(eq(orgMembers.id, membership.id));
           // Every access ends here, under the same locks: nothing runs later
           // that could reach a membership the owner restored in between.
-          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, stayingLinks, closedActions, documentLosses, stoppedWork));
+          revokedSessionIds.push(...await endWorkspaceAccess(tx, currentUser.org_id, userId, revokedAt, linksThatStay, closedActions, documentLosses, stoppedWork));
           deactivatedUserId = userId;
         }
       }
