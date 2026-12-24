@@ -127,7 +127,7 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     try {
       await Promise.all([clientA.waitSynced(), clientB.waitSynced()]);
 
-      // Loaded spreadsheet reserves memory using SHEET_HEAP_FACTOR (20×)
+      // Loaded spreadsheet reserves memory using SHEET_HEAP_FACTOR
       const encodedNow = collabStateForTest().encodedBytes(doc.id);
       assert.ok(encodedNow && encodedNow > 0);
       assert.ok(collabStateForTest().reservedBytes >= encodedNow * SHEET_HEAP_FACTOR);
@@ -856,8 +856,9 @@ test('a sheet above the warning size that does not carry the warning yet is meas
       await refuse(large);
       assert.equal(measured(), before + 1);
       restores.push(setCollabLimitsForTest({ memoryBudgetBytes: 1 }));
+      const settled = large.bound();
       other.send(collabFrames.update(`doc:${large.id}`, Uint8Array.of(0, 0)));
-      assert.equal((await other.closed(3000)).code, 4429);
+      await pollUntil(() => large.bound() > settled, 'a frame that adds nothing is taken without room');
       assert.equal(measured(), before + 1, 'nothing was applied since');
       restores.pop()!();
     } finally {
@@ -895,11 +896,8 @@ test('spreadsheet scratch memory budget refuses socket updates with 4429 when me
       // validation copy (another SHEET_HEAP_FACTOR × state) cannot fit.
       restoreBudget = setCollabLimitsForTest({ memoryBudgetBytes: Math.floor(loadedReserved * 1.2) });
 
-      const rows = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
-      const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
-      client.ydoc.transact(() => {
-        client.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(rows[0]!, cols[0]!), 'over-scratch-budget');
-      });
+      // An edit of the sheet's settings is only ever checked on a copy (an edit of a cell needs none).
+      client.ydoc.getMap(SHEET_YDOC_KEYS.meta).set('frozenRows', 2);
       const closed = await client.waitClosed(3000);
       assert.equal(closed.code, 4429);
     } finally {
