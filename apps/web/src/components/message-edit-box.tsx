@@ -26,7 +26,7 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
       attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
       handleKeyDown(_view, event) {
         if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); actions.current.onSave(); return true; }
-        if (event.key === 'Escape') { event.stopPropagation(); actions.current.onCancel(); return true; }
+        if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); actions.current.onCancel(); return true; }
         return false;
       },
     },
@@ -42,7 +42,8 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
-      if (!event.defaultPrevented) actions.current.onCancel();
+      // While a word is being composed, Escape belongs to the input method.
+      if (!event.defaultPrevented && !event.isComposing) actions.current.onCancel();
     };
     element?.addEventListener('keydown', onKeyDown);
     return () => element?.removeEventListener('keydown', onKeyDown);

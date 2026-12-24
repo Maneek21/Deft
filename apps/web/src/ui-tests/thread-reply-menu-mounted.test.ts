@@ -225,6 +225,31 @@ for (const place of ['room', 'thread'] as const) {
     } finally { await close(); }
   });
 
+  test(`${place}: Escape while a word is being composed keeps the box, the words and the thread`, async () => {
+    const { page, errors, close, box } = await openEdit({ thread: true, onDocument: true });
+    try {
+      await page.keyboard.type(' to them ');
+      const ime = await page.context().newCDPSession(page);
+      await ime.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 });
+      await page.evaluate(() => window.addEventListener('keydown', (event) => { (window as any).__composing = event.isComposing; }, { capture: true }));
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => (window as any).__composing), true);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await box.count(), 1, 'the box is still open');
+      assert.match(await box.innerText(), /to them にほ/);
+      assert.equal(await reply(page, 'r2').count(), 1, 'the thread is still open');
+      await ime.send('Input.insertText', { text: '日本' });
+      assert.match(await box.innerText(), /to them 日本$/);
+      // The word is done: Escape is for the box again, and then for the thread.
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      assert.equal(await page.evaluate(() => (window as any).__composing), false);
+      assert.equal(await reply(page, 'r2').count(), 1, 'the thread is still open');
+      assert.deepEqual(await calls(page, 'PATCH'), []);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
   for (const button of ['Save message', 'Cancel editing']) {
     test(`${place}: Escape on "${button}" ends the edit, and the thread stays open`, async () => {
       const { page, errors, close, box } = await openEdit({ thread: true, onDocument: true });
