@@ -122,6 +122,8 @@ async function clear() {
 beforeEach(async () => { await clear(); task = await newTask(); });
 after(async () => {
   await clear();
+  // A changed status writes its line in the linked room.
+  await q(`DELETE FROM messages WHERE org_id = $1`, [org]);
   await q(`DELETE FROM project_spaces WHERE project_id = $1`, [project]);
   await q(`DELETE FROM projects WHERE org_id = $1`, [org]);
   await q(`DELETE FROM space_members WHERE space_id = $1`, [room]);
