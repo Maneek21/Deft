@@ -21,7 +21,7 @@ export TEST_PERSON='{"name":"Robin Example","email":"robin@example.org","passwor
 
 wait_for() {
   for _ in $(seq 1 90); do curl -fsS -o /dev/null "$1" 2>/dev/null && return 0; sleep 1; done
-  echo "::error title=stack::$1 did not answer: $(tail -c 600 "$LOGS/$2" | tr '\n' ' ')"
+  echo "::error title=stack::$1 did not answer: $(grep -A 5 'is taken' "$LOGS/$2" | tr '\n' ' ') $(tail -c 600 "$LOGS/$2" | tr '\n' ' ')"
   return 1
 }
 # A certificate authority made on the spot with a certificate for the relay, and one that nobody trusts.
