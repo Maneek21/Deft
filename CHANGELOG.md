@@ -10,6 +10,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window.
+- Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.

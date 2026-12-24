@@ -10,6 +10,7 @@ import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } fro
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
+import { keepAddedGuest } from '../lib/general-guests.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -749,10 +750,14 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
-    const [member] = await db.insert(spaceMembers).values({
-      space_id: spaceId,
-      user_id,
-    }).returning();
+    const member = await db.transaction(async (tx) => {
+      const [added] = await tx.insert(spaceMembers).values({
+        space_id: spaceId,
+        user_id,
+      }).returning();
+      await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
+      return added;
+    });
 
     // W2-LIFE-003: the added person's open screens show the room at once.
     emitSpaceMemberAdded(user.org_id, user_id, spaceId);

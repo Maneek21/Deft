@@ -234,7 +234,7 @@ export async function setStatusFromArgs(api: Api, args: string): Promise<{ emoji
   const emojiMatch = trimmed.match(/^(\p{Emoji_Presentation}|\p{Emoji}️?)\s*(.*)/u);
   const emoji = emojiMatch?.[1] || '💬';
   const text = emojiMatch?.[2]?.trim() || trimmed || 'Busy';
-  if (!(await api.patch('/api/users/status', { emoji, text })).ok) throw new Error('The status could not be saved');
+  if (!(await api.patch('/api/users/status', { emoji, text, expires_at: null })).ok) throw new Error('The status could not be saved');
   return { emoji, text };
 }
 
