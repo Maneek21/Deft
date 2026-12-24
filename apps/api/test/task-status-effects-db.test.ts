@@ -454,8 +454,8 @@ test('the change, its activity and its job are one transaction, with one stateme
   t.mock.restoreAll();
   const from = sent.findIndex((one) => /^begin/i.test(one.text));
   assert.deepEqual(sent.slice(from).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
-    ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"', 'WITH started AS', 'commit']);
-  assert.equal(sent.length, 9);
+    ['begin', 'select "id" from', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"', 'WITH started AS', 'commit']);
+  assert.equal(sent.length, 10);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
 });

@@ -64,6 +64,8 @@ async function open(t: any, answers: Record<string, unknown>, { on = 'task', at 
   await page.addScriptTag({ content: js });
   return page;
 }
+/** The dialog gives its first field the focus a frame after it is drawn; keys typed before that would go astray. */
+const lengthFocused = (page: any) => page.getByLabel('Length').and(page.locator(':focus')).waitFor();
 const calls = (page: any): Promise<Array<{ method: string; path: string }>> => page.evaluate(() => (window as any).__deftApiCalls);
 const TASK = 'GET /api/time/tasks/t1', LIST = 'GET /api/time', CHOICES = 'GET /api/time/filters';
 
@@ -163,6 +165,7 @@ test('a day that is typed and sent with Enter is the day that is saved, for a ne
   // Month first, as this browser writes a date, and year first, as Deft does.
   for (const [typed, saved] of [['11052025', '2025-11-05'], ['2025-11-06', '2025-11-06']] as const) {
     await page.getByRole('button', { name: 'Log time' }).click();
+    await lengthFocused(page);
     await page.getByLabel('Length').fill('2h');
     await page.keyboard.press('Tab');
     await page.keyboard.type(typed);
@@ -172,7 +175,7 @@ test('a day that is typed and sent with Enter is the day that is saved, for a ne
   }
   await page.getByRole('button', { name: /1h 30m/ }).click();
   await page.getByRole('button', { name: 'Edit 1h 30m on Dec 1, 2026' }).click();
-  await page.getByLabel('Length').focus();
+  await lengthFocused(page);
   await page.keyboard.press('Tab');
   await page.keyboard.type('11072025');
   await page.keyboard.press('Enter');
@@ -183,6 +186,7 @@ test('a day that is typed and sent with Enter is the day that is saved, for a ne
 test('the form sent in the very moment the day is typed, and a day left half typed or that does not exist', async (t) => {
   const page = await open(t, { [TASK]: { body: MINE }, 'POST /api/time/tasks/t1': { status: 201, body: { entry: ENTRY_ROW } } });
   await page.getByRole('button', { name: 'Log time' }).click();
+  await lengthFocused(page);
   await page.getByLabel('Length').fill('2h');
   for (const typed of ['1105202', '02302025', '2025-02-30']) {
     await page.getByLabel('Length').focus();
@@ -208,6 +212,7 @@ test('the form sent in the very moment the day is typed, and a day left half typ
 test('a day in the future or before 2000 that is typed and sent with Enter says so and is not sent', async (t) => {
   const page = await open(t, { [TASK]: { body: MINE } });
   await page.getByRole('button', { name: 'Log time' }).click();
+  await lengthFocused(page);
   const dialog = page.getByRole('dialog');
   for (const [typed, said] of [['01012999', 'The day can’t be in the future.'], ['12311999', 'The day can’t be before Jan 1, 2000.']] as const) {
     await dialog.getByLabel('Length').fill('2h');

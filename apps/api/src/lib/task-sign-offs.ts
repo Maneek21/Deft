@@ -12,7 +12,7 @@
 //   the version asked about is still the one that is there.
 // - It moves nothing: no field of the task changes.
 // - Every request stays. `changed` is worked out on every read, never stored.
-import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { files, notifications, orgMembers, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { taskSignOffs } from '@deft/db/task-sign-offs';
@@ -144,6 +144,9 @@ async function fileCanBeOpened(fileId: string, orgId: string, userId: string): P
   return file !== null && file.processing_status !== 'blocked';
 }
 
+/** The accounts named in what is written, held first of all: a removal (membership-guard.ts) holds the account and then the person's tasks. */
+const holdPeople = (tx: Tx, ids: string[]) => tx.select({ id: users.id }).from(users).where(inArray(users.id, ids)).orderBy(asc(users.id)).for('key share');
+
 /** Held before the task, in the order a download holds them (attachment-access.ts). */
 async function holdFile(tx: Tx, orgId: string, fileId: string | null) {
   if (fileId) await tx.select({ id: files.id }).from(files).where(and(eq(files.id, fileId), eq(files.org_id, orgId))).for('share');
@@ -184,6 +187,7 @@ export async function askForSignOff(actor: SignOffActor, taskId: string, asked: 
   await openTask(db, actor, taskId);
   if (fileId && !await fileCanBeOpened(fileId, actor.org_id, actor.id)) throw new SignOffError(FILE_UNAVAILABLE, 'FILE_UNAVAILABLE', 400);
   const done = await db.transaction(async (tx) => {
+    await holdPeople(tx, [actor.id, asked.person_id]);
     await holdFile(tx, actor.org_id, fileId);
     const task = await openTaskToChange(tx, actor, taskId);
     const [person] = await peopleToAsk(tx, actor, taskId, asked.person_id);
@@ -225,6 +229,7 @@ export async function answerSignOff(actor: SignOffActor, taskId: string, signOff
   if (before.person_id !== actor.id) throw new SignOffError(`Only ${before.person_name} can answer this.`, 'NOT_YOUR_SIGN_OFF', 403);
   const fileCanOpen = !before.file_id || await fileCanBeOpened(before.file_id, actor.org_id, actor.id);
   const done = await db.transaction(async (tx) => {
+    await holdPeople(tx, [actor.id, before.asked_by]);
     await holdFile(tx, actor.org_id, before.file_id);
     const task = await openTaskToChange(tx, actor, taskId);
     const [row] = await signOffs(tx, actor.org_id, mine).limit(1);
@@ -249,6 +254,7 @@ export async function answerSignOff(actor: SignOffActor, taskId: string, signOff
 
 export async function takeBackSignOff(actor: SignOffActor, taskId: string, signOffId: string) {
   const task = await db.transaction(async (tx) => {
+    await holdPeople(tx, [actor.id]);
     const open = await openTaskToChange(tx, actor, taskId);
     const [row] = await signOffs(tx, actor.org_id, and(eq(taskSignOffs.id, signOffId), eq(taskSignOffs.task_id, taskId))).limit(1);
     if (!row) throw requestNotFound();

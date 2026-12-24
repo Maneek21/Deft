@@ -247,7 +247,8 @@ test('the offer is reached with Tab in the middle of a document and in a table, 
   assert.equal(await focused(page), 'Show as embed');
   await page.keyboard.press('Enter');
   assert.deepEqual(await page.evaluate(() => { const found: string[] = []; (window as any).editor.state.doc.descendants((n: any, _: number, parent: any) => { if (n.type.name === 'image') found.push(parent.type.name); }); return found; }), ['doc', 'tableCell']);
-  // With no offer, Tab moves through the table as before.
+  // With no offer, Tab moves through the table as before. The text has the focus again a frame after the embed is there.
+  await page.locator('.ProseMirror:focus').waitFor();
   const before = await page.evaluate(() => (window as any).editor.state.selection.from);
   await page.keyboard.press('Tab');
   assert.ok(await page.evaluate(() => (window as any).editor.state.selection.from) > before);

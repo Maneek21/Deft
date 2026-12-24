@@ -37,7 +37,9 @@ const eventColumns = (viewerId: string) => ({
   viewer_is_owner: sql<boolean>`${events.user_id} = ${viewerId}`,
 });
 /** An accepted invitation is shown once for each of its dates instead (lib/email-calendar-projection.ts). */
-const notAnInvitationSql = sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`;
+const notAnInvitationSql = and(
+  sql`${events.metadata}->'email_invitation'->>'schema_version' IS DISTINCT FROM 'deft.email_calendar_event.v1'`,
+)!;
 
 /** The events as the calendar gives them to `user`. `stored`: those that are rows of their own. */
 async function calendarEventsFor<T extends { id: string; timestamp: Date; metadata: unknown; event_date?: string; series?: { start: string } }>(

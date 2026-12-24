@@ -182,12 +182,15 @@ function noteLineHtml(note: string): string {
   return line(body).trim();
 }
 
+/** Links in a note look like links. Mentions keep their own look. */
+const NOTE_LINKS = '[&_a:not([data-deft-ref-kind]_*)]:text-[var(--primary)] [&_a:not([data-deft-ref-kind]_*)]:underline';
+
 /** The newest note in the line on the project page. A link the line cuts off is brought into view by the keyboard, and the line then starts again. */
 function NoteLine({ note }: { note: string }) {
   const html = useMemo(() => noteLineHtml(note), [note]);
   return (
     <div onBlur={(event) => { event.currentTarget.scrollTop = 0; }}
-      className="line-clamp-2 min-w-0 text-[13px] leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere] [&_a:not([data-deft-ref-kind]_*)]:text-[var(--primary)] [&_a:not([data-deft-ref-kind]_*)]:underline max-md:order-2 max-md:w-full md:line-clamp-1 md:max-w-[56ch] md:flex-[0_1_auto]">
+      className={`line-clamp-2 min-w-0 text-[13px] leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere] ${NOTE_LINKS} max-md:order-2 max-md:w-full md:line-clamp-1 md:max-w-[56ch] md:flex-[0_1_auto]`}>
       <NativeMentionContent mode="task-description" html={html} />
     </div>
   );
@@ -207,7 +210,7 @@ function UpdateRow({ update, onEdit, onDelete }: { update: ProjectUpdate; onEdit
           <ProjectHealthPill health={update.health} />
           <span className={`deft-num ${QUIET}`}>{formatDateTime(update.created_at)}{update.edited && ', edited'}</span>
         </div>
-        {update.note && <div className="deft-editor mt-1 text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(update.note)} /></div>}
+        {update.note && <div className={`deft-editor mt-1 text-[14px] ${NOTE_LINKS}`}><NativeMentionContent mode="task-description" html={taskDescriptionHtml(update.note)} /></div>}
       </div>
       {actions.length > 0 && <OverflowMenu label={`Actions for the update of ${formatFullDate(update.created_at)}`} items={actions} />}
     </li>

@@ -260,14 +260,21 @@ test('a file that ends the worker is left out by name and the others are importe
 });
 
 test('a file that takes too long is left out by name; a cancel still ends the import', async () => {
-  // Many small words: not a zip bomb, and more than the reader gets through in the time given.
-  const slow = strToU8(`<html><body>${Array.from({ length: 300_000 }, () => `<p>${Math.random().toString(36).slice(2, 6)}</p>`).join('')}</body></html>`);
-  await withZip(zipSync({ 'A.md': strToU8('First'), 'Slow.html': slow }), async (req) => {
-    const plan = await runImportWorkerLeavingOutStuckFiles(req, { entryTimeoutMs: 2000 });
-    assert.deepEqual(plan.documents.map((doc) => doc.title), ['A']);
-    assert.deepEqual(reasons(plan), { 'Slow.html': 'too_slow' });
+  // Stands in for a file the reader never gets through: with a real one it depends on the machine whether the time or the memory ends first.
+  const worker = `
+    import { parentPort, workerData } from 'node:worker_threads';
+    parentPort.postMessage({ readingEntry: 'slow.html' });
+    if (workerData.skipEntries.length > 0) parentPort.postMessage({ ok: true, plan: { skipped: workerData.skipEntries } });
+    else for (;;);`;
+  const entry = { kind: 'source' as const, url: new URL(`data:text/javascript,${encodeURIComponent(worker)}`), execArgv: [] };
+  await withZip(zipSync({ 'A.md': strToU8('First'), 'Slow.html': strToU8('<p>Slow</p>') }), async (req) => {
+    const plan = await runImportWorkerLeavingOutStuckFiles(req, { entry, entryTimeoutMs: 500 }) as unknown as { skipped: unknown };
+    assert.deepEqual(plan.skipped, [{ key: 'slow.html', reason: 'too_slow' }]);
+    const real = await runImportWorkerLeavingOutStuckFiles({ ...req, skipEntries: [{ key: 'slow.html', reason: 'too_slow' }] });
+    assert.deepEqual(real.documents.map((doc) => doc.title), ['A']);
+    assert.deepEqual(reasons(real), { 'Slow.html': 'too_slow' });
     await assert.rejects(
-      runImportWorkerLeavingOutStuckFiles(req, { signal: AbortSignal.timeout(1000) }),
+      runImportWorkerLeavingOutStuckFiles(req, { entry, signal: AbortSignal.timeout(1000) }),
       (err: unknown) => err instanceof ImportWorkerError && err.code === 'IMPORT_ABORTED',
     );
   });

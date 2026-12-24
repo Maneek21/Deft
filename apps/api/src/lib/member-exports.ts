@@ -155,6 +155,8 @@ const rowEligible = eligibleSql(sql`${memberExports.org_id}`, sql`${memberExport
 const rowSwitchedOff = switchedOffSql(sql`${memberExports.org_id}`);
 
 async function requirePerson(reader: Pick<typeof db, 'select'>, person: Person, lock = false): Promise<void> {
+  // The account before the membership, as someone's removal holds them (membership-guard.ts).
+  if (lock) await reader.select({ id: users.id }).from(users).where(eq(users.id, person.id)).for('key share');
   const query = reader.select({ role: orgMembers.role, kind: users.kind }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, person.org_id), eq(orgMembers.user_id, person.id), eq(orgMembers.is_active, true)));
   const [found] = await (lock ? query.for('share', { of: orgMembers }) : query);

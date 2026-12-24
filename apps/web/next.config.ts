@@ -46,9 +46,6 @@ function connectSources(url: string): string[] {
   return [`${secure ? 'https' : 'http'}://${parsed.host}`, `${secure ? 'wss' : 'ws'}://${parsed.host}`];
 }
 
-/** Where a form may be sent, and what a frame may open beside the players of a document: this site and the API, for the downloads the browser saves itself (lib/your-data-download.ts). */
-const siteAndApi = ["'self'", connectSources(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001')[0]].join(' ');
-
 const connectSrc = [...new Set([
   "'self'",
   ...connectSources(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'),
@@ -106,6 +103,8 @@ const nextConfig: NextConfig = {
   // 'self'`: PDF previews open as blob documents that inherit this policy,
   // and 'none' could block the browser's PDF viewer there.
   async headers() {
+    // Where a form may be sent, and what a frame may open beside the players of a document: this site and the API, for the downloads the browser saves itself (lib/your-data-download.ts).
+    const siteAndApi = connectSrc.split(' ').slice(0, 2).join(' ');
     return [
       {
         source: '/(.*)',

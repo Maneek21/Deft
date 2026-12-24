@@ -354,9 +354,11 @@ managerRoutes.get('/team-workload', async (c) => {
     }
     return c.json(await teamCard(user.org_id, user.id));
   } catch (err) {
-    // A query error's own message lists the query and its values; the database's does not.
-    const reason = err instanceof DrizzleQueryError ? err.cause?.message : err instanceof Error ? err.message : undefined;
-    console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err), reason ?? '');
+    const failure = err instanceof DrizzleQueryError ? err.cause : err;
+    // Only words written here are logged: the database's own can hold values of the query.
+    if (failure instanceof Error && failure.message === 'canceling statement due to statement timeout') {
+      console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err), 'canceling statement due to statement timeout');
+    } else console.error('Failed to get team workload:', logRouteFailure('GET', '/api/manager/team-workload', err));
     return c.json({ error: 'Failed to get team workload', code: 'INTERNAL_ERROR' }, 500);
   }
 });
