@@ -103,7 +103,8 @@ function fakeApp(platform: 'ios' | 'android' = 'ios') {
       throw { code: 'UNKNOWN_METHOD', message: method };
     },
     endpoint: () => app.subscription?.endpoint,
-    tokenChanged() { app.subscription = next(); },
+    /** The apps drop the old subscription and wait for push.enable; the contract also allows a new one in push.state. */
+    tokenChanged(ready = false) { app.subscription = ready ? next() : null; },
   };
   return app;
 }
@@ -222,16 +223,16 @@ test('the server refuses the subscription: Enable starts over with new keys', as
   assert.notEqual(app.subscription!.endpoint, first);
 });
 
-test('a changed device token replaces this device\'s row, once, and only where notifications were turned on', async (t) => {
+for (const ready of [false, true]) test(`a changed device token (${ready ? 'new subscription ready' : 'old subscription dropped'}) replaces this device's row, once, and only where notifications were turned on`, async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
   app.permission = 'granted';
-  app.tokenChanged();
+  app.tokenChanged(ready);
   await f.changed();
   assert.equal(f.server.rows.length, 0, 'never turned on here');
   await f.click('Enable');
-  app.tokenChanged();
+  app.tokenChanged(ready);
   await f.changed();
   assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.subscription!.endpoint]);
   assert.match(f.text(), /Enabled/, 'the card follows');
