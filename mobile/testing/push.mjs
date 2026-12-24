@@ -5,6 +5,7 @@ import { createServer as createHttp2 } from 'node:http2';
 import { createServer as createHttps } from 'node:https';
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { readFileSync } from 'node:fs';
 import { readConfig } from '../push-relay/src/config.ts';
 import { createRelay } from '../push-relay/src/relay.ts';
@@ -101,11 +102,15 @@ export async function startPush({ host, tls, received, device, log }) {
   const relay = createRelay(config, { origins, log });
 
   const certificate = (name) => ({ key: readFileSync(`${tls}/${name}key.pem`), cert: readFileSync(`${tls}/${name}cert.pem`) });
-  // On every address of this machine: macOS lets an ordinary user have port 443 only in that way.
-  await listen(createHttps(certificate(''), (request, response) => {
-    if (request.url === '/v1/devices') void text(request).then((body) => device(JSON.parse(body))).catch(() => {});
-    relay.handler(request, response);
-  }), 443);
+  // macOS lets an ordinary user have port 443 only on every address at once. Elsewhere it is the relay's own address,
+  // and the one a phone's connection arrives at: the machine itself may use the port on another.
+  const hosts = process.platform === 'darwin' ? [undefined] : ['127.0.0.1', (await lookup(host)).address];
+  for (const address of hosts) {
+    await listen(createHttps(certificate(''), (request, response) => {
+      if (request.url === '/v1/devices') void text(request).then((body) => device(JSON.parse(body))).catch(() => {});
+      relay.handler(request, response);
+    }), 443, address);
+  }
   // A server whose certificate no phone trusts.
   await listen(createHttps(certificate('other-'), (_request, response) => response.end('nobody should read this')), 4443);
 
