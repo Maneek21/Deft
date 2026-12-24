@@ -2538,7 +2538,7 @@ export function SpaceChat({
                 const emojiMatch = args.match(/^(\p{Emoji_Presentation}|\p{Emoji}\uFE0F?)\s*(.*)/u);
                 const emoji = emojiMatch?.[1] || '💬';
                 const text = emojiMatch?.[2]?.trim() || args || 'Busy';
-                const response = await api.patch('/api/users/status', { emoji, text });
+                const response = await api.patch('/api/users/status', { emoji, text, expires_at: null });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, 'Failed to update status'));
                 say(`Status set: ${emoji} ${text}`);
                 break;

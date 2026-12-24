@@ -15,6 +15,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you close the window or leave the page, and a notice says how it ended.
 - **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
 - **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
+- Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window. A new status replaces the old one completely, with its end time.
+- Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it. When the person who made the room has left the workspace, any owner can remove guests from it.
 
 ## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
 
