@@ -1390,7 +1390,7 @@ async function executeToolCallFor(
           id: d.id,
           decision: d.title,
           context: d.content,
-          is_reversed: d.confidence < 0.5 || (d.tags ?? []).includes('reversed'),
+          is_reversed: (d.tags ?? []).includes('reversed'),
           tags: d.tags,
           when: d.created_at,
         }));
@@ -1455,8 +1455,8 @@ async function executeToolCallFor(
         id: d.id,
         decision: d.title,
         context: d.content,
-        // A decision is "reversed" if confidence < 0.5 OR the 'reversed' tag is present
-        is_reversed: d.confidence < 0.5 || (d.tags ?? []).includes('reversed'),
+        // Only the 'reversed' tag makes a decision reversed, not a low confidence
+        is_reversed: (d.tags ?? []).includes('reversed'),
         tags: d.tags,
         when: d.created_at,
       }));

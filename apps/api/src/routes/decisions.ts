@@ -44,7 +44,7 @@ decisionRoutes.get('/', async (c) => {
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       tags: wikiPages.tags,
       confidence: wikiPages.confidence,
-      // is_reversed derived: confidence < 0.5 OR 'reversed' in tags
+      // is_reversed derived: 'reversed' in tags. A low confidence alone does not reverse a decision.
       created_at: wikiPages.created_at,
       updated_at: wikiPages.updated_at,
     })
@@ -57,7 +57,7 @@ decisionRoutes.get('/', async (c) => {
   // Map to stable response shape (consumers expect is_reversed boolean)
   const decisions = results.map((r) => ({
     ...r,
-    is_reversed: r.confidence < 0.5 || (r.tags ?? []).includes('reversed'),
+    is_reversed: (r.tags ?? []).includes('reversed'),
   }));
 
   return c.json({ decisions, page, limit });
@@ -96,7 +96,7 @@ decisionRoutes.get('/:id', async (c) => {
 
   return c.json({
     ...row,
-    is_reversed: row.confidence < 0.5 || (row.tags ?? []).includes('reversed'),
+    is_reversed: (row.tags ?? []).includes('reversed'),
   });
 });
 
@@ -184,6 +184,6 @@ decisionRoutes.patch('/:id', async (c) => {
   }
   return c.json({
     ...updated,
-    is_reversed: updated.confidence < 0.5 || (updated.tags ?? []).includes('reversed'),
+    is_reversed: (updated.tags ?? []).includes('reversed'),
   });
 });
