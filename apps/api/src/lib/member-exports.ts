@@ -35,6 +35,7 @@ import { auditLog, orgMembers, orgs, users, webSessions } from '@deft/db/schema'
 import { DEFT_RELEASE_VERSION } from './agent-channel.js';
 import { syncNotificationToAttention } from './attention.js';
 import { logAuditEvent } from './audit.js';
+import { isBuiltServer } from './built-server.js';
 import { db } from './db.js';
 import { workerExecArgv } from './document-import-worker-runner.js';
 import { deliverWithRelease } from './drive-file-store.js';
@@ -76,7 +77,9 @@ const CHILD_SETTINGS = [
 ] as const;
 /** A download may take this long; a reader that stops for a minute is cut off sooner (deliverWithRelease). */
 const MAX_DELIVERY_MS = 2 * 60 * 60_000;
-const CHILD = fileURLToPath(new URL(`./workspace-export/member-download-process.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`, import.meta.url));
+const CHILD = fileURLToPath(new URL(isBuiltServer
+  ? '../../dist/server/member-download-process.mjs'
+  : `./workspace-export/member-download-process.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`, import.meta.url));
 
 let limits = LIMITS;
 let kept = KEPT;

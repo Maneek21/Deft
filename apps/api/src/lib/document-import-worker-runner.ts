@@ -20,6 +20,7 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { isBuiltServer } from './built-server.js';
 import type { ImportSkipReason } from './document-import-skips.js';
 import type { WorkerImportPlan, WorkerImportRequest, WorkerProgress, WorkerResponse } from './document-import-worker.js';
 import { verifyImportWorkerBundle } from './import-worker-bundle.js';
@@ -78,7 +79,8 @@ export type ImportWorkerEntry = {
 };
 
 export function sourceImportWorkerEntry(): ImportWorkerEntry {
-  return { kind: 'source', url: WORKER_URL, execArgv: workerExecArgv() };
+  // The built server runs without tsx, so it has no flags to hand on: the source needs them.
+  return { kind: 'source', url: WORKER_URL, execArgv: isBuiltServer ? ['--import', 'tsx'] : workerExecArgv() };
 }
 
 /**
