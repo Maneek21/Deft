@@ -578,7 +578,8 @@ wikiRoutes.get('/log', async (c) => {
       .from(wikiOpsLog)
       .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions))
-      .orderBy(desc(wikiOpsLog.created_at))
+      // Entries of one nightly check have the same time; the id keeps them in one order from page to page
+      .orderBy(desc(wikiOpsLog.created_at), desc(wikiOpsLog.id))
       .limit(limit)
       .offset(offset);
 
