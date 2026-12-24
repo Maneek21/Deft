@@ -19,6 +19,7 @@ import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
+import { workspaceHasApps } from './workspace-apps.js';
 import { AGENT_TOOLS, ACTION_TOOLS, APP_TOOL_NAMES, ASK_IN_DIRECT_MESSAGE_TOOL, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
@@ -334,18 +335,6 @@ export function toolLoopContinuation(
   ];
 }
 
-/** Asked on every run, so a new App's tools are there at once. If it can't be told, the tools stay. */
-async function workspaceHasApps(orgId: string): Promise<boolean> {
-  try {
-    const [row] = (await db.execute(sql`SELECT
-      EXISTS (SELECT 1 FROM module_installations WHERE org_id = ${orgId} AND is_deleted = false)
-      OR EXISTS (SELECT 1 FROM app_installations WHERE org_id = ${orgId} AND state IN ('active', 'disabled')) AS installed`)).rows as Array<{ installed: boolean }>;
-    return row?.installed !== false;
-  } catch {
-    return true;
-  }
-}
-
 export async function runAgentQuery(params: {
   content: string;
   orgId: string;
@@ -595,7 +584,7 @@ export async function runAgentQuery(params: {
     systemPrompt += '\nNo tools are available in this run, including any named above. Answer from the supplied evidence and do not request a tool call.';
   } else {
     if (offersAll(...NATIVE_MENTION_AGENT_TOOL_SCHEMAS.map((tool) => tool.name))) systemPrompt += '\n\n' + NATIVE_MENTION_AGENT_GUIDANCE;
-    systemPrompt += '\nTool responses include result and sources. Use the exact local URLs in sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
+    systemPrompt += '\nTool responses include result and sources; a search result that carries its own url is not repeated in sources. Use the exact local URLs in url or sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
     if (offersAll('module_schema_get', 'module_record_incoming', 'module_record_latest_related')) {
       systemPrompt += ' Inspect the module schema, use module_record_incoming for incoming relations and module_record_latest_related for declared latest summaries.';
     }

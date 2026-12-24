@@ -56,6 +56,17 @@ function validTaskStatus(value: unknown): value is TaskStatus {
   return isTaskStatus(value);
 }
 
+const LISTED_DESCRIPTION_CHARS = 240;
+const DESCRIPTION_CUT = '… [shortened here; task_get returns the whole description]';
+
+/** A description in a list of tasks: a long one is cut, and says so in the text too, so it is not taken for the whole. */
+export function listedDescription(description: string | null): { description: string | null; description_truncated?: true } {
+  if (description === null || description.length <= LISTED_DESCRIPTION_CHARS + DESCRIPTION_CUT.length) return { description };
+  // Never half of a character that takes two units.
+  const start = description.slice(0, LISTED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return { description: start + DESCRIPTION_CUT, description_truncated: true };
+}
+
 export async function humanListMyTasks(args: { status?: string; include_completed?: boolean; filter?: { status?: string; project_id?: string }; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks');
   if (scopeError) return scopeError;
@@ -81,7 +92,7 @@ export async function humanListMyTasks(args: { status?: string; include_complete
   const visible = await withoutHiddenParents(rows, ctx.org_id, ctx.user_id);
   return textResult(visible.map(task => ({
     ...task,
-    description: task.description == null ? null : taskDescriptionText(task.description),
+    ...listedDescription(task.description == null ? null : taskDescriptionText(task.description)),
   })));
 }
 
@@ -1053,7 +1064,7 @@ export const tasksTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'list_my_tasks',
       title: 'List My Deft Tasks',
-      description: 'List tasks assigned to the connected human user. Human personal-MCP read: scoped to the token owner and requires read:tasks.',
+      description: 'List tasks assigned to the connected human user. A long description is shortened and marked description_truncated; task_get returns all of it. Human personal-MCP read: scoped to the token owner and requires read:tasks.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object',

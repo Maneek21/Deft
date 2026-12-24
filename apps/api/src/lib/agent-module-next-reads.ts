@@ -600,7 +600,7 @@ export async function nativeAgentToolResult(params: {
   ]);
   const sources = dedupeSources([...params.sources, ...expanded.sources]);
   return {
-    content: agentToolResultContent(params.result, sources, nextReads, expanded.context),
+    content: agentToolResultContent(params.result, sources, nextReads, expanded.context, params.operation),
     sources,
   };
 }
