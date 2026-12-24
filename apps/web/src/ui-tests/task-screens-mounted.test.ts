@@ -830,6 +830,32 @@ test('a changed task is read alone, those of one second together, on the board a
   }
 });
 
+test('a subtask changed by someone else counts at once in its parent, on the board and in My Tasks', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const mine = { assignee_id: 'u-priya' };
+  for (const at of ['/tasks?project=p1&view=board', '/tasks?view=my']) {
+    const { page, errors } = await open(t, { at, tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, subtask_count: 2 }, { ...task(3, 'Print run on Press 2', 'todo'), ...mine }], unlisted: [child] });
+    const counts = (text: string) => card(page, 't4').getByText(text, { exact: true }).waitFor();
+    /** What the server counts now, then the event of the subtask, which no list shows. */
+    const childChanged = (count: object, field: string) => page.evaluate(([now, name]: any[]) => {
+      const data = (window as any).__deftTestData;
+      data.tasks = data.tasks.map((row: any) => (row.id === 't4' ? { ...row, ...now } : row));
+      // Hidden from this person: a read that asks for it does not find its parent.
+      if (name === 'metadata') data.unlisted.length = 0;
+      (window as any).__deftDeliver('task:updated', { id: 't9', project_id: 'p1', changed_fields: [name] });
+    }, [count, field]);
+    await counts('0/2');
+    await page.waitForTimeout(300);
+    const before = (await boardReads(page)).length;
+    await childChanged({ subtask_done_count: 1 }, 'status');
+    await counts('1/2');
+    await childChanged({ subtask_count: 1, subtask_done_count: 0 }, 'metadata');
+    await counts('0/1');
+    assert.deepEqual(await boardReads(page, before), ['t9', 'all'], at);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('the whole board is read again after a lost connection, a new parent and a change of more than 50 tasks', async (t) => {
   const { page } = await open(t);
   await page.locator('[data-task-card="t3"]').first().waitFor();

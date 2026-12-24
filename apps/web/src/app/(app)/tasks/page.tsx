@@ -615,8 +615,10 @@ export default function TasksPage() {
   // change at once, more of them once a second. The table reads its page again: its order, filters and
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const subtaskProjectsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
+    subtaskProjectsRef.current = new Set(tasks.filter((task) => task.subtask_count > 0).map((task) => task.project_id));
   }, [tasks]);
 
   useEffect(() => {
@@ -638,6 +640,7 @@ export default function TasksPage() {
       projectId: selectedProject?.id ?? null,
       dependsOnTaskFields: isMyTasksView,
       shownIds: shownTaskIdsRef.current,
+      subtaskProjects: subtaskProjectsRef.current,
     });
     const onTaskEvent = (payload: TaskEventPayload) => {
       if (!taskEventConcernsList(payload, scope())) return;
@@ -645,8 +648,10 @@ export default function TasksPage() {
       const fields = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
       // The table does not show the place on the board.
       if (view === 'table' && taskOnlyMoved(payload)) return;
-      // Another parent changes the rows of both parents, and the event names neither.
-      if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')) changes.everything();
+      // Another parent changes the rows of both parents, and the event names neither. A subtask that this person may not
+      // see any more (its audience is in the metadata) does not lead to its parent, which still counts it.
+      if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')
+        || (fields.includes('metadata') && ids.some((id) => !shownTaskIdsRef.current.has(id)))) changes.everything();
       else changes.changed(ids);
     };
     const onDeleted = (payload: TaskEventPayload) => {

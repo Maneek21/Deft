@@ -22,6 +22,8 @@ export type TaskListScope = {
   dependsOnTaskFields: boolean;
   /** Ids currently shown. */
   shownIds: ReadonlySet<string>;
+  /** Projects of the shown tasks that count subtasks: a subtask is not in the list, but changes the row of its parent. */
+  subtaskProjects: ReadonlySet<string>;
 };
 
 export function taskEventIds(payload: TaskEventPayload | null | undefined): string[] {
@@ -51,9 +53,13 @@ export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boo
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   const ids = taskEventIds(payload);
   if (ids.some((id) => scope.shownIds.has(id))) return true;
-  if (scope.dependsOnTaskFields) return taskEventTouches(payload, ['assignee_id', 'parent_task_id']);
-  if (scope.projectId === null) return false;
   const projectId = payload && typeof payload.project_id === 'string' ? payload.project_id : null;
+  if (scope.dependsOnTaskFields) {
+    // The metadata says who may see a task: a subtask hidden or shown since counts otherwise in its parent.
+    return taskEventTouches(payload, ['assignee_id', 'parent_task_id', 'metadata'])
+      || (taskEventTouches(payload, ['status']) && (projectId === null ? scope.subtaskProjects.size > 0 : scope.subtaskProjects.has(projectId)));
+  }
+  if (scope.projectId === null) return false;
   return projectId === null || projectId === scope.projectId;
 }
 

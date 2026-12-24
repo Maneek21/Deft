@@ -6,6 +6,7 @@ const scope = (overrides: Partial<Parameters<typeof taskEventConcernsList>[1]> =
   projectId: 'project-a',
   dependsOnTaskFields: false,
   shownIds: new Set(['shown']),
+  subtaskProjects: new Set<string>(),
   ...overrides,
 });
 
@@ -32,6 +33,14 @@ test('a list that depends on whose a task is takes one it does not show only whe
   const concerns = (id: string, changed_fields?: string[]) => taskEventConcernsList({ id, project_id: 'project-b', changed_fields }, mine);
   assert.deepEqual([concerns('new', ['status', 'title']), concerns('new', ['status', 'assignee_id']), concerns('new', ['parent_task_id']), concerns('new'), concerns('shown', ['status'])],
     [false, true, true, true, true]);
+});
+
+test('My Tasks follows the subtasks of a parent it shows: their status where it counts some, and who may see them anywhere', () => {
+  const concerns = (subtaskProjects: string[], payload: object) => taskEventConcernsList({ id: 'child', ...payload }, scope({ projectId: null, dependsOnTaskFields: true, subtaskProjects: new Set(subtaskProjects) }));
+  const done = { changed_fields: ['status'] };
+  assert.deepEqual([concerns(['project-b'], { ...done, project_id: 'project-b' }), concerns(['project-b'], done)], [true, true]);
+  assert.deepEqual([concerns(['project-a'], { ...done, project_id: 'project-b' }), concerns([], done), concerns(['project-b'], { project_id: 'project-b', changed_fields: ['title'] })], [false, false, false]);
+  assert.equal(concerns([], { project_id: 'project-b', changed_fields: ['metadata'] }), true);
 });
 
 test('what an event may have changed: the fields it names, or any when it names none', () => {
