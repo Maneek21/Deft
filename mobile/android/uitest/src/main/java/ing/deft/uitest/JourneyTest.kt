@@ -234,7 +234,7 @@ class JourneyTest {
         shell("am start -a ing.deft.app.CHANGE_ADDRESS -n $APP/.MainActivity")
         find(By.text("Change workspace address?"))
         picture("16-change-address")
-        find(By.text("Change")).click()
+        find(By.res("android", "button1")).click() // Android writes "Change" in capitals.
         find(By.text("Welcome to Deft"))
         connectTo(SERVER)
         // The old session is gone: the same server asks to sign in again.
