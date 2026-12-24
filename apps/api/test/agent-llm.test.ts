@@ -77,7 +77,7 @@ const anthropicCalls = (t: { mock: any }, usage = {}) => {
 };
 const anthropic = {
   resolved: { provider: 'anthropic' as const, model: 'claude-sonnet-5-5', apiKey: 'test-key', baseUrl: 'https://api.anthropic.com' },
-  system: 'Rules.\nCurrent time: now', stableSystem: 'Rules.', maxTokens: 64,
+  system: 'Rules.\nCurrent time: now', stableSystem: 'Rules.' as string | undefined, maxTokens: 64,
   tools: [{ name: 'one', input_schema: { type: 'object' as const } }, { name: 'two', input_schema: { type: 'object' as const } }],
 };
 const marks = (request: any): Marked[] => [...request.tools, ...request.system, ...request.messages.flatMap((m: any) => Array.isArray(m.content) ? m.content : [])]
@@ -116,4 +116,27 @@ test('no marker on empty text or thinking, and none on the conversation of a cal
   assert.equal(requests[1].messages[0].content, '');
   await createAgentMessage({ ...anthropic, tools: [], messages: [{ role: 'user', content: 'Hello' }] });
   assert.equal(requests[2].messages[0].content, 'Hello');
+});
+
+test('tools and instructions are kept for an hour where that is offered, the conversation for five minutes', async (t) => {
+  const requests = anthropicCalls(t);
+  const messages = [{ role: 'user' as const, content: 'Hello' }];
+  const kept = async (change: Partial<typeof anthropic> & { model?: string; baseUrl?: string }) => {
+    const { model, baseUrl, ...rest } = change;
+    await createAgentMessage({ ...anthropic, ...rest, messages, resolved: { ...anthropic.resolved, ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) } });
+    return marks(requests.at(-1)).map((block: any) => block.cache_control.ttl ?? '5m');
+  };
+  for (const model of ['claude-sonnet-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-4-6', 'claude-opus-5']) assert.deepEqual(await kept({ model }), ['1h', '1h', '5m'], model);
+  for (const model of ['claude-3-5-haiku-20241022', 'claude-opus-4-20250514', 'some-model']) assert.deepEqual(await kept({ model }), ['5m', '5m', '5m'], model);
+  assert.deepEqual(await kept({ baseUrl: 'http://gateway.test/v1' }), ['5m', '5m', '5m'], 'another address');
+  assert.deepEqual(await kept({ stableSystem: undefined }), ['5m', '5m', '5m'], 'no part that repeats');
+  assert.deepEqual(await kept({ tools: [] }), ['5m'], 'no tools');
+  const before = process.env.ANTHROPIC_BASE_URL;
+  process.env.ANTHROPIC_BASE_URL = 'http://gateway.test';
+  try {
+    await createAgentMessage({ ...anthropic, messages, resolved: { ...anthropic.resolved, baseUrl: undefined } });
+    assert.deepEqual(marks(requests.at(-1)).map((block: any) => block.cache_control.ttl ?? '5m'), ['5m', '5m', '5m'], 'another address from the environment');
+  } finally {
+    if (before === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = before;
+  }
 });

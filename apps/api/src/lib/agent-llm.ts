@@ -21,7 +21,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
-import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
+import { anthropicClientAddress, isCustomAiProviderAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { anthropicCallFields, modelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
 import { AiProviderError } from './ai-provider-error.js';
@@ -140,6 +140,9 @@ export function isOpenAIReasoningModel(model: string): boolean {
 
 // ─── Anthropic (native passthrough + prompt caching) ───
 
+/** Claude models known to offer the one-hour prompt cache; any other keeps the default of five minutes. */
+const KEEPS_CACHE_FOR_AN_HOUR = /^claude-(?:(?:opus|sonnet|haiku)-(?:4-[5-9]|5)|(?:fable|mythos)-5)(?!\d)/;
+
 /**
  * The messages with a cache marker on the last block that can carry one
  * (thinking blocks and empty text cannot). Only the copy is marked: a marker
@@ -149,10 +152,10 @@ function withCachedEnd(messages: Anthropic.MessageParam[]): Anthropic.MessagePar
   const last = messages.at(-1);
   if (!last) return messages;
   const blocks: Anthropic.ContentBlockParam[] = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
-  const at = blocks.findLastIndex((block) => block.type === 'tool_result' || block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== ''));
+  const at = blocks.map((block) => block.type === 'tool_result' || block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== '')).lastIndexOf(true);
   if (at < 0) return messages;
   const marked = { ...blocks[at]!, cache_control: { type: 'ephemeral' } } as Anthropic.ContentBlockParam;
-  return [...messages.slice(0, -1), { ...last, content: blocks.with(at, marked) }];
+  return [...messages.slice(0, -1), { ...last, content: blocks.map((block, i) => (i === at ? marked : block)) } as Anthropic.MessageParam];
 }
 
 async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
@@ -173,13 +176,20 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
   // the last message, so that call re-reads the conversation before it.
   const stable = p.stableSystem && p.system.startsWith(p.stableSystem) ? p.stableSystem : p.system;
   const changing = p.system.slice(stable.length);
+  // Tools and instructions that come back with the next question are kept for
+  // an hour instead of five minutes: written at 2x instead of 1.25x the input
+  // price, which pays from about one question in two hours. Entries kept longer
+  // must come first, so both get it and the last message stays at five minutes.
+  const fixed: Anthropic.CacheControlEphemeral = p.tools.length > 0 && stable === p.stableSystem
+    && KEEPS_CACHE_FOR_AN_HOUR.test(p.resolved.model) && !isCustomAiProviderAddress('anthropic', anthropic.baseURL)
+    ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
   const cachedSystem: Anthropic.TextBlockParam[] = [
-    { type: 'text', text: stable, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: stable, cache_control: fixed },
     ...(changing ? [{ type: 'text' as const, text: changing }] : []),
   ];
   const cachedTools: Anthropic.Tool[] =
     p.tools.length > 0
-      ? [...p.tools.slice(0, -1), { ...p.tools[p.tools.length - 1]!, cache_control: { type: 'ephemeral' } }]
+      ? [...p.tools.slice(0, -1), { ...p.tools[p.tools.length - 1]!, cache_control: fixed }]
       : p.tools;
 
   const response = await anthropic.messages.create(
