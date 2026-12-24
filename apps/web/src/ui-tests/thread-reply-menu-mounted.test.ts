@@ -62,7 +62,7 @@ const SERVER = `(() => {
   };
 })();`;
 
-async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0 } = {}) {
+async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark', height = 0, onDocument = false } = {}) {
   const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: phone ? 390 : 1440, height: height || (phone ? 844 : 900) }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
   await context.addInitScript('globalThis.__name = (value) => value;');
   const page = await context.newPage();
@@ -72,6 +72,7 @@ async function open({ phone = false, thread = true, theme = 'light' as 'light' |
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }));
   await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
   await page.evaluate(SERVER);
+  if (onDocument) await page.evaluate(() => { (window as any).__deftOnDocument = true; });
   await page.addScriptTag({ content: js });
   await (thread ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
   return { page, errors, close: () => context.close() };
@@ -169,8 +170,8 @@ for (const phone of [false, true]) {
 
 for (const place of ['room', 'thread'] as const) {
   // Priya wrote m2 in the room, and r1 in the thread.
-  const openEdit = async () => {
-    const opened = await open({ thread: place === 'thread' });
+  const openEdit = async (more: { thread?: boolean; onDocument?: boolean } = {}) => {
+    const opened = await open({ thread: place === 'thread', ...more });
     const { page } = opened;
     const id = place === 'thread' ? 'r1' : 'm2';
     const message = place === 'thread' ? reply(page, id) : page.locator(`[data-message-id="${id}"]`);
@@ -223,6 +224,25 @@ for (const place of ['room', 'thread'] as const) {
       assert.deepEqual(errors, []);
     } finally { await close(); }
   });
+
+  for (const button of ['Save message', 'Cancel editing']) {
+    test(`${place}: Escape on "${button}" ends the edit, and the thread stays open`, async () => {
+      const { page, errors, close, box } = await openEdit({ thread: true, onDocument: true });
+      try {
+        await page.keyboard.type(' to them');
+        await page.getByRole('button', { name: button }).focus();
+        await page.keyboard.press('Escape');
+        await box.waitFor({ state: 'detached' });
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        assert.equal(await reply(page, 'r2').count(), 1, 'the thread is still open');
+        assert.deepEqual(await calls(page, 'PATCH'), []);
+        // The next Escape is for the thread.
+        await page.keyboard.press('Escape');
+        await reply(page, 'r2').waitFor({ state: 'detached' });
+        assert.deepEqual(errors, []);
+      } finally { await close(); }
+    });
+  }
 }
 
 test('another person\'s edit and delete show live', async () => {
@@ -352,7 +372,7 @@ test('/remind: words that are no time set nothing and stay in the box; a time is
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('/remind tomorrow 3 check email');
     await page.keyboard.press('Enter');
-    await page.getByRole('alert').getByText('When? Try').waitFor();
+    await page.getByRole('alert').getByText('That time is not clear. Try "/remind 1h30m check email" or "/remind tomorrow 3pm check email".').waitFor();
     assert.equal((await box.innerText()).trim(), '/remind tomorrow 3 check email');
     assert.deepEqual((await calls(page, 'POST')).filter((path) => path === '/api/reminders' || path === '/api/messages/s1'), []);
     await page.keyboard.press('ControlOrMeta+a');

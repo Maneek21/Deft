@@ -34,16 +34,22 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
 
   useEffect(() => { editor?.commands.focus('end'); }, [editor]);
 
+  // Escape is for the box, also from its buttons: it never closes the thread. The page's own Escape
+  // listens on document, and so may React: the key is stopped here, before either has it.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = box.current;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (!event.defaultPrevented) actions.current.onCancel();
+    };
+    element?.addEventListener('keydown', onKeyDown);
+    return () => element?.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
-    <div
-      className="mt-1"
-      onKeyDown={(event) => {
-        // Escape is for the box, also from its buttons: it never closes the thread the box is in.
-        if (event.key !== 'Escape') return;
-        event.stopPropagation();
-        if (!event.defaultPrevented) onCancel();
-      }}
-    >
+    <div ref={box} className="mt-1">
       <div className="text-[12px] mb-1 font-semibold" style={{ color: 'var(--primary)' }}>Editing</div>
       <div className="flex gap-2 items-start">
         <div
