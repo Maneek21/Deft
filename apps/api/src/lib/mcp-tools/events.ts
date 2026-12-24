@@ -9,18 +9,21 @@
  * Filtering:
  *   - `type` / `types` narrows by event_type (e.g. 'calendar_event')
  *   - `source` narrows by source enum (e.g. 'ics', 'google_calendar')
- *   - `since` / `until`— ISO8601 window on the event.timestamp field
+ *   - `since` / `until`— ISO8601 window on the event.timestamp field; without
+ *     an offset, a time in the workspace's zone (platform_context's time_zone)
  *
  * Scoping is strict: every query is filtered by current owner and org. There is no
  * `is_deleted` column on `events`, so no soft-delete filter. Results are
  * capped at 200 rows and default to 50: the ones nearest to now, latest first.
  */
-import { and, eq, gte, lte, inArray, desc } from 'drizzle-orm';
+import { and, eq, inArray, desc } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { db } from '../db.js';
 import { events } from '@deft/db/schema';
 import { eventDistanceSql, liveEmployeeCalendarEventCondition } from '../calendar-event-visibility.js';
 import { notRepeatingSql, repeatingEventsAroundNow } from '../event-repeat.js';
+import { eventsStartingInSql, readCalendarTime, seriesRange, type CalendarTime } from '../calendar-local-time.js';
+import { getOrgTimezone } from '../task-dates.js';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 
@@ -42,13 +45,9 @@ export type EventsQueryArgs = {
   limit?: number;
 };
 
-function parseIsoDate(v: string | undefined, label: string): Date | null | Error {
+function parseIsoDate(v: string | undefined, label: string, zone: string): CalendarTime | null | Error {
   if (v === undefined || v === null || v === '') return null;
-  const d = new Date(v);
-  if (isNaN(d.getTime())) {
-    return new Error(`events_query: ${label} is not a valid ISO8601 date: ${v}`);
-  }
-  return d;
+  return readCalendarTime(v, zone) ?? new Error(`events_query: ${label} is not a valid ISO8601 date: ${v}`);
 }
 
 export async function eventsQuery(
@@ -76,18 +75,17 @@ export async function eventsQuery(
       conditions.push(eq(events.source, args.source as any));
     }
 
-    const sinceDate = parseIsoDate(args.since, 'since');
+    const zone = args.since || args.until ? await getOrgTimezone(ctx.org_id) : 'UTC';
+    const sinceDate = parseIsoDate(args.since, 'since', zone);
     if (sinceDate instanceof Error) return errorResult(sinceDate.message);
-
-    const untilDate = parseIsoDate(args.until, 'until');
+    const untilDate = parseIsoDate(args.until, 'until', zone);
     if (untilDate instanceof Error) return errorResult(untilDate.message);
 
     // The dates of repeating events, by the same conditions but the time.
-    const repeating = (await repeatingEventsAroundNow(db, and(...conditions), limit, sinceDate, untilDate && new Date(untilDate.getTime() + 1)))
+    const repeating = (await repeatingEventsAroundNow(db, and(...conditions), limit, seriesRange(sinceDate, untilDate)))
       .map(({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }) =>
         ({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }));
-    if (sinceDate) conditions.push(gte(events.timestamp, sinceDate));
-    if (untilDate) conditions.push(lte(events.timestamp, untilDate));
+    if (sinceDate || untilDate) conditions.push(eventsStartingInSql(sinceDate, untilDate));
     const rows = await db
       .select({
         id: events.id,

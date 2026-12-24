@@ -12,8 +12,10 @@ import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { EmailAddressField } from '@/components/confirm-email';
 import { MissedMailSetting } from '@/components/missed-mail-setting';
+import { DO_NOT_DISTURB } from '@/hooks/use-own-status';
 import { TwoStepSettings } from '@/components/two-step-settings';
 import { SignIns } from '@/components/sign-ins';
+import { changedProfile, changedStatus, EMPTY_PROFILE, followAccount, profileOf, type NotificationChannels, type ProfileForm } from '@/lib/profile-form';
 
 const COMMON_TIMEZONES = [
   'UTC',
@@ -52,22 +54,6 @@ const AVATAR_OPTIONS = [
   '/avatars/avatar-22-skeleton.png',
 ];
 
-type NotificationChannels = {
-  chat: boolean;
-  tasks: boolean;
-  approvals: boolean;
-  calendar: boolean;
-  agents: boolean;
-};
-
-const DEFAULT_NOTIFICATION_CHANNELS: NotificationChannels = {
-  chat: true,
-  tasks: true,
-  approvals: true,
-  calendar: true,
-  agents: true,
-};
-
 const NOTIFICATION_CHANNELS: Array<{
   key: keyof NotificationChannels;
   label: string;
@@ -80,32 +66,22 @@ const NOTIFICATION_CHANNELS: Array<{
   { key: 'agents', label: 'Agents', description: 'Agent activity, handoffs, health, and completion receipts.' },
 ];
 
-function splitList(value: string): string[] {
-  return Array.from(new Set(value.split(',').map((item) => item.trim()).filter(Boolean)));
-}
-
-function joinList(value: string[] | null | undefined): string {
-  return (value ?? []).join(', ');
-}
-
 export default function ProfileSettingsPage() {
   const [section, setSection] = useState<'identity' | 'preferences' | 'security'>('identity');
   const { user, refreshUser, replaceUser, logout } = useAuth();
   const preferencesHeading = useRef<HTMLHeadingElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [name, setName] = useState('');
-  const [title, setTitle] = useState('');
-  const [avatarUrl, setAvatarUrl] = useState('');
+  // What the form shows, and what the account held when it was last heard of: a save sends the difference.
+  const [{ form, saved }, setProfile] = useState({ form: EMPTY_PROFILE, saved: EMPTY_PROFILE });
+  const { name, title, avatarUrl, timezone, profileSummary, expertiseTags, notificationKeywords, notificationChannels, showReadReceipts, statusEmoji, statusText } = form;
+  const set = <K extends keyof ProfileForm>(key: K) => (value: ProfileForm[K]) =>
+    setProfile((current) => ({ ...current, form: { ...current.form, [key]: value } }));
+  const [setName, setTitle, setAvatarUrl, setTimezone] = [set('name'), set('title'), set('avatarUrl'), set('timezone')];
+  const [setProfileSummary, setExpertiseTags, setNotificationKeywords] = [set('profileSummary'), set('expertiseTags'), set('notificationKeywords')];
+  const [setShowReadReceipts, setStatusEmoji, setStatusText] = [set('showReadReceipts'), set('statusEmoji'), set('statusText')];
+  const setNotificationChannels = set('notificationChannels');
   // A chosen photo is still being made smaller: nothing to save or replace yet.
   const [readingAvatar, setReadingAvatar] = useState(false);
-  const [timezone, setTimezone] = useState('UTC');
-  const [profileSummary, setProfileSummary] = useState('');
-  const [expertiseTags, setExpertiseTags] = useState('');
-  const [notificationKeywords, setNotificationKeywords] = useState('');
-  const [notificationChannels, setNotificationChannels] = useState<NotificationChannels>(DEFAULT_NOTIFICATION_CHANNELS);
-  const [showReadReceipts, setShowReadReceipts] = useState(true);
-  const [statusEmoji, setStatusEmoji] = useState('');
-  const [statusText, setStatusText] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [error, setError] = useState('');
@@ -135,21 +111,11 @@ export default function ProfileSettingsPage() {
 
   useEffect(() => {
     if (!user) return;
-    if (hydratedUserId === user.id) return;
-    setName(user.name ?? '');
-    setTitle(user.title ?? '');
-    setAvatarUrl(user.avatar_url ?? '');
-    setTimezone(user.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC');
-    setProfileSummary(user.profile_summary ?? '');
-    setExpertiseTags(joinList(user.expertise_tags));
-    setNotificationKeywords(joinList(user.notification_preferences?.keywords ?? user.notification_keywords));
-    setNotificationChannels({
-      ...DEFAULT_NOTIFICATION_CHANNELS,
-      ...(user.notification_preferences?.channels ?? {}),
-    });
-    setShowReadReceipts(user.show_read_receipts);
-    setStatusEmoji(user.status_emoji ?? '');
-    setStatusText(user.status_text ?? '');
+    const account = profileOf(user);
+    // Later news of the same account, from here or another window: a field the person has not touched follows it.
+    setProfile((current) => hydratedUserId === user.id
+      ? { form: followAccount(current.form, current.saved, account), saved: account }
+      : { form: account, saved: account });
     setHydratedUserId(user.id);
   }, [hydratedUserId, user]);
 
@@ -159,33 +125,22 @@ export default function ProfileSettingsPage() {
     setSaveMessage('');
     setError('');
     try {
-      const profileRes = await api.patch('/api/auth/me', {
-        name,
-        title: title || null,
-        avatar_url: avatarUrl || null,
-        timezone,
-        profile_summary: profileSummary || null,
-        expertise_tags: splitList(expertiseTags),
-        notification_keywords: splitList(notificationKeywords),
-        notification_preferences: {
-          keywords: splitList(notificationKeywords),
-          channels: notificationChannels,
-        },
-        show_read_receipts: showReadReceipts,
-      });
-      const profileBody = await profileRes.json().catch(() => ({}));
-      if (!profileRes.ok) throw new Error(profileBody.error || 'Failed to save profile');
-      if (profileBody.user) {
-        replaceUser(profileBody.user);
+      const profile = changedProfile(form, saved);
+      if (profile) {
+        const profileRes = await api.patch('/api/auth/me', profile);
+        const profileBody = await profileRes.json().catch(() => ({}));
+        if (!profileRes.ok) throw new Error(profileBody.error || 'Failed to save profile');
+        if (profileBody.user) {
+          replaceUser(profileBody.user);
+        }
       }
 
-      const statusRes = await api.patch('/api/users/status', {
-        emoji: statusEmoji || null,
-        text: statusText || null,
-        expires_at: null,
-      });
-      const statusBody = await statusRes.json().catch(() => ({}));
-      if (!statusRes.ok) throw new Error(statusBody.error || 'Failed to save status');
+      const status = changedStatus(form, saved);
+      if (status) {
+        const statusRes = await api.patch('/api/users/status', status);
+        const statusBody = await statusRes.json().catch(() => ({}));
+        if (!statusRes.ok) throw new Error(statusBody.error || 'Failed to save status');
+      }
 
       await refreshUser();
       setSaveMessage('Profile saved');
@@ -197,20 +152,20 @@ export default function ProfileSettingsPage() {
   };
 
   const handleDnd = async () => {
-    setStatusEmoji('');
-    setStatusText('Do Not Disturb');
     const res = await api.patch('/api/users/dnd', { enabled: true });
     if (res.ok) {
+      setStatusEmoji(DO_NOT_DISTURB.status_emoji ?? '');
+      setStatusText(DO_NOT_DISTURB.status_text ?? '');
       await refreshUser();
       setSaveMessage('DND enabled');
     }
   };
 
   const handleClearStatus = async () => {
-    setStatusEmoji('');
-    setStatusText('');
     const res = await api.delete('/api/users/status');
     if (res.ok) {
+      setStatusEmoji('');
+      setStatusText('');
       await refreshUser();
       setSaveMessage('Status cleared');
     }
@@ -405,7 +360,7 @@ export default function ProfileSettingsPage() {
                         <input
                           type="checkbox"
                           checked={notificationChannels[channel.key]}
-                          onChange={(e) => setNotificationChannels((current) => ({ ...current, [channel.key]: e.target.checked }))}
+                          onChange={(e) => setNotificationChannels({ ...notificationChannels, [channel.key]: e.target.checked })}
                           className="h-4 w-4 shrink-0"
                         />
                       </label>

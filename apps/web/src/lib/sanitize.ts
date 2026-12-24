@@ -2,7 +2,7 @@ import createDOMPurify from 'dompurify';
 import { isOwnPicture, pictureLink, pictureWords } from './own-pictures';
 
 const ALLOWED_TAGS = [
-  'p', 'br', 'strong', 'em', 'del', 'code', 'pre', 'blockquote',
+  'p', 'br', 'strong', 'em', 's', 'del', 'code', 'pre', 'blockquote',
   'ul', 'ol', 'li', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'span', 'div', 'img', 'table', 'colgroup', 'col', 'thead', 'tbody', 'tr', 'th', 'td',
   'hr', 'sub', 'sup', 'mark',
@@ -357,7 +357,7 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
 
   const task = mode === 'task-description';
   const fragment = purifier.sanitize(dirty, {
-    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 's', 'u', 'q', 'cite', 'samp', 'ins',
+    ALLOWED_TAGS: task ? [...ALLOWED_TAGS, 'details', 'summary', 'figure', 'figcaption', 'kbd', 'u', 'q', 'cite', 'samp', 'ins',
       'time', 'small', 'abbr', 'dl', 'dt', 'dd', 'caption', 'tfoot', 'b', 'i', 'strike',
       'article', 'section', 'aside', 'header', 'footer', 'main', 'address'] : ALLOWED_TAGS,
     ALLOWED_ATTR: task ? [...ALLOWED_ATTR, 'open', 'data-callout', 'data-emoji', 'loading', 'decoding',

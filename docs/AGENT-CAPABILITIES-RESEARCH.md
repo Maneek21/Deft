@@ -385,8 +385,8 @@ wiki_pages + wiki_links + wiki_citations
     ↓
 Daily wiki-lint worker:
     ├→ Orphan detection (pages with no links or citations)
-    ├→ Stale page decay (confidence reduces over time)
-    ├→ Confidence threshold deletion (<0.3 auto-deleted)
+    ├→ Stale page detection (not updated in 90+ days)
+    ├→ Low-confidence detection (<0.5, noted for review)
     └→ LLM-powered contradiction detection between linked pages
     ↓
 Agent context injection:
@@ -401,7 +401,7 @@ Agent context injection:
 | Population | Manual | Auto-extracted from chat via LLM |
 | Updates | Manual | Cascade updates propagate automatically |
 | Quality control | None | Daily linter: orphans, staleness, contradictions |
-| Confidence | None | 0.0-1.0 score, decays over time, auto-deletes below 0.3 |
+| Confidence | None | 0.0-1.0 score, low scores are noted for review |
 | Agent integration | Read-only | Full CRUD + auto-context injection |
 | Graph structure | None | Typed links with backlinks |
 | Source attribution | None | Citations trace every fact to source message |

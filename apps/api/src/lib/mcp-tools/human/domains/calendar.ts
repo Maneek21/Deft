@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { events, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -6,8 +6,10 @@ import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../cale
 import { deleteOwnEventDate, deleteOwnNativeEvent } from '../../../native-event-delete.js';
 import { changeOwnNativeEvent } from '../../../native-event-update.js';
 import { withMeetingChannels } from '../../../meeting-link.js';
-import { eventRepeat, nextOrLastDate, notRepeatingSql, rawRow, rawTime, repeatingEvents, repeatingEventsAroundNow } from '../../../event-repeat.js';
+import { eventOn, eventRepeat, nextOrLastDate, notRepeatingSql, rawRow, rawTime, repeatingEvents, repeatingEventsAroundNow, type EventRow } from '../../../event-repeat.js';
 import { type HumanToolContext, requireScope, userCanSeeEvent, requireAnyScope, type HumanToolDescriptor } from '../shared.js';
+import { eventsStartingInSql, eventWhen, localIso, readCalendarTime, readEventTime, seriesRange, timeZoneFacts, type CalendarTime } from '../../../calendar-local-time.js';
+import { savedTimezone, type SavedTimezone } from '../../../task-dates.js';
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
 
@@ -37,29 +39,44 @@ export async function humanEventsQuery(args: { limit?: number }, ctx: HumanToolC
     .sort((a, b) => rawTime(b) - rawTime(a))));
 }
 
-function parseRequiredDate(value: unknown, field: string): Date | ToolResult {
+const callersTimezone = (ctx: HumanToolContext) => savedTimezone({ userId: ctx.user_id, orgId: ctx.org_id });
+
+function parseRequiredDate(value: unknown, field: 'start' | 'end', zone: string, allDay: boolean): Date | ToolResult {
   if (typeof value !== 'string') return errorResult(`${field} is required as an ISO timestamp`);
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? errorResult(`${field} must be a valid ISO timestamp`) : parsed;
+  return readEventTime(value, zone, field, allDay) ?? errorResult(`${field} must be a valid ISO timestamp`);
 }
+
+async function eventsInRange(args: { from?: string; until?: string; limit?: number }, ctx: HumanToolContext, zone: SavedTimezone) {
+  const exact = (ms: number): CalendarTime => ({ instant: new Date(ms), wall: null });
+  const from = args.from ? readCalendarTime(args.from, zone.time_zone) : exact(Date.now() - 2 * 60 * 60 * 1000);
+  const until = args.until ? readCalendarTime(args.until, zone.time_zone) : exact(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  if (!from || !until || until.instant <= from.instant) return null;
+  const take = Math.min(Math.max(1, args.limit ?? 100), 200);
+  const visible = and(liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), eq(events.event_type, 'calendar_event'));
+  const single = await db.select().from(events)
+    .where(and(visible, notRepeatingSql, eventsStartingInSql(from, until)))
+    .orderBy(asc(events.timestamp))
+    .limit(take);
+  // Each date of a repeating event is an entry of its own: event_date says which.
+  const repeating = await repeatingEvents(db, visible, seriesRange(from, until), take);
+  const rows = [...single, ...repeating].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()).slice(0, take);
+  return { from: from.instant, until: until.instant, rows: rows.map((row) => ({ ...row, when: eventWhen(row, zone) })) };
+}
+
+/** When an event is, for the person. One that repeats is there with its first date, so its next one, or else its last, is given too. */
+function whenFacts(event: EventRow, zone: SavedTimezone) {
+  const next = eventRepeat(event.metadata) ? nextOrLastDate(event) : null;
+  return { when: eventWhen(event, zone), ...(next ? { next_date: { ...next, when: eventWhen(eventOn(event, next), zone) } } : {}) };
+}
+
+const invalidRange = () => errorResult('from/until must be a valid increasing ISO range');
 
 export async function humanCalendarList(args: { from?: string; until?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:calendar');
   if (scopeError) return scopeError;
-  const from = args.from ? new Date(args.from) : new Date(Date.now() - 2 * 60 * 60 * 1000);
-  const until = args.until ? new Date(args.until) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(until.getTime()) || until <= from) return errorResult('from/until must be a valid increasing ISO range');
-  const take = Math.min(Math.max(1, args.limit ?? 100), 200);
-  const rows = await db.execute(sql`
-    SELECT events.* FROM events
-    WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)} AND ${notRepeatingSql}
-      AND events.event_type = 'calendar_event' AND events.timestamp >= ${from} AND events.timestamp <= ${until}
-    ORDER BY events.timestamp ASC LIMIT ${take}
-  `);
-  // Each date of a repeating event is an entry of its own: event_date says which.
-  const repeating = await repeatingEvents(db, liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), from, new Date(until.getTime() + 1), take);
-  return textResult(await withMeetingChannels(readerOf(ctx),
-    [...((rows as any).rows ?? []), ...repeating.map((event) => rawRow(event))].sort((a, b) => rawTime(a) - rawTime(b)).slice(0, take)));
+  const zone = await callersTimezone(ctx);
+  const found = await eventsInRange(args, ctx, zone);
+  return found ? textResult(await withMeetingChannels(readerOf(ctx), found.rows)) : invalidRange();
 }
 
 export async function humanCalendarGet(args: { event_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -67,14 +84,23 @@ export async function humanCalendarGet(args: { event_id?: string }, ctx: HumanTo
   if (scopeError) return scopeError;
   if (!args.event_id || !(await userCanSeeEvent(ctx, args.event_id))) return errorResult('Event not found or not visible');
   const [row] = await withMeetingChannels(readerOf(ctx), await db.select().from(events).where(and(eq(events.id, args.event_id), eq(events.org_id, ctx.org_id))).limit(1));
-  return textResult(row && eventRepeat(row.metadata) ? { ...row, next_date: nextOrLastDate(row) } : row);
+  return textResult(row && { ...row, ...whenFacts(row, await callersTimezone(ctx)) });
 }
 
 export async function humanCalendarAvailability(args: { from?: string; until?: string }, ctx: HumanToolContext): Promise<ToolResult> {
-  const result = await humanCalendarList({ from: args.from, until: args.until, limit: 200 }, ctx);
-  if (result.isError) return result;
-  const rows = JSON.parse(result.content[0]?.text ?? '[]') as Array<any>;
-  return textResult({ from: args.from ?? null, until: args.until ?? null, busy: rows.map((row) => ({ event_id: row.id, title: row.title, start: row.metadata?.start ?? row.timestamp, end: row.metadata?.end ?? row.timestamp, source: row.source })) });
+  const scopeError = requireScope(ctx, 'read:calendar');
+  if (scopeError) return scopeError;
+  const zone = await callersTimezone(ctx);
+  const found = await eventsInRange({ from: args.from, until: args.until, limit: 200 }, ctx, zone);
+  if (!found) return invalidRange();
+  return textResult({
+    from: args.from ?? null, until: args.until ?? null,
+    range: { from: localIso(found.from, zone.time_zone), until: localIso(found.until, zone.time_zone), ...timeZoneFacts(zone) },
+    busy: found.rows.map((row) => {
+      const metadata = row.metadata as { start?: unknown; end?: unknown } | null;
+      return { event_id: row.id, title: row.title, when: row.when, start: metadata?.start ?? row.timestamp, end: metadata?.end ?? row.timestamp, source: row.source };
+    }),
+  });
 }
 
 export async function humanCalendarEventCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -82,12 +108,14 @@ export async function humanCalendarEventCreate(args: Record<string, unknown>, ct
   if (scopeError) return scopeError;
   return withIdempotency('calendar_event_create', args, ctx, async () => {
     if (typeof args.title !== 'string' || !args.title.trim()) return errorResult('title is required');
-    const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return start;
-    const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return end;
+    const zone = await callersTimezone(ctx);
+    const allDay = args.all_day === true;
+    const start = parseRequiredDate(args.start, 'start', zone.time_zone, allDay); if (!(start instanceof Date)) return start;
+    const end = parseRequiredDate(args.end, 'end', zone.time_zone, allDay); if (!(end instanceof Date)) return end;
     if (end <= start) return errorResult('end must be after start');
     const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
-    const [created] = await db.insert(events).values({ org_id: ctx.org_id, source: 'native', event_type: 'calendar_event', title: args.title.trim(), body: typeof args.description === 'string' ? args.description : null, actor: user?.email ?? null, timestamp: start, metadata: { start: start.toISOString(), end: end.toISOString(), location: typeof args.location === 'string' ? args.location : null, attendees: [], status: 'confirmed', allDay: args.all_day === true }, user_id: ctx.user_id }).returning();
-    return textResult({ created: true, event: created, url: `/calendar?event=${created!.id}` });
+    const [created] = await db.insert(events).values({ org_id: ctx.org_id, source: 'native', event_type: 'calendar_event', title: args.title.trim(), body: typeof args.description === 'string' ? args.description : null, actor: user?.email ?? null, timestamp: start, metadata: { start: start.toISOString(), end: end.toISOString(), location: typeof args.location === 'string' ? args.location : null, attendees: [], status: 'confirmed', allDay }, user_id: ctx.user_id }).returning();
+    return textResult({ created: true, when: eventWhen(created!, zone), invitations: NO_INVITATIONS, event: created, url: `/calendar?event=${created!.id}` });
   });
 }
 
@@ -97,14 +125,16 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
   if (typeof args.event_id !== 'string') return errorResult('event_id is required');
   return withIdempotency('calendar_event_update', args, ctx, async () => {
     const refuse = (error: string) => ({ status: 400 as const, code: 'INVALID', error });
+    const zone = await callersTimezone(ctx);
     const result = await changeOwnNativeEvent({ orgId: ctx.org_id, userId: ctx.user_id }, args.event_id as string, (current) => {
       const { repeat, ...metadata } = { ...(current.metadata as Record<string, unknown>) };
       if (repeat && args.all_dates !== true) return refuse(`This event repeats, so a change applies to every date, and start and end are those of its first date (now ${String(metadata.start)}). Send all_dates: true to change every date. One date cannot be changed on its own.`);
+      const allDay = metadata.allDay === true || metadata.all_day === true;
       const updates: { title?: string; body?: string | null; timestamp?: Date } = {};
       if (typeof args.title === 'string' && args.title.trim()) updates.title = args.title.trim();
       if (args.description !== undefined) updates.body = typeof args.description === 'string' ? args.description : null;
-      if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start'); if (!(start instanceof Date)) return refuse('start must be a valid ISO timestamp'); updates.timestamp = start; metadata.start = start.toISOString(); }
-      if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end'); if (!(end instanceof Date)) return refuse('end must be a valid ISO timestamp'); metadata.end = end.toISOString(); }
+      if (args.start !== undefined) { const start = parseRequiredDate(args.start, 'start', zone.time_zone, allDay); if (!(start instanceof Date)) return refuse('start must be a valid ISO timestamp'); updates.timestamp = start; metadata.start = start.toISOString(); }
+      if (args.end !== undefined) { const end = parseRequiredDate(args.end, 'end', zone.time_zone, allDay); if (!(end instanceof Date)) return refuse('end must be a valid ISO timestamp'); metadata.end = end.toISOString(); }
       if (args.location !== undefined) metadata.location = typeof args.location === 'string' ? args.location : null;
       const startValue = new Date(String(metadata.start ?? current.timestamp)); const endValue = new Date(String(metadata.end ?? current.timestamp));
       if (!Number.isNaN(endValue.getTime()) && endValue <= startValue) return refuse('end must be after start');
@@ -112,7 +142,7 @@ export async function humanCalendarEventUpdate(args: Record<string, unknown>, ct
     });
     if ('error' in result) return errorResult(result.status === 404 ? 'Native event not found or not editable' : result.error);
     const [event] = await withMeetingChannels(readerOf(ctx), [result.event]);
-    return textResult({ updated: true, event, url: `/calendar?event=${result.event.id}` });
+    return textResult({ updated: true, ...whenFacts(result.event, zone), invitations: NO_INVITATIONS, event, url: `/calendar?event=${result.event.id}` });
   });
 }
 
@@ -134,6 +164,11 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
   });
 }
 
+const NO_INVITATIONS = 'This tool cannot invite people, so nobody was invited. If the person asked for that, tell them to add people in Deft.';
+const TIME_READING = 'A time without an offset, such as 2026-12-25T10:00, is read in the time zone of the person\'s Deft profile. Without a zone there, the workspace\'s is used, then UTC. A time with an offset or Z is exact. Tell the person the local time in when.';
+const CANNOT_INVITE = 'It cannot invite people. If asked to, say so: people are added in Deft.';
+const allDayDates = 'All day: send dates, with end the day after the last.';
+
 export const calendarTools: HumanToolDescriptor[] = [
   {
     name: 'events_query', order: 62, mode: 'read', modeOrder: 35,
@@ -145,35 +180,35 @@ export const calendarTools: HumanToolDescriptor[] = [
     scope: 'read:calendar', scopeOrder: 56,
     handler: humanCalendarList,
     schemaOrder: 8,
-    schema: () => read('calendar_list', 'List Deft Calendar Events', "List the connected user's native and imported calendar events in a time range. Each date of a repeating event is an entry with its event_date.", { from: iso('ISO range start'), until: iso('ISO range end'), limit: limit() }),
+    schema: () => read('calendar_list', 'List Deft Calendar Events', `List the connected user's native and imported calendar events in a time range. Each date of a repeating event is an entry with its event_date. ${TIME_READING}`, { from: iso('Range start'), until: iso('Range end'), limit: limit() }),
   },
   {
     name: 'calendar_get', order: 80, mode: 'read', modeOrder: 51,
     scope: 'read:calendar', scopeOrder: 57,
     handler: humanCalendarGet,
     schemaOrder: 9,
-    schema: () => read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event.', { event_id: id('Event id') }, ['event_id']),
+    schema: () => read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event. Tell the person the local time in when. For an event that repeats, when is its first date and next_date the next one, or its last.', { event_id: id('Event id') }, ['event_id']),
   },
   {
     name: 'calendar_availability', order: 81, mode: 'read', modeOrder: 52,
     scope: 'read:calendar', scopeOrder: 58,
     handler: humanCalendarAvailability,
     schemaOrder: 10,
-    schema: () => read('calendar_availability', 'Check Deft Calendar Availability', 'Return busy windows from native and imported calendar context.', { from: iso('ISO range start'), until: iso('ISO range end') }),
+    schema: () => read('calendar_availability', 'Check Deft Calendar Availability', `Return busy windows from native and imported calendar context, one for each date of a repeating event. ${TIME_READING}`, { from: iso('Range start'), until: iso('Range end') }),
   },
   {
     name: 'calendar_event_create', order: 82, mode: 'write', modeOrder: 25,
     scope: 'write:calendar', scopeOrder: 59,
     handler: humanCalendarEventCreate,
     schemaOrder: 11,
-    schema: () => write('calendar_event_create', 'Create Deft Calendar Event', 'Create a native Deft calendar event owned by the connected user.', { title: { type: 'string' }, start: iso('ISO start'), end: iso('ISO end'), description: { type: 'string' }, location: { type: 'string' }, all_day: { type: 'boolean' } }, ['title', 'start', 'end']),
+    schema: () => write('calendar_event_create', 'Create Deft Calendar Event', `Create a native Deft calendar event owned by the connected user. ${TIME_READING} ${allDayDates} ${CANNOT_INVITE}`, { title: { type: 'string' }, start: iso('Start'), end: iso('End'), description: { type: 'string' }, location: { type: 'string' }, all_day: { type: 'boolean' } }, ['title', 'start', 'end']),
   },
   {
     name: 'calendar_event_update', order: 83, mode: 'write', modeOrder: 26,
     scope: 'write:calendar', scopeOrder: 60,
     handler: humanCalendarEventUpdate,
     schemaOrder: 12,
-    schema: () => write('calendar_event_update', 'Update Deft Calendar Event', 'Update a native event owned by the connected user. Imported ICS events remain read-only. An event that repeats changes on every date and needs all_dates: true; its start and end are those of its first date.', { all_dates: { type: 'boolean' }, event_id: id('Event id'), title: { type: 'string' }, start: iso('ISO start'), end: iso('ISO end'), description: { type: ['string', 'null'] }, location: { type: ['string', 'null'] } }, ['event_id']),
+    schema: () => write('calendar_event_update', 'Update Deft Calendar Event', `Update a native event owned by the connected user. Imported ICS events remain read-only. Send only what changes. An event that repeats changes on every date and needs all_dates: true; its start and end are those of its first date. ${TIME_READING} ${allDayDates} ${CANNOT_INVITE}`, { all_dates: { type: 'boolean' }, event_id: id('Event id'), title: { type: 'string' }, start: iso('Start'), end: iso('End'), description: { type: ['string', 'null'] }, location: { type: ['string', 'null'] } }, ['event_id']),
   },
   {
     name: 'calendar_event_cancel', order: 84, mode: 'write', modeOrder: 27,

@@ -234,34 +234,8 @@ export async function setStatusFromArgs(api: Api, args: string): Promise<{ emoji
   const emojiMatch = trimmed.match(/^(\p{Emoji_Presentation}|\p{Emoji}️?)\s*(.*)/u);
   const emoji = emojiMatch?.[1] || '💬';
   const text = emojiMatch?.[2]?.trim() || trimmed || 'Busy';
-  if (!(await api.patch('/api/users/status', { emoji, text })).ok) throw new Error('The status could not be saved');
+  if (!(await api.patch('/api/users/status', { emoji, text, expires_at: null })).ok) throw new Error('The status could not be saved');
   return { emoji, text };
-}
-
-/**
- * Parse a "<duration> <text>" string and POST a reminder. Uses the same
- * parseReminderTime helper as the chat /remind command.
- */
-export async function createReminderFromArgs(
-  api: Api,
-  parseDuration: (input: string) => { ms: number; label: string } | null,
-  args: string,
-): Promise<{ ms: number; label: string; text: string }> {
-  const trimmed = args.trim();
-  const parts = trimmed.split(/\s+/);
-  const timeStr = parts[0] || '20m';
-  const text = parts.slice(1).join(' ') || 'Reminder';
-  const parsed = parseDuration(timeStr);
-  const ms = parsed?.ms || 20 * 60_000;
-  const label = parsed?.label || 'in 20m';
-  const remindAt = new Date(Date.now() + ms).toISOString();
-  const response = await api.post('/api/reminders', { content: text, remind_at: remindAt });
-  if (!response.ok) {
-    // A refusal (the workspace's reminder limit) says why, in the server's words.
-    const body = await response.json().catch(() => null) as { error?: unknown } | null;
-    throw new Error(body && typeof body.error === 'string' && body.error.trim() ? body.error : 'Failed to set reminder');
-  }
-  return { ms, label, text };
 }
 
 /**
