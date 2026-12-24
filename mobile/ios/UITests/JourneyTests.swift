@@ -401,6 +401,8 @@ final class JourneyTests: XCTestCase {
     @discardableResult
     private func sendAsColleague(_ text: String, mention: Bool = false) -> String {
         XCUIDevice.shared.press(.home)
+        // On a slow machine the page hears of it late. What it shows until then, Deft rightly does not send.
+        for _ in 1...30 where page()["seen"] as? String != "hidden" { Thread.sleep(forTimeInterval: 0.5) }
         Thread.sleep(forTimeInterval: 1.5)
         return helper("/__test/say", ["text": text, "mention": mention])["space"] as? String ?? "no room"
     }
