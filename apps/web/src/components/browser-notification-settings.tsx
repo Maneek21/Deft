@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { BellRing, Check, Monitor, Send, Trash2 } from 'lucide-react';
+import { BellRing, Check, Monitor, Send, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { appPushErrorText, appPushStatus, deftApp, enableAppPush, onAppPushChanged, refreshAppPush, removeAppDevice } from '@/lib/deft-app';
 import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
 type PushPreferences = {
@@ -75,7 +76,7 @@ function browserLabel() {
 const TIME_SIZE = `deft-input h-8 min-h-8! max-[720px]:h-11 max-[720px]:min-h-11! pointer-coarse:h-11 pointer-coarse:min-h-11! px-2! text-[13px] leading-none [color-scheme:light] dark:[color-scheme:dark] w-0 max-w-[7rem]! flex-1 sm:w-[7rem] sm:flex-none max-sm:[&::-webkit-calendar-picker-indicator]:hidden`;
 
 export function BrowserNotificationSettings() {
-  const { user, refreshUser } = useAuth();
+  const { user, org, refreshUser } = useAuth();
   const [preferences, setPreferences] = useState<PushPreferences>(DEFAULT_PUSH);
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
@@ -86,10 +87,13 @@ export function BrowserNotificationSettings() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
-  const supported = useMemo(() => typeof window !== 'undefined'
+  // Inside the Deft phone app the app takes the place of the browser's service worker (lib/deft-app.ts).
+  const app = useMemo(() => deftApp(), []);
+  const account = user && org ? `${user.id}:${org.id}` : null;
+  const supported = useMemo(() => app !== null || (typeof window !== 'undefined'
     && 'Notification' in window
     && 'serviceWorker' in navigator
-    && 'PushManager' in window, []);
+    && 'PushManager' in window), [app]);
 
   const loadStatus = async () => {
     const response = await api.get('/api/push/status');
@@ -99,6 +103,12 @@ export function BrowserNotificationSettings() {
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
     setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
+    if (app) {
+      const status = await appPushStatus(app, account, body.devices ?? []).catch(() => null);
+      if (status) setPermission(status.permission);
+      setCurrentDeviceId(status?.deviceId ?? null);
+      return;
+    }
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
 
@@ -114,9 +124,20 @@ export function BrowserNotificationSettings() {
   }, [user?.notification_preferences?.push]);
 
   useEffect(() => {
-    setPermission(supported ? Notification.permission : 'unsupported');
+    if (!app) setPermission(supported ? Notification.permission : 'unsupported');
     void loadStatus();
   }, [supported]);
+
+  useEffect(() => {
+    if (!app) return;
+    const stop = onAppPushChanged(() => {
+      void (account ? refreshAppPush(app, account) : Promise.resolve()).catch(() => undefined).then(loadStatus);
+    });
+    // Back from the phone's own settings, where the permission may have changed.
+    const shown = () => { if (!document.hidden) void loadStatus(); };
+    document.addEventListener('visibilitychange', shown);
+    return () => { stop?.(); document.removeEventListener('visibilitychange', shown); };
+  }, [app, account]);
 
   const savePreferences = async (next: PushPreferences) => {
     setPreferences(next);
@@ -156,6 +177,22 @@ export function BrowserNotificationSettings() {
     }
   };
 
+  const enableInApp = async () => {
+    if (!app || !account || !configured || !publicKey) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      await enableAppPush(app, account, publicKey);
+      await savePreferences({ ...preferences, enabled: true });
+      setMessage('Notifications enabled');
+    } catch (error) {
+      setMessage(appPushErrorText(error));
+    } finally {
+      await loadStatus().catch(() => undefined);
+      setBusy(false);
+    }
+  };
+
   const update = async (next: PushPreferences) => {
     setBusy(true);
     setMessage('');
@@ -173,6 +210,11 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
+    if (app && id === currentDeviceId) {
+      if (await removeAppDevice(app, id).catch(() => false)) await loadStatus();
+      setBusy(false);
+      return;
+    }
     const response = await api.delete(`/api/push/${id}`);
     if (response.ok) await loadStatus();
     setBusy(false);
@@ -195,7 +237,7 @@ export function BrowserNotificationSettings() {
             <BellRing size={17} />
           </div>
           <div>
-            <h4 className="text-[13px] font-semibold text-[var(--on-surface)]">Browser notifications</h4>
+            <h4 className="text-[13px] font-semibold text-[var(--on-surface)]">{app ? 'Phone notifications' : 'Browser notifications'}</h4>
             <p className="mt-0.5 text-[11px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
               Only time-sensitive work leaves Deft. Every alert opens the source item.
             </p>
@@ -206,15 +248,17 @@ export function BrowserNotificationSettings() {
             <Check size={13} /> Enabled
           </span>
         ) : (
-          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} aria-busy={busy || undefined} className="deft-btn deft-btn-primary">
+          <button type="button" onClick={app ? enableInApp : enable} disabled={busy || !supported || !configured || permission === 'denied'} aria-busy={busy || undefined} className="deft-btn deft-btn-primary">
             <BellRing size={13} /> Enable
           </button>
         )}
       </div>
 
       {!supported && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>This browser does not support Web Push.</p>}
-      {supported && !configured && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>Your Deft administrator has not configured browser notifications yet.</p>}
-      {supported && configured && permission === 'denied' && <p className="text-[11px]" style={{ color: 'var(--danger)' }}>Notifications are blocked in browser settings. Allow them there, then reload this page.</p>}
+      {supported && !configured && <p className="text-[11px]" style={{ color: 'var(--status-review-fg)' }}>Your Deft administrator has not configured {app ? 'notifications' : 'browser notifications'} yet.</p>}
+      {supported && configured && permission === 'denied' && <p className="text-[11px]" style={{ color: 'var(--danger)' }}>{app
+        ? 'Notifications are off for Deft in this phone’s settings. Allow them there, then come back.'
+        : 'Notifications are blocked in browser settings. Allow them there, then reload this page.'}</p>}
 
       {preferences.enabled && (
         <>
@@ -253,7 +297,7 @@ export function BrowserNotificationSettings() {
           <div className="space-y-2">
             {devices.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-3 text-[12px]">
-                <span className="inline-flex min-w-0 items-center gap-2" style={{ color: 'var(--on-surface-variant)' }}><Monitor size={13} /><span className="truncate">{device.device_name || 'Browser device'}</span></span>
+                <span className="inline-flex min-w-0 items-center gap-2" style={{ color: 'var(--on-surface-variant)' }}>{/ app$/.test(device.device_name ?? '') ? <Smartphone size={13} /> : <Monitor size={13} />}<span className="truncate">{device.device_name || 'Browser device'}</span></span>
                 <button type="button" onClick={() => void removeDevice(device.id)} disabled={busy} aria-label="Remove device" className="deft-icon-button shrink-0"><Trash2 size={13} /></button>
               </div>
             ))}
@@ -264,7 +308,8 @@ export function BrowserNotificationSettings() {
           </div>
         </>
       )}
-      {message && <p className="text-[11px]" style={{ color: message.includes('Could not') || message.includes('blocked') ? 'var(--danger)' : 'var(--on-surface-variant)' }}>{message}</p>}
+      {/* In the app a refused permission has its own line above. */}
+      {message && !(app && permission === 'denied') && <p className="text-[11px]" style={{ color: message.includes('Could not') || message.includes('blocked') ? 'var(--danger)' : 'var(--on-surface-variant)' }}>{message}</p>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
+import { api, readStoredAccessToken, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -16,6 +16,7 @@ import { signupRequestBody } from './setup-link';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
+import { deftApp, forgetAppDevice } from './deft-app';
 
 type NotificationPreferences = {
   keywords: string[];
@@ -558,6 +559,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setQuietRetryMs(null);
     clearEnrolToken();
     const refreshToken = localStorage.getItem('deft-refresh-token');
+    const app = deftApp();
+    const accessToken = app ? readStoredAccessToken() : null;
     authGeneration.current.advance();
     sessionCacheEpoch.current += 1;
     api.clearTokens();
@@ -567,6 +570,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setOrg(null);
     setPaused(null);
     router.replace(options.destination ?? '/login');
+    // The page is signed out by now. In the phone app the session's last request removes this device, for a few
+    // seconds at most, before the server ends the session.
+    if (app) await forgetAppDevice(app, { accessToken, refreshToken });
     if (refreshToken && options.revokeServer !== false) {
       await revokeWebSessionBestEffort(refreshToken);
     }

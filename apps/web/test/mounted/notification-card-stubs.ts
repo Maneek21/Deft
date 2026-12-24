@@ -23,8 +23,12 @@ export const api = {
   delete: async () => json({}),
 };
 
+// Read by lib/deft-app.ts, only inside the phone app.
+export const readStoredAccessToken = () => null;
+export const isSameWebSession = () => true;
+
 export function useAuth() {
-  return { user: { notification_preferences: { push: state().push } }, refreshUser: async () => undefined };
+  return { user: { id: 'u1', notification_preferences: { push: state().push } }, org: { id: 'o1' }, refreshUser: async () => undefined };
 }
 
 export async function activePushRegistration() {
