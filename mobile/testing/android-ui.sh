@@ -5,8 +5,19 @@ APP="$1"; TESTS="$2"; OUT="$3"
 cd "$(dirname "$0")/../.."
 mkdir -p "$OUT/screens"
 command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; } > "$OUT/apt.log" 2>&1 || tail -3 "$OUT/apt.log"
-adb reverse tcp:4010 tcp:4010
-adb reverse tcp:4020 tcp:4020
+# The relay's made-up name leads the phone to this machine, and the phone trusts the authority made for it.
+export RELAY_HOST=push.deft-phone.test TLS="${RUNNER_TEMP:-/tmp}/deft-phone-tls"
+mobile/testing/stack.sh network || exit 1
+adb root > /dev/null; sleep 3; adb wait-for-device
+for port in 4010 4020 443 4443; do adb reverse "tcp:$port" "tcp:$port" > /dev/null || { echo "::error title=emulator::port $port does not lead here"; exit 1; }; done
+adb push "$TLS/ca.pem" /data/local/tmp/ca.pem > /dev/null
+adb shell "set -e
+  own=/data/misc/user/0/cacerts-added; name=\$own/$(openssl x509 -subject_hash_old -noout -in "$TLS/ca.pem").0
+  mkdir -p \$own; cp /data/local/tmp/ca.pem \$name; chmod 755 \$own; chmod 644 \$name; chown -R system:system \$own; restorecon -R \$own
+  cp /system/etc/hosts /data/local/tmp/hosts; echo '127.0.0.1 $RELAY_HOST' >> /data/local/tmp/hosts
+  chmod 644 /data/local/tmp/hosts; chcon u:object_r:system_file:s0 /data/local/tmp/hosts
+  mount --bind /data/local/tmp/hosts /system/etc/hosts" || { echo "::error title=emulator::the relay's name or certificate could not be set"; exit 1; }
+adb shell ping -c 1 -W 2 "$RELAY_HOST" | head -1
 adb install -r -t "$APP" && adb install -r -t "$TESTS" || exit 1
 adb shell settings put secure show_ime_with_hard_keyboard 1
 # On a phone that has only just started, "isn't responding" about some system app can lie over everything.

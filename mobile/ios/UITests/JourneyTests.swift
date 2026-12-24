@@ -27,6 +27,9 @@ final class JourneyTests: XCTestCase {
         picture("02-not-a-deft-server")
         connect("http://localhost:4999")
         find(text(app, "does not answer"))
+        connect("https://localhost:4443") // Its certificate is one nobody trusts.
+        find(text(app, "localhost:4443 has no secure connection, so Deft did not open it."))
+        picture("02b-certificate-not-trusted")
     }
 
     func test02SignIn() {
@@ -34,6 +37,9 @@ final class JourneyTests: XCTestCase {
         connect(server)
         find(text(app, "Sign in to your workspace"), 60)
         find(app.buttons["Change address"])
+        findOnPage("License & source") // The last line of the page: what is not there now does not come any more.
+        XCTAssertFalse(text(app, "Sign up").exists, "a phone app offers no way to sign up")
+        XCTAssertFalse(text(app, "have an account").exists)
         picture("03-sign-in")
         signIn()
         picture("04-signed-in")
@@ -52,7 +58,10 @@ final class JourneyTests: XCTestCase {
         app.activate()
         find(app.webViews.buttons["Test bad key"]).tap()
         waitForPage("BAD_PARAMS") { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
-        find(app.webViews.buttons["Test alerts on"]).tap()
+        openCard()
+        XCTAssertEqual(devices(), 0, "off at first")
+        picture("04b-card-before")
+        reachOnPage(app.webViews.buttons["Enable"]).tap()
         let allow = phone.buttons["Allow"]
         if allow.waitForExistence(timeout: 10) {
             picture("05-permission")
@@ -60,10 +69,27 @@ final class JourneyTests: XCTestCase {
         }
         let state = waitForPage("a subscription") { self.subscription($0) != nil }
         XCTAssertEqual((state["push"] as? [String: Any])?["permission"] as? String, "granted")
+        findOnPage("Enabled")
+        findOnPage("iPhone app")
+        picture("05b-card-after")
         let device = (seen()["devices"] as? [[String: Any]])?.last
         XCTAssertEqual(device?["platform"] as? String, "apns")
-        XCTAssertEqual(device?["token"] as? String, "ui-test-token")
+        XCTAssertNotNil((device?["token"] as? String)?.range(of: "^[0-9a-f]{64}$", options: .regularExpression), "the token's shape")
         XCTAssertEqual(device?["sandbox"] as? Bool, true)
+        XCTAssertEqual(devices(), 1, "Deft knows this phone")
+    }
+
+    func test04bOffAndOnAgainInTheCard() {
+        app.activate()
+        let first = subscription(page())
+        reachOnPage(app.webViews.buttons["Remove device"]).tap()
+        waitForPage("no subscription") { $0["push"] is [String: Any] && self.subscription($0) == nil }
+        wait("Deft to forget this phone") { self.devices() == 0 ? true : nil }
+        reachOnPage(app.webViews.buttons["Enable"], up: true).tap()
+        let second = subscription(waitForPage("a subscription") { self.subscription($0) != nil })
+        wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
+        assertNewKeys(first, second)
+        findOnPage("Enabled")
     }
 
     func test05SendAMessageWithTheKeyboardOpen() {
@@ -88,29 +114,38 @@ final class JourneyTests: XCTestCase {
         picture("07-message-sent")
     }
 
-    func test06TapANotification() {
-        app.activate()
-        push("The oven is ready", url: "/inbox?lane=needs_you", tag: "tap")
+    func test06TapANotificationWithTheAppInTheBackground() {
+        let space = say("The oven is ready")
         XCUIDevice.shared.press(.home)
         let shown = find(notification("The oven is ready"), 20)
+        find(notification("Sam Example"))
         Thread.sleep(forTimeInterval: 0.7) // It slides in.
         picture("08-notification")
         shown.tap()
-        waitForPage("the inbox") { self.path($0).hasPrefix("/inbox") }
-        findOnPage("Nothing is waiting on you.")
+        conversation(space, "The oven is ready")
         picture("09-after-the-tap")
     }
 
+    func test06bTapAMentionWithTheAppOpen() {
+        let space = say("Is the rye ready?", mention: true)
+        let shown = find(notification("Is the rye ready?"), 20)
+        find(notification("Sam Example in #general"))
+        XCTAssertEqual(app.state, .runningForeground)
+        Thread.sleep(forTimeInterval: 0.7)
+        picture("09b-mention")
+        shown.tap()
+        conversation(space, "Is the rye ready?")
+        picture("09c-after-the-tap-on-a-mention")
+    }
+
     func test07TapANotificationFromAColdStart() {
-        app.activate()
-        push("Order for Saturday", url: "/settings/profile", tag: "cold")
+        let space = say("Order for Saturday")
         let before = documents().count
         app.terminate()
         XCTAssertEqual(app.state, .notRunning)
         find(notification("Order for Saturday"), 20).tap()
-        waitForPage("the profile page") { self.path($0).hasPrefix("/settings/profile") }
-        findOnPage("Work identity")
-        XCTAssertEqual(Array(documents().dropFirst(before)), ["/settings/profile"], "no other page was loaded first")
+        conversation(space, "Order for Saturday")
+        XCTAssertEqual(Array(documents().dropFirst(before)), ["/chat"], "no other page was loaded first")
         picture("10-after-a-cold-start")
         XCTAssertNotNil(subscription(page()), "still signed in and subscribed")
     }
@@ -188,10 +223,23 @@ final class JourneyTests: XCTestCase {
         waitForPage("afterprint") { $0["printed"] as? [String] == ["beforeprint", "afterprint"] }
     }
 
+    func test13bPrintOneItem() {
+        app.activate()
+        openPage("/dashboard")
+        let before = (page()["printed"] as? [String])?.count ?? 0
+        find(app.webViews.buttons["Test print item"], 30).tap()
+        waitForPage("beforeprint") { ($0["printed"] as? [String])?.count == before + 1 }
+        find(text(app, "Printer"), 30)
+        Thread.sleep(forTimeInterval: 3)
+        picture("16b-print-one-item")
+        close()
+        waitForPage("afterprint") { ($0["printed"] as? [String])?.count == before + 2 }
+    }
+
     func test14Landscape() {
         app.activate()
         openPage("/inbox")
-        findOnPage("Nothing is waiting on you.")
+        findOnPage("The oven is ready")
         turn(.landscapeLeft)
         picture("17-landscape")
         turn(.portrait)
@@ -233,8 +281,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test17SignOut() {
-        app.activate()
-        push("Shown before signing out", url: "/", tag: "last")
+        say("Shown before signing out")
         XCUIDevice.shared.press(.home)
         find(notification("Shown before signing out"), 20)
         Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
@@ -253,25 +300,46 @@ final class JourneyTests: XCTestCase {
         setDark(false)
         openNotificationCentre()
         XCTAssertFalse(notification("Shown before signing out").waitForExistence(timeout: 3), "shown notifications are gone")
-        // The server may not know yet. iOS shows what Apple still delivers, but without keys nobody can read it.
+        XCTAssertEqual(devices(), 0, "Deft has forgotten this phone")
+        let sent = messages()
+        sendAsColleague("Sent after signing out")
+        Thread.sleep(forTimeInterval: 16) // Deft waits 10 seconds before it sends a message to a phone.
+        XCTAssertEqual(messages(), sent, "Deft sent nothing")
+        XCTAssertFalse(notification("Sent after signing out").exists)
+        // One was on its way already. iOS shows what Apple still delivers, but without keys nobody can read it.
         app.activate()
-        push("Sent after signing out", url: "/", tag: "after")
+        push("On its way while signing out", url: "/", tag: "after")
         XCUIDevice.shared.press(.home)
-        XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 12))
+        XCTAssertFalse(notification("On its way while signing out").waitForExistence(timeout: 12))
     }
 
-    func test18NewKeysAfterSigningInAgain() {
+    func test18OnAgainAfterSigningIn() {
         app.activate()
         find(text(app, "Sign in to your workspace"), 30)
         signIn()
-        find(app.webViews.buttons["Test alerts on"]).tap()
-        waitForPage("a subscription") { self.subscription($0) != nil }
-        let all = seen()["subscriptions"] as? [[String: Any]] ?? []
-        XCTAssertGreaterThan(all.count, 1)
-        XCTAssertNotEqual(all.first?["endpoint"] as? String, all.last?["endpoint"] as? String)
-        let first = all.first?["keys"] as? [String: String], last = all.last?["keys"] as? [String: String]
-        XCTAssertNotEqual(first?["p256dh"], last?["p256dh"])
-        XCTAssertNotEqual(first?["auth"], last?["auth"])
+        let first = (seen()["subscriptions"] as? [[String: Any]])?.last
+        openCard()
+        reachOnPage(app.webViews.buttons["Enable"]).tap()
+        assertNewKeys(first, subscription(waitForPage("a subscription") { self.subscription($0) != nil }))
+        wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
+        say("Back at the counter")
+        XCUIDevice.shared.press(.home)
+        find(notification("Back at the counter"), 20)
+        Thread.sleep(forTimeInterval: 0.7)
+        picture("23b-notification-after-signing-in-again")
+    }
+
+    func test18bDeftForgetsAPhoneThatIsGone() {
+        XCTAssertEqual(devices(), 1)
+        helper("/__test/gone", [:])
+        sendAsColleague("To a phone that is gone")
+        wait("Deft to forget this phone", 60) { self.devices() == 0 ? true : nil }
+        app.activate()
+        openPage("/dashboard")
+        openCard()
+        find(app.webViews.buttons["Enable"])
+        XCTAssertFalse(text(app.webViews.firstMatch, "iPhone app").exists)
+        picture("23c-card-after-the-phone-was-gone")
     }
 
     func test19ANewAddressClearsAll() {
@@ -313,6 +381,82 @@ final class JourneyTests: XCTestCase {
     }
 
     // ---- Tools
+
+    /// The colleague writes while the app is in the background: Deft sends nothing to a phone whose page shows the
+    /// message itself. Gives the room.
+    @discardableResult
+    private func sendAsColleague(_ text: String, mention: Bool = false) -> String {
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1.5)
+        return helper("/__test/say", ["text": text, "mention": mention])["space"] as? String ?? "no room"
+    }
+
+    /// The same, and what Deft sends arrives with the app in front, where it is read (`readInSimulator`) and shown 6
+    /// seconds later. Until then the stand-in for Apple keeps it.
+    @discardableResult
+    private func say(_ text: String, mention: Bool = false) -> String {
+        let before = messages()
+        let space = sendAsColleague(text, mention: mention)
+        wait("Deft's message at Apple; relay: \(seen()["relay"] ?? "")", 60) { self.messages() > before ? true : nil }
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+        deliver()
+        return space
+    }
+
+    private func deliver() {
+        let answer = helper("/__test/deliver", [:])
+        XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    private func conversation(_ space: String, _ part: String) {
+        waitForPage("the conversation") { self.path($0).hasPrefix("/chat?") && self.path($0).contains(space) }
+        findOnPage(part)
+    }
+
+    /// How many messages Apple got from the relay.
+    private func messages() -> Int { (seen()["messages"] as? [Any])?.count ?? -1 }
+
+    /// How many devices Deft itself knows for this person.
+    private func devices() -> Int { (helper("/__test/account")["devices"] as? [Any])?.count ?? -1 }
+
+    private func assertNewKeys(_ first: [String: Any]?, _ second: [String: Any]?, line: UInt = #line) {
+        XCTAssertNotNil(first?["endpoint"], line: line)
+        XCTAssertNotEqual(first?["endpoint"] as? String, second?["endpoint"] as? String, line: line)
+        let old = first?["keys"] as? [String: String], new = second?["keys"] as? [String: String]
+        for key in ["p256dh", "auth"] {
+            XCTAssertNotNil(new?[key], line: line)
+            XCTAssertNotEqual(old?[key], new?[key], line: line)
+        }
+    }
+
+    /// The web app's own card for notifications, in the person's settings.
+    private func openCard() {
+        openPage("/settings/profile")
+        findOnPage("Work identity")
+        let tab = NSPredicate(format: "label == 'Availability & notifications'")
+        find(app.webViews.descendants(matching: .any).matching(tab).firstMatch).tap()
+        let heading = text(app.webViews.firstMatch, "Phone notifications")
+        reachOnPage(heading)
+        for _ in 1...3 where heading.frame.minY > app.frame.height * 0.4 { scroll(up: false) }
+    }
+
+    /// Scrolls the page until the whole of something can be seen and touched.
+    @discardableResult
+    private func reachOnPage(_ element: XCUIElement, up: Bool = false, line: UInt = #line) -> XCUIElement {
+        find(element, line: line)
+        let page = app.frame.insetBy(dx: 0, dy: 130)
+        for _ in 1...20 where !page.contains(element.frame) { scroll(up: up) }
+        XCTAssertTrue(page.contains(element.frame), "\(element) at \(element.frame) in \(page)", line: line)
+        return element
+    }
+
+    private func scroll(up: Bool) {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.3)))
+        Thread.sleep(forTimeInterval: 0.7)
+    }
 
     private func documents() -> [String] { seen()["documents"] as? [String] ?? [] }
 
@@ -438,12 +582,12 @@ final class JourneyTests: XCTestCase {
         waitForPage(path) { self.path($0).hasPrefix(path) }
     }
 
-    /// Sends it while the app is in front: it is read there and shown 6 seconds later (`readInSimulator`).
+    /// What Deft itself never sends, to the same relay. The app is in front, so it is read there and shown 6 seconds later.
     private func push(_ body: String, url: String, tag: String, damaged: Bool = false) {
         let payload = ["title": "Robin Example", "body": body, "url": url, "tag": tag]
         let answer = helper("/__test/push", ["payload": payload, "damaged": damaged])
         XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
-        Thread.sleep(forTimeInterval: 1.5)
+        deliver()
     }
 
     @discardableResult

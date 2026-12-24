@@ -22,7 +22,8 @@ interface NotificationPermission {
 
 /** What else the page can ask of the screen. Called on the main thread. */
 interface PageRequests {
-    fun print()
+    /** [closed] is called when the print panel is gone, or at once when there is none. */
+    fun print(closed: () -> Unit)
     fun received(file: PageFile)
     fun refused(tooLarge: Boolean)
 }
@@ -92,10 +93,7 @@ class Bridge(
                 push.disable()
                 answer(JSONObject())
             }
-            "print" -> {
-                requests.print()
-                answer(JSONObject())
-            }
+            "print" -> requests.print { answer(JSONObject()) }
             "file.begin", "file.piece", "file.end" -> {
                 val params = call.optJSONObject("params") ?: JSONObject()
                 fileWork.execute {
@@ -155,7 +153,20 @@ class Bridge(
                 native.postMessage(text);
               });
 
-              window.print = () => { call('print').catch(() => {}); };
+              // A browser stops the page while its print panel is open; here the page runs on, and hears `afterprint`
+              // when the panel is closed. The web view sends both of its own each time it lays out the pages, which is
+              // long before that and more than once: the page hears ours.
+              let printing = false;
+              for (const name of ['beforeprint', 'afterprint']) {
+                window.addEventListener(name, (event) => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+              }
+              window.print = () => {
+                if (printing) return;
+                printing = true;
+                window.dispatchEvent(new Event('beforeprint'));
+                const done = () => { printing = false; window.dispatchEvent(new Event('afterprint')); };
+                call('print').then(done, done);
+              };
 
               // Files the page made itself are `blob:` links, which no other app can read and a web view does not save.
               // They are often withdrawn right after the click, so the file behind each link is remembered while it is valid.

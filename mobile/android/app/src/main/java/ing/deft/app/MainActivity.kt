@@ -14,6 +14,11 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
 import android.print.PrintJob
 import android.print.PrintJobInfo
 import android.print.PrintManager
@@ -484,10 +489,18 @@ class MainActivity : ComponentActivity() {
         signInBar.isVisible = path == "/login" && screen == Screen.PAGE && !failed && !keyboardShown
     }
 
-    /** The strips behind the clock and the navigation bar take the page's own colour, light or dark. */
+    /**
+     * The strips behind the clock and the navigation bar take the page's own colour, light or dark. Some pages, sign-in
+     * for one, lay a colour of their own over the page's background, so it is the one at the top that counts. A page
+     * inside the web app is drawn some time after its address changed, so it is looked at a few times.
+     */
     private fun readColours() {
-        val script = "[document.body, document.documentElement].map((element) => element ? getComputedStyle(element).backgroundColor : '').join('|')"
-        web?.evaluateJavascript(script) { text ->
+        root.removeCallbacks(lookAtPage)
+        listOf(0L, 300L, 1000L, 3000L).forEach { root.postDelayed(lookAtPage, it) }
+    }
+
+    private val lookAtPage = Runnable {
+        web?.evaluateJavascript(COLOURS_AT_THE_TOP) { text ->
             val colour = opaqueColour(*(text ?: "").trim('"').split('|').toTypedArray()) ?: return@evaluateJavascript
             if (screen == Screen.PAGE) colourEdges(colour)
         }
@@ -524,7 +537,7 @@ class MainActivity : ComponentActivity() {
             if (typing) addressField.requestFocus()
         }
         // The page redraws itself for dark or light.
-        web?.postDelayed({ readColours() }, 300)
+        readColours()
     }
 
     private fun textSize() = (resources.configuration.fontScale * 100).toInt()
@@ -701,12 +714,16 @@ class MainActivity : ComponentActivity() {
     private val requests = object : PageRequests {
         private var printing: PrintJob? = null
 
-        override fun print() {
-            val view = web ?: return
-            if (!started || printing?.info?.state == PrintJobInfo.STATE_CREATED) return
+        override fun print(closed: () -> Unit) {
+            val view = web
+            if (view == null || !started || printing?.info?.state == PrintJobInfo.STATE_CREATED) return closed()
             val name = cleanFileName(view.title, getString(R.string.app_name))
-            val printer = getSystemService(PrintManager::class.java) ?: return say(R.string.print_failed)
-            printing = printer.print(name, view.createPrintDocumentAdapter(name), null)
+            val printer = getSystemService(PrintManager::class.java)
+            if (printer == null) {
+                say(R.string.print_failed)
+                return closed()
+            }
+            printing = printer.print(name, PagePrint(view.createPrintDocumentAdapter(name), closed), null)
         }
 
         override fun received(file: PageFile) {
@@ -717,6 +734,22 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun refused(tooLarge: Boolean) = if (tooLarge) say(R.string.file_too_large, PageFiles.LIMIT_MB) else say(R.string.file_failed)
+    }
+
+    /** The web view's own pages for the printer, and word of when Android no longer needs them. */
+    private class PagePrint(private val pages: PrintDocumentAdapter, private val closed: () -> Unit) : PrintDocumentAdapter() {
+        override fun onStart() = pages.onStart()
+
+        override fun onLayout(old: PrintAttributes?, new: PrintAttributes, cancel: CancellationSignal, answer: LayoutResultCallback, extras: Bundle?) =
+            pages.onLayout(old, new, cancel, answer, extras)
+
+        override fun onWrite(wanted: Array<out PageRange>, to: ParcelFileDescriptor, cancel: CancellationSignal, answer: WriteResultCallback) =
+            pages.onWrite(wanted, to, cancel, answer)
+
+        override fun onFinish() {
+            pages.onFinish()
+            closed()
+        }
     }
 
     private fun showElsewhere(page: PageFile) {
@@ -781,6 +814,10 @@ class MainActivity : ComponentActivity() {
     private fun deleteReceived(file: File) = deft.fileWork.execute { file.parentFile?.deleteRecursively() }
 
     private companion object {
+        /** Everything under the middle of the page's top edge, the uppermost first, then the page itself. */
+        const val COLOURS_AT_THE_TOP = "[...document.elementsFromPoint(innerWidth / 2, 1), document.body, document.documentElement]" +
+            ".map((element) => element ? getComputedStyle(element).backgroundColor : '').join('|')"
+
         const val CHANGE_ADDRESS = "ing.deft.app.CHANGE_ADDRESS"
 
         /** Folders in the cache; res/xml/photos.xml names them too. */

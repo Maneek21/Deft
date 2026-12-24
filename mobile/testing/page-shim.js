@@ -1,16 +1,11 @@
-// Test use only, put into each page by helper.mjs. It plays the web app's part of mobile/CONTRACT.md until the
-// web app does it itself, and tells the helper what the page sees, so a test can check it from outside.
+// Test use only, put into each page by helper.mjs. It tells the helper what the page sees, so a test can check it from
+// outside, and has buttons for what no page of an empty workspace offers. Notifications are the web app's own.
 (() => {
   if (window.top !== window) return;
   const post = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
   let error = null;
   let pushState = null;
 
-  const subscribe = async () => {
-    const { applicationServerKey } = await (await fetch('/__test/setup')).json();
-    const { subscription } = await window.deftApp.call('push.enable', { applicationServerKey });
-    await post('/__test/subscription', subscription);
-  };
   const run = async (work) => {
     error = null;
     try { await work(); } catch (reason) { error = { code: reason?.code ?? null, message: reason?.message ?? String(reason) }; }
@@ -21,16 +16,6 @@
     pushState = await window.deftApp.call('push.state').catch((reason) => ({ error: reason?.code }));
   };
 
-  // The web app's sign-out: the device is forgotten whether or not the server answered.
-  const realFetch = window.fetch.bind(window);
-  window.fetch = (input, init) => {
-    const url = typeof input === 'string' ? input : input?.url ?? String(input);
-    const answer = realFetch(input, init);
-    if (window.deftApp && url.endsWith('/api/auth/logout')) void run(() => window.deftApp.call('push.disable'));
-    return answer;
-  };
-  window.addEventListener('deft-app:push-changed', () => { void run(subscribe); });
-
   const button = (label, top, work) => {
     const element = document.createElement('button');
     element.textContent = label;
@@ -40,10 +25,20 @@
     document.body.appendChild(element);
     return element;
   };
-  // Files and printing as the web app does them. The iPhone's journey uses these.
-  let files = 0; // how often the button was really pressed
+  // The events a page hears around printing, as in a browser.
   const printed = [];
   for (const name of ['beforeprint', 'afterprint']) addEventListener(name, () => printed.push(name));
+  // One item, by the web app's own function for it.
+  const printItem = async () => {
+    if (!window.printTestItem) await new Promise((done) => {
+      document.head.append(Object.assign(document.createElement('script'), { src: '/__test/print-item.js', onload: done }));
+    });
+    window.printTestItem({ format: 'html', content: '<table><tr><th>Loaf</th><th>Price</th></tr><tr><td>Rye</td><td>4.50</td></tr></table>' }, 'Price list',
+      [{ label: 'From', value: 'Example Bakery' }]);
+  };
+
+  // Files as the web app makes them. The iPhone's journey uses these.
+  let files = 0; // how often the button was really pressed
   const moreButtons = () => [
     button('Test file', 300, () => {
       const url = URL.createObjectURL(new Blob(['2 loaves of rye\n1 sourdough\n'], { type: 'text/plain' }));
@@ -56,6 +51,7 @@
     }),
     button('Test print', 340, () => window.print()),
     linkFrame(380),
+    button('Test print item', 430, () => void printItem()),
   ];
   // The person's own tap on a link in a frame.
   const linkFrame = (top) => {
@@ -67,9 +63,6 @@
     return frame;
   };
   // What the Android app adds to its web view: files the page made, printing, and choosing a picture.
-  const prints = { before: 0, after: 0 };
-  addEventListener('beforeprint', () => { prints.before += 1; });
-  addEventListener('afterprint', () => { prints.after += 1; });
   let chosen = null;
   const madeFile = (text, set) => { // As Deft does it: a link that is never in the page, withdrawn at once.
     const link = document.createElement('a');
@@ -100,6 +93,7 @@
       input.onchange = () => { chosen = { type: input.files[0]?.type, size: input.files[0]?.size }; };
       input.click();
     }),
+    button('Test print item', 540, () => void printItem()),
   ];
 
   let shown = [];
@@ -108,7 +102,6 @@
     const wanted = Boolean(window.deftApp) && location.pathname === '/dashboard';
     if (wanted && !shown.some((element) => element.isConnected)) {
       shown = [
-        button('Test alerts on', 180, () => run(subscribe)),
         button('Test bad key', 220, () => run(() => window.deftApp.call('push.enable', { applicationServerKey: 'AAAA' }))),
         button('Test other site', 260, () => { location.href = '/__test/away'; }),
         ...(window.deftApp.platform === 'android' ? androidButtons() : []),
@@ -156,7 +149,7 @@
       printed,
       files,
       error,
-      ...(window.deftApp?.platform === 'android' ? { prints, chosen, loaded: performance.timeOrigin } : {}),
+      ...(window.deftApp?.platform === 'android' ? { chosen, loaded: performance.timeOrigin } : {}),
     };
     const text = JSON.stringify(now);
     if (text !== last) { last = text; void post('/__test/page', now); }
@@ -169,6 +162,7 @@
     void readState();
     if (window.deftApp) probeFrame();
     setInterval(report, 400);
+    setInterval(readState, 1000);
     setInterval(follow, 1000);
   });
 })();

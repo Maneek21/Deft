@@ -59,13 +59,22 @@ class JourneyTest {
         picture("02-not-a-deft-server")
         connectTo("http://localhost:4999")
         find(By.textContains("does not answer"))
+        connectTo("https://localhost:4443") // Its certificate is one nobody trusts.
+        find(By.text("localhost:4443 has no secure connection, so Deft did not open it."))
+        hideKeyboard()
+        picture("02b-certificate-not-trusted")
     }
 
     @Test fun a02_signIn() {
         connectTo(SERVER)
         find(By.textContains("Sign in to your workspace"), 60)
         find(By.text("Change address"))
+        content("License & source") // The last line of the page: what is not there now does not come any more.
+        assertFalse("a phone app offers no way to sign up", device.hasObject(By.textContains("Sign up")))
+        assertFalse(device.hasObject(By.textContains("have an account")))
         picture("03-sign-in")
+        val page = find(By.clazz("android.webkit.WebView").pkg(APP)).visibleBounds
+        assertEquals("the strip behind the clock is as the page", colourAt(page.width() / 3, page.top + 20), colourAt(page.width() / 3, page.top / 2))
         val fields = device.wait(Until.findObjects(By.clazz("android.widget.EditText")), 10_000)
         type(fields[0], PERSON)
         val password = device.findObjects(By.clazz("android.widget.EditText"))[1]
@@ -97,12 +106,31 @@ class JourneyTest {
     @Test fun a04_turnOnNotifications() {
         find(By.text("Test bad key")).click()
         waitForPage("BAD_PARAMS") { it.optJSONObject("error")?.optString("code") == "BAD_PARAMS" }
-        find(By.text("Test alerts on")).click()
-        val state = waitForPage("a subscription") { it.optJSONObject("push")?.optJSONObject("subscription") != null }
+        openCard()
+        assertEquals("off at first", 0, devices())
+        picture("05b-card-before")
+        bring(By.text("Enable")).click()
+        val state = waitForPage("a subscription") { subscription(it) != null }
         assertEquals("granted", state.getJSONObject("push").getString("permission"))
+        content("Enabled")
+        content("Android app")
+        picture("05c-card-after")
         val device = seen().getJSONArray("devices").let { it.getJSONObject(it.length() - 1) }
         assertEquals("fcm", device.getString("platform"))
-        assertEquals("ui-test-token", device.getString("token"))
+        assertTrue("the token's shape: ${device.getString("token")}", Regex("[A-Za-z0-9_-]{22}:APA91b[A-Za-z0-9_-]{134}").matches(device.getString("token")))
+        assertEquals("Deft knows this phone", 1, devices())
+    }
+
+    @Test fun a04b_offAndOnAgainInTheCard() {
+        val first = subscription(page())!!
+        bring(By.text("Remove device")).click()
+        waitForPage("no subscription") { it.optJSONObject("push")?.isNull("subscription") == true }
+        waitFor("Deft to forget this phone") { (devices() == 0).takeIf { it } }
+        bring(By.text("Enable"), Direction.UP).click()
+        val second = subscription(waitForPage("a subscription") { subscription(it) != null })!!
+        waitFor("Deft to know this phone") { (devices() == 1).takeIf { it } }
+        assertNewKeys(first, second)
+        content("Enabled")
     }
 
     @Test fun a05_sendAMessageWithTheKeyboardOpen() {
@@ -126,28 +154,37 @@ class JourneyTest {
         hideKeyboard()
     }
 
-    @Test fun a06_tapANotification() {
-        device.pressHome()
-        push("Robin Example", "The oven is ready", "/inbox?lane=needs_you", "tap")
+    @Test fun a06_tapANotificationWithTheAppInTheBackground() {
+        val space = say("The oven is ready")
         device.openNotification()
-        find(By.text("Robin Example"))
+        find(By.text("Sam Example"))
         picture("08-notification")
         find(By.text("The oven is ready")).click()
-        waitForPage("the inbox") { it.getString("path").startsWith("/inbox") }
-        content("Needs you")
+        conversation(space, "The oven is ready")
         picture("09-after-the-tap")
+    }
+
+    @Test fun a06b_tapAMentionWithTheAppOpen() {
+        val space = say("Is the rye ready?", mention = true)
+        start()
+        waitFor("the app in front") { (device.currentPackageName == APP).takeIf { it } }
+        device.openNotification()
+        find(By.text("Sam Example in #general"))
+        picture("09b-mention")
+        find(By.textContains("Is the rye ready?").pkg("com.android.systemui")).click()
+        conversation(space, "Is the rye ready?")
+        picture("09c-after-the-tap-on-a-mention")
     }
 
     @Test fun a07_tapANotificationFromAColdStart() {
         stop()
-        push("Robin Example", "Order for Saturday", "/settings/profile", "cold")
+        val space = say("Order for Saturday")
         stop()
         device.openNotification()
         find(By.text("Order for Saturday")).click()
-        waitForPage("the profile page") { it.getString("path").startsWith("/settings/profile") }
-        content("Shape how teammates understand")
+        conversation(space, "Order for Saturday")
         picture("10-after-a-cold-start")
-        assertTrue("still signed in and subscribed", page().getJSONObject("push").optJSONObject("subscription") != null)
+        assertTrue("still signed in and subscribed", subscription(page()) != null)
     }
 
     @Test fun a08_aNotificationCannotLeaveTheServer() {
@@ -246,13 +283,23 @@ class JourneyTest {
         start()
         find(By.text("Test print")).click()
         waitFor("the print panel") { device.findObject(By.pkg("com.android.printspooler")) }
-        waitFor("a preview") { seen().getJSONObject("page").getJSONObject("prints").takeIf { it.getInt("before") > 0 && it.getInt("after") > 0 } }
-        Thread.sleep(3000)
+        Thread.sleep(4000)
         picture("14d-print-panel")
-        waitFor("the page again") {
-            device.pressBack()
-            device.wait(Until.findObject(By.text("Test print").pkg(APP)), 2000)
-        }
+        assertEquals("the page waits for the panel", listOf("beforeprint"), printed())
+        backToThePage("Test print")
+        waitFor("afterprint") { (printed() == listOf("beforeprint", "afterprint")).takeIf { it } }
+    }
+
+    @Test fun a12da_printOneItem() {
+        start()
+        val before = printed().size
+        find(By.text("Test print item")).click()
+        waitFor("the print panel") { device.findObject(By.pkg("com.android.printspooler")) }
+        Thread.sleep(4000)
+        picture("14d-print-one-item")
+        assertEquals("the page waits for the panel", before + 1, printed().size)
+        backToThePage("Test print item")
+        waitFor("afterprint") { (printed().size == before + 2).takeIf { it } }
     }
 
     @Test fun a12e_aFormForAnotherSiteStaysOnThePhone() {
@@ -347,8 +394,7 @@ class JourneyTest {
     }
 
     @Test fun a13_signOut() {
-        device.pressHome()
-        push("Robin Example", "Shown before signing out", "/", "last")
+        say("Shown before signing out")
         Thread.sleep(10_000) // While it pops up it lies over the page's own buttons.
         start()
         named("Open navigation").click()
@@ -363,15 +409,24 @@ class JourneyTest {
         device.openNotification()
         Thread.sleep(1500)
         assertFalse("shown notifications are gone", device.hasObject(By.text("Shown before signing out")))
-        // The server may not know yet: what it still sends must not show.
-        push("Robin Example", "Sent after signing out", "/", "after", wait = false)
+        assertEquals("Deft has forgotten this phone", 0, devices())
+        val sent = messages()
+        say("Sent after signing out", wait = false)
+        Thread.sleep(16_000) // Deft waits 10 seconds before it sends a message to a phone.
+        assertEquals("Deft sent nothing", sent, messages())
+        assertFalse("nothing arrives any more", device.hasObject(By.textContains("Sent after signing out")))
+        // One that was on its way already must not show either.
+        push("Robin Example", "On its way while signing out", "/", "after", wait = false)
+        waitFor("the late message at Google") { (messages() == sent + 1).takeIf { it } }
         Thread.sleep(2500)
-        assertFalse("nothing arrives any more", device.hasObject(By.text("Sent after signing out")))
+        device.openNotification()
+        Thread.sleep(1500)
+        assertFalse("nothing arrives any more", device.hasObject(By.text("On its way while signing out")))
         assertFalse(device.hasObject(By.text("Open Deft to review.")))
         device.pressHome()
     }
 
-    @Test fun a14_newKeysAfterSigningInAgainAndANewAddressClearsAll() {
+    @Test fun a14_onAgainAfterSigningIn() {
         start()
         find(By.textContains("Sign in to your workspace"), 30)
         val fields = device.wait(Until.findObjects(By.clazz("android.widget.EditText")), 10_000)
@@ -380,14 +435,32 @@ class JourneyTest {
         device.pressEnter()
         waitForPage("dashboard") { it.getString("path").startsWith("/dashboard") }
         hideKeyboard()
-        find(By.text("Test alerts on")).click()
-        waitForPage("a subscription") { it.optJSONObject("push")?.optJSONObject("subscription") != null }
-        val all = seen().getJSONArray("subscriptions")
-        val (first, second) = all.getJSONObject(0) to all.getJSONObject(all.length() - 1)
-        assertNotEquals(first.getString("endpoint"), second.getString("endpoint"))
-        assertNotEquals(first.getJSONObject("keys").getString("p256dh"), second.getJSONObject("keys").getString("p256dh"))
-        assertNotEquals(first.getJSONObject("keys").getString("auth"), second.getJSONObject("keys").getString("auth"))
+        val first = seen().getJSONArray("subscriptions").let { it.getJSONObject(it.length() - 1) }
+        openCard()
+        bring(By.text("Enable")).click()
+        assertNewKeys(first, subscription(waitForPage("a subscription") { subscription(it) != null })!!)
+        waitFor("Deft to know this phone") { (devices() == 1).takeIf { it } }
+        say("Back at the counter")
+        device.openNotification()
+        find(By.text("Back at the counter"))
+        picture("15b-notification-after-signing-in-again")
+        device.pressHome()
+    }
 
+    @Test fun a14b_deftForgetsAPhoneThatIsGone() {
+        assertEquals(1, devices())
+        helper("/__test/gone", "{}")
+        say("To a phone that is gone", wait = false)
+        waitFor("Deft to forget this phone", 60) { (devices() == 0).takeIf { it } }
+        start()
+        openPage("/dashboard")
+        openCard()
+        find(By.text("Enable"))
+        assertFalse(device.hasObject(By.text("Android app")))
+        picture("15c-card-after-the-phone-was-gone")
+    }
+
+    @Test fun a14c_aNewAddressClearsAll() {
         shell("am start -a ing.deft.app.CHANGE_ADDRESS -n $APP/.MainActivity")
         find(By.text("Change workspace address?"))
         picture("16-change-address")
@@ -434,6 +507,74 @@ class JourneyTest {
     }
 
     // ---- Tools
+
+    /**
+     * The colleague writes, and Deft tells this phone: directly, or in the channel with a mention. The app is put in the
+     * background first, because Deft sends nothing to a phone whose page shows the message itself. Gives the room.
+     */
+    private fun say(text: String, mention: Boolean = false, wait: Boolean = true): String {
+        device.pressHome()
+        Thread.sleep(1500)
+        val answer = helper("/__test/say", JSONObject().put("text", text).put("mention", mention).toString())
+        if (wait) waitFor("the notification; relay: ${seen().getJSONArray("relay")}", 60) { shell("dumpsys notification --noredact").contains(text).takeIf { it } }
+        return JSONObject(answer).getString("space")
+    }
+
+    private fun conversation(space: String, text: String) {
+        waitForPage("the conversation") { it.getString("path").startsWith("/chat?") && space in it.getString("path") }
+        content(text)
+    }
+
+    /** How many messages Google got from the relay. */
+    private fun messages() = seen().getJSONArray("messages").length()
+
+    /** How many devices Deft itself knows for this person. */
+    private fun devices() = JSONObject(helper("/__test/account", null)).getJSONArray("devices").length()
+
+    private fun subscription(page: JSONObject): JSONObject? = page.optJSONObject("push")?.optJSONObject("subscription")
+
+    private fun printed(): List<String> = page().getJSONArray("printed").let { all -> List(all.length()) { all.getString(it) } }
+
+    private fun assertNewKeys(first: JSONObject, second: JSONObject) {
+        assertNotEquals(first.getString("endpoint"), second.getString("endpoint"))
+        for (key in listOf("p256dh", "auth")) assertNotEquals(first.getJSONObject("keys").getString(key), second.getJSONObject("keys").getString(key))
+    }
+
+    /** The web app's own card for notifications, in the person's settings. */
+    private fun openCard() {
+        openPage("/settings/profile")
+        content("Shape how teammates understand")
+        named("Availability & notifications").click()
+        val heading = By.text("Phone notifications")
+        bring(heading)
+        repeat(3) { if (find(heading).visibleBounds.top > device.displayHeight * 2 / 5) scroll(Direction.DOWN) }
+        Thread.sleep(500)
+    }
+
+    /** Scrolls the page until the whole of something can be seen and touched. */
+    private fun bring(what: BySelector, way: Direction = Direction.DOWN): UiObject2 = waitFor("$what within reach") {
+        val page = device.findObject(By.clazz("android.webkit.WebView").pkg(APP))?.visibleBounds
+        val found = device.findObject(what)
+        val bounds = found?.visibleBounds
+        if (page != null && bounds != null && bounds.height() > 10 && bounds.top > page.top + 150 && bounds.bottom < page.bottom - 40) return@waitFor found
+        scroll(way)
+        null
+    }
+
+    private fun scroll(way: Direction) {
+        val (middle, from, step) = Triple(device.displayWidth / 2, device.displayHeight / 2, device.displayHeight / 5)
+        device.swipe(middle, from, middle, if (way == Direction.DOWN) from - step else from + step, 30)
+        Thread.sleep(500)
+    }
+
+    private fun backToThePage(label: String) = waitFor("the page again") {
+        device.pressBack()
+        device.wait(Until.findObject(By.text(label).pkg(APP)), 2000)
+    }
+
+    private fun colourAt(x: Int, y: Int): Int = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        .copy(android.graphics.Bitmap.Config.ARGB_8888, false).getPixel(x, y)
+
     private fun camera(meanwhile: () -> Unit) {
         val shutter = find(By.res(Pattern.compile(".*:id/shutter_button")).enabled(true), 40)
         meanwhile()

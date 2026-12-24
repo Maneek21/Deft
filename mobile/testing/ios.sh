@@ -4,7 +4,7 @@ set -euo pipefail
 STEP="$1"; OUT="$2"
 cd "$(dirname "$0")/../.."
 mkdir -p "$OUT/results"
-RELAY="${TEST_RELAY:-http://localhost:4020}"; TOKEN="${TEST_TOKEN:-ui-test-token}"
+RELAY="${TEST_RELAY:-https://push.deft-phone.test}"; TOKEN="${TEST_APPLE_TOKEN:-$(printf "ab12%.0s" {1..16})}"
 
 # Runs xcodebuild, keeps its log and turns what went wrong into ::error lines.
 build() {
@@ -60,7 +60,7 @@ case "$STEP" in
       -derivedDataPath "$OUT/derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual AD_HOC_CODE_SIGNING_ALLOWED=YES
     app="$OUT/derived/Build/Products/Release-iphoneos/Deft.app"
     [ -d "$app/PlugIns/NotificationService.appex" ] && [ -f "$app/PrivacyInfo.xcprivacy" ] || { echo "::error title=Release::a part is missing"; exit 1; }
-    if plutil -p "$app/Info.plist" | grep -E "NSAppTransportSecurity|ui-test-token|localhost"; then echo "::error title=Release::a test setting is in it"; exit 1; fi
+    if plutil -p "$app/Info.plist" | grep -E "NSAppTransportSecurity|$TOKEN|$RELAY|localhost"; then echo "::error title=Release::a test setting is in it"; exit 1; fi
     # Signed for nobody, to see the entitlements as Xcode makes them out of the settings.
     for part in "$app" "$app/PlugIns/NotificationService.appex"; do
       codesign -d --entitlements - --xml "$part" 2> /dev/null > "$OUT/entitlements.plist"
@@ -80,7 +80,10 @@ PY
     plutil -p "$app/Info.plist" | grep -E "Deft|Bundle(Identifier|ShortVersion)"
     ;;
   ui)
+    export TLS="$OUT/tls"
+    mobile/testing/stack.sh network
     id=$(simulator); start_simulator "$id"
+    xcrun simctl keychain "$id" add-root-cert "$TLS/ca.pem"
     SIMULATOR="$id" DELIVER=ios mobile/testing/stack.sh start
     # The browser's first start takes a minute or more; the journey is not about that.
     xcrun simctl launch "$id" com.apple.mobilesafari > /dev/null; sleep 45

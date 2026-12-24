@@ -2,7 +2,7 @@ name: Phone Apps
 on:
   push:
     branches: ['claude/phone-app*']
-    paths: ['mobile/**', '.github/workflows/phone-apps.yml']
+    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts']
 permissions:
   contents: read
 concurrency:
@@ -10,12 +10,28 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Made-up values: with them the debug build runs against mobile/testing instead of Apple, Google and a real relay.
-  TEST_RELAY: http://localhost:4020
-  TEST_TOKEN: ui-test-token
+  # Made-up values: with them the debug build runs against mobile/testing instead of Apple and Google. The tokens have
+  # the shape of real ones, because the relay takes no others.
+  TEST_RELAY: https://push.deft-phone.test
+  TEST_APPLE_TOKEN: ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12
+  TEST_GOOGLE_TOKEN: deftPhoneUiTestToken01:APA91bZz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_
 
 jobs:
-  # A production build of the web app and a database with one made-up person, for both UI test jobs.
+  relay:
+    name: Push relay tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: mobile/push-relay } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+
+  # A production build of the web app and a database with two made-up people, for both UI test jobs.
   deft:
     name: Deft for the UI tests
     runs-on: ubuntu-24.04
@@ -50,7 +66,7 @@ jobs:
           pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
           pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs
           pnpm --filter @deft/web exec next build --webpack
-      - name: Sign up the made-up person
+      - name: Sign up the made-up people
         run: |
           mobile/testing/stack.sh prepare
           docker exec deft-postgres pg_dump -U postgres --no-owner deft_phone > deft_phone.sql
@@ -74,7 +90,7 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :uitest:assembleDebug \
-            -PdeftPushRelay="$TEST_RELAY" -PdeftTestDeviceToken="$TEST_TOKEN" 2>&1 | tee build.log \
+            -PdeftPushRelay="$TEST_RELAY" -PdeftTestDeviceToken="$TEST_GOOGLE_TOKEN" 2>&1 | tee build.log \
             || { grep -E "^e: |FAILED|error:|Error:|What went wrong" -A2 build.log | head -40 | while read -r line; do echo "::error title=Android build::$line"; done; exit 1; }
       - name: A release builds without any account, and has none of the test's doors
         run: |
@@ -198,11 +214,13 @@ jobs:
         with: { name: ios-unit-results, path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
 
   ios-ui:
-    name: iPhone UI tests
+    name: iPhone UI tests, round ${{ matrix.round }}
     if: ${{ !endsWith(github.ref_name, '-android') }}
     needs: [deft, ios-build]
     runs-on: macos-26
     timeout-minutes: 50
+    # Twice, each on a phone of its own, as for Android.
+    strategy: { fail-fast: false, matrix: { round: [1, 2] } }
     env:
       DATABASE_URL: postgres://postgres@localhost:5432/deft_phone
       LOGS: /tmp/deft-phone-logs
@@ -235,4 +253,4 @@ jobs:
         run: mobile/testing/ios.sh ui "$RUNNER_TEMP/ios"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: { name: ios-ui-results, path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
+        with: { name: 'ios-ui-results-${{ matrix.round }}', path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
