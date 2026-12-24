@@ -28,6 +28,15 @@ export async function setup({ api, company, db, visitor }) {
   const { document } = await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: 'Autumn fair: for our visitors' });
   Object.assign(fair, { drive: drive.id, id: document.id, page: `/d/${document.id}`, links: `/api/documents/${document.id}/outside-links` });
 
+  // Priya makes a link to this doc of Leo's, then may only view it: that link has stopped.
+  const { drive: suppliers } = await api('admin', 'POST', '/api/drives', { name: 'Suppliers', kind: 'private' });
+  const { member: seat } = await api('admin', 'POST', `/api/drives/${suppliers.id}/members`, { principal_type: 'user', principal_id: company.people.member.id, role: 'edit' });
+  const { document: terms } = await api('admin', 'POST', '/api/documents', { drive_id: suppliers.id, title: 'Terms for suppliers' });
+  const termsLinks = `/api/documents/${terms.id}/outside-links`;
+  const { fingerprint } = await api('member', 'POST', `${termsLinks}/preview`);
+  fair.stopped = { links: termsLinks, address: (await api('member', 'POST', termsLinks, { days: 7, fingerprint })).path };
+  await api('admin', 'PATCH', `/api/drives/${suppliers.id}/members/${seat.id}`, { role: 'view' });
+
   const drawing = await visitor();
   await drawing.setContent(`<body style="margin:0">${PLAN}</body>`);
   const form = new FormData();
@@ -54,7 +63,10 @@ export async function setup({ api, company, db, visitor }) {
   await db('UPDATE document_attachments SET in_current = true WHERE document_id = $1', [document.id]);
 }
 
-export async function run({ open, visitor, photo, video, step, check, seen, api, until, sleep, company }) {
+export async function run({ open: openPage, visitor, photo, video, step, check, seen, api, until, sleep, company }) {
+  // Priya's pages, which are left before Priya is removed: a removal signs them out.
+  const priyas = [];
+  const open = async (person, screen) => { const page = await openPage(person, screen); if (person === 'member') priyas.push(page); return page; };
   const body = (page) => page.getByLabel('Document body');
   const outside = (page) => page.locator('main article');
   const dialog = (page) => page.getByRole('dialog');
@@ -202,10 +214,10 @@ export async function run({ open, visitor, photo, video, step, check, seen, api,
   for (const screen of [{}, { phone: true }]) {
     const owner = await open('owner', screen);
     await owner.goto('/settings/links');
-    await owner.locator('[data-workspace-link]').waitFor();
-    await check('An owner who cannot open the doc sees that a link exists, without the title', async () => {
-      const shown = await owner.locator('[data-workspace-link]').innerText();
-      return shown.includes('A doc you can’t open') && !shown.includes('Autumn fair');
+    await owner.locator('[data-workspace-link]').nth(1).waitFor();
+    await check('An owner who cannot open the docs sees that links exist, without the titles', async () => {
+      const shown = (await owner.locator('[data-workspace-link]').allInnerTexts()).join();
+      return shown.split('A doc you can’t open').length === 3 && !shown.includes('Autumn fair') && !shown.includes('Terms for suppliers');
     });
     await photo(owner, 'Every link of the workspace, in Settings');
   }
@@ -233,5 +245,93 @@ export async function run({ open, visitor, photo, video, step, check, seen, api,
     await page.goto(live);
     await check('A link that was turned off shows nothing of the doc', async () => { await seen(page, 'This link doesn’t work any more'); return !(await page.content()).includes('Autumn fair'); });
     await photo(page, 'A link that was turned off');
+  }
+
+  // Priya leaves. The links Priya could still make then keep working until their end date.
+  for (const page of priyas) await page.goto('about:blank');
+  await api('member', 'POST', `/api/drives/${fair.drive}/members`, { principal_type: 'user', principal_id: company.people.admin.id, role: 'edit' });
+  /** Leo's question before Priya is removed, with its line about links. */
+  const askRemoval = async (page) => {
+    await page.goto('/settings/members');
+    await page.getByRole('button', { name: /Priya Anand/ }).first().click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+    const line = page.getByTestId('offboarding-links');
+    await line.waitFor();
+    return line;
+  };
+  const SAYS = '2 links outside they made keep working until their end date. You can turn them off in Settings, Links outside.';
+  const [stays, other] = [await makeLink(), await makeLink()];
+  const shows = async (address) => { const page = await visitor(); await page.goto(address); await page.locator('main').getByText(/The doors open at|This link doesn’t work any more/).first().waitFor(); return await page.getByText('This link doesn’t work any more').count() === 0; };
+  await check('The link to a doc Priya may only view has stopped already', async () => !(await shows(fair.stopped.address)));
+  for (const screen of [{}, { phone: true, theme: 'dark' }]) {
+    const page = await open('admin', screen);
+    const line = await askRemoval(page);
+    await check('The question before the removal says that two links stay, and where to turn them off', async () => (await line.innerText()).trim() === SAYS);
+    await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    await photo(page, screen.phone ? 'The question before Priya is removed, dark' : 'The question before Priya is removed');
+  }
+
+  await video('Priya leaves, and the page outside stays until an admin turns it off', ['admin', { person: 'visitor', phone: true, name: 'Ines, no account' }], async (leo, ines) => {
+    await leo.goto('/settings/members');
+    await leo.getByRole('button', { name: /Priya Anand/ }).first().waitFor();
+    await ines.goto(stays);
+    await outside(ines).locator('img').waitFor();
+
+    await step(leo, 'Ines, on the right, reads a page Priya shared. Leo, an admin, opens Priya in People');
+    await leo.getByRole('button', { name: /Priya Anand/ }).first().click();
+    await check('Priya’s page has Remove', () => leo.getByRole('button', { name: 'Remove', exact: true }).waitFor());
+
+    await step(leo, 'Leo chooses Remove. The question says that two links outside keep working');
+    await leo.getByRole('button', { name: 'Remove', exact: true }).click();
+    await check('The line names the number and the place to turn them off', async () => {
+      const line = leo.getByTestId('offboarding-links');
+      await line.waitFor();
+      await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      return (await line.innerText()).trim() === SAYS;
+    });
+
+    await step(leo, 'Priya’s open tasks go to Tomas, and Leo removes Priya');
+    await leo.getByTestId('offboarding-replacement-select').selectOption({ label: 'Tomas Lindqvist - Engineer' });
+    await leo.getByRole('button', { name: 'Transfer and remove' }).click();
+    await check('Priya can’t ask the API for anything any more', () => until(() => api('member', 'GET', fair.links).then(() => false, () => true), 'Priya is out'));
+
+    await step(ines, 'Ines loads the page again. It is still there, with its picture');
+    await ines.reload();
+    await outside(ines).locator('img').waitFor();
+    await bring(outside(ines).locator('img'), 'end');
+    await check('The picture is there', () => outside(ines).locator('img').evaluate((image) => image.complete && image.naturalWidth > 0));
+
+    await step(leo, 'Leo opens the doc and its Share window. The links say “(left)”');
+    await openDoc(leo);
+    await openShare(leo);
+    const rows = dialog(leo).locator('[data-document-link]');
+    await rows.nth(1).waitFor();
+    await bring(rows.last());
+    await check('Both links have Priya’s name and “(left)”', async () => (await rows.allInnerTexts()).every((shown) => shown.includes('Priya Anand (left)') && !shown.includes('Doesn’t work')));
+
+    await step(leo, 'Leo turns off the link Ines has');
+    const off = rows.last().getByRole('button', { name: /^Turn off the link/ });
+    await off.click();
+    await leo.getByRole('dialog', { name: 'Turn off this link?' }).getByRole('button', { name: 'Turn off', exact: true }).click();
+    await check('One link is left', () => until(async () => await rows.count() === 1, 'the link leaves the list'));
+
+    await step(ines, 'Ines loads the page once more. Now the link is gone');
+    await ines.reload();
+    await check('Ines reads that the link doesn’t work', () => seen(ines, 'This link doesn’t work any more'));
+  });
+
+  await check('Priya’s other link still works', () => shows(other));
+  await check('The link that had stopped before Priya left stays dead', async () => !(await shows(fair.stopped.address)));
+  await check('It is on no list any more', async () => (await api('admin', 'GET', fair.stopped.links)).links.length === 0);
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }]) {
+    const page = await open('admin', screen);
+    await page.goto('/settings/links');
+    await seen(page, /Made by Priya Anand \(left\)/);
+    await photo(page, 'Links outside after Priya left');
+  }
+  for (const [person, who] of [['member2', 'A member'], ['guest', 'A guest']]) {
+    const page = await open(person);
+    await page.goto('/settings/links');
+    await check(`${who} can’t see the workspace’s links`, async () => { await seen(page, 'Only workspace owners and admins can see this page.'); return refused(api(person, 'GET', '/api/file-links?documents=1'), 403); });
   }
 }
