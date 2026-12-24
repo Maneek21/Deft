@@ -72,6 +72,9 @@ async function restoreRemovedPages(orgId: string): Promise<number> {
   return db.transaction(async (tx) => {
     // A second worker waits here, and then reads what this one wrote.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`wiki-lint-restore:${orgId}`}, 0))`);
+    // Each join below is on equal ids, so a hash or merge join always fits. When the table statistics are older than the
+    // pages, the planner expects one row and picks nested loops, which can read the whole log again for each page.
+    await tx.execute(sql`SET LOCAL enable_nestloop = off`);
     const untouchedSince = (removedAt: SQL) => sql`page.updated_at AT TIME ZONE 'UTC' <= ${removedAt} + INTERVAL '5 seconds'`;
     const restored = await tx.execute(sql`
       WITH latest AS (

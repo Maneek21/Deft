@@ -239,32 +239,6 @@ export async function setStatusFromArgs(api: Api, args: string): Promise<{ emoji
 }
 
 /**
- * Parse a "<duration> <text>" string and POST a reminder. Uses the same
- * parseReminderTime helper as the chat /remind command.
- */
-export async function createReminderFromArgs(
-  api: Api,
-  parseDuration: (input: string) => { ms: number; label: string } | null,
-  args: string,
-): Promise<{ ms: number; label: string; text: string }> {
-  const trimmed = args.trim();
-  const parts = trimmed.split(/\s+/);
-  const timeStr = parts[0] || '20m';
-  const text = parts.slice(1).join(' ') || 'Reminder';
-  const parsed = parseDuration(timeStr);
-  const ms = parsed?.ms || 20 * 60_000;
-  const label = parsed?.label || 'in 20m';
-  const remindAt = new Date(Date.now() + ms).toISOString();
-  const response = await api.post('/api/reminders', { content: text, remind_at: remindAt });
-  if (!response.ok) {
-    // A refusal (the workspace's reminder limit) says why, in the server's words.
-    const body = await response.json().catch(() => null) as { error?: unknown } | null;
-    throw new Error(body && typeof body.error === 'string' && body.error.trim() ? body.error : 'Failed to set reminder');
-  }
-  return { ms, label, text };
-}
-
-/**
  * Find Defty (the platform agent) and open a DM. Defty has a fixed system
  * email — same lookup the sidebar uses to pin Defty at the top of DMs.
  */

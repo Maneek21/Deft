@@ -14,20 +14,20 @@ import { stripHtml } from '@/lib/strip-html';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { useTheme } from './theme-provider';
+import { useToast } from './toast';
 import {
   openTaskQuickCreate,
   openCreateSpace,
   createDocumentAndOpen,
   toggleDnd,
   setStatusFromArgs,
-  createReminderFromArgs,
   openDeftyDm,
 } from '@/lib/quick-actions';
+import { createReminderFromArgs } from '@/lib/reminder-command';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { isQuickFindShortcut, SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus } from '@/hooks/use-own-status';
 import { printCurrentDocument } from '@/lib/document-export';
-import { parseReminderTime } from './slash-command-autocomplete';
 
 const OPEN_COMMAND_PALETTE_EVENT = 'deft:open-command-palette';
 
@@ -92,6 +92,7 @@ export function CommandPalette() {
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
+  const toast = useToast();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
@@ -156,9 +157,10 @@ export function CommandPalette() {
       label: 'Set reminder',
       icon: Clock,
       prompt: {
-        placeholder: 'e.g. 30m check email',
+        placeholder: 'e.g. 30m check email, tomorrow 9am check email',
         submit: async (args) => {
-          await createReminderFromArgs(api, parseReminderTime, args);
+          // Here the words are typed without the command in front.
+          toast({ message: await createReminderFromArgs(api, args, '') });
         },
       },
     },
@@ -225,7 +227,7 @@ export function CommandPalette() {
         }, 0);
       },
     },
-  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close]);
+  ], [router, pathname, toggleTheme, user?.status_text, saveStatus, openDmWith, deftyUserId, close, toast]);
 
   // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {

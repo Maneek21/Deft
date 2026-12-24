@@ -15,18 +15,28 @@ import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
+import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
-import { MenuKeys } from './message-tools';
+import { MenuKeys, MessageMenuItem } from './message-tools';
+import { EditBox } from './message-edit-box';
+import ConfirmDialog from './confirm-dialog';
+import { ForwardDialog } from './forward-dialog';
+import { TaskFromChat } from './task-from-chat';
+import { useMessageEdit } from '@/hooks/use-message-edit';
+import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
+import { REMINDER_CHOICES } from '@/lib/message-reminders';
+import { stripHtml } from '@/lib/strip-html';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
-import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen } from 'lucide-react';
-import { localDeliveryTime } from '@/lib/message-presentation';
+import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen, Pencil, Trash2, CheckSquare, Bookmark, Copy, Quote, Forward, Clock } from 'lucide-react';
+import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage, type QuotedMessage } from '@/lib/message-presentation';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type GoesWith } from './rich-composer';
@@ -41,7 +51,7 @@ import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failu
 import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
-import { resolveAgentCitationLink } from '@/lib/agent-citations';
+import { resolveAgentCitationLink, type AgentCitation } from '@/lib/agent-citations';
 import { mutate as swrMutate } from 'swr';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
@@ -233,13 +243,19 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata: Message['metadata'] | undefined, ownPicturesOnly: boolean, resolveHref?: (href: string) => string | null) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
   const isHtml = content.startsWith('<') && /<\/?[a-z][\s>]/i.test(content);
+  const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(content) : null;
+  if (forwarded) {
+    return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, metadata, true)}>
+      {renderContent(forwarded.answer, broadcasts, false, metadata, true)}
+    </ForwardedAnswer>;
+  }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -249,12 +265,12 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped}
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
-    resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
+    resolveHref={resolveHref} />
   </div>;
 }
 
@@ -262,9 +278,17 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean }) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false, fromDefty = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean; fromDefty?: boolean }) {
+  // The same function while the sources say the same, also when the thread was read again: with a new one every link
+  // would be drawn anew and lose the focus.
+  const sources = metadata?.is_agent_reply ? JSON.stringify(metadata.citations ?? []) : null;
+  const resolveHref = useMemo(() => {
+    if (sources === null) return undefined;
+    const citations = JSON.parse(sources) as AgentCitation[];
+    return (href: string) => resolveAgentCitationLink(href, citations);
+  }, [sources]);
   return <>
-    {renderContent(content, broadcasts, asTyped, metadata)}
+    {renderContent(content, broadcasts, asTyped, metadata, fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata), resolveHref)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -305,12 +329,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
   const { user, org, sessionCacheScope } = useAuth();
-  const { orgMembers } = useChatContext();
+  const { orgMembers, spaces } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
   // A line about a request that Deft took away again leaves nothing behind.
   const shownReplies = useMemo(() => replies.filter((reply) => !isGoneNotice(reply)), [replies]);
+  // A deleted reply keeps its place and is not counted, as under the message in the room.
+  const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
   const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
@@ -347,6 +373,34 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
   const toast = useToast();
+  const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
+  // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
+  const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [forwardMsgId, setForwardMsgId] = useState<string | null>(null);
+  const [createTask, setCreateTask] = useState<{ title: string; description: string; messageId: string } | null>(null);
+  const taskRequest = useRef(0);
+  const [quotedMessage, setQuotedMessage] = useState<QuotedMessage | null>(null);
+  // Quotes taken away by hand, so that a reply still waiting to leave goes without the one it was sent with.
+  const removedQuotesRef = useRef(new WeakSet<QuotedMessage>());
+  // They belong to the thread they were opened in. An edit does too: it waits there, with its text.
+  useEffect(() => {
+    taskRequest.current += 1;
+    setMoreMenuId(null);
+    setDeleteConfirmId(null);
+    setForwardMsgId(null);
+    setCreateTask(null);
+    setQuotedMessage(null);
+  }, [messageId]);
+  useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
+  // The times open under Remind me, maybe past the menu's edge: bring the first one into view.
+  useEffect(() => {
+    if (!reminderMenuId) return;
+    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-choices] button + button')?.scrollIntoView({ block: 'nearest' }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [reminderMenuId]);
 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
@@ -521,6 +575,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     }
   }, [messageId, failLatestRead]);
 
+  // Replies the server has said are deleted: one whose delete lost its answer on the way is not brought back.
+  const deletedLive = useRef(new Set<string>());
+
   // Every live change goes through the same pure reducer that replays it onto
   // a read that was in flight when it arrived: the socket's events, and a reply
   // this panel posted itself (`/note`'s card), once per id.
@@ -559,6 +616,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       live({ type: 'edited', id: msg.id, content: msg.content, edited_at: msg.edited_at, metadata: msg.metadata, space_id: msg.space_id });
     };
     const onDeleted = (data: { id: string; space_id?: string | null }) => {
+      deletedLive.current.add(data.id);
       live({ type: 'deleted', id: data.id, space_id: data.space_id });
     };
 
@@ -666,9 +724,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const handleRichSend = async (html: string, text: string, goesWith: GoesWith) => {
     const requestMessageId = messageId;
     // What it was sent with, less what was removed while it waited. Anything added since is for the next reply.
+    const quote = goesWith.quote && !removedQuotesRef.current.has(goesWith.quote) ? goesWith.quote : null;
     const pendingFilesToSend = pendingFiles.filter((file) => goesWith.files.includes(file.id));
     const body = {
-      content: html || '(attached files)',
+      content: `${quote ? serializeQuotedMessage(quote) : ''}${html}` || '(attached files)',
       parent_id: requestMessageId,
       file_ids: pendingFilesToSend.map((file) => file.id),
     };
@@ -688,6 +747,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     if (activeMessageIdRef.current !== requestMessageId) return;
     const sentFileIds = new Set(pendingFilesToSend.map((file) => file.id));
     setPendingFiles((current) => current.filter((file) => !sentFileIds.has(file.id)));
+    if (quote) setQuotedMessage((current) => (current === quote ? null : current));
     setReplies((prev) => (
       prev.some((reply) => reply.id === createdReply.id) ? prev : [...prev, createdReply]
     ));
@@ -711,6 +771,35 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const results = await uploadFiles(files);
     if (results.length > 0) setPendingFiles((prev) => [...prev, ...results]);
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // The box is gone, so the keyboard goes back to the reply's "…", unless it has moved on.
+  const focusMenuButton = (id: string) => {
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      listRef.current?.querySelector<HTMLElement>(`[data-thread-reply="${CSS.escape(id)}"] [data-reply-more]`)?.focus({ preventScroll: true });
+    });
+  };
+  const endEdit = (id: string) => {
+    setEditingId(null);
+    focusMenuButton(id);
+  };
+
+  const handleDelete = async (id: string) => {
+    const mark = (is_deleted: boolean) => setReplies((prev) => prev.map((reply) => (reply.id === id ? { ...reply, is_deleted } : reply)));
+    mark(true);
+    // 404: the reply is already gone.
+    const { done } = await tryChatWrite(() => api.delete(`/api/messages/${id}`), [404]);
+    if (done || deletedLive.current.has(id)) return;
+    mark(false);
+    sayFailed("Couldn't delete the message. Try again.");
+  };
+
+  const openTaskFromReply = async (msg: Message) => {
+    const request = ++taskRequest.current;
+    const draft = await messageTaskDraft(msg.content, { isDm, spaceName });
+    // The person may have gone to another thread while the names were read.
+    if (request === taskRequest.current) setCreateTask({ ...draft, messageId: msg.id });
   };
 
   const [reactionError, setReactionError] = useState<string | null>(null);
@@ -811,19 +900,25 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const messageFiles = [...(msg.files ?? []), ...legacyContent.files];
     const hasFiles = Boolean(msg.file_ids?.length || messageFiles.length);
     const knowledgeMark = msg.is_deleted ? null : knowledgeMarks[msg.id];
+    const editing = !isParent && editingId === msg.id && !msg.is_deleted;
+    // The room has the whole menu of the message the thread is under; a line Deft wrote has none there either.
+    const wholeMenu = !isParent && !isTrustedSystemMessage(msg.metadata);
+    const own = wholeMenu && msg.user_id === user?.id;
+    const pick = (act: () => void) => () => { setMoreMenuId(null); act(); };
     return (
       <div data-knowledge-row="" className={`flex gap-3 ${isParent ? 'py-3' : 'py-2'}`}>
         <div className="flex-shrink-0">
           <PersonAvatar name={msg.user_name} avatarUrl={msg.user_avatar} kind={sender.kind} isDefty={sender.isDefty} size={32} fontSize={12} />
         </div>
         <div className="relative flex-1 min-w-0">
-          {!msg.is_deleted && (
+          {!msg.is_deleted && !editing && (
             <>
               {/* The "…" has the top corner; the words go round it. The corner is the same with a green dot
                   (a badge on the "…" by touch or on a phone), so a capture moves no word. */}
               <span aria-hidden="true" data-thread-room="" className="float-right h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11" />
               <button
                 type="button"
+                data-reply-more=""
                 className="deft-icon-button absolute right-0 top-0 z-[1]"
                 style={{ color: 'var(--outline)' }}
                 aria-label={knowledgeActionsLabel('More message actions', knowledgeMark)}
@@ -853,12 +948,26 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         <span className="min-w-0 truncate">{knowledgeOpenLabel(knowledgeMark)}</span>
                       </a>
                     )}
-                    <button type="button" role="menuitem" onClick={() => {
-                      void saveToKnowledge(msg, hasFiles);
-                      setMoreMenuId(null);
-                    }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
-                      <BookOpen size={16} strokeWidth={1.7} aria-hidden /> {knowledgeSaveLabel(hasFiles)}
-                    </button>
+                    {wholeMenu && <>
+                      <MessageMenuItem icon={<Smile size={16} strokeWidth={1.7} aria-hidden />} label="React" onClick={pick(() => setEmojiPickerMsgId(msg.id))} />
+                      {own && <MessageMenuItem icon={<Pencil size={16} strokeWidth={1.7} aria-hidden />} label="Edit" onClick={pick(() => { setEditingId(msg.id); setEditContent(msg.content); })} />}
+                      <MessageMenuItem icon={<CheckSquare size={16} strokeWidth={1.7} aria-hidden />} label="Create task" onClick={pick(() => { void openTaskFromReply(msg); })} />
+                      <MessageMenuItem icon={<Bookmark size={16} strokeWidth={1.7} fill={savedMessageIds.has(msg.id) ? 'currentColor' : 'none'} aria-hidden />}
+                        label={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'} onClick={pick(() => { void toggleBookmark(msg.id); })} />
+                      <MessageMenuItem icon={<Copy size={16} strokeWidth={1.7} aria-hidden />} label="Copy link" onClick={pick(() => { void copyMessageLink(msg); })} />
+                      <MessageMenuItem icon={<Quote size={16} strokeWidth={1.7} aria-hidden />} label="Quote"
+                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: stripHtml(msg.content).slice(0, 200) }))} />
+                      <MessageMenuItem icon={<Forward size={16} strokeWidth={1.7} aria-hidden />} label="Forward" onClick={pick(() => setForwardMsgId(msg.id))} />
+                    </>}
+                    <MessageMenuItem icon={<BookOpen size={16} strokeWidth={1.7} aria-hidden />} label={knowledgeSaveLabel(hasFiles)} onClick={pick(() => { void saveToKnowledge(msg, hasFiles); })} />
+                    {wholeMenu && <div data-reminder-choices="">
+                      <MessageMenuItem icon={<Clock size={16} strokeWidth={1.7} aria-hidden />} label="Remind me" expanded={reminderMenuId === msg.id}
+                        onClick={() => setReminderMenuId(reminderMenuId === msg.id ? null : msg.id)} />
+                      {reminderMenuId === msg.id && REMINDER_CHOICES.map((choice) => (
+                        <MessageMenuItem key={choice.label} indent label={choice.label} onClick={pick(() => { void setMessageReminder(msg, choice); })} />
+                      ))}
+                    </div>}
+                    {own && <MessageMenuItem danger icon={<Trash2 size={16} strokeWidth={1.7} aria-hidden />} label="Delete" onClick={pick(() => setDeleteConfirmId(msg.id))} />}
                   </MenuKeys>
                 </AnchoredOverlay>
               )}
@@ -885,6 +994,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             <p className="text-[14px] leading-[21px] italic" style={{ color: 'var(--outline)' }}>
               This message was deleted
             </p>
+          ) : editing ? (
+            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id).then((saved) => { if (saved) endEdit(msg.id); }); }}
+              onCancel={() => endEdit(msg.id)} error={editError} />
           ) : (
             <>
               <div
@@ -895,7 +1007,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 {settledNote
                   // Settled: the agent answered. Its words, muted, in the note's own row.
                   ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
-                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />}
+                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} fromDefty={sender.isDefty} />}
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)
@@ -923,9 +1035,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               {renderPendingActions(msg.id, isParent)}
 
               {/* Reactions */}
-              {msg.reactions && msg.reactions.length > 0 && (
+              {/* The first one, chosen from the menu, opens the list here: there is no reaction to stand beside yet. */}
+              {(Boolean(msg.reactions?.length) || emojiPickerMsgId === msg.id) && (
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
-                  {msg.reactions.map((reaction) => {
+                  {(msg.reactions ?? []).map((reaction) => {
                     const userReacted = user ? reaction.users.includes(user.id) : false;
                     return (
                       <button
@@ -953,7 +1066,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                     {emojiPickerMsgId === msg.id && (
                       <EmojiPicker
                         onSelect={(emoji) => handleReaction(msg.id, emoji)}
-                        onClose={() => setEmojiPickerMsgId(null)}
+                        // Without a reaction the button beside it goes too, and the focus with it.
+                        onClose={() => { setEmojiPickerMsgId(null); focusMenuButton(msg.id); }}
                       />
                     )}
                   </div>
@@ -1036,10 +1150,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
             )}
 
             {/* Reply count */}
-            {shownReplies.length > 0 && (
+            {replyCount > 0 && (
               <div className="flex items-center justify-center py-3">
                 <span className="deft-num text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
-                  {shownReplies.length} {shownReplies.length === 1 ? 'reply' : 'replies'}
+                  {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
                 </span>
               </div>
             )}
@@ -1080,11 +1194,23 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
+        {quotedMessage && (
+          <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
+            <div className="min-w-0 flex-1 truncate">
+              <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+            </div>
+            <button type="button" onClick={() => { removedQuotesRef.current.add(quotedMessage); setQuotedMessage(null); }} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
+              <X size={16} strokeWidth={1.7} />
+            </button>
+          </div>
+        )}
         <RichComposer
           key={messageId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
+          quote={quotedMessage}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => setPendingFiles((prev) => prev.filter((f) => f.id !== id))}
           onFileSelect={() => fileInputRef.current?.click()}
@@ -1116,6 +1242,21 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         />
       </div>
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
+      {createTask && <TaskFromChat key={createTask.messageId} spaceId={spaceId} {...createTask} onClose={() => setCreateTask(null)} />}
+      {deleteConfirmId && (
+        <ConfirmDialog
+          title="Delete message"
+          message="Delete this message? This can't be undone."
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => { void handleDelete(deleteConfirmId); setDeleteConfirmId(null); }}
+          onCancel={() => setDeleteConfirmId(null)}
+        />
+      )}
+      {forwardMsgId && (
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter((space) => space.id !== spaceId)}
+          onClose={() => setForwardMsgId(null)} />
+      )}
     </div>
   );
 }

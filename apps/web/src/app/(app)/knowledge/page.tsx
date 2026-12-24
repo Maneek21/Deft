@@ -1916,8 +1916,8 @@ export default function KnowledgePage() {
                   <X size={14} aria-hidden="true" />
                 </button>
               </div>
-              <div className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface)' }}>
-                <NativeMentionMarkdown content={askResult.answer} />
+              <div className="text-[14px] leading-relaxed [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2" style={{ color: 'var(--on-surface)' }}>
+                <NativeMentionMarkdown content={askResult.answer} ownPicturesOnly />
               </div>
               {askResult.sources.length > 0 && (
                 <div className="mt-3 grid gap-2 md:grid-cols-2">

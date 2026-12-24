@@ -334,3 +334,20 @@ test('a failed page keeps the list and says so; a retry clears the message; a re
     await page.close();
   }
 });
+
+test('Set reminder shows a duration, and a day with a time, as examples', async () => {
+  const { page, errors } = await open();
+  try {
+    await openAndSearch(page, '/set reminder');
+    await page.getByText('Set reminder', { exact: true }).click();
+    const box = page.getByPlaceholder('e.g. 30m check email, tomorrow 9am check email');
+    await box.waitFor();
+    await box.fill('1h 30 check email');
+    await page.keyboard.press('Enter');
+    await page.getByText('That time is not clear. Try "1h30m check email" or "tomorrow 3pm check email".').waitFor();
+    assert.equal(await box.inputValue(), '1h 30 check email');
+    assert.deepEqual(errors.map((error) => error.message), []);
+  } finally {
+    await page.close();
+  }
+});

@@ -18,6 +18,7 @@ bookmarkRoutes.get('/', async (c) => {
     id: messageBookmarks.id,
     message_id: messageBookmarks.message_id,
     space_id: messages.space_id,
+    parent_id: messages.parent_id,
     created_at: messageBookmarks.created_at,
     message_content: messages.content,
     message_created_at: messages.created_at,
