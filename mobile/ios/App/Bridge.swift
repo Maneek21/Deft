@@ -8,6 +8,8 @@ import WebKit
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     private static let native = "deftNative"
     private let origin: Origin
+    /// Shows the print panel and returns when it is closed.
+    var onPrint: (() async -> Void)?
 
     init(origin: Origin) {
         self.origin = origin
@@ -26,6 +28,13 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             return replyHandler(nil, "refused")
         }
         let call = message.body as? [String: Any]
+        if call?["print"] as? Bool == true {
+            Task {
+                await onPrint?()
+                replyHandler(nil, nil)
+            }
+            return
+        }
         let method = call?["method"] as? String
         let params = call?["params"] as? [String: Any]
         Task {
@@ -65,6 +74,16 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             return reply.result;
           };
           Object.defineProperty(window, 'deftApp', { value: Object.freeze({ version: 1, platform: 'ios', call }), enumerable: true });
+          // A web view has no printing of its own. A browser stops the page while its panel is open; here the page runs
+          // on, and hears `afterprint` when the panel is closed.
+          let printing = false;
+          window.print = () => {
+            if (printing) return;
+            printing = true;
+            window.dispatchEvent(new Event('beforeprint'));
+            const done = () => { printing = false; window.dispatchEvent(new Event('afterprint')); };
+            native.postMessage({ print: true }).then(done, done);
+          };
         })();
         """
     }

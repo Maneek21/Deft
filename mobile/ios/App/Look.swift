@@ -12,6 +12,7 @@ enum Text {
     static let tryAgain = "Try again"
     static let offlineTitle = "Deft can’t be reached"
     static let offlineText = "Check your connection, then try again."
+    static let downloadFailed = "The file could not be downloaded. Try again."
 
     static func problem(_ error: AddressError) -> String {
         switch error {
@@ -70,6 +71,28 @@ enum Make {
         if primary { look.baseBackgroundColor = Colour.accent; look.baseForegroundColor = .white }
         look.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 24, bottom: 14, trailing: 24)
         return UIButton(configuration: look, primaryAction: UIAction { _ in action() })
+    }
+
+    /// `content` in the middle of a scroll view. When there is no room for all of it, it scrolls.
+    static func scroll(_ content: UIView) -> UIScrollView {
+        let scroll = UIScrollView()
+        for part in [scroll, content] { part.translatesAutoresizingMaskIntoConstraints = false }
+        scroll.addSubview(content)
+        let inside = scroll.contentLayoutGuide, frame = scroll.frameLayoutGuide
+        let noTaller = inside.heightAnchor.constraint(equalTo: frame.heightAnchor)
+        noTaller.priority = .fittingSizeLevel
+        let width = content.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            inside.widthAnchor.constraint(equalTo: frame.widthAnchor),
+            inside.heightAnchor.constraint(greaterThanOrEqualTo: frame.heightAnchor),
+            content.centerXAnchor.constraint(equalTo: inside.centerXAnchor),
+            content.centerYAnchor.constraint(equalTo: inside.centerYAnchor),
+            content.topAnchor.constraint(greaterThanOrEqualTo: inside.topAnchor, constant: 24),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+            noTaller, width,
+        ])
+        return scroll
     }
 
     static func logo() -> UIImageView {

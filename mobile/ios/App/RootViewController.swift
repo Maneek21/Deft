@@ -28,7 +28,7 @@ final class RootViewController: UIViewController {
 
     private func showAddressScreen(_ typed: String) {
         PendingPage.shared.onOpen = nil
-        PendingPage.shared.forget()
+        _ = PendingPage.shared.take()
         let screen = AddressViewController(typed: typed)
         screen.onConnected = { [weak self] origin in
             Server.saved = origin
@@ -41,7 +41,7 @@ final class RootViewController: UIViewController {
         let web = WebViewController(origin: origin)
         web.onChangeAddress = { [weak self] in self?.askToChangeAddress() }
         show(web)
-        web.start()
+        web.open(PendingPage.shared.take() ?? "\(origin)/")
         PendingPage.shared.onOpen = { [weak web] page in web?.open(page) }
     }
 

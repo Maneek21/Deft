@@ -55,31 +55,15 @@ final class AddressViewController: UIViewController, UITextFieldDelegate {
         stack.setCustomSpacing(24, after: logo)
         stack.setCustomSpacing(28, after: title)
         stack.setCustomSpacing(24, after: stack.arrangedSubviews[5])
-        stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = UIScrollView()
+        let scroll = Make.scroll(stack)
         scroll.keyboardDismissMode = .interactive
-        scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
-        scroll.addSubview(stack)
-        let content = scroll.contentLayoutGuide
-        let frame = scroll.frameLayoutGuide
-        let centred = stack.centerYAnchor.constraint(equalTo: frame.centerYAnchor)
-        centred.priority = .defaultLow
-        let width = stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
-        width.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24),
-            content.heightAnchor.constraint(greaterThanOrEqualTo: frame.heightAnchor),
-            content.widthAnchor.constraint(equalTo: frame.widthAnchor),
-            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
-            width, centred,
         ])
     }
 

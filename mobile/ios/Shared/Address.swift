@@ -89,6 +89,33 @@ enum Destination: String {
     }
 }
 
+/// What the app does when a page, or a frame in it, wants to go somewhere.
+enum Step { case allow, cancel, here, browser, download }
+
+/// Where the answer would be shown.
+enum Target { case page, frame, newWindow }
+
+/// - Parameters:
+///   - fromFrame: a frame in the page asks, not the page itself.
+///   - tappedLink: a person's own tap on a link is behind it.
+///   - download: the link says that it is a file to save.
+func step(to url: String?, saved: Origin, target: Target, fromFrame: Bool, tappedLink: Bool, download: Bool) -> Step {
+    if target == .frame && !download {
+        // A frame may show what the page's own policy allows.
+        let scheme = url?.prefix { $0 != ":" }.lowercased() ?? ""
+        return ["https", "http", "about", "blob", "data"].contains(scheme) ? .allow : .cancel
+    }
+    // Outside itself a frame may only open a link somebody tapped, and only a web page.
+    if fromFrame && (!tappedLink || download || Origin(url)?.scheme != "https") { return .cancel }
+    // A file the page made itself.
+    if let url, url.hasPrefix("blob:\(saved)/") { return .download }
+    switch Destination(url, saved: saved) {
+    case .inside: return download ? .download : target == .newWindow ? .here : .allow
+    case .browser: return .browser
+    case .blocked: return .cancel
+    }
+}
+
 /// The page a notification opens, or nil when its address would leave the saved server.
 func notificationPage(_ url: String?, saved: Origin) -> String? {
     guard let url, isPlain(url) else { return nil }
