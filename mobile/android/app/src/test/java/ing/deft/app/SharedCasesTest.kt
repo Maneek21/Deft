@@ -21,6 +21,23 @@ class SharedCasesTest {
         assertEquals("typed: $input", if (case.has("origin")) case.getString("origin") else case.getString("error"), answer)
     }
 
+    @Test fun lettersThatOnlyLookLikeAsciiAreNotTaken() {
+        // Kotlin's own lower case of the Kelvin sign is a plain k.
+        assertNull(Origin.of("https://chec\u212a.example.org"))
+        assertEquals(Destination.BLOCKED, destinationOf("https://chec\u212a.example.org/", Origin.of("https://check.example.org")!!))
+    }
+
+    @Test fun aRefusedCertificateBelongsToThePageOrNot() {
+        val saved = Origin.of("https://acme.deft.ing")!!
+        val page = "https://acme.deft.ing/chat/1"
+        assertTrue(isPageOf(saved, page, page))
+        assertTrue("a place in the page", isPageOf(saved, page, "$page#m2"))
+        assertFalse("a picture of the page", isPageOf(saved, "https://acme.deft.ing/logo.png", page))
+        assertFalse("another server", isPageOf(saved, "https://example.org/", "https://example.org/"))
+        assertFalse(isPageOf(saved, null, page))
+        assertFalse(isPageOf(saved, page, null))
+    }
+
     @Test fun navigationStaysOnTheSavedServer() {
         val group = cases.getJSONObject("navigation")
         val saved = Origin.of(group.getString("saved"))!!
