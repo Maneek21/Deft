@@ -347,10 +347,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (res.status === 401 || res.status === 403) {
         setConnectionInterrupted(false);
         setQuietRetryMs(null);
-        clearSessionCacheScope();
-        setUser(null);
-        setOrg(null);
-        setPaused(null);
+        if (expired) {
+          // Nothing is stored any more: nothing of that session stays in this window either.
+          api.useStoredTokens(null, null);
+          leaveSession();
+        } else {
+          clearSessionCacheScope();
+          setUser(null);
+          setOrg(null);
+          setPaused(null);
+        }
       } else {
         setConnectionInterrupted(true);
       }

@@ -179,7 +179,14 @@ export function hasWebSessionChanged(
 /** The same for the two tokens in this browser's storage. With nobody signed in before, any sign-in is a change. */
 export function hasStoredSessionChanged(anchor: string | null): boolean {
   if (typeof window === 'undefined') return false;
-  const [access, refresh] = [readStoredAccessToken(), localStorage.getItem('deft-refresh-token')];
+  let access: string | null;
+  let refresh: string | null;
+  try {
+    [access, refresh] = [readStoredAccessToken(), localStorage.getItem('deft-refresh-token')];
+  } catch {
+    // Storage is refused: there is nothing to compare with.
+    return false;
+  }
   return anchor ? hasWebSessionChanged(anchor, access, refresh) : Boolean(access ?? refresh);
 }
 
