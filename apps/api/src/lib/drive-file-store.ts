@@ -20,12 +20,15 @@
 // however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
 export { StoredFileChangedError as DriveFileChangedError } from './file-store.js';
+import { syncDirectory } from './sync-directory.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
+/** Forces a folder's entries to disk; replaced in tests. */
+export const driveFileDisk = { syncDirectory };
 /** Where part files live: a folder of the uploads volume no key can name (a key is one plain file name starting with a UUID). */
 const PARTS_DIR = '.drive-parts';
 /** An upload with no byte for this long is cancelled. */
@@ -166,7 +169,8 @@ export type StreamedSizeLimit = {
  * Writes `body` to the uploads folder under `key` (a new file; an existing
  * one is never overwritten), holding only ATTACHMENT_HEAD_BYTES of it. It
  * must be exactly `expected` bytes long, or no longer than `expected.atMost`:
- * more is refused as soon as it arrives, fewer at the end. On any failure
+ * more is refused as soon as it arrives, fewer at the end. It answers once
+ * the bytes and the file's entry in the folder are on disk. On any failure
  * nothing is left under `key`.
  * The caller removes the stored file (discardDriveFile) when the database
  * write that records it fails.
@@ -178,7 +182,8 @@ export async function writeDriveFileStream(
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
-  await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
+  const firstMade = await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
+  if (firstMade) await driveFileDisk.syncDirectory(dirname(firstMade));
   const release = await reserveStorage(localFileStore.rootDir, reserve);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
@@ -215,6 +220,12 @@ export async function writeDriveFileStream(
     handle = null;
     // link, not rename: it refuses to replace an existing key.
     await link(partPath, finalPath);
+    try {
+      await driveFileDisk.syncDirectory(localFileStore.rootDir);
+    } catch (error) {
+      await unlink(finalPath).catch(() => undefined);
+      throw error;
+    }
     await unlink(partPath).catch(() => undefined);
     created = false;
     return { size, contentSha256: `sha256:${hash.digest('hex')}`, head: Buffer.concat(headChunks, headBytes) };
