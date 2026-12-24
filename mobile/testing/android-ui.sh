@@ -32,6 +32,7 @@ adb shell settings put global animator_duration_scale 0
 adb shell dumpsys webviewupdate | grep -m1 "Current WebView" || true
 # The browser shows a page at once, without its own welcome.
 adb shell am set-debug-app --persistent com.android.chrome
+adb shell pm grant com.android.chrome android.permission.POST_NOTIFICATIONS
 adb shell 'echo "chrome --disable-fre --no-default-browser-check --no-first-run" > /data/local/tmp/chrome-command-line'
 # The app's first start prepares the web view for every later one.
 for _ in 1 2 3; do

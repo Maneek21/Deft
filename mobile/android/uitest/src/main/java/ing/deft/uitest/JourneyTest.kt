@@ -39,6 +39,9 @@ class JourneyTest {
         override fun failed(error: Throwable, description: Description) {
             picture("failed-${description.methodName}")
             device.dumpWindowHierarchy(File(pictures, "failed-${description.methodName}.xml"))
+            // The next step gets a phone as it expects it.
+            runCatching { helper("/__test/offline", """{"offline":false}""") }
+            runCatching { look() }
         }
     }
 
@@ -170,7 +173,10 @@ class JourneyTest {
         openPage("/dashboard")
         find(By.text("Test other site"), 30).click()
         waitFor("another app in front") { device.currentPackageName.takeIf { it != null && it != APP } }
-        find(By.text("Another site"), 40)
+        waitFor("the other site's page") {
+            device.findObject(By.text("No thanks"))?.click() // The browser's own question, over the page.
+            device.findObject(By.text("Another site"))
+        }
         Thread.sleep(1000)
         picture("12-another-site")
         device.pressHome()
@@ -179,6 +185,7 @@ class JourneyTest {
     }
 
     @Test fun a11_darkAndLight() {
+        start()
         val dark = page().getBoolean("dark")
         shell("cmd uimode night ${if (dark) "no" else "yes"}")
         waitForPage("the other mode") { it.getBoolean("dark") != dark }
@@ -189,6 +196,7 @@ class JourneyTest {
     }
 
     @Test fun a12_offlineAndTryAgain() {
+        start()
         helper("/__test/offline", """{"offline":true}""")
         openPage("/inbox", wait = false)
         find(By.text("Deft can’t be reached"), 30)
@@ -203,6 +211,7 @@ class JourneyTest {
     }
 
     @Test fun a12b_downloadAFile() {
+        start()
         openPage("/dashboard")
         find(By.text("Test download"), 30).click()
         val save = find(By.res("android", "button1"))
@@ -220,6 +229,7 @@ class JourneyTest {
     }
 
     @Test fun a12c_lookAtAFileInAnotherApp() {
+        start()
         find(By.text("Test open file")).click()
         // The phone has more than one app for it and asks which.
         find(By.text("HTML Viewer")).click()
@@ -232,6 +242,7 @@ class JourneyTest {
     }
 
     @Test fun a12d_print() {
+        start()
         find(By.text("Test print")).click()
         waitFor("the print panel") { device.findObject(By.pkg("com.android.printspooler")) }
         waitFor("a preview") { seen().getJSONObject("page").getJSONObject("prints").takeIf { it.getInt("before") > 0 && it.getInt("after") > 0 } }
@@ -244,6 +255,7 @@ class JourneyTest {
     }
 
     @Test fun a12e_aFormForAnotherSiteStaysOnThePhone() {
+        start()
         val loaded = page().getDouble("loaded")
         find(By.text("Test other form")).click()
         Thread.sleep(3000)
@@ -254,6 +266,7 @@ class JourneyTest {
     }
 
     @Test fun a12f_chooseAFileOrTakeAPhoto() {
+        start()
         find(By.text("Test photo")).click()
         find(By.text("Take photo"))
         picture("14f-photo-or-file")
@@ -278,6 +291,7 @@ class JourneyTest {
     }
 
     @Test fun a12g_turnedAndWithLargeText() {
+        start()
         openPage("/settings/profile")
         content("Shape how teammates understand")
         val loaded = page().getDouble("loaded")
@@ -290,6 +304,7 @@ class JourneyTest {
     }
 
     @Test fun a12h_offlineTurnedAndWithLargeText() {
+        start()
         helper("/__test/offline", """{"offline":true}""")
         openPage("/inbox", wait = false)
         find(By.text("Deft can’t be reached"), 30)
