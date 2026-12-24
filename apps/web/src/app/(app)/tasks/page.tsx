@@ -8,7 +8,7 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { getSocket } from '@/lib/socket';
-import { taskEventConcernsList, taskEventIds, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
 import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -163,13 +163,15 @@ type ShownList = {
   whole: boolean;
   /** When the whole list was read (lib/task-board-memory.ts). */
   readIn: number;
+  /** Only what was remembered, until the first answer. */
+  remembered: boolean;
   load: 'loading' | 'ready' | 'error';
 };
 
 /** What a board opens with: what it showed last in this session, or nothing yet. A page of the table is the server's. */
 function openBoard(scope: string | null, board: string | null, view: TaskSurfaceView): ShownList {
   const kept = board === null || view === 'table' ? null : keptBoard<Task>(scope, board);
-  return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), load: kept ? 'ready' : 'loading' };
+  return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), remembered: kept !== null, load: kept ? 'ready' : 'loading' };
 }
 
 /** This person's changes of one task that are on their way: the row the server has, and what each adds to it, in order. */
@@ -490,7 +492,7 @@ export default function TasksPage() {
     const token = localStorage.getItem('deft-access-token');
     if (token && !getSocket(token).connected) lostRef.current = true;
     const show = (rows: Task[], whole: boolean) => {
-      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, load: 'ready' }));
+      changeList((now) => ({ tasks: marks.rows(began, now.tasks, rows), whole, readIn, remembered: false, load: 'ready' }));
       readAgain(marks.again(began, rows));
     };
     const current = () => request === taskLoadSeqRef.current
@@ -549,9 +551,9 @@ export default function TasksPage() {
     const request = taskLoadSeqRef.current;
     const applied = await reading.catch(() => (request === taskLoadSeqRef.current ? false : null));
     if (applied === null) return;
-    // A list already on the screen stays when a later read fails.
     if (applied) return;
-    changeList((now) => ({ load: now.load === 'ready' ? 'ready' : 'error' }));
+    // A list that was read stays when a later read fails. A remembered one does not: nothing would say that it is old.
+    changeList((now) => (now.remembered ? { tasks: [], whole: false, remembered: false, load: 'error' } : { load: now.load === 'ready' ? 'ready' : 'error' }));
     if (move) requestedTablePageRef.current = shownTablePageRef.current;
     setTablePage((now) => ({ ...now, loading: false, failed: move ? at : now.failed }));
   }, [readTasks, board, changeList]);
@@ -609,8 +611,10 @@ export default function TasksPage() {
   // change at once, more of them once a second. The table reads its page again: its order, filters and
   // count are the server's.
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const countsSubtasksRef = useRef(false);
   useEffect(() => {
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
+    countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
   }, [tasks]);
 
   useEffect(() => {
@@ -632,16 +636,14 @@ export default function TasksPage() {
       projectId: selectedProject?.id ?? null,
       dependsOnTaskFields: isMyTasksView,
       shownIds: shownTaskIdsRef.current,
+      countsSubtasks: countsSubtasksRef.current,
     });
     const onTaskEvent = (payload: TaskEventPayload) => {
       if (!taskEventConcernsList(payload, scope())) return;
-      const ids = taskEventIds(payload);
-      const fields = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
       // The table does not show the place on the board.
       if (view === 'table' && taskOnlyMoved(payload)) return;
-      // Another parent changes the rows of both parents, and the event names neither.
-      if (view === 'table' || ids.length === 0 || fields.includes('parent_task_id')) changes.everything();
-      else changes.changed(ids);
+      if (view === 'table' || taskEventNeedsWholeList(payload, scope())) changes.everything();
+      else changes.changed(taskEventIds(payload));
     };
     const onDeleted = (payload: TaskEventPayload) => {
       const ids = new Set(taskEventIds(payload));

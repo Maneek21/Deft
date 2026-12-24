@@ -255,7 +255,7 @@ test('notices during a queue check lead to one more check and do not end the hol
   }
 });
 
-for (const ending of ['deadline', 'abort', 'found']) {
+for (const ending of ['abort', 'found']) {
   test(`a wait that is ending (${ending}) starts no new check`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const controller = new AbortController();
@@ -267,8 +267,7 @@ for (const ending of ['deadline', 'abort', 'found']) {
       controller.abort();
     } else {
       programPolls.notify(orgId, employeeId);
-      if (ending === 'deadline') t.mock.timers.tick(5000);
-      looks[0]!.answer(ending === 'found');
+      looks[0]!.answer(true);
     }
     // Ask at every step while the wait winds down.
     for (let i = 0; i < 10; i++) {
@@ -277,6 +276,48 @@ for (const ending of ['deadline', 'abort', 'found']) {
     }
     assert.equal(await done, ending === 'found');
     assert.equal(looks.length, 1);
+    assert.equal(programPolls.size, 0);
+  });
+}
+
+for (const last of ['nothing', 'a change', 'an error']) {
+  test(`the end of a wait looks once more, and ${last} there ends it`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    // The beat belongs to an earlier wait, so the end of this one falls between two beats.
+    const earlier = waitByHand(new AbortController().signal);
+    t.mock.timers.tick(500);
+    const { looks, done } = waitByHand(new AbortController().signal);
+    const ended = last === 'an error' ? assert.rejects(done, /no database/) : done.then((found) => assert.equal(found, last === 'a change'));
+    for (let half = 0; half < 9; half++) {
+      t.mock.timers.tick(500);
+      for (const wait of [earlier, { looks }]) wait.looks.at(-1)?.answer(false);
+      await settle();
+    }
+    assert.equal(looks.length, 5);
+    t.mock.timers.tick(500);
+    assert.equal(looks.length, 6);
+    if (last === 'an error') looks[5]!.fail(); else looks[5]!.answer(last === 'a change');
+    await ended;
+    earlier.looks.at(-1)!.answer(false);
+    assert.equal(await earlier.done, false);
+    assert.equal(programPolls.size, 0);
+  });
+}
+
+for (const first of ['finds nothing', 'fails']) {
+  test(`a look under way at the end of a wait that ${first} is followed by the last one`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { looks, done } = waitByHand(new AbortController().signal);
+    programPolls.notify(orgId, employeeId);
+    t.mock.timers.tick(5000);
+    assert.equal(looks.length, 1);
+    if (first === 'fails') looks[0]!.fail(); else looks[0]!.answer(false);
+    await settle();
+    assert.equal(looks.length, 2);
+    programPolls.notify(orgId, employeeId);
+    looks[1]!.answer(true);
+    assert.equal(await done, true);
+    assert.equal(looks.length, 2);
     assert.equal(programPolls.size, 0);
   });
 }
@@ -861,6 +902,24 @@ test('a remembered key still has to match the submitted key and the active row',
   } finally {
     await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${token_hash}, revoked_at = null WHERE id = ${id}`);
   }
+});
+
+test('a key withdrawn while it is compared gets no answer and shows no sign of life', async (t) => {
+  const window = program('key');
+  await window.connect();
+  await heardSecondsAgo(60);
+  // The same key under another hash is not remembered: it is compared again.
+  await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${await bcrypt.hash(bearer, 4)}
+    WHERE agent_employee_id = ${employeeId} AND is_active`);
+  const compare = bcrypt.compare.bind(bcrypt) as (key: string, hash: string) => Promise<boolean>;
+  const compared = t.mock.method(bcrypt, 'compare', async (key: string, hash: string) => {
+    const same = await compare(key, hash);
+    await db.execute(sql`UPDATE agent_channel_tokens SET is_active = false, revoked_at = now() WHERE agent_employee_id = ${employeeId}`);
+    return same;
+  });
+  assert.equal((await window.look()).status, 401);
+  assert.ok(compared.mock.calls.length > 0);
+  assert.ok(Date.now() - new Date((await connection()).last_seen_at!).getTime() > 50_000, 'not heard from');
 });
 
 test('a wrong key with a known prefix is compared once per request and refused as before', async (t) => {

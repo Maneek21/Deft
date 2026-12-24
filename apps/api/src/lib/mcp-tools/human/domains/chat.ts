@@ -91,7 +91,7 @@ async function saveMessage<T>(
         .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, ctx.org_id))).limit(1);
       if (space && !space.is_archived) {
         await enqueueMessageAlerts(tx, {
-          orgId: ctx.org_id, spaceId, messageId: row.id, mentionedUserIds, nativeRecipientIds: nativeMentionRecipients(content), content,
+          orgId: ctx.org_id, spaceId, messageId: row.id, senderId: ctx.user_id, mentionedUserIds, nativeRecipientIds: nativeMentionRecipients(content), content,
           parentId: row.parent_id,
         });
         announced = announcingMessage(row.id);

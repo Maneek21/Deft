@@ -8,12 +8,13 @@
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/avatar-address-db.test.ts
  */
 import assert from 'node:assert/strict';
-import crypto, { createHash, randomUUID } from 'node:crypto';
+import crypto, { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import test, { after, before, mock } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { env } from '../src/lib/env.js';
 import { emitCurrentMessageToSpaceViewers } from '../src/lib/agent-message-run-details.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { setupSocket } from '../src/socket.js';
@@ -40,7 +41,11 @@ const stored: Record<string, string> = {
   [linked]: 'https://pictures.test/a.png', [drawn]: SVG,
   ...Object.fromEntries([agent, hook, system, otherAgent, otherHook, otherSystem].map((id) => [id, photo(id)])),
 };
-const addressOf = (id: string, value = stored[id]!) => `/api/avatars/${id}/${createHash('sha256').update(value).digest('hex')}`;
+const elsewhere = new Set([outsider, otherAgent, otherHook, otherSystem]);
+const addressOf = (id: string, value = stored[id]!, where = elsewhere.has(id) ? otherOrg : org) => {
+  const key = createHmac('sha256', env.JWT_SECRET).update(`avatar-address:${where}`).digest('hex');
+  return `/api/avatars/${id}/${createHash('sha256').update(`${key}${id}:${value}`).digest('hex')}`;
+};
 
 let client: pg.Client;
 let app: { request: (path: string, init?: RequestInit) => Response | Promise<Response> };
@@ -207,6 +212,33 @@ test('nobody else reads it: signed out, another workspace, a wrong version, a dr
     bodies.add(await response.text());
   }
   assert.equal(bodies.size, 1);
+});
+
+test('an address works in its own workspace only, also for a person who is in both', { skip }, async () => {
+  await client.query('INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)', [randomUUID(), otherOrg, author, 'member']);
+  try {
+    assert.equal((await get(addressOf(author, stored[author]!, otherOrg), outsider)).status, 200);
+    // Neither the address from the other workspace nor the photo itself tells that the person is here.
+    const fromPhoto = `/api/avatars/${author}/${createHash('sha256').update(stored[author]!).digest('hex')}`;
+    const nobody = await (await get(addressOf(randomUUID(), 'x'), outsider)).text();
+    for (const path of [addressOf(author), fromPhoto]) {
+      const response = await get(path, outsider);
+      assert.equal(response.status, 404);
+      assert.equal(await response.text(), nobody);
+    }
+  } finally {
+    await client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [otherOrg, author]);
+  }
+});
+
+test('two people with the same photo have an address each, and neither opens the other', { skip }, async () => {
+  await client.query('UPDATE users SET avatar_url = $2 WHERE id = $1', [linked, stored[author]]);
+  try {
+    assert.equal((await get(addressOf(linked, stored[author]!), viewer)).status, 200);
+    assert.equal((await get(addressOf(author).replace(author, linked), viewer)).status, 404);
+  } finally {
+    await client.query('UPDATE users SET avatar_url = $2 WHERE id = $1', [linked, stored[linked]]);
+  }
 });
 
 test('a live message carries the address only to the pages that asked for it', { skip }, async () => {
