@@ -297,13 +297,14 @@ const theirLinks = (orgId: string, userId: string) => and(
  * those of files in a drive they can edit. Links being off for the workspace,
  * and the file being in the trash, are no reason to end one; `ready` is false
  * for one whose file is in the trash or blocked, which doesn't work until
- * that is undone. A plain read, asked before a removal changes anything,
- * since what it changes takes these rights away.
+ * that is undone, and null while files in drives are switched off. A plain
+ * read, asked before a removal changes anything, since what it changes takes
+ * these rights away.
  */
-export async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingFileLink & { ready: boolean }>> {
+export async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingFileLink & { ready: boolean | null }>> {
   return reader.select({
     id: driveFileLinks.id, drive_id: driveFiles.drive_id,
-    ready: driveFilesEnabled() ? sql<boolean>`(${driveFiles.is_deleted} = false AND ${files.processing_status} <> 'blocked')` : sql<boolean>`false`,
+    ready: driveFilesEnabled() ? sql<boolean | null>`(${driveFiles.is_deleted} = false AND ${files.processing_status} <> 'blocked')` : sql<boolean | null>`NULL::boolean`,
   }).from(driveFileLinks)
     .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
     .innerJoin(files, and(eq(files.org_id, driveFileLinks.org_id), eq(files.id, driveFileLinks.file_id)))

@@ -743,7 +743,8 @@ download that version. Uploading a new version does not change it.
   by then. Such a link works while its file is in the drive it was in when the
   person left; moved to another drive it stops, and moved back it works again.
   The people who edit the drive, owners and admins can turn it off. The question
-  before a removal says how many links stay. The links of a person who becomes a
+  before a removal says how many links stay, and how many of them don't work now
+  because their file is in the trash or blocked. The links of a person who becomes a
   guest are turned off for good.
 - **Links that ended.** Deft clears the stored token of a link that ended, and
   deletes a link 90 days after it ended or was turned off.

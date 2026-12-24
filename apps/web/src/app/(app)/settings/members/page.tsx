@@ -139,8 +139,8 @@ type ShareLink = {
 type OffboardingPreview = {
   /** A live, unfrozen personal drive with a document in it: the remover chooses to hand it on or freeze it. */
   personal_drive_with_documents?: boolean;
-  /** The links outside that outlive the membership, and whether links are on for the workspace. */
-  links_outside?: { kept: number; on: boolean };
+  /** The links outside that outlive the membership: those that work, those that don't while their file is in the trash or blocked, and whether links are on for the workspace. */
+  links_outside?: { kept: number; waiting: number; on: boolean };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -209,14 +209,23 @@ function counted(count: number, label: string) {
 
 /** The links to people outside that stay when the person leaves; nothing when there are none. */
 function stayingLinksText(links: OffboardingPreview['links_outside']): string | null {
-  if (!links?.kept) return null;
-  const one = links.kept === 1;
-  const what = `${counted(links.kept, 'link')} outside they made`;
-  const until = `until ${one ? 'its' : 'their'} end date`;
-  const stays = links.on
-    ? `${what} ${one ? 'keeps' : 'keep'} working ${until}.`
-    : `${what} ${one ? 'stays' : 'stay'} ${until}. No link works while links outside are off.`;
-  return `${stays} You can turn ${one ? 'it' : 'them'} off in Settings, Links outside.`;
+  if (!links || links.kept + links.waiting === 0) return null;
+  const { kept, waiting, on } = links;
+  const said: string[] = [];
+  if (kept > 0) {
+    const one = kept === 1;
+    const does = on ? (one ? 'keeps working' : 'keep working') : (one ? 'stays' : 'stay');
+    said.push(`${counted(kept, 'link')} outside they made ${does} until ${one ? 'its' : 'their'} end date.`);
+  }
+  if (waiting > 0) {
+    const one = waiting === 1;
+    const what = kept > 0 ? `${waiting} more link${one ? '' : 's'}` : `${counted(waiting, 'link')} outside they made`;
+    said.push(`${what} ${one ? 'doesn’t' : 'don’t'} work now, because ${one ? 'its' : 'their'} file is in the trash or blocked.`);
+    said.push(`${one ? 'It works' : 'They work'} again if that changes${on ? '' : ' and links outside are on again'}.`);
+  }
+  if (!on) said.push('No link works while links outside are off.');
+  said.push(`You can turn ${kept + waiting === 1 ? 'it' : 'them'} off in Settings, Links outside.`);
+  return said.join(' ');
 }
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */

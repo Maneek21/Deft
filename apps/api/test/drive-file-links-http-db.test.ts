@@ -352,7 +352,7 @@ test('it stops at once, always with the answer a wrong token gets', opts, async 
     assert.equal((await call(fx.people.member, 'PATCH', `/api/drive-files/${x.fileId}`, { drive_id: to })).status, 200);
     await assertGone(x.token, 'moved');
   });
-  await t.test('its maker left, or became a guest', async () => {
+  await t.test('its maker inactive, or a guest, and the link not kept', async () => {
     for (const [set, undo] of [['is_active = false', 'is_active = true'], [`role = 'guest'`, `role = 'member'`]]) {
       const x = await fresh();
       await q(`UPDATE org_members SET ${set} WHERE user_id = $1 AND org_id = $2`, [fx.people.member2, fx.orgId]);

@@ -24,7 +24,7 @@ export function workspaceFileLinkPages(scope: string | null) {
 type LinkBase = {
   id: string; created_by_name: string | null; created_at: string; expires_at: string;
   download_count: number; last_downloaded_at: string | null;
-  /** False while its maker can't share the file, it is in the trash, or links are off for the workspace. */
+  /** False while its maker is here and can't share the file, while a kept one's file is in another drive, while the file is in the trash or blocked, or while links are off for the workspace. */
   works: boolean;
 } & KeptLink;
 /** `kept`: it stands on its own, since its maker left. `maker_left`: and they are not back. `moved`: what it leads to is in another drive now. */

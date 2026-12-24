@@ -731,8 +731,9 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
   const hiddenPrimaryOpenTasks = Math.max(0, primaryOpenTaskCount - Number(visiblePrimaryTaskCountRows[0]?.count ?? 0));
 
   return {
-    // The links outside that keep working until their end date, and whether links are on for the workspace now.
-    links_outside: { kept: stayingLinks.filter((link) => link.ready).length, on: linksOn },
+    // The links outside that keep working until their end date, those kept too that work again once their file
+    // is out of the trash or no longer blocked, and whether links are on for the workspace now.
+    links_outside: { kept: stayingLinks.filter((link) => link.ready).length, waiting: stayingLinks.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {

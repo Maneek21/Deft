@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before, beforeEach } from 'node:test';
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
+import { keptLinkFile } from '../src/lib/attachment-access.js';
 import { closeDb } from '../src/lib/db.js';
 import { fileLinkBytes, MAX_LIVE_FILE_LINKS, openFileLink, sweepEndedFileLinks } from '../src/lib/drive-file-links.js';
 import { env } from '../src/lib/env.js';
@@ -67,7 +68,7 @@ after(async () => {
     const orgs = [fx.orgId, fx.otherOrgId];
     const { rows } = await q('SELECT storage_key FROM files WHERE org_id = ANY($1::text[])', [orgs]);
     for (const row of rows) await localFileStore.delete(row.storage_key as string).catch(() => undefined);
-    for (const table of ['drive_file_links', 'drive_file_link_settings', 'drive_file_versions', 'drive_files', 'attachment_derivatives', 'message_attachments', 'files', 'web_sessions', 'invites', 'org_member_privilege_history']) {
+    for (const table of ['drive_file_links', 'drive_file_link_settings', 'drive_file_versions', 'drive_files', 'attachment_derivatives', 'message_attachments', 'task_attachments', 'document_attachments', 'files', 'web_sessions', 'invites', 'org_member_privilege_history']) {
       await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
     }
     await fx.teardown();
@@ -146,7 +147,7 @@ const audited = async (id: string) => (await q(
 
 test('someone removed: their link keeps working, stands on its own, and the audit log says so', opts, async () => {
   const x = await shared();
-  assert.deepEqual(await kept(x.maker), { kept: 1, on: true });
+  assert.deepEqual(await kept(x.maker), { kept: 1, waiting: 0, on: true });
   await remove(x.maker);
   await works(x.token);
   const link = await row(x.id);
@@ -176,7 +177,7 @@ test('rights that end with the removal count: an edit through a chat, and throug
   await fx.addDriveMember(driveId, { user: fx.people.member }, 'full');
   await fx.addDriveMember(driveId, { space: fx.spaces.team }, 'edit');
   const links = [await makeLink(maker, await upload(fx.people.member, driveId)), await makeLink(maker, await upload(fx.people.member, fx.workspaceDriveId))];
-  assert.deepEqual(await kept(maker), { kept: 2, on: true });
+  assert.deepEqual(await kept(maker), { kept: 2, waiting: 0, on: true });
   await remove(maker);
   for (const link of links) await works(link.token);
 });
@@ -189,7 +190,7 @@ test('a link that had stopped before stays dead: edit lost, or the file moved wh
   await fx.addDriveMember(other, { user: fx.people.member }, 'edit');
   await ok(fx.people.member, 'PATCH', `/api/drive-files/${moved.fileId}`, { drive_id: other });
   for (const x of [lost, moved]) {
-    assert.deepEqual(await kept(x.maker), { kept: 0, on: true });
+    assert.deepEqual(await kept(x.maker), { kept: 0, waiting: 0, on: true });
     await stopped(x.token, 'before');
     await remove(x.maker);
     await stopped(x.token, 'after');
@@ -208,11 +209,33 @@ test('a link that had stopped before stays dead: edit lost, or the file moved wh
 test('links off for the workspace at that moment: the link is kept, and works when they are on again', opts, async () => {
   const x = await shared();
   await ok(fx.people.admin, 'PATCH', '/api/file-links', { enabled: false });
-  assert.deepEqual(await kept(x.maker), { kept: 1, on: false });
+  assert.deepEqual(await kept(x.maker), { kept: 1, waiting: 0, on: false });
   await remove(x.maker);
   await stopped(x.token, 'off');
   await ok(fx.people.admin, 'PATCH', '/api/file-links', { enabled: true });
   await works(x.token);
+});
+
+test('a link to a file in a deleted drive, or in somebody else’s frozen My drive, ends for good', opts, async () => {
+  const inDeleted = await shared();
+  await ok(fx.people.member, 'DELETE', `/api/drives/${inDeleted.driveId}`);
+  const holder = await person();
+  const driveId = await fx.insertDrive({ kind: 'personal', ownerUserId: holder });
+  const maker = await person();
+  await fx.addDriveMember(driveId, { user: maker }, 'edit');
+  const inFrozen = { maker, ...await makeLink(maker, await upload(holder, driveId)) };
+  await remove(holder);
+  for (const x of [inDeleted, inFrozen]) {
+    assert.deepEqual(await kept(x.maker), { kept: 0, waiting: 0, on: true });
+    await remove(x.maker);
+    const link = await row(x.id);
+    assert.ok(link.turned_off_at);
+    assert.equal(link.kept_in_drive_id, null);
+  }
+  await q('UPDATE drives SET is_deleted = false, deleted_at = NULL WHERE id = $1', [inDeleted.driveId]);
+  await stopped(inDeleted.token, 'the drive is restored');
+  await ok(OWNER(), 'POST', `/api/drives/${driveId}/handover`, { user_id: fx.people.member2 });
+  await stopped(inFrozen.token, 'the drive is handed on');
 });
 
 test('My drive: its links work while it is frozen, and after it is handed on', opts, async () => {
@@ -288,7 +311,7 @@ test('the trash stops it and a restore starts it, also when the file was in the 
   const after = await keptLink();
   const before = await shared();
   await ok(fx.people.member, 'DELETE', `/api/drive-files/${before.fileId}`);
-  assert.deepEqual(await kept(before.maker), { kept: 0, on: true }, 'it does not work, so it is not promised');
+  assert.deepEqual(await kept(before.maker), { kept: 0, waiting: 1, on: true }, 'it does not work, and is counted apart');
   await remove(before.maker);
   await ok(fx.people.member, 'DELETE', `/api/drive-files/${after.fileId}`);
   for (const x of [after, before]) {
@@ -325,6 +348,63 @@ test('its bytes are only the linked version of the live file in that drive', opt
   assert.equal(await fileLinkBytes(mine), null, 'in the trash');
 });
 
+test('its bytes are nobody’s once the same file is in a chat message, on a task or in a doc', opts, async () => {
+  const x = await keptLink();
+  const { file } = (await openFileLink(x.token))!;
+  const link = { orgId: fx.orgId, fileId: file.id, driveFileId: x.fileId, driveId: x.driveId };
+  const [messageId, projectId, taskId] = [randomUUID(), randomUUID(), randomUUID()];
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, 'here')`, [messageId, fx.orgId, fx.spaces.team, fx.people.member]);
+  await q(`INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Depot', 'DEP')`, [projectId, fx.orgId]);
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Paint it', $4)`, [taskId, fx.orgId, projectId, fx.people.member]);
+  const documentId = await fx.insertDocument({ driveId: x.driveId });
+  try {
+    for (const [where, put, take, id] of [
+      ['message_attachments', 'INSERT INTO message_attachments (org_id, message_id, file_id) SELECT org_id, $2, id FROM files WHERE id = $1', 'DELETE FROM message_attachments WHERE file_id = $1', messageId],
+      ['task_attachments', 'INSERT INTO task_attachments (org_id, task_id, file_id) SELECT org_id, $2, id FROM files WHERE id = $1', 'DELETE FROM task_attachments WHERE file_id = $1', taskId],
+      ['document_attachments', `INSERT INTO document_attachments (id, org_id, document_id, file_id) SELECT gen_random_uuid()::text, org_id, $2, id FROM files WHERE id = $1`, 'DELETE FROM document_attachments WHERE file_id = $1', documentId],
+      ['files.message_id', 'UPDATE files SET message_id = $2 WHERE id = $1', 'UPDATE files SET message_id = NULL WHERE id = $1', messageId],
+      ['files.task_id', 'UPDATE files SET task_id = $2 WHERE id = $1', 'UPDATE files SET task_id = NULL WHERE id = $1', taskId],
+    ] as const) {
+      assert.equal((await keptLinkFile(link))?.id, file.id, `before ${where}`);
+      await q(put, [file.id, id]);
+      assert.equal(await keptLinkFile(link), null, where);
+      await q(take, [file.id]);
+    }
+    await works(x.token);
+  } finally {
+    await q('UPDATE files SET message_id = NULL, task_id = NULL WHERE id = $1', [file.id]);
+    await q('DELETE FROM tasks WHERE id = $1', [taskId]);
+    await q('DELETE FROM projects WHERE id = $1', [projectId]);
+    await q('DELETE FROM messages WHERE id = $1', [messageId]);
+  }
+});
+
+test('one that waits for its file, in the trash or blocked, is in Links outside, and is turned off there for good', opts, async () => {
+  const setBlocked = (id: string, status: string) => q('UPDATE files SET processing_status = $2 WHERE id = (SELECT file_id FROM drive_file_links WHERE id = $1)', [id, status]);
+  const trashed = await shared();
+  await ok(fx.people.member, 'DELETE', `/api/drive-files/${trashed.fileId}`);
+  const blocked = await shared();
+  await setBlocked(blocked.id, 'blocked');
+  for (const x of [trashed, blocked]) {
+    assert.deepEqual(await kept(x.maker), { kept: 0, waiting: 1, on: true });
+    await remove(x.maker);
+    const { works: runs, kept: stays, maker_left } = await inWorkspace(x.id);
+    assert.deepEqual([runs, stays, maker_left], [false, true, true]);
+    await ok(fx.people.admin, 'DELETE', `/api/file-links/${x.id}`);
+    assert.equal(await inWorkspace(x.id), undefined);
+  }
+  await ok(fx.people.member, 'POST', `/api/drive-files/${trashed.fileId}/restore`);
+  await setBlocked(blocked.id, 'ready');
+  for (const x of [trashed, blocked]) await stopped(x.token, 'turned off');
+});
+
+test('while files in drives are switched off, the question counts no link to a file', opts, async () => {
+  const x = await shared();
+  process.env.DEFT_DRIVE_FILES_ENABLED = 'false';
+  try { assert.deepEqual(await kept(x.maker), { kept: 0, waiting: 0, on: true }); } finally { delete process.env.DEFT_DRIVE_FILES_ENABLED; }
+  assert.deepEqual(await kept(x.maker), { kept: 1, waiting: 0, on: true });
+});
+
 test('another editor turns it off, an admin turns it off, and its end date ends it', opts, async () => {
   const [byEditor, byAdmin, ends] = [await keptLink(), await keptLink(), await keptLink()];
   await fx.addDriveMember(byEditor.driveId, { user: fx.people.member2 }, 'edit');
@@ -359,7 +439,7 @@ test('its maker coming back, as a member or a guest, losing the drive or leaving
   await ok(OWNER(), 'PATCH', `/api/members/${x.maker}`, { role: 'guest' });
   await works(x.token, 'a guest');
   await stopped(newer.token, 'the newer link of a guest');
-  assert.deepEqual(await kept(x.maker), { kept: 0, on: true }, 'it is not theirs any more');
+  assert.deepEqual(await kept(x.maker), { kept: 0, waiting: 0, on: true }, 'it is not theirs any more');
   await remove(x.maker);
   await works(x.token, 'left again');
   assert.equal((await audited(x.id)).length, 1, 'kept once');
@@ -385,7 +465,7 @@ test('kept links count towards a file’s limit', opts, async () => {
   assert.deepEqual([more.status, more.body.code], [409, 'TOO_MANY_LINKS']);
 });
 
-test('the number in the removal question is how many links then work', opts, async () => {
+test('the numbers in the removal question are how many links then work, and how many wait for their file', opts, async () => {
   const x = await shared();
   const all = [x.token];
   for (let i = 0; i < 2; i += 1) all.push((await makeLink(x.maker, x.fileId)).token);
@@ -401,11 +481,15 @@ test('the number in the removal question is how many links then work', opts, asy
   const trashed = await upload(fx.people.member, x.driveId);
   all.push((await makeLink(x.maker, trashed)).token, off.token, ended.token);
   await ok(fx.people.member, 'DELETE', `/api/drive-files/${trashed}`);
-  const { kept: promised } = await kept(x.maker);
+  const { kept: promised, waiting } = await kept(x.maker);
   await remove(x.maker);
   let working = 0;
   for (const token of all) if ((await open(token)).status === 200) working += 1;
   assert.deepEqual([promised, working], [3, 3]);
+  await ok(fx.people.member, 'POST', `/api/drive-files/${trashed}/restore`);
+  let again = -working;
+  for (const token of all) if ((await open(token)).status === 200) again += 1;
+  assert.deepEqual([waiting, again], [1, 1]);
 });
 
 // ---------------------------------------------------------------------------
