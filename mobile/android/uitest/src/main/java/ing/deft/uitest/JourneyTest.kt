@@ -545,7 +545,9 @@ class JourneyTest {
         ?.takeIf { it.height() > 200 }
 
     private fun hideKeyboard() {
-        if (keyboardBounds() != null) device.pressBack()
+        // A keyboard that is already closing still has its window; pressing Back then would leave the page instead.
+        Thread.sleep(2000)
+        if (keyboardBounds() != null && "mInputShown=true" in shell("dumpsys input_method")) device.pressBack()
         Thread.sleep(700)
     }
 
