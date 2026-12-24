@@ -1,30 +1,27 @@
 import { createServer } from 'node:http';
 
-export const title = 'Defty names the task on a card, and the steps it may have missed';
+export const title = 'Defty names the task on a card, and a step that got no card';
 export const hosted = false;
 
 const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
-const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
-const COMMENT = 'Move Print the posters to In progress and comment on FAIR-1 "The paper is here"';
+const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #updates`;
+const AGAIN = 'Post a summary in #general';
 const NOWHERE = 'Post a summary in #general and #nowhere';
-const NEW_TASK = 'Set FAIR-1 to p1 and create a task to notify support';
 const UNLINK = 'Remove the dependency between FAIR-1 and FAIR-2 and set FAIR-1 to p1';
-const REMINDER = 'Remind me to post the announcement in #general tomorrow';
 const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 
 // A stand-in for the model, on this machine. It answers each request with the calls below, and once they are answered, with a sentence.
 const priority = { name: 'set_priority', arguments: { task_identifier: 'FAIR-2', priority: 'p1' } };
 const review = { name: 'update_task_status', arguments: { task_identifier: 'FAIR-2', new_status: 'in_progress' } };
+const post = (space_name) => ({ name: 'post_message', arguments: { space_name, content: 'The badges are next.' } });
 const ANSWERS = [
-  [THREE, [priority]],
+  [THREE, [priority, review, post('updates')]],
+  // The longer one first: both start at the same place.
+  [NOWHERE, [post('general'), post('nowhere')]],
+  [AGAIN, [post('general')]],
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
-  [`Move ${BADGES} to In progress`, [review]],
-  [COMMENT, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
   [UNLINK, [{ name: 'remove_dependency', arguments: { source_task_identifier: 'FAIR-1', target_task_identifier: 'FAIR-2', type: 'blocks' } }, { name: 'set_priority', arguments: { task_identifier: 'FAIR-1', priority: 'p1' } }]],
-  [NEW_TASK, [{ name: 'create_task', arguments: { title: 'Notify support', project_name: 'Autumn fair' } }]],
-  [NOWHERE, [{ name: 'post_message', arguments: { space_name: 'general', content: 'The badges are next.' } }, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
-  [REMINDER, [{ name: 'create_reminder', arguments: { content: 'Post the announcement in #general', remind_at: new Date(Date.now() + 86_400_000).toISOString() } }]],
   [`Comment on ${LONG}`, [{ name: 'comment_on_task', arguments: { task_identifier: 'FAIR-7', content: 'Leo has the last twelve forms.' } }]],
 ];
 const model = createServer((request, response) => {
@@ -67,12 +64,15 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await page.keyboard.type(words, { delay });
     await page.keyboard.press('Enter');
   };
-  const named = (page, words) => card(page).getByText(words, { exact: true }).waitFor();
+  const named = (page, words) => page.locator('[data-approval-card]').getByText(words, { exact: true }).last().waitFor();
+  const bothCards = async (page) => { await named(page, `Defty wants to set the priority of FAIR-2 "${BADGES}"`); await named(page, `Defty wants to move FAIR-2 "${BADGES}"`); };
   const badges = async (person) => (await api(person, 'GET', `/api/tasks/${company.tasks[BADGES]}`));
-  const NOTE = ['I may have missed these:', 'move it to In progress', 'post a summary in #general', 'If there is no card for one of them, ask me for it again on its own.'];
+  const NOTE = [/"updates" was not found/, 'This step is not on a card yet:', 'post message (#updates)', 'Ask me for it again on its own.'];
   const noteShows = async (page) => { for (const words of NOTE) await page.getByText(words, { exact: true }).last().waitFor(); };
+  const toNote = (page) => page.getByText(NOTE[0]).last().evaluate((line) => line.scrollIntoView({ block: 'start' }));
+  const posts = async () => { const list = await api('owner', 'GET', `/api/messages/${company.spaces.general}`); return JSON.stringify(list).includes('The badges are next.'); };
 
-  await video('Three steps asked, one card, and the others by name', ['owner'], async (nadia) => {
+  await video('Three steps asked, two cards, and the third by name', ['owner'], async (nadia) => {
     await nadia.goto(room('owner'));
     await nadia.locator('.deft-composer-editor').last().waitFor();
 
@@ -80,83 +80,61 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await ask(nadia, THREE, 45);
     await check('The request is in the chat', () => seen(nadia, THREE));
 
-    await step(nadia, 'The card names the task by its key and its title');
-    await check('The first line says which task it is', () => named(nadia, `Defty wants to set the priority of FAIR-2 "${BADGES}"`));
+    await step(nadia, 'Two steps get a card, with the key and the title of the task');
+    await check('Both cards say which task it is', () => bothCards(nadia));
 
-    await step(nadia, 'The answer names the two steps it may have missed');
-    await check('Both steps are there, with how to go on', () => noteShows(nadia));
-    await check('Nothing has run yet', async () => { const task = await badges('owner'); return task.priority === 'p2' && task.status === 'todo'; });
+    await step(nadia, 'There is no room #updates, so the answer names that step');
+    await toNote(nadia);
+    await check('The step is there, with how to go on', () => noteShows(nadia));
+    await check('Nothing has run yet', async () => { const task = await badges('owner'); return task.priority === 'p2' && task.status === 'todo' && !await posts(); });
 
-    await step(nadia, 'Nadia approves the one card');
+    await step(nadia, 'Nadia approves one card');
     await nadia.getByRole('button', { name: 'Set priority', exact: true }).click();
     await check('The priority is P1, and nothing else changed', () => until(async () => { const task = await badges('owner'); return task.priority === 'p1' && task.status === 'todo'; }, 'the new priority'));
 
-    await step(nadia, 'The two open steps stay in the answer');
-    await check('They are still named', () => noteShows(nadia));
+    await step(nadia, 'The step without a card stays in the answer');
+    await check('It is still named', () => noteShows(nadia));
 
-    await step(nadia, 'Nadia asks for the next one on its own');
-    await ask(nadia, `Move ${BADGES} to In progress`, 45);
-    await check('It has its own card', () => named(nadia, `Defty wants to move FAIR-2 "${BADGES}"`));
-
-    await step(nadia, 'She opens the whole card');
-    await nadia.getByRole('button', { name: 'Review', exact: true }).last().click();
-    await check('All of it is on screen, with the button that approves', () => nadia.getByRole('button', { name: 'Update task', exact: true }).last().waitFor());
-
-    await step(nadia, 'She approves it');
-    await nadia.getByRole('button', { name: 'Update task', exact: true }).last().click();
-    await check('The task is in progress', () => until(async () => (await badges('owner')).status === 'in_progress', 'the new status'));
+    await step(nadia, 'Nadia asks for it again on its own, with the right room');
+    await ask(nadia, AGAIN, 45);
+    await check('Now it has its own card', () => card(nadia).getByText(/^Defty wants to post .*#general/).first().waitFor());
+    await check('It is posted only when she approves', async () => !await posts());
+    await nadia.waitForTimeout(2_000);
   });
 
-  // The same request on a light desktop and on a phone.
+  // The same request on a light desktop, on a phone and in the dark.
   const leo = await open('admin');
   await leo.goto(room('admin'));
   await ask(leo, THREE);
-  await check('The card names the task, and the answer the two other steps', async () => { await named(leo, `Defty wants to set the priority of FAIR-2 "${BADGES}"`); await noteShows(leo); });
-  await photo(leo, 'Two steps it may have missed');
+  await check('The cards name the task, and the answer the third step', async () => { await bothCards(leo); await noteShows(leo); });
+  await photo(leo, 'Two cards, and a step without one');
 
   const phone = await open('admin', { phone: true });
   await phone.goto(room('admin'));
   await check('The phone shows the same, without scrolling sideways', async () => {
-    await named(phone, `Defty wants to set the priority of FAIR-2 "${BADGES}"`);
+    await bothCards(phone);
     await noteShows(phone);
     return phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   });
-  await photo(phone, 'Two steps it may have missed');
+  await toNote(phone);
+  await photo(phone, 'Two cards, and a step without one');
 
-  // One card does not answer for two steps, the reason of a refusal stays, and the words of a reminder are no steps.
+  // A step that was turned down beside a card of its kind, and two steps that both have their card.
   const nadia = await open('owner');
   await nadia.goto(room('owner'));
-  await ask(nadia, COMMENT);
-  await check('The step that the card does not answer for is named', async () => {
-    await named(nadia, 'Defty wants to move FAIR-1 "Print the posters"');
-    for (const words of ['I may have missed this:', 'comment on FAIR-1 "The paper is here"', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
-  });
-  await photo(nadia, 'One card, one step');
   await ask(nadia, NOWHERE);
   await check('The reason of the refusal stays above the step', async () => {
     await nadia.getByText(/nowhere.* was not found/).last().waitFor();
     for (const words of ['This step is not on a card yet:', 'post message (#nowhere)', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
   await photo(nadia, 'A refused step beside a card of its kind');
-  await ask(nadia, NEW_TASK);
-  await check('The card of a new task does not answer for a step on another one', async () => {
-    await card(nadia).getByText(/^Defty wants to create a task/).waitFor();
-    for (const words of ['I may have missed this:', 'Set FAIR-1 to p1', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
-  });
-  await photo(nadia, 'A new task beside a step on another one');
   await ask(nadia, UNLINK);
   await check('Both steps have their card, and nothing is added', async () => {
     await nadia.getByText('Defty wants to unlink FAIR-1 "Print the posters" and FAIR-2 "Order the name badges"', { exact: true }).last().waitFor();
     await nadia.getByText('Defty wants to set the priority of FAIR-1 "Print the posters"', { exact: true }).last().waitFor();
-    return await nadia.getByText('Remove the dependency between FAIR-1 and FAIR-2', { exact: true }).count() === 0;
+    return await nadia.getByText('This step is not on a card yet:', { exact: true }).count() === 2;
   });
   await photo(nadia, 'Two steps, two cards');
-  await ask(nadia, REMINDER);
-  await check('A reminder gets its card, and nothing is said about its words', async () => {
-    await card(nadia).getByText(/^Defty wants to set a reminder/).waitFor();
-    return await nadia.getByText('post the announcement in #general tomorrow', { exact: true }).count() === 0;
-  });
-  await photo(nadia, 'A reminder is one step');
 
   // A long title, and several tasks on one card.
   const priya = await open('member');
@@ -171,6 +149,9 @@ export async function run({ open, photo, video, step, check, seen, api, company,
 
   const dark = await open('member', { theme: 'dark' });
   await dark.goto(room('member'));
+  await ask(dark, THREE);
+  await check('The dark screen shows the same', async () => { await bothCards(dark); await noteShows(dark); });
+  await photo(dark, 'Two cards, and a step without one');
   await ask(dark, SEVERAL);
   await named(dark, `Defty wants to change 2 tasks: FAIR-1 "Print the posters" and FAIR-2 "${BADGES}"`);
   await dark.goto('/inbox');
