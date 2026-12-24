@@ -105,7 +105,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         openPage("/chat")
         waitForPage("the message box") { $0["composer"] is [String: Any] }
-        find(messageBox).tap()
+        startTyping(in: messageBox)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 15))
         messageBox.typeText("Fresh bread at noon")
@@ -569,10 +569,20 @@ final class JourneyTests: XCTestCase {
         field.typeText(address + "\n")
     }
 
+    /// On a slow machine the first tap into a page may come too early for the keyboard, and what is typed then is lost.
+    private func startTyping(in field: XCUIElement, line: UInt = #line) {
+        for _ in 1...3 {
+            find(field, line: line).tap()
+            if app.keyboards.firstMatch.waitForExistence(timeout: 10) { return }
+        }
+    }
+
     private func signIn() {
         let email = find(app.webViews.textFields.firstMatch)
-        email.tap()
+        startTyping(in: email)
         email.typeText("robin@example.org")
+        // Nothing of it arrived: the simulator was not ready for keys yet.
+        if (email.value as? String)?.contains("robin") != true { email.typeText("robin@example.org") }
         let password = find(app.webViews.secureTextFields.firstMatch)
         password.tap()
         password.typeText("made-up-pass-1\n")
