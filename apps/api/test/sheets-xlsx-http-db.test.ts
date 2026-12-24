@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { cellKey, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { closeDb } from '../src/lib/db.js';
-import { _getImpexAdmissionStatsForTest, acquireImpexProcessingSlot, acquireImpexUploadSlot } from '../src/lib/impex-admission.js';
+import { _getImpexAdmissionStatsForTest, _setImpexWaitForTest, acquireImpexProcessingSlot, acquireImpexUploadSlot } from '../src/lib/impex-admission.js';
 import { XLSX_IMPORT_LIMITS } from '../src/lib/xlsx-reader.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { documentRoutes } from '../src/routes/documents.js';
@@ -212,6 +212,8 @@ test('a file that is too large, not Excel, empty or sent twice at once is refuse
   upload();
   assert.equal(busy.status, 503);
   assert.ok(busy.headers.get('retry-after'));
+  // A sheet job waits for a slot first, here only for a moment.
+  const restoreWait = _setImpexWaitForTest(20);
   const work = acquireImpexProcessingSlot(2);
   assert.equal((await send(fx.people.member, path)).status, 503);
   work();
@@ -219,6 +221,7 @@ test('a file that is too large, not Excel, empty or sent twice at once is refuse
   for (const other of [path, `${path}/preview`]) assert.equal((await send(fx.people.member, other)).status, 503, 'an import needs the whole budget, like a Word file');
   const busyExport = await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet/export.xlsx`);
   light();
+  restoreWait();
   assert.equal(busyExport.status, 503);
   assert.ok(busyExport.headers.get('retry-after'));
   assert.equal((await fx.request(fx.people.member, 'GET', `/api/documents/${id}/sheet/export.xlsx`)).status, 200);
