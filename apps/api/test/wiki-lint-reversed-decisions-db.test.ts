@@ -435,6 +435,27 @@ test('the notes about a workspace have the time of its own check, not of the one
   }));
 });
 
+test('the notes are written many at a time, and none is lost where one batch ends', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, confidence, tags, is_deleted, version, created_at, updated_at)
+      SELECT $1 || n, $1, 'org', 'fact', 'Page ' || n, 'wiki-lint-' || $1 || n, 'Text', 0.4, '{}', false, 1, now() - interval '120 days', now() - interval '120 days'
+      FROM generate_series(1, 501) n`, [f.orgId]);
+    const insert = db.insert.bind(db);
+    let statements = 0;
+    const stub = mock.method(db, 'insert', ((table: any) => { if (table === wikiOpsLog) statements++; return insert(table); }) as typeof db.insert);
+    try {
+      await runWikiLintForOrg(f.orgId);
+    } finally {
+      stub.mock.restore();
+    }
+    assert.equal(statements, 3 * 2);
+    const { rows } = await f.client.query(
+      `SELECT details->>'issue' AS issue, count(*)::int AS notes, count(DISTINCT page_id)::int AS pages FROM wiki_ops_log
+       WHERE org_id = $1 AND details->>'message' LIKE 'Page "' || (SELECT title FROM wiki_pages WHERE id = page_id) || '" %' GROUP BY 1 ORDER BY 1`, [f.orgId]);
+    assert.deepEqual(rows, ['low_confidence', 'orphaned', 'stale'].map((issue) => ({ issue, notes: 501, pages: 501 })));
+  });
+});
+
 test('a contradiction entry has the time the pages were read, not the time the model answered', { skip: !canRun, concurrency: false }, async () => {
   const { wikiRoutes } = await import('../src/routes/wiki.js');
   await withFixture(async (f) => {
