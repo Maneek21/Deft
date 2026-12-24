@@ -117,7 +117,7 @@ const done = (id: string, messageId: string) => ({
 function open(url: string, knowsIds = true) {
   const receipts = [done('r-old', 'old'), done('r-two', 'two'), done('r-reply', 'reply'), done('r-elsewhere', 'elsewhere'), done('r-missed', 'missed'), done('r-garden', 'garden-one')];
   const reads: string[] = [];
-  const server = { missed: false, failing: false };
+  const server = { missed: false, failing: false, noHistory: false };
   const root = { ...said('two', 20), reply_count: 1 };
   const mounted = mount(code, url, {}, (_method, bare, full) => {
     if (bare === PATH) {
@@ -126,6 +126,7 @@ function open(url: string, knowsIds = true) {
       const ids = idsIn(full);
       return { body: ids && knowsIds ? receipts.filter((receipt) => ids.includes(receipt.message_id)) : receipts };
     }
+    if (server.noHistory && (bare === '/api/messages/c1' || bare === '/api/messages/two/thread')) return { status: 500, body: { error: 'no', code: 'INTERNAL_ERROR' } };
     if (bare === '/api/messages/c1') return { body: full.includes('cursor=') || full.includes('before=')
       ? { messages: [said('old', 5)], next_cursor: null } : { messages: [said('one', 10), root, ...(server.missed ? [said('missed', 45)] : [])], next_cursor: 'more' } };
     if (bare === '/api/messages/c2') return { body: { messages: [row('c2', 'garden-one', 'u-priya', 'Priya Shah', 'human', 12, 'Message garden-one')], next_cursor: null } };
@@ -218,4 +219,36 @@ test('receipts that could not be read are asked for again when the thread of suc
   await pause(300);
   mounted.window.__openThread(root);
   await until(mounted, () => shows('r-reply'), 'the receipt in the thread');
+});
+
+const retry = async (mounted: Mounted) => {
+  const button = () => [...mounted.document.querySelectorAll('button')].find((one) => one.textContent === 'Retry');
+  await until(mounted, () => button() !== undefined, 'Retry');
+  (button() as unknown as { click(): void }).click();
+};
+
+test('a thread whose first read failed asks about its one reply after Retry', async () => {
+  const { mounted, reads, shows, server, root } = open('http://127.0.0.1/chat?space=c1');
+  await until(mounted, () => shows('r-two'), 'the receipt under its message');
+  server.noHistory = true;
+  mounted.window.__openThread(root);
+  await until(mounted, () => mounted.document.body.textContent!.includes('Could not load replies.'), 'the failed thread');
+  server.noHistory = false;
+  await retry(mounted);
+  await until(mounted, () => shows('r-reply'), 'the receipt in the thread');
+  assert.deepEqual(idsIn(reads.at(-1)!)!.sort(), ['one', 'reply', 'two']);
+});
+
+test('a room whose first read failed asks about its history after Retry, also with a new message in it', async () => {
+  const { mounted, shows, server } = open('http://127.0.0.1/chat?space=c1');
+  server.noHistory = true;
+  mounted.window.__go('/chat?space=c2');
+  await until(mounted, () => shows('r-garden'), 'the receipt in the other room');
+  mounted.window.__go('/chat?space=c1');
+  await pause(300);
+  mounted.window.__deftDeliver('message:new', said('one', 10));
+  await pause(300);
+  server.noHistory = false;
+  await retry(mounted);
+  await until(mounted, () => shows('r-two'), 'the receipt under its message');
 });

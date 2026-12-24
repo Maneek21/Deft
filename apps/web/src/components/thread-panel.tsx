@@ -566,6 +566,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+      setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
       setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
       setLoadError(false);

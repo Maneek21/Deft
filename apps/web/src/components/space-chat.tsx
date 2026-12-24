@@ -1267,6 +1267,7 @@ export function SpaceChat({
       const loaded: Message[] = data.messages || data || [];
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
