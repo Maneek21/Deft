@@ -1,5 +1,5 @@
 // Read/write helpers for Drive Spreadsheets (PR 2).
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { documents, documentSpreadsheets } from '@deft/db/documents';
 import {
@@ -14,6 +14,7 @@ import {
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   sheetToCsv,
+  yDocSheetAxes,
   yDocToSnapshot,
   type CellRawValue,
   type SheetComputedV1,
@@ -21,7 +22,7 @@ import {
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
-import { DocumentWriteRefused, readLiveDocument, writeDocument } from '../collab/server.js';
+import { DocumentWriteRefused, readFromLiveDocument, readLiveDocument, writeDocument } from '../collab/server.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
@@ -165,6 +166,50 @@ export async function readCurrentSheet(
     populatedCellCount: row.populated_cell_count,
     fromLive: false,
   };
+}
+
+/** A spreadsheet's row and column ids, in order. */
+export type SheetAxes = { rows: string[]; cols: string[] };
+
+/**
+ * The rows and columns readCurrentSheet would give, live edits included,
+ * without reading a cell or calculating anything: from the live copy when the
+ * sheet is open here, else from the stored snapshot, or from the stored live
+ * state when that is newer. Null where readCurrentSheet is null. The caller
+ * checks access.
+ */
+export async function readCurrentSheetAxes(orgId: string, documentId: string): Promise<SheetAxes | null> {
+  if (!sheetsEnabled()) return null;
+  const sheet = and(
+    eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false), eq(documents.kind, 'spreadsheet'),
+  );
+  const joined = and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id));
+  const [found] = await db.select({ id: documents.id }).from(documents).innerJoin(documentSpreadsheets, joined).where(sheet).limit(1);
+  if (!found) return null;
+  try {
+    const live = readFromLiveDocument(documentId, orgId, ({ document, kind }) => (kind === 'spreadsheet' ? yDocSheetAxes(document) : null));
+    if (live) return live;
+  } catch {
+    // As readCurrentSheet: a live copy that can't be read falls through to what is stored.
+  }
+  const [row] = await db.select({
+    newer_state: sql<Buffer | null>`CASE WHEN ${documentSpreadsheets.computed_revision} < ${documents.revision} THEN ${documentSpreadsheets.ydoc_state} END`,
+    rows: sql<string[]>`${documentSpreadsheets.snapshot_json} -> 'rows'`,
+    cols: sql<string[]>`${documentSpreadsheets.snapshot_json} -> 'cols'`,
+  }).from(documents).innerJoin(documentSpreadsheets, joined).where(sheet).limit(1);
+  if (!row) return null;
+  if (row.newer_state) {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, new Uint8Array(row.newer_state));
+      return yDocSheetAxes(doc);
+    } catch {
+      // Falls through to the stored snapshot.
+    } finally {
+      doc.destroy();
+    }
+  }
+  return { rows: row.rows, cols: row.cols };
 }
 
 /** `expected_state` longer than this is not read (a fingerprint of a sheet at its size caps is far smaller). */

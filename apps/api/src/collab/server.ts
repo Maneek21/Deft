@@ -556,8 +556,9 @@ async function settledBy<T>(work: Iterable<Promise<T>>, until: number): Promise<
 
 /** The unchecked write machinery of each server, reachable only through writeDocument. */
 const writers = new WeakMap<CollabServer, (i: WriteInput) => Promise<WriteResult>>();
-/** Each server's read of a loaded document's live state (readCurrentDocument): null when it isn't loaded in that workspace. */
-const liveReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Uint8Array | null>();
+type LiveDocument = { document: Y.Doc; kind: DocumentKind };
+/** Each server's loaded documents (readLiveDocument, readCurrentDocument, readFromLiveDocument): null when it isn't loaded in that workspace. */
+const liveReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => LiveDocument | null>();
 const liveCreditReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Record<string, LiveBlockCredit> | null>();
 
 function createCollabServer(): CollabServer {
@@ -2084,7 +2085,7 @@ function createCollabServer(): CollabServer {
   liveReaders.set(server, (documentId, orgId) => {
     const slot = docs.get(documentId);
     const document = slot?.loaded && slot.orgId === orgId ? hocuspocus.documents.get(slot.name) : undefined;
-    return document ? Y.encodeStateAsUpdate(document) : null;
+    return slot && document ? { document, kind: slot.kind } : null;
   });
   liveCreditReaders.set(server, (documentId, orgId) => {
     const slot = docs.get(documentId);
@@ -2157,12 +2158,22 @@ export function getCollabServer(): CollabServer {
 /** Returns the live in-memory Yjs state if `documentId` is currently loaded in
  * this process for `orgId`, or null when idle (checks no access, writes nothing). */
 export function readLiveDocument(documentId: string, orgId: string): Uint8Array | null {
-  return instance ? liveReaders.get(instance)?.(documentId, orgId) ?? null : null;
+  return readFromLiveDocument(documentId, orgId, ({ document }) => Y.encodeStateAsUpdate(document));
+}
+
+/**
+ * What `read` finds in the live copy of `documentId`, or null when it isn't
+ * loaded in this process for `orgId`. No copy is made, so `read` must only
+ * read, and must be done with the document when it returns. Checks no access.
+ */
+export function readFromLiveDocument<T>(documentId: string, orgId: string, read: (live: LiveDocument) => T): T | null {
+  const live = instance ? liveReaders.get(instance)?.(documentId, orgId) : null;
+  return live ? read(live) : null;
 }
 
 export async function readCurrentDocument(documentId: string, orgId: string,
   reader: Parameters<typeof readDocumentState>[2] = db): Promise<Uint8Array | null> {
-  const live = instance ? liveReaders.get(instance)?.(documentId, orgId) : null;
+  const live = readLiveDocument(documentId, orgId);
   if (live) return live;
   const row = await readDocumentState(documentId, orgId, reader);
   if (!row) return null;

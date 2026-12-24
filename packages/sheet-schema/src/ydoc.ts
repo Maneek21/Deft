@@ -475,15 +475,16 @@ export function sheetToYDoc(snapshot: SheetSnapshotV1): Y.Doc {
   return doc;
 }
 
-/** Extracts and validates a `SheetSnapshotV1` from a live `Y.Doc`, excluding tombstoned rows/cols. */
-export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): SheetSnapshotV1 {
-  const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
+/**
+ * The row and column ids of a spreadsheet `Y.Doc` in order, without the
+ * deleted ones: `yDocToSheet`'s rows and cols, without reading a cell. Throws
+ * where it would for them.
+ */
+export function yDocSheetAxes(doc: Y.Doc): { rows: string[]; cols: string[] } {
   const yRows = doc.getArray<string>(SHEET_ROWS_KEY);
   const yCols = doc.getArray<string>(SHEET_COLS_KEY);
   const yDeletedRows = doc.getMap<unknown>(SHEET_DELETED_ROWS_KEY);
   const yDeletedCols = doc.getMap<unknown>(SHEET_DELETED_COLS_KEY);
-  const yColMeta = doc.getMap<ColumnMeta>(SHEET_COL_META_KEY);
-  const yCells = doc.getMap<CellRawValue>(SHEET_CELLS_KEY);
 
   // Exclude tombstoned IDs (so delayed socket deletes never resurrect across server sort)
   // and deduplicate defensively if concurrent Yjs merges ever produce duplicates.
@@ -511,6 +512,23 @@ export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } 
       cols.push(c);
     }
   }
+  if (rows.length > SHEET_LIMITS.maxRows) {
+    throw new SheetValidationError('ROW_LIMIT_EXCEEDED', `Spreadsheet cannot exceed ${SHEET_LIMITS.maxRows} rows`);
+  }
+  if (cols.length > SHEET_LIMITS.maxCols) {
+    throw new SheetValidationError('COL_LIMIT_EXCEEDED', `Spreadsheet cannot exceed ${SHEET_LIMITS.maxCols} columns`);
+  }
+  return { rows, cols };
+}
+
+/** Extracts and validates a `SheetSnapshotV1` from a live `Y.Doc`, excluding tombstoned rows/cols. */
+export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): SheetSnapshotV1 {
+  const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
+  const yColMeta = doc.getMap<ColumnMeta>(SHEET_COL_META_KEY);
+  const yCells = doc.getMap<CellRawValue>(SHEET_CELLS_KEY);
+  const { rows, cols } = yDocSheetAxes(doc);
+  const rowSet = new Set(rows);
+  const colSet = new Set(cols);
 
   const colMeta: Record<string, unknown> = {};
   yColMeta.forEach((val, key) => {
