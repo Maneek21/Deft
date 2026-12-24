@@ -212,3 +212,42 @@ test('a draft saved late, after a sign-out or another sign-in in another tab, is
   writeChatDraft(mine, doc('back again'));
   assert.deepEqual(kept(), [mine], 'the same person, signed in again');
 });
+
+const other = 'deft-chat-draft:v1:org-1:user-2:';
+
+/** A new page whose shared storage does not take a write (`setItem` throws) or refuses everything, with this in it. */
+function openWithShared(kind: 'full' | 'blocked', before: string | null) {
+  shared.clear();
+  if (before) shared.set('deft-chat-drafts-of', before);
+  const refuse = () => { throw new DOMException('no', kind === 'full' ? 'QuotaExceededError' : 'SecurityError'); };
+  const localStorage = Object.assign(new FakeStorage(), { map: shared }, kind === 'full' ? { full: true } : { getItem: refuse, setItem: refuse, removeItem: refuse });
+  (globalThis as any).window = { sessionStorage: store, localStorage };
+  keepOnlyChatDraftsFor(ME);
+}
+
+for (const [kind, before] of [['full', null], ['full', other], ['blocked', null], ['blocked', other]] as const) {
+  test(`with a ${kind} localStorage${before ? ' that has an older name' : ''}, drafts are kept while signed in and not after`, () => {
+    openWithShared(kind, before);
+    const mine = chatDraftKey(ME, 'space-a');
+    writeChatDraft(mine, doc('half a sentence'));
+    assert.deepEqual(readChatDraft(mine), doc('half a sentence'));
+    writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('not theirs to write'));
+    assert.deepEqual(kept(), [mine]);
+    endChatDrafts();
+    assert.deepEqual(kept(), [], 'the session is over');
+    for (const who of ['user-1', 'user-2']) writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: who }, 'space-a'), doc('saved late'));
+    assert.deepEqual(kept(), []);
+    endChatDrafts(); // the sign-in page, and the sign-in itself
+    writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('saved late'));
+    assert.deepEqual(kept(), []);
+  });
+}
+
+test('a localStorage that works again follows the other tabs again', () => {
+  openWithShared('full', null);
+  (globalThis as any).window.localStorage.full = false;
+  keepOnlyChatDraftsFor(ME);
+  shared.clear(); // signed out in another tab
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('the last words'));
+  assert.deepEqual(kept(), []);
+});

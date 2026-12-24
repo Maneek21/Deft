@@ -58,6 +58,8 @@ let owner: string | null = null;
 let ended: string | null = null;
 // The same for every tab of this browser: who was confirmed last, removed by a sign-out.
 const LAST_OWNER_KEY = 'deft-chat-drafts-of';
+// localStorage did not take the name (full, blocked): this tab goes by its own session alone, and keeps nothing after it.
+let unshared = false;
 
 function lastOwner(): string | null {
   try { return window.localStorage.getItem(LAST_OWNER_KEY); } catch { return null; }
@@ -87,7 +89,7 @@ export function writeChatDraft(key: string | null, doc: JSONContent | null, maxB
   if (doc) {
     const whose = owner ?? ended;
     // Read again: another tab may have signed out, or someone else in, before this one hears of it.
-    if (!whose || !key.startsWith(whose) || lastOwner() !== whose) return;
+    if (!whose || !key.startsWith(whose) || (!unshared && lastOwner() !== whose)) return;
   }
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
@@ -110,6 +112,7 @@ export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): v
   owner = mine;
   ended = null;
   setLastOwner(mine);
+  unshared = lastOwner() !== mine;
   removeDrafts((k) => !k.startsWith(mine));
 }
 
@@ -119,7 +122,7 @@ export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): v
  * person, in any tab, so nothing stays. None is written for sending until /me confirms a session.
  */
 export function endChatDrafts(): void {
-  const last = lastOwner();
+  const last = unshared ? null : lastOwner();
   owner = null;
   ended = last;
   removeDrafts((k) => !last || !k.startsWith(last));

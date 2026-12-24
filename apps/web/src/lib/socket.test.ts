@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Socket } from 'socket.io-client';
+import { api } from './api';
 import { disconnectSocket, getSocket, prepareSocketForUse, reconnectAfterRefusal } from './socket';
 
 function socketHarness(active: boolean, token = 'old-token') {
@@ -65,4 +66,58 @@ test('restarts an inactive socket with the latest token', () => {
 
   assert.deepEqual(harness.socket.auth, { token: 'replacement-token' });
   assert.equal(harness.connectCalls, 1);
+});
+
+const token = (who: string, jti: string) => `h.${btoa(JSON.stringify({ id: who, org_id: 'org', sid: `${who}-1`, jti }))}.s`;
+
+/** A page signed in as `ana`, whose connection the server refuses for its token; `renew` is what storage holds then. */
+async function refusedSocket(t: test.TestContext, renew: (jti: string) => string) {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
+  const originals = ['window', 'localStorage', 'fetch'].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: storage } });
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: async () => new Response(JSON.stringify({ accessToken: renew('access-2'), refreshToken: renew('refresh-2') })) });
+  t.after(() => {
+    disconnectSocket();
+    for (const [name, descriptor] of originals) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete (globalThis as Record<string, unknown>)[name];
+  });
+  t.mock.method(console, 'warn', () => {});
+  api.setTokens(token('ana', 'access-1'), token('ana', 'refresh-1'));
+  const socket = getSocket(token('ana', 'access-1'));
+  socket.disconnect(); // no server here: what it does next is counted
+  const connect = t.mock.method(socket, 'connect', () => socket);
+  // Another window has stored this by now.
+  storage.setItem('deft-access-token', renew('access-1'));
+  storage.setItem('deft-refresh-token', renew('refresh-1'));
+  for (const listener of socket.listeners('connect_error')) await listener(new Error('Invalid token'));
+  return { socket, connects: () => connect.mock.callCount() };
+}
+
+test('a refused connection goes on with a renewed token of its own session', async (t) => {
+  const { socket, connects } = await refusedSocket(t, (jti) => token('ana', jti));
+  assert.equal(connects(), 1);
+  assert.deepEqual(socket.auth, { token: token('ana', 'access-2') });
+});
+
+test('a refused connection never goes on as someone else; theirs opens by itself', async (t) => {
+  const { socket, connects } = await refusedSocket(t, (jti) => token('ben', jti));
+  assert.equal(connects(), 0);
+  assert.deepEqual(socket.auth, { token: token('ana', 'access-1') });
+  assert.equal(socket.active, false);
+  const theirs = getSocket(token('ben', 'access-2'));
+  assert.notEqual(theirs, socket);
+  assert.equal(theirs.active, true);
+  assert.deepEqual(theirs.auth, { token: token('ben', 'access-2') });
+});
+
+test('a connection is handed only to the session it was opened for', () => {
+  try {
+    const first = getSocket(token('ana', 'access-1'));
+    assert.equal(getSocket(token('ana', 'access-2')), first, 'a renewed token keeps it');
+    const second = getSocket(token('ben', 'access-1'));
+    assert.notEqual(second, first);
+    assert.equal(first.active, false, 'the one before is closed');
+    assert.deepEqual(first.auth, { token: token('ana', 'access-2') });
+  } finally { disconnectSocket(); }
 });

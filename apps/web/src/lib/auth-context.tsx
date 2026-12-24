@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
+import { api, isSameWebSession, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -393,15 +393,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [connectionInterrupted, fetchMe]);
 
+  /** Another window signed someone in, or changed workspace, and this one has not changed over yet. */
+  const sessionReplaced = useRef(false);
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
-      if (event.storageArea !== localStorage || event.key !== 'deft-refresh-token') return;
-      if (!isCurrentRefreshStorageEvent(event.newValue, localStorage.getItem('deft-refresh-token'))) return;
-      if (event.newValue === null) {
+      if (event.storageArea !== localStorage) return;
+      const refreshToken = localStorage.getItem('deft-refresh-token');
+      if (event.key === 'deft-refresh-token') {
+        // Noted even when that session has renewed since: its renewal alone would not show that it is a new one.
+        if (isCrossTabSessionReplacement(event.oldValue, event.newValue) && isSameWebSession(event.newValue, refreshToken)) sessionReplaced.current = true;
+        if (!isCurrentRefreshStorageEvent(event.newValue, refreshToken)) return;
+      } else if (event.key !== 'deft-access-token' || !sessionReplaced.current) {
+        return;
+      }
+      if (event.key === 'deft-refresh-token' && event.newValue === null) {
+        sessionReplaced.current = false;
         setConnectionInterrupted(false);
         authGeneration.current.advance();
         sessionCacheEpoch.current += 1;
-        api.clearTokens({ keepDrafts: true });
+        // Memory only: the other window has emptied storage, and the next sign-in may be on its way there.
+        api.useStoredTokens(null, null);
         disconnectSocket();
         clearSessionCacheScope();
         setUser(null);
@@ -413,9 +424,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const accessToken = localStorage.getItem('deft-access-token');
-      if (!accessToken) return;
-      api.setTokens(accessToken, event.newValue);
-      if (!isCrossTabSessionReplacement(event.oldValue, event.newValue)) return;
+      // The two are stored one after the other: until both are of one session, the event for the other one follows.
+      if (!accessToken || !refreshToken || !isSameWebSession(accessToken, refreshToken)) return;
+      // Into memory only: storage may have moved on.
+      api.useStoredTokens(accessToken, refreshToken);
+      if (!sessionReplaced.current) return;
+      sessionReplaced.current = false;
       authGeneration.current.advance();
       setConnectionInterrupted(false);
       sessionCacheEpoch.current += 1;
