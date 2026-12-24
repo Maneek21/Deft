@@ -28,6 +28,7 @@ import {
   type AttentionLane,
   type AttentionState,
 } from '../lib/attention.js';
+import { guestMeetings } from '../lib/event-replies.js';
 
 export const attentionRoutes = new Hono();
 
@@ -162,6 +163,12 @@ async function hydrateApprovals(
   }));
 }
 
+/** A guest's own notices with the way into the meeting (lib/event-replies.ts): only in what they read here, never in a live update or a browser alert. */
+async function withGuestMeetings<T extends { id: string; kind: string; source_type: string; source_id: string }>(viewer: { id: string; org_id: string }, items: T[]) {
+  const meetings = await guestMeetings({ orgId: viewer.org_id, userId: viewer.id }, items);
+  return items.map((item) => (meetings.has(item.id) ? { ...item, meeting: meetings.get(item.id) } : item));
+}
+
 attentionRoutes.get('/', async (c) => {
   const user = c.get('user') as { id: string; org_id: string; role: string };
   const laneParam = c.req.query('lane');
@@ -263,7 +270,7 @@ attentionRoutes.get('/', async (c) => {
 
   return c.json({
     // M7 fix round 5: after the visibility re-read, which reloads each stored body.
-    items: await projectAttentionItemsForReader(finalRows),
+    items: await withGuestMeetings(user, await projectAttentionItemsForReader(finalRows)),
     counts,
     next_cursor: nextCursor,
   });
@@ -317,7 +324,7 @@ attentionRoutes.get('/:id', async (c) => {
   if (visible.length === 0) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   const [hydrated] = await filterVisibleAttentionItems(user.id, await hydrateApprovals(user, visible));
   if (!hydrated) return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
-  return c.json({ item: (await projectAttentionItemsForReader([hydrated]))[0] });
+  return c.json({ item: (await withGuestMeetings(user, await projectAttentionItemsForReader([hydrated])))[0] });
 });
 
 attentionRoutes.post('/:id/seen', async (c) => {

@@ -82,7 +82,7 @@ import {
 } from '@deft/db/documents';
 import {
   BUILT_IN_TEMPLATES, EMPTY_DOCUMENT, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, templateJson, withFreshBlockIds,
-  withoutFileImageSources, type BuiltInTemplateKey,
+  normalizeJson, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
   createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
@@ -96,6 +96,7 @@ import { documentRoleFor, folderLinkRoleFor, roleAtLeast, visibleDocumentConditi
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentAccessChanged, emitDocumentUpdated } from './document-access-events.js';
 import { emitDocumentEvent } from './document-events.js';
+import { workingDocumentLinkIds } from './document-outside-rule.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { ensurePersonalDrive, PrincipalCannotHoldAccessError } from './drives.js';
 
@@ -145,7 +146,14 @@ async function lockDriveForEditInTx(tx: Tx, actor: DriveActor, driveId: string, 
  * frozen, since a frozen drive's chat folders give nothing.
  */
 async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal): Promise<void> {
-  const access = await driveAccess(tx, actor, driveId, true);
+  await requireCreateInDrive(tx, actor, driveId, folderId, missing, true);
+}
+
+/** The rule of lockDriveForCreateInTx, without the lock unless `lock` asks for it. */
+async function requireCreateInDrive(
+  tx: Reader & Pick<typeof db, 'execute'>, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal, lock = false,
+): Promise<void> {
+  const access = await driveAccess(tx, actor, driveId, lock);
   if (!access) throw missing;
   if (roleAtLeast(access.role, 'edit')) return;
   const viaFolder = folderId ? await folderLinkRoleFor(actor.id, actor.org_id, folderId, tx) : null;
@@ -155,6 +163,28 @@ async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string
   }
   if (access.role === null) throw missing;
   throw forbidden('You need edit access to this drive');
+}
+
+/**
+ * Whether `userId` may create a document in this very place, by the rule of
+ * createDocumentInTx: null, or "not found", which is all it says of the place.
+ * With no drive and no parent page there is no place, so nobody may.
+ */
+export async function createPlaceRefusal(
+  reader: Reader & Pick<typeof db, 'execute'>, place: { orgId: string; userId: string; driveId?: string | null; folderId?: string | null; parentDocumentId?: string | null },
+): Promise<string | null> {
+  const { orgId, userId, parentDocumentId: parentId } = place;
+  const missing = parentId ? notFound() : notFound('Drive');
+  if (parentId && !(await documentRoleFor(userId, orgId, parentId, reader))) return missing.message;
+  const driveId = parentId ? await liveDriveOf(reader, orgId, parentId) : place.driveId;
+  if (!driveId) return missing.message;
+  try {
+    await requireCreateInDrive(reader, actorOf(orgId, userId), driveId, place.folderId ?? null, missing);
+    return null;
+  } catch (error) {
+    if (error instanceof DocumentRefusal) return missing.message;
+    throw error;
+  }
 }
 
 /** The drive of a live document of `orgId`, or null: read before the locks, checked again under them. */
@@ -347,13 +377,14 @@ function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
 
 /**
  * A new document's stored content (rule C2: the one content write here):
- * `json`, or an empty document, with block ids, its text and its size: the
+ * `json`, or an empty document, as the document schema reads it (an attribute
+ * it doesn't have is left out), with block ids, its text and its size: the
  * byte length of its encoded Yjs state, as every store measures it (F7).
  * ydoc_state stays null until the first live load (F7). Content outside the
  * document schema is refused, and so is content larger than the live size
  * cap (413 TOO_LARGE), measured by the same helper writeDocument uses.
  */
-function initialContent(json: JSONContent | undefined) {
+export function initialContent(json: JSONContent | undefined) {
   const source = json ?? EMPTY_DOCUMENT;
   try {
     if (source.type !== 'doc') throw new Error('not a document');
@@ -361,7 +392,7 @@ function initialContent(json: JSONContent | undefined) {
   } catch {
     throw invalid('The document content isn’t valid');
   }
-  const contentJson = ensureBlockIds(withoutFileImageSources(source));
+  const contentJson = ensureBlockIds(normalizeJson(source));
   const ydoc = jsonToYDoc(contentJson);
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
@@ -466,6 +497,43 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
       emitDocumentEvent({ type: 'created', orgId, documentIds: [document.id], toDriveId: document.drive_id, actorId: userId });
       await emitDocumentUpdated(orgId, [document.id]);
     },
+  };
+}
+
+/**
+ * An import's first locks, in the one order (lib/drive-locks.ts), held for
+ * all its folders and documents: the person, then the drive, with edit on it.
+ * `folderId`, when given, is a live folder of the drive.
+ */
+export async function lockDriveForImportInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; folderId: string | null }): Promise<void> {
+  const actor = actorOf(input.orgId, input.userId);
+  await lockActorInTx(tx, actor);
+  await lockDriveForEditInTx(tx, actor, input.driveId);
+  if (input.folderId && !(await liveFolderInDrive(tx, input.orgId, input.driveId, input.folderId))) throw folderNotInDrive();
+}
+
+/**
+ * Inserts documents for a caller holding lockDriveForImportInTx's locks.
+ * `content` was built before them (initialContent), so that the drive is held
+ * for the writes alone. The folder of each is one lockDriveForImportInTx
+ * checked or the same transaction made; its parent page is one inserted here
+ * before it, so there is no access to check and no share to copy.
+ */
+export function documentInserterInTx(tx: Tx, input: { orgId: string; userId: string; driveId: string; existingFolderId: string | null }) {
+  const { orgId, userId, driveId, existingFolderId } = input;
+  const lastPosition = new Map<string, number>();
+  return async (doc: { id: string; folderId: string | null; parentDocumentId: string | null; title: string; content: ReturnType<typeof initialContent> }): Promise<void> => {
+    const { id, folderId, parentDocumentId } = doc;
+    const home = parentDocumentId ?? folderId ?? '';
+    // A folder or page made in this transaction starts empty.
+    const isNew = home !== '' && home !== existingFolderId;
+    const position = (lastPosition.get(home) ?? (isNew ? 0 : await nextDocumentPosition(tx, orgId, driveId, folderId, parentDocumentId) - 1)) + 1;
+    lastPosition.set(home, position);
+    await tx.insert(documents).values({
+      id, org_id: orgId, drive_id: driveId, folder_id: folderId, parent_document_id: parentDocumentId,
+      kind: 'document', title: doc.title, position, ...doc.content, is_template: false, use_in_knowledge: null,
+      created_by: userId, last_edited_by: userId, last_edited_at: new Date(),
+    });
   };
 }
 
@@ -614,10 +682,11 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
  * `position` (by default after its new siblings). Needs edit on the
  * document and on both drives. Moving it under itself or one of its own
  * sub-pages is 409 MOVE_CYCLE. Moved ids are sorted and include sub-pages in
- * the trash, which move with their parent.
+ * the trash, which move with their parent. `workingLinksBefore`: their links
+ * outside that worked before the move (lib/document-outside-rule.ts).
  */
 export async function moveDocument(input: { orgId: string; userId: string; documentId: string; driveId: string; folderId?: string | null;
-  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[] }> {
+  parentDocumentId?: string | null; position?: number }): Promise<{ movedIds: string[]; workingLinksBefore: string[] }> {
   const { orgId, userId, driveId: toDriveId } = input;
   const folderId = input.folderId ?? null;
   const parentId = input.parentDocumentId ?? null;
@@ -648,6 +717,7 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     if (folderId && !(await liveFolderInDrive(tx, orgId, toDriveId, folderId))) throw folderNotInDrive();
     const position = input.position ?? await nextDocumentPosition(tx, orgId, toDriveId, folderId, parentId, document.id);
     const isRoot = sql`${documents.id} = ${document.id}`;
+    const workingLinksBefore = await workingDocumentLinkIds(tx, orgId, ids);
     await tx.update(documents).set({
       drive_id: toDriveId,
       folder_id: sql`CASE WHEN ${isRoot} THEN ${folderId}::text ELSE ${documents.folder_id} END`,
@@ -658,14 +728,14 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     // Inside one drive, a move changes access only through a chat's folder: into one, out of one, or between two.
     const changesAccess = fromDriveId !== toDriveId || await hasFolderLinksInTx(tx, orgId, fromDriveId);
     const loss = changesAccess ? await accessLossInTx(tx, { orgId, driveId: fromDriveId, documentIds: ids }) : null;
-    return { ids, fromDriveId, loss };
+    return { ids, fromDriveId, loss, workingLinksBefore };
   });
   if (outcome.loss) await finishLoss(outcome.loss);
   // finishLoss told the old drive; a move to another drive tells the new one too.
   if (outcome.loss && outcome.fromDriveId !== toDriveId) emitDocumentAccessChanged({ orgId, driveId: toDriveId, documentIds: outcome.ids });
   emitDocumentEvent({ type: 'moved', orgId, documentIds: outcome.ids, fromDriveId: outcome.fromDriveId, toDriveId, actorId: userId });
   await emitDocumentUpdated(orgId, outcome.ids);
-  return { movedIds: outcome.ids };
+  return { movedIds: outcome.ids, workingLinksBefore: outcome.workingLinksBefore };
 }
 
 /**

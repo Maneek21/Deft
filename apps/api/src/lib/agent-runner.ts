@@ -30,7 +30,7 @@ import {
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
-import { hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
+import { asksForTheWeb, hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
 import {
   createModuleNextReadsResolver,
   nativeAgentToolResult,
@@ -45,7 +45,8 @@ import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
 import { aiKeyCheckDeps, aiKeyRefusedReply, noteRefusedWorkspaceKey } from './ai-key-check.js';
 import { isAiKeyRefusal } from './ai-provider-error.js';
 import { emitTaskAgentProgress } from '../socket.js';
-import { calendarDayInZone, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, getOrgTimezone, resolveViewerTimezone } from './task-dates.js';
+import { READS_AFTER_WEB_SEARCH, SEARCH_AFTER_READING_REFUSAL, WEB_SEARCH_INSTRUCTIONS, WEB_SEARCH_TOOL, WRITE_AFTER_WEB_SEARCH_REFUSAL, type WebSearchRun } from './web-search.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
   attachUntrustedContextToCurrentUserMessage,
@@ -413,6 +414,12 @@ export async function runAgentQuery(params: {
    * (lib/document-edit-landing.ts askerRequestedDirect). Null or absent: none.
    */
   askerMessageText?: string | null;
+  /**
+   * Web search for this answer (web-search.ts openWebSearch), given only for a
+   * person's own mention or direct message. Used only by Defty in chat; every
+   * other run ignores it.
+   */
+  webSearch?: WebSearchRun | null;
 }): Promise<{
   text: string;
   citations: any[];
@@ -485,7 +492,7 @@ export async function runAgentQuery(params: {
   let tools: Anthropic.Tool[] = noTools ? [] : [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS];
   if (!nativeMentionsEnabled()) tools = tools.filter(tool => tool.name !== 'native_mentions_search');
   const {installedToolSchemas}=await import('./app-installed-tool-discovery.js');
-  const installedSchemas: Awaited<ReturnType<typeof installedToolSchemas>>=noTools?[]:await installedToolSchemas({kind:'defty',org_id:orgId,user_id:userId,conversation_id:params.conversationId,employee_id:agentEmployeeId},tools.map(tool=>tool.name)).catch(()=>[]);
+  const installedSchemas: Awaited<ReturnType<typeof installedToolSchemas>>=noTools?[]:await installedToolSchemas({kind:'defty',org_id:orgId,user_id:userId,conversation_id:params.conversationId,employee_id:agentEmployeeId},[...tools.map(tool=>tool.name),WEB_SEARCH_TOOL.name]).catch(()=>[]);
   const installedWrites=new Set(installedSchemas.filter(tool=>!tool.annotations.readOnlyHint).map(tool=>tool.name));
   tools=[...tools,...installedSchemas.map(tool=>({name:tool.name,description:tool.description,input_schema:tool.inputSchema as Anthropic.Tool['input_schema']}))];
   const readOnlyRequest = isReadOnlyAgentRequest(content);
@@ -544,6 +551,14 @@ export async function runAgentQuery(params: {
     tools = tools.filter((tool) => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name));
   }
 
+  const webSearch = params.webSearch && mode === 'chat_mention' && !agentEmployeeId && !noTools && !params.followed && !systemPromptOverride
+    && params.conversationId ? params.webSearch : null;
+  if (webSearch) tools.push(WEB_SEARCH_TOOL);
+  /** Once this answer searched the web, only lookups and proposals may run; once a lookup ran after a result, no further search. */
+  let readSinceWebResult = false;
+  const mayRunAfterWebSearch = (name: string) => name === WEB_SEARCH_TOOL.name ? !readSinceWebResult : allActionTools.has(name) || READS_AFTER_WEB_SEARCH.has(name)
+    || installedSchemas.some((tool) => tool.name === name && !installedWrites.has(name));
+
   /** The instructions name a tool only when it is offered. */
   const offersAll = (...names: string[]) => names.every((name) => tools.some((tool) => tool.name === name));
 
@@ -586,6 +601,7 @@ export async function runAgentQuery(params: {
     }
     if (offersAll('module_record_task_links')) systemPrompt += ' Use the read-only module_record_task_links tool for linked task states.';
   }
+  if (webSearch) systemPrompt += WEB_SEARCH_INSTRUCTIONS;
   if (readOnlyRequest) systemPrompt += '\nThis request is read-only. Do not propose or execute writes.';
 
   // Auto-load relevant wiki context through the shared retrieval gateway.
@@ -847,8 +863,9 @@ export async function runAgentQuery(params: {
       stableSystem: stableSystemPrompt,
       messages: apiMessages,
       tools: requestedSourceGrounding
-        ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name))
-        : tools,
+        ? tools.filter(tool => !allActionTools.has(tool.name) && !incidentalWrites.has(tool.name)
+          && (!webSearch?.asked || mayRunAfterWebSearch(tool.name)))
+        : webSearch?.asked ? tools.filter((tool) => mayRunAfterWebSearch(tool.name)) : tools,
       maxTokens: 4096,
       abortSignal: params.abortSignal,
       });
@@ -913,13 +930,14 @@ export async function runAgentQuery(params: {
       // turn's own reads decide the answer.
       const failedLookup = executedActions.some(genuineReadFailure) && allCitations.length === 0;
       const missingLookup = requiresWorkspaceEvidence(content)
+        && !(webSearch?.asked && asksForTheWeb(content))
         && allCitations.length === 0
         && !executedActions.some(action => action.readOnly && action.success
           && !['module_list', 'module_get', 'app_list', 'app_get'].includes(action.action));
       const inventedApproval = readOnlyRequest && hasUnverifiedApprovalRoles(newText);
       const missingRuntimeDiscovery = requiresRuntimeActionEvidence(content) && !hasRuntimeActionEvidence(executedActions);
       const runtimeDiscoveryAvailable = tools.some(tool => tool.name === 'app_runtime_action_list');
-      if (!noTools && (hasUnverifiedNativeLinks(newText, allCitations) || failedLookup || missingLookup || inventedApproval || missingRuntimeDiscovery)) {
+      if (!noTools && (hasUnverifiedNativeLinks(newText, webSearch ? [...allCitations, ...webSearch.sources] : allCitations) || failedLookup || missingLookup || inventedApproval || missingRuntimeDiscovery)) {
         if (!requestedSourceGrounding && iterations < maxIterations && (!missingRuntimeDiscovery || runtimeDiscoveryAvailable)) {
           requestedSourceGrounding = true;
           apiMessages = [
@@ -974,6 +992,21 @@ export async function runAgentQuery(params: {
     // Execute tool calls
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
     for (const tool of toolUseBlocks) {
+      if (webSearch && tool.name === WEB_SEARCH_TOOL.name) {
+        if (readSinceWebResult) {
+          toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(SEARCH_AFTER_READING_REFUSAL) });
+          continue;
+        }
+        const { result, failed } = await webSearch.search(tool.input, params.abortSignal);
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), ...(failed ? { is_error: true } : {}) });
+        continue;
+      }
+      if (webSearch?.asked && !mayRunAfterWebSearch(tool.name)) {
+        toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify(WRITE_AFTER_WEB_SEARCH_REFUSAL) });
+        continue;
+      }
+      // A proposal reads nothing for the model; an edit is answered with what the document holds.
+      if (webSearch?.answered && (!allActionTools.has(tool.name) || tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION)) readSinceWebResult = true;
       // C04: MCP classification was taken at turn start. Re-resolve the live
       // policy (including parameter-dependent destructive modes) BEFORE the
       // read-only / source-grounding vetoes, so a tool re-tiered to a
@@ -1031,7 +1064,9 @@ export async function runAgentQuery(params: {
           // direct edit's landing is decided again inside the write (I4).
           const editRunner = tool.name === WRITE_SHEET_CELLS_ACTION ? runSheetEditCall : runDocumentEditCall;
           const outcome = await editRunner({
-            orgId, askerId: userId, agentEmployeeId, background: mode === 'background', input: tool.input,
+            orgId, askerId: userId, agentEmployeeId, background: mode === 'background',
+            // After a web search an edit waits as a suggestion, whatever the settings and the asker's words say.
+            input: webSearch?.asked ? { ...(tool.input as Record<string, unknown>), mode: 'suggest' } : tool.input,
             askerMessageText: mode === 'chat_mention' && typeof params.askerMessageText === 'string' ? params.askerMessageText : null,
             conversationId: params.conversationId ?? null, sourceMessageId: params.sourceMessageId, toolUseId: tool.id,
             executeDirect: executeActionDirect, executeExisting: executeAction,
@@ -1333,7 +1368,7 @@ export async function runAgentQuery(params: {
   // in is told by the model, not replaced.
   if (!sharedRefusalReply && !providerFailed && sharedRefusalTexts.size > 0 && pendingActions.length === 0
     && !(params.followed && finalText === 'NO_REPLY')
-    && !heldReadAnswered()
+    && !heldReadAnswered() && !webSearch?.answered
     && !executedActions.some((action) => !action.readOnly && action.success)
     && !executedActions.some(genuineReadFailure)) {
     sharedRefusalReply = true;
@@ -1367,7 +1402,7 @@ export async function runAgentQuery(params: {
   // Persist durable notes for agent employees
   if (params.durableNotes !== false && agentEmployeeId && responseText && responseText.length > 100) {
     try {
-      const noteKey = `findings:${new Date().toISOString().slice(0, 10)}`;
+      const noteKey = `findings:${calendarDayInZone(await getOrgTimezone(orgId))}`;
       await db.insert(agentMemory).values({
         id: crypto.randomUUID(),
         org_id: orgId,

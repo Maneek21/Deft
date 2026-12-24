@@ -29,7 +29,7 @@ let activeProcessingWeight = 0;
 let activeUploads = 0;
 const activeUploadsByUser = new Map<string, number>();
 
-/** Acquire processing weight (`2` for `.docx`/`.zip` import or `.docx` export, `1` for `.md`/`.html` import). */
+/** Acquire processing weight (`2` for `.docx`/`.zip`/`.xlsx` import or `.docx`/`.xlsx` export, `1` for `.md`/`.html` import). */
 export function acquireImpexProcessingSlot(weight: ImpexWorkWeight): () => void {
   if (activeProcessingWeight + weight > MAX_PROCESSING_WEIGHT) {
     throw new ImpexBusyError();

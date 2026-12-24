@@ -112,6 +112,7 @@ async function openPhone(browser: any, files: Switch = { on: true }, file: typeo
       });
     }
     if (url.pathname === '/api/drive-files/file1/versions') return send(200, { versions: VERSIONS });
+    if (url.pathname === '/api/drive-files/file1/links') return send(200, { enabled: true, links: [] });
     if (url.pathname === '/api/drive-files/file1/preview') return send(200, { kind: 'text', text: 'Kickoff notes (revised)', truncated: false });
     if (url.pathname === '/api/drive-files/file1/content') {
       contentRequests.push(`${url.pathname}${url.search}`);

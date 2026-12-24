@@ -34,6 +34,7 @@ import {
   DriveFileChangedError, DriveFileStreamError, deliverWithRelease, discardDriveFile, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
   writeDriveFileStream,
 } from '../lib/drive-file-store.js';
+import { fileHasWorkingLink, fileLinksEnabled } from '../lib/drive-file-links.js';
 import {
   DriveFileRefusal, addDriveFileVersion, canSeeDriveFileHistory, cleanDriveFileName, createDriveFile,
   deleteDriveFileForever, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
@@ -93,7 +94,7 @@ export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'l
 }
 
 /** The answer for a thrown error: a refusal, a limit, a closed request (499) or a 500 that names nothing. */
-function failed(c: Context, error: unknown, what: string): Response {
+export function failed(c: Context, error: unknown, what: string): Response {
   const kind = failureKind(c.req.raw.signal, error);
   try {
     if (kind === 'refusal') {
@@ -138,11 +139,14 @@ function busy(c: Context): Response {
   return refuse(c, { status: 503, code: 'FILE_BUSY', message: 'The file is busy. Try again in a moment.' });
 }
 
-// GET /api/drive-files/capabilities: whether files in drives are on, the size limit and whether the PDF viewer is on. Always answered.
-driveFileRoutes.get('/capabilities', (c) => c.json({
+// GET /api/drive-files/capabilities: whether files in drives are on, the size limit, whether the PDF viewer is on and
+// whether the workspace allows links outside. Always answered.
+driveFileRoutes.get('/capabilities', async (c) => c.json({
   files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES,
   // The PDF viewer (lib/pdf-viewer-flag.ts): on unless DEFT_PDF_VIEWER_ENABLED is 'false' or '0', and only with files on.
   pdf_viewer: driveFilesEnabled() && pdfViewerEnabled(),
+  // Unknown reads as off: only the offer to share depends on it, and the API decides again.
+  links_outside: driveFilesEnabled() && await fileLinksEnabled(db, c.get('user').org_id).catch(() => false),
 }));
 
 // Switched off: nothing else exists.
@@ -452,6 +456,19 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
+/** The headers every download of a drive file is sent with, here and through a file link (routes/drive-file-links.ts). */
+export function driveFileDownloadHeaders(file: Parameters<typeof downloadContentType>[0] & { size_bytes: number }, name: string): Record<string, string> {
+  return {
+    'Content-Type': downloadContentType(file),
+    'Content-Length': String(file.size_bytes),
+    'Content-Disposition': attachmentDisposition(name),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': DOWNLOAD_CSP,
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  };
+}
+
 // GET /api/drive-files/:id/content[?version=<version id>][&purpose=preview]: download the current version (view) or an older
 // one (edit, never a guest). Audited as drive_file.download either way; `purpose=preview` (the file page's image preview) is
 // recorded in the entry and changes nothing else.
@@ -513,16 +530,8 @@ driveFileRoutes.get('/:id/content', async (c) => {
     const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });
     handedOff = true;
     return new Response(tracked, {
-      headers: {
-        'Content-Type': downloadContentType(delivery.file),
-        'Content-Length': String(delivery.file.size_bytes),
-        'Content-Disposition': attachmentDisposition(versionNumber && versionNumber !== viewer.file.version_count
-          ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': DOWNLOAD_CSP,
-        'Cross-Origin-Resource-Policy': 'same-origin',
-      },
+      headers: driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
+        ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
     });
   } catch (error) {
     if (error instanceof AttachmentDownloadAuthorityError) return c.json({ error: error.message, code: error.code }, error.status);
@@ -541,6 +550,12 @@ function versionedName(name: string, version: number): string {
 
 // ---------------------------------------------------------------------------
 // Changes
+
+/** After a restore or a move, which have committed: failing to ask never makes them fail. */
+const linksWorkAgain = (orgId: string, fileId: string) => fileHasWorkingLink(orgId, fileId).catch(() => false);
+
+// `links_work_again`, in the answer to a move to another drive and to a restore: people without an account can download the
+// file again through its links (lib/drive-file-links.ts), which the person who did it is told.
 
 // PATCH /api/drive-files/:id { name?, drive_id?, folder_id? }: rename and/or move (edit; a move needs edit on both drives).
 driveFileRoutes.patch('/:id', async (c) => {
@@ -565,8 +580,10 @@ driveFileRoutes.patch('/:id', async (c) => {
       patch.folderId = body.folder_id as string | null;
     }
     if (Object.keys(patch).length === 0) return refuse(c, { status: 400, code: 'VALIDATION_ERROR', message: 'Nothing to change' });
-    const file = await updateDriveFile(user, c.req.param('id'), patch);
-    return c.json({ file });
+    const id = c.req.param('id');
+    const worked = patch.driveId === undefined || await fileHasWorkingLink(user.org_id, id);
+    const file = await updateDriveFile(user, id, patch);
+    return c.json({ file, links_work_again: !worked && await linksWorkAgain(user.org_id, id) });
   } catch (error) {
     return failed(c, error, 'change the file');
   }
@@ -585,8 +602,9 @@ driveFileRoutes.delete('/:id', async (c) => {
 // POST /api/drive-files/:id/restore: bring the file back from the trash (edit).
 driveFileRoutes.post('/:id/restore', async (c) => {
   try {
-    const file = await restoreDriveFile(c.get('user'), c.req.param('id'));
-    return c.json({ file });
+    const user = c.get('user');
+    const file = await restoreDriveFile(user, c.req.param('id'));
+    return c.json({ file, links_work_again: await linksWorkAgain(user.org_id, file.id) });
   } catch (error) {
     return failed(c, error, 'restore the file');
   }

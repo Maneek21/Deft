@@ -24,6 +24,7 @@ import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
+import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
@@ -160,6 +161,10 @@ async function resourceCounts(
       // A linked project a guest may not see is not counted (lib/project-visibility.ts).
       access.user_id
         ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${projectHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
+        : undefined,
+      // Nor is a workspace task template, which no guest may see (lib/task-templates.ts).
+      access.user_id
+        ? or(ne(teamResources.resource_type, 'task_template'), sql`NOT ${templateHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
         : undefined,
     ))
     .groupBy(teamResources.team_id, teamResources.resource_type);
@@ -382,8 +387,15 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       ))
     : [];
   const visibleProjectIds = new Set(activeProjectRows.map((project) => project.id));
+  // A guest is not told about a workspace task template (lib/task-templates.ts).
+  const linkedTemplateIds = linkedResources.filter((row) => row.resource_type === 'task_template').map((row) => row.resource_id);
+  const hiddenTemplateIds = new Set(!access.user_id || linkedTemplateIds.length === 0 ? [] : (await db
+    .select({ id: taskTemplates.id }).from(taskTemplates)
+    .where(and(inArray(taskTemplates.id, linkedTemplateIds), templateHiddenFromGuestSql(access.user_id, taskTemplates.id, sql`${access.org_id}`))))
+    .map((template) => template.id));
   const resources = linkedResources.filter(
-    (row) => row.resource_type !== 'project' || visibleProjectIds.has(row.resource_id),
+    (row) => (row.resource_type !== 'project' || visibleProjectIds.has(row.resource_id))
+      && !(row.resource_type === 'task_template' && hiddenTemplateIds.has(row.resource_id)),
   );
 
   const idsByType = new Map<string, string[]>();

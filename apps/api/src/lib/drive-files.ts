@@ -31,13 +31,16 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
-import { attachmentDerivatives, auditLog, files, orgMembers } from '@deft/db/schema';
+import { attachmentDerivatives, auditLog, files, orgMembers, users } from '@deft/db/schema';
 import type { AttachmentProcessingResult } from './attachment-processor.js';
 import { db } from './db.js';
-import { driveFileRoleFor, folderLinkRoleFor, roleAtLeast, visibleDriveCondition } from './document-access.js';
+import { driveFileRoleFor, folderLinkRoleFor, roleAtLeast, visibleDriveCondition, visibleDriveFileCondition } from './document-access.js';
+import { driveFilesEnabled } from './drive-files-flag.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { localFileStore } from './file-store.js';
 import { logNumber } from './log-metadata.js';
+import { fullWorkspaceViewSql, sharedSpacePeopleSql } from './people-visibility-sql.js';
+import { escapeSearchLike } from './search-like.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, 'select' | 'execute'>;
@@ -282,6 +285,86 @@ export async function listRecentDriveFiles(reader: Reader, actor: DriveActor): P
 
 export async function listFavoriteDriveFiles(reader: Reader, actor: DriveActor): Promise<Array<DriveFileShape & { favorited_at: string }>> {
   return (await favoriteDriveFilesQuery(actor, reader)).map(({ favorited_at, ...row }) => ({ ...shapeRow(row), favorited_at: favorited_at.toISOString() }));
+}
+
+/** The files group of GET /api/search lists at most this many. */
+export const DRIVE_FILE_SEARCH_LIMIT = 5;
+
+/** A pattern for PostgreSQL's `~*`: the words of `text` as themselves, with spaces, `.`, `_` or `-` between them. */
+function wordsPattern(text: string): string | null {
+  const words = text.split(/\s+/);
+  return words.length < 2 ? null : words.map((word) => word.replace(/[^\p{L}\p{N}\s]/gu, '\\$&')).join('[\\s._-]+');
+}
+
+/**
+ * The ids of the files whose name holds `q` and that the caller can open
+ * (visibleDriveFileCondition: their drive's role, or a chat folder the file
+ * sits under), names that begin with it first, then the most recently
+ * changed. Case is ignored, and `%`, `_` and `\` match themselves; where `q`
+ * has a space the name may have `.`, `_` or `-` instead ("final v2" finds
+ * report-final_v2.pdf). Null for a `q` no name can hold. Exported for its
+ * planning test.
+ */
+export function searchDriveFilesQuery(actor: DriveActor, q: string, reader: Reader = db) {
+  const text = q.normalize('NFC').trim();
+  if (!text || [...text].length > MAX_DRIVE_FILE_NAME) return null;
+  const like = escapeSearchLike(text);
+  const words = wordsPattern(text);
+  const holds = words === null ? sql`${driveFiles.name} ILIKE ${`%${like}%`}` : sql`${driveFiles.name} ~* ${words}`;
+  const begins = words === null ? sql`${driveFiles.name} ILIKE ${`${like}%`}` : sql`${driveFiles.name} ~* ${`^${words}`}`;
+  return reader.select({ id: driveFiles.id }).from(driveFiles)
+    .where(and(eq(driveFiles.org_id, actor.org_id), holds, visibleDriveFileCondition(actor.id, actor.org_id)))
+    .orderBy(sql`(${begins}) DESC`, desc(driveFiles.updated_at), asc(driveFiles.id))
+    .limit(DRIVE_FILE_SEARCH_LIMIT);
+}
+
+/**
+ * The files `ids` that the caller can open, as search names them: with the
+ * folder they are in, and the drive only for someone who can view it (as
+ * driveFileForViewer answers). Another person's personal drive carries its
+ * owner's name when the people rule lets the caller see them. It asks the
+ * access rule itself, so a file moved or lost since `ids` was read gives no
+ * name away. Exported for its planning test.
+ */
+export function namedDriveFilesQuery(actor: DriveActor, ids: string[], reader: Reader = db) {
+  const ownerSeen = sql`(${fullWorkspaceViewSql(actor.id, sql`${actor.org_id}`)}
+    OR ${drives.owner_user_id} IN (${sharedSpacePeopleSql({ orgId: actor.org_id, userId: actor.id })}))`;
+  return reader.select({
+    id: driveFiles.id, name: driveFiles.name, updated_at: driveFiles.updated_at, mime_type: files.detected_mime_type,
+    drive_viewed: sql<boolean>`${driveFiles.drive_id} IN (${viewableDriveIds(actor, reader)})`,
+    drive_name: drives.name, drive_kind: drives.kind, drive_owner: drives.owner_user_id,
+    owner_name: sql<string | null>`CASE WHEN ${drives.kind} = 'personal' AND ${ownerSeen} THEN ${users.name} END`,
+    folder_name: docFolders.name,
+  }).from(driveFiles)
+    .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
+    .innerJoin(drives, and(eq(drives.org_id, driveFiles.org_id), eq(drives.id, driveFiles.drive_id)))
+    .leftJoin(docFolders, and(eq(docFolders.org_id, driveFiles.org_id), eq(docFolders.drive_id, driveFiles.drive_id),
+      eq(docFolders.id, driveFiles.folder_id), eq(docFolders.is_deleted, false)))
+    .leftJoin(users, eq(users.id, drives.owner_user_id))
+    .where(and(eq(driveFiles.org_id, actor.org_id), inArray(driveFiles.id, ids), visibleDriveFileCondition(actor.id, actor.org_id)));
+}
+
+/** A file as search lists it: `drive` is null for someone who reaches it only through a chat's folder. */
+export type DriveFileHit = {
+  id: string; name: string; mime_type: string; updated_at: string; url: string; folder_name: string | null;
+  drive: { name: string; kind: string; is_mine: boolean; owner_name: string | null } | null;
+};
+
+/** The files group of GET /api/search. Empty while files in drives are switched off. */
+export async function searchDriveFiles(actor: DriveActor, q: string): Promise<DriveFileHit[]> {
+  const ids = driveFilesEnabled() ? ((await searchDriveFilesQuery(actor, q)) ?? []).map((row) => row.id) : [];
+  if (ids.length === 0) return [];
+  const rows = await namedDriveFilesQuery(actor, ids);
+  return rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map((row) => {
+    const isMine = row.drive_kind === 'personal' && row.drive_owner === actor.id;
+    return {
+      id: row.id, name: row.name, mime_type: row.mime_type ?? 'application/octet-stream', updated_at: row.updated_at.toISOString(),
+      url: `/f/${row.id}`, folder_name: row.folder_name,
+      drive: row.drive_viewed === true
+        ? { name: row.drive_name, kind: row.drive_kind, is_mine: isMine, owner_name: isMine ? null : row.owner_name }
+        : null,
+    };
+  });
 }
 
 /**

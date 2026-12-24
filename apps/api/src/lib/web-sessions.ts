@@ -85,12 +85,13 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
   return pair;
 }
 
-export async function verifyWebAccess(token: string) {
+/** `reader`: the caller's transaction, to ask on its own connection. */
+export async function verifyWebAccess(token: string, reader: Pick<typeof db, 'select'> = db) {
   const payload = claims(token, 'web-access');
   const hosted = isHostedMode();
   // Keep the session even when membership has ended, so we can distinguish
   // an unavailable session from an inactive member before checking two-step.
-  const query = db.select({
+  const query = reader.select({
     revoked_at: webSessions.revoked_at,
     expires_at: webSessions.expires_at,
     created_at: webSessions.created_at,
@@ -163,14 +164,19 @@ export async function revokeWebSession(token: string) {
 /** Who made a recovery link: a member's id, or OPERATOR_RECOVERY_ISSUER for a
  * link made on the server by `make-recovery-url`. Links made before this
  * claim existed carry null. */
-type PasswordChangeAuthority = { expectedPasswordHash: string } | { resetToken: string; passwordVersion: number; orgId: string; issuedBy: string | null };
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type PasswordChangeAuthority = { expectedPasswordHash: string } | { resetToken: string; passwordVersion: number; orgId: string; issuedBy: string | null }
+  /** An emailed reset link (lib/password-reset-mail.ts): uses the link up under the account's lock, or throws. */
+  | { mailLink: (tx: Tx, account: typeof users.$inferSelect) => Promise<void> };
 export const OPERATOR_RECOVERY_ISSUER = 'operator';
 export async function changeWebPassword(userId: string, passwordHash: string, authority: PasswordChangeAuthority) {
   const sessions = await db.transaction(async (tx) => {
     const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
     // Only a person's account takes a password (lib/account-sign-in.ts).
     if (!user || !canSignIn(user.kind)) throw new WebCredentialsChangedError('Credentials changed');
-    if ('resetToken' in authority) {
+    if ('mailLink' in authority) {
+      await authority.mailLink(tx, user);
+    } else if ('resetToken' in authority) {
       if (user.password_version !== authority.passwordVersion) throw new WebCredentialsChangedError('Reset link superseded');
       const [membership] = await tx.select({ id: orgMembers.id, role: orgMembers.role }).from(orgMembers).where(and(eq(orgMembers.org_id, authority.orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).for('share');
       if (!membership) throw new OrgMembershipError('Reset membership is no longer active');

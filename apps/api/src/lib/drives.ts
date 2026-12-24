@@ -33,6 +33,8 @@ import { asStoredNotificationType } from './notification-types.js';
 import { adminListedDriveCondition, canHoldDocumentAccess, driveWithoutManagerCondition, visibleDriveCondition } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentUpdated } from './document-access-events.js';
+import { endMemberFileLinksInTx, type StayingLink } from './drive-file-links.js';
+import { endMemberExportsInTx } from './member-exports.js';
 import { lockAccountInTx } from './drive-locks.js';
 
 /** The pool by default, or a caller's transaction. */
@@ -66,10 +68,15 @@ async function liveDocumentIds(tx: Tx, orgId: string, driveId: string): Promise<
  * follows. A removal that
  * handed the drive to a replacement (routes/members.ts
  * reassignMemberOwnership) left nothing to freeze; a drive frozen before
- * stays frozen. The caller finishes the returned losses after commit
+ * stays frozen. Of the links outside they made, `staying` keep working until
+ * their end date (lib/drive-file-links.ts stayingLinks, which the caller
+ * asked before it changed anything; an agent makes none), and the others are
+ * turned off for good. The caller finishes the returned losses after commit
  * (finishDriveLosses).
  */
-export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userId: string): Promise<PendingAccessLoss[]> {
+export async function endDriveAccessOnDepartureInTx(
+  tx: Tx, orgId: string, userId: string, staying: readonly StayingLink[],
+): Promise<PendingAccessLoss[]> {
   const now = new Date();
   const frozen = await tx.update(drives).set({ frozen_at: now, updated_at: now })
     .where(and(
@@ -84,6 +91,8 @@ export async function endDriveAccessOnDepartureInTx(tx: Tx, orgId: string, userI
     losses.push(await accessLossInTx(tx, { orgId, driveId: drive.id, documentIds: await liveDocumentIds(tx, orgId, drive.id) }));
   }
   losses.push(await accessLossInTx(tx, { orgId, userIds: [userId] }));
+  await endMemberFileLinksInTx(tx, orgId, userId, 'maker_left', staying);
+  await endMemberExportsInTx(tx, orgId, userId, 'left');
   return losses;
 }
 

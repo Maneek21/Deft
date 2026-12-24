@@ -50,6 +50,7 @@ import {
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from '../lib/agent-actions.js';
 import { logAuditEvent } from '../lib/audit.js';
+import { startTaskRules } from '../lib/task-rules.js';
 import {
   approveAction as resolveApproveAction,
   approvalEmployeeContext,
@@ -70,6 +71,7 @@ import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpr
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { emitOrgTaskEvent, getIO } from '../socket.js';
+import { QUEUED_WORK_ACTIONS } from '../lib/agent-usage.js';
 import { formatApprovalConfirmation } from '../lib/agent-action-confirmation.js';
 import { recordActionApproverDecision, resolveAttentionBySource } from '../lib/attention.js';
 import {
@@ -1059,9 +1061,6 @@ const settledBySpaceSchema = z.object({
   space_id: z.string().min(1),
   since: z.string().datetime({ offset: true }).optional(),
 });
-
-/** Work queued for a connected agent, not something an agent did. */
-const QUEUED_WORK_ACTIONS = ['chat_mention', 'heartbeat_tick', 'trigger_dispatch', 'task_assigned', 'delegation_self_report'];
 
 // The finished actions of a room, each with its receipt, so a receipt stays
 // with its message. For every reader of the room who may see the action at
@@ -2198,6 +2197,10 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.status,
             new_value: beforeState?.status,
           });
+          await startTaskRules(tx, {
+            orgId: user.org_id, actorUserId: user.id,
+            changes: [{ taskId: targetId!, start: 'task.status_changed', status: beforeState?.status }],
+          });
           await logUndo('task', beforeState);
           return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['status'] });
         }
@@ -2222,6 +2225,9 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
             old_value: afterState?.assignee_id ?? null,
             new_value: oldAssigneeId,
           });
+          if (oldAssigneeId) {
+            await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, changes: [{ taskId: targetId!, start: 'task.assigned' }] });
+          }
           await logUndo('task', beforeState);
           return () => emitOrgTaskEvent(user.org_id, 'task:updated', { id: targetId, changed_fields: ['assignee_id'] });
         }

@@ -14,6 +14,8 @@ export const QUEUE_NAMES = {
   SCHEDULED_JOBS: 'scheduled-jobs',
   /** What follows a task's status change (lib/task-status-effects.ts). */
   TASK_EFFECTS: 'task-effects',
+  /** Messages of task rules to a web address (lib/task-rule-web-sends.ts). */
+  WEB_SENDS: 'web-sends',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

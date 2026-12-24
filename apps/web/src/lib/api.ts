@@ -337,11 +337,12 @@ class ApiClient {
   /**
    * `requestTimeoutMs` times out each network request on its own, so waiting
    * for a session refresh (which can take a while after a 429) never uses up
-   * the time of the request sent after it. `ahead` is for readAhead: no retry
-   * after a network error and no error report, since the screen asks again.
+   * the time of the request sent after it. `once`: no retry
+   * after a network error, for a read that is work to answer. `ahead` is for
+   * readAhead: that, and no error report, since the screen asks again.
    */
-  async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number; ahead?: boolean } = {}): Promise<Response> {
-    const { requestTimeoutMs, ahead = false, ...options } = requestOptions;
+  async fetch(path: string, requestOptions: RequestInit & { requestTimeoutMs?: number; once?: boolean; ahead?: boolean } = {}): Promise<Response> {
+    const { requestTimeoutMs, ahead = false, once = ahead, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
@@ -375,7 +376,7 @@ class ApiClient {
       headers.set('Content-Type', 'application/json');
     }
 
-    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
+    let response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
 
     // Reactive 401 interceptor: access token was present but has since expired.
     // Attempt a silent refresh (concurrency-guarded) and retry the original
@@ -389,7 +390,7 @@ class ApiClient {
       // asking for one more.
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
         const stillSignedIn = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
         if (response.status !== 401 || !isSameWebSession(requestAccessToken, stillSignedIn)) {
           if (!ahead) noteApiResponse(method, path, response);
@@ -400,7 +401,7 @@ class ApiClient {
       if (fresh) {
         if (!isSameWebSession(requestAccessToken, fresh)) return response;
         headers.set('Authorization', `Bearer ${fresh}`);
-        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, ahead);
+        response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
       } else {
         const latestAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
         if (latestAccessToken !== requestAccessToken && !isSameWebSession(requestAccessToken, latestAccessToken)) {
@@ -491,7 +492,8 @@ class ApiClient {
     });
   }
 
-  async upload(path: string, file: File): Promise<Response> {
+  /** Sends a file, with other fields of its form in `fields`. */
+  async upload(path: string, file: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }): Promise<Response> {
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
       this.refreshToken = localStorage.getItem('deft-refresh-token');
@@ -520,6 +522,8 @@ class ApiClient {
     // Don't set Content-Type — let browser set it with boundary for multipart
     const formData = new FormData();
     formData.append('file', file);
+    for (const [name, value] of Object.entries(options?.fields ?? {})) formData.append(name, value);
+    for (const [name, value] of Object.entries(options?.headers ?? {})) headers.set(name, value);
 
     let response = await this.fetchWithRetry(`${API_URL}${path}`, {
       method: 'POST',

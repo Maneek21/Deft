@@ -18,6 +18,8 @@
  * history keeps every version, the legacy route never serves a drive file,
  * a version's files row can't be one a message holds (the upgrade's
  * trigger), and switched off everything but /capabilities is a 404.
+ * A video or audio file is loaded for playing through the same download, so
+ * for the same people.
  * Drive Home (upgrade 0.3.0-preview.163): stars and the recent list show
  * only files the caller can view now, and a file deleted for good takes its
  * stars with it.
@@ -36,6 +38,7 @@ import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
+import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
@@ -433,6 +436,46 @@ test('guests: nothing through an open drive; a granted drive shows its files but
   await fx!.removeSpaceMember(fx!.spaces.team, who.guest);
   assert.equal((await call(who.guest, 'GET', `/${chatFile.id}`)).status, 404);
   assert.equal((await download(who.guest, chatFile.id)).status, 404);
+});
+
+test('a video is loaded for playing by exactly the people who can download it, and by no one who was removed, nor with an agent’s key', { skip: !url && SKIP }, async () => {
+  const VIDEO = Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from('ftypisom\0\0\0\0isom', 'latin1'), Buffer.alloc(64)]);
+  const driveId = await privateDrive('Recordings');
+  const file = await uploaded(who.member, driveId, 'demo.mp4', VIDEO, 'video/mp4');
+  assert.equal(file.preview, 'none');
+  assert.equal(file.download_only, false, 'the file page offers Play');
+  const load = (headers: Record<string, string>, purpose = '?purpose=preview') => app.request(`/api/drive-files/${file.id}/content${purpose}`, { headers });
+  const both = async (userId: string) => [(await load(auth(userId))).status, (await load(auth(userId), '')).status];
+
+  const loaded = await load(auth(who.viewer));
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(Buffer.from(await loaded.arrayBuffer()), VIDEO);
+  assert.equal(loaded.headers.get('content-type'), 'application/octet-stream', 'never sent as media');
+  assert.match(loaded.headers.get('content-disposition') ?? '', /^attachment;/);
+  assert.deepEqual(await purposes(file.id), ['preview']);
+
+  await fx!.addDriveMember(driveId, { user: who.owner }, 'view');
+  await fx!.addDriveMember(driveId, { user: who.guest }, 'view');
+  for (const userId of [who.owner, who.member, who.full, who.guest]) assert.deepEqual(await both(userId), [200, 200]);
+  for (const userId of [who.admin, who.member2, who.outsider]) assert.deepEqual(await both(userId), [404, 404]);
+
+  const leaver = await fx!.addPerson();
+  await fx!.addDriveMember(driveId, { user: leaver }, 'view');
+  tokens.set(leaver, (await createWebSession({ id: leaver, email: `${leaver}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  assert.deepEqual(await both(leaver), [200, 200]);
+  await fx!.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx!.orgId, leaver]);
+  for (const status of await both(leaver)) assert.ok(status === 401 || status === 403, `deactivated: ${status}`);
+  await fx!.client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [fx!.orgId, leaver]);
+  for (const status of await both(leaver)) assert.ok(status === 401 || status === 403, `removed: ${status}`);
+
+  // A real, working key of an agent in this workspace: the route takes only a person's session.
+  const employeeId = randomUUID();
+  const agent = await fx!.addPerson({ kind: 'agent', agentEmployeeId: employeeId });
+  await fx!.addDriveMember(driveId, { user: agent }, 'view');
+  const key = await issueEmployeeToken(fx!.orgId, employeeId);
+  assert.equal((await resolveMcpPrincipal(key)).kind, 'agent', 'the key works where agents connect');
+  assert.equal((await load({ Authorization: `Bearer ${key}` })).status, 401);
+  assert.equal((await load({})).status, 401);
 });
 
 test('versions: every version is kept, listed newest first and downloadable by an editor', { skip: !url && SKIP }, async () => {

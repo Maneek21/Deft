@@ -58,11 +58,13 @@ type Scenario = {
   personalDrive: boolean;
   /** 'hand_over' or 'freeze' clicks that radio; null clicks neither. */
   choose: 'hand_over' | 'freeze' | null;
+  /** What the preview says of the links outside that stay. */
+  links?: { kept: number; waiting: number; on: boolean };
   /** The first preview request fails with a 500; the dialog's retry loads it. */
   failFirstPreview?: boolean;
 };
 type Seen = {
-  radios: boolean; picker: boolean; disabledBeforeChoice: boolean; line: string | null; body: Record<string, unknown>;
+  radios: boolean; picker: boolean; disabledBeforeChoice: boolean; line: string | null; links: string | null; body: Record<string, unknown>;
   /** While the preview had failed: its error, the retry, Confirm disabled, no choice shown and nothing sent. */
   failed?: { error: string | null; retry: boolean; confirmDisabled: boolean; radios: boolean; deletes: number };
 };
@@ -129,7 +131,7 @@ async function removeLeaver(browser: any, scenario: Scenario): Promise<Seen> {
       }
       const data = preview(scenario.openTasks, scenario.personalDrive);
       data.counts.spaces = scenario.spaces ?? 0;
-      return json(data);
+      return json({ ...data, links_outside: scenario.links });
     }
     if (url.pathname === '/api/members/leaver' && request.method() === 'DELETE') {
       deletes += 1;
@@ -184,12 +186,14 @@ async function removeLeaver(browser: any, scenario: Scenario): Promise<Seen> {
   }
   const lineLocator = tab.getByTestId('offboarding-personal-drive');
   const line = await lineLocator.count() > 0 ? (await lineLocator.textContent())?.trim() ?? null : null;
+  const linksLocator = tab.getByTestId('offboarding-links');
+  const links = await linksLocator.count() > 0 ? (await linksLocator.textContent())?.trim() ?? null : null;
   await confirm.click();
   await tab.waitForFunction(() => !document.body.textContent?.includes('Remove Lea Leaver?'));
   await tab.close();
   assert.ok(deleteBody, 'the dialog sent DELETE /api/members/leaver');
   assert.equal(deletes, 1, 'one DELETE');
-  return { radios, picker, disabledBeforeChoice, line, body: deleteBody, failed };
+  return { radios, picker, disabledBeforeChoice, line, links, body: deleteBody, failed };
 }
 
 test('Members page: the remove dialog hands My drive to the chosen replacement, or freezes it, and sends exactly that', async () => {
@@ -245,6 +249,30 @@ test('Members page: the remove dialog hands My drive to the chosen replacement, 
     assert.equal(workOnly.radios, false);
     assert.equal(workOnly.picker, true);
     assert.deepEqual(workOnly.body, { replacement_user_id: 'heir', personal_drive: 'freeze' });
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Members page: the remove dialog says how many links outside stay, and where to turn them off', async () => {
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    for (const [links, said] of [
+      [{ kept: 3, waiting: 0, on: true }, '3 links outside they made keep working until their end date. You can turn them off in Settings, Links outside.'],
+      [{ kept: 1, waiting: 0, on: true }, '1 link outside they made keeps working until its end date. You can turn it off in Settings, Links outside.'],
+      [{ kept: 2, waiting: 0, on: false }, '2 links outside they made stay until their end date. No link works while links outside are off. You can turn them off in Settings, Links outside.'],
+      [{ kept: 3, waiting: 1, on: true }, '3 links outside they made keep working until their end date. 1 more link doesn’t work now, because its file or doc is in the trash or blocked. It works again if that changes. You can turn them off in Settings, Links outside.'],
+      [{ kept: 1, waiting: 2, on: true }, '1 link outside they made keeps working until its end date. 2 more links don’t work now, because their file or doc is in the trash or blocked. They work again if that changes. You can turn them off in Settings, Links outside.'],
+      [{ kept: 0, waiting: 1, on: true }, '1 link outside they made doesn’t work now, because its file or doc is in the trash or blocked. It works again if that changes. You can turn it off in Settings, Links outside.'],
+      [{ kept: 0, waiting: 2, on: true }, '2 links outside they made don’t work now, because their file or doc is in the trash or blocked. They work again if that changes. You can turn them off in Settings, Links outside.'],
+      [{ kept: 1, waiting: 1, on: false }, '1 link outside they made stays until its end date. 1 more link doesn’t work now, because its file or doc is in the trash or blocked. It works again if that changes and links outside are on again. No link works while links outside are off. You can turn them off in Settings, Links outside.'],
+      [{ kept: 0, waiting: 1, on: false }, '1 link outside they made doesn’t work now, because its file or doc is in the trash or blocked. It works again if that changes and links outside are on again. No link works while links outside are off. You can turn it off in Settings, Links outside.'],
+      [{ kept: 0, waiting: 0, on: true }, null], [undefined, null],
+    ] as const) {
+      const seen = await removeLeaver(browser, { openTasks: 0, personalDrive: false, choose: null, links });
+      assert.equal(seen.links, said);
+      assert.equal(seen.disabledBeforeChoice, false, 'it asks for nothing');
+    }
   } finally {
     await browser.close();
   }

@@ -32,6 +32,8 @@ export type MessageAlertsJob = {
   mentionedUserIds: string[];
   /** Those told by the native mention publication instead (native-mentions.ts). */
   nativeRecipientIds: string[];
+  /** @all, @here and @channel in it are plain text: such a job never has `broadcast`. */
+  plainBroadcasts?: true;
   /** An @all or @here at the top level (a reply tells its thread only) from someone who could broadcast when it was posted. */
   broadcast?: boolean;
   /** For an @here at the top level: who was online when it was posted. */
@@ -44,7 +46,7 @@ export type MessageAlertsJob = {
  */
 export async function enqueueMessageAlerts(tx: CoreDatabaseTransaction, input: Omit<MessageAlertsJob, 'broadcast' | 'onlineUserIds'> & { senderId: string; content: string; parentId: string | null }): Promise<void> {
   const { senderId, content, parentId, ...data } = input;
-  const { here, all } = parseBroadcast(content);
+  const { here, all } = data.plainBroadcasts ? { here: false, all: false } : parseBroadcast(content);
   const job: MessageAlertsJob = {
     ...data,
     ...((here || all) && !parentId ? { broadcast: await mayBroadcast(input.orgId, senderId, tx) } : {}),

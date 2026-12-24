@@ -1,3 +1,5 @@
+import { employeeOwnerSql } from './agent-owner-rule.js';
+import { personalAgentRowSql } from './personal-agent-rule.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { agentChannelConnections, agentEmployees, notifications, orgMembers } from '@deft/db/schema';
 import { db, type DbTransaction } from './db.js';
@@ -95,13 +97,14 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
     if (offline) await tx.update(agentChannelConnections).set({ status: 'disconnected', updated_at: new Date() })
       .where(and(eq(agentChannelConnections.org_id, orgId), eq(agentChannelConnections.agent_employee_id, employeeId),
         eq(agentChannelConnections.status, 'connected'), sql`last_seen_at <= now() - interval '3 minutes'`));
-    const admins = await tx.select({ id: orgMembers.user_id, agent: agentEmployees.name })
+    const admins = await tx.select({ id: orgMembers.user_id, agent: agentEmployees.name, personal: personalAgentRowSql })
       .from(orgMembers)
       .innerJoin(agentEmployees, and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgMembers.org_id)))
       .where(and(
         eq(orgMembers.org_id, orgId),
         eq(orgMembers.is_active, true),
-        sql`${orgMembers.role} IN ('owner', 'admin')`,
+        // About a member's own Claude or Codex only that member is told.
+        sql`(CASE WHEN ${personalAgentRowSql} THEN ${orgMembers.user_id} = ${employeeOwnerSql(orgId)} ELSE ${orgMembers.role} IN ('owner', 'admin') END)`,
         offline ? sql`NOT EXISTS (SELECT 1 FROM agent_channel_connections live WHERE live.org_id = ${orgId}
           AND live.agent_employee_id = ${employeeId} AND live.last_seen_at > now() - interval '3 minutes')` : and(
           atDailyLimit(sql`${agentEmployees}`),
@@ -121,8 +124,8 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
       user_id: admin.id,
       type: 'system' as const,
       title: offline ? `${admin.agent} is offline` : `${admin.agent} has reached today's limit`,
-      body: offline ? 'New work will be delivered when the agent checks in.' : 'It continues after the daily reset. Raise its daily limit to let it continue now.',
-      link: `/settings/agent-employees/${employeeId}/${offline ? 'developer' : 'heartbeats'}`,
+      body: offline ? 'New work will be delivered when the agent checks in.' : admin.personal ? 'It continues after the daily reset.' : 'It continues after the daily reset. Raise its daily limit to let it continue now.',
+      link: admin.personal ? '/settings/mcp-access' : `/settings/agent-employees/${employeeId}/${offline ? 'developer' : 'heartbeats'}`,
       metadata: { subtype, agent_employee_id: employeeId },
     })));
   });

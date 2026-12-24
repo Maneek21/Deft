@@ -19,6 +19,7 @@ import { sweepExpiredStagedAttachments } from '../lib/attachment-retention.js';
 import { APP_AUTOMATIONS_ENABLED, APP_RUNS_ENABLED, isAppAttachmentBrokerEnabled, isAppResourceSyncSchedulerEnabled } from '../lib/env.js';
 import { APP_RESOURCE_SYNC_SCAN_CRON, APP_RESOURCE_SYNC_SCAN_JOB, ensureAppResourceSyncScan } from '../lib/app-resource-sync-scanner.js';
 import { APP_AUTOMATION_SCAN_CRON, APP_AUTOMATION_SCAN_INTERVAL_MS, APP_AUTOMATION_SCAN_JOB, ensureAppAutomationScan } from '../lib/app-automation-scan-progress.js';
+import { MISSED_MAIL_EVERY_MS, MISSED_MAIL_JOB, missedMailDue } from '../lib/missed-mail.js';
 import { GITHUB_SYNC_SCAN_JOB, GITHUB_SYNC_SCAN_MS, githubSyncIntervalMs } from './handlers/github-sync-schedule.js';
 import { cronTriggerDue } from './handlers/trigger-dispatch.js';
 import { appAutomationScanGoesOn, checkUpkeep, SCAN_CRON_KEYS, type RecurringKeys, type UpkeepDue } from './upkeep-check.js';
@@ -92,10 +93,15 @@ const ON_DEMAND_SCANS: Record<string, { cronKey: string; everyMs: number; due(up
   'app-integration-knowledge-repair': {
     cronKey: SCAN_CRON_KEYS.appKnowledge, everyMs: 60_000, due: (upkeep) => upkeep?.appKnowledge ?? true,
   },
+  'agent-schedule-scan': { cronKey: SCAN_CRON_KEYS.agentSchedules, everyMs: 10_000, due: (upkeep) => upkeep?.agentSchedules ?? true },
   // Off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
   [GITHUB_SYNC_SCAN_JOB]: {
     cronKey: SCAN_CRON_KEYS.githubConnections, everyMs: GITHUB_SYNC_SCAN_MS,
     due: (upkeep) => githubSyncIntervalMs() > 0 && (upkeep?.githubConnections ?? true),
+  },
+  // Hosted workspaces only, once somebody confirmed their address.
+  [MISSED_MAIL_JOB]: {
+    cronKey: SCAN_CRON_KEYS.missedMail, everyMs: MISSED_MAIL_EVERY_MS, due: (upkeep) => missedMailDue() && (upkeep?.missedMail ?? true),
   },
 };
 /** When each on-demand scan last ended (performance.now()). */
@@ -128,6 +134,8 @@ const QUEUE_WAKE = resolveQueueWakeConfig(process.env);
 const WORKER_BATCH_SIZE = Math.max(1, Number.parseInt(process.env.DEFT_WORKER_BATCH_SIZE ?? '5', 10));
 // Telling others about status changes leaves the database to people's requests.
 const TASK_EFFECTS_BATCH_SIZE = 2;
+// Each may wait ten seconds for a web address.
+const WEB_SENDS_BATCH_SIZE = 2;
 const JOB_LEASE_MS = Math.max(
   10_000,
   Number.parseInt(process.env.DEFT_JOB_LEASE_MS ?? '60000', 10),
@@ -356,10 +364,14 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/employee-trigger.js');
       return mod.handleEmployeeTrigger;
     }
+    case 'agent-schedule-run': {
+      const mod = await import('./handlers/agent-schedule-run.js');
+      return mod.handleAgentScheduleRun;
+    }
     case 'workflow-execute': {
       // Task 5.7 — basic workflows executor. Runs the actions for a
-      // workflow_rule whose trigger matched (currently only
-      // task.status_changed) against a single task.
+      // workflow_rule whose trigger matched against a single
+      // task.
       const mod = await import('./handlers/workflow-execute.js');
       return mod.handleWorkflowExecute;
     }
@@ -450,9 +462,21 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/reminder-fire.js');
       return mod.reminderFireHandler;
     }
+    case 'event-reminder-fire': {
+      const mod = await import('./handlers/event-reminder-fire.js');
+      return mod.eventReminderFireHandler;
+    }
+    case 'event-reminder-zone': {
+      const mod = await import('./handlers/event-reminder-fire.js');
+      return mod.eventReminderZoneHandler;
+    }
     case 'scheduled-message-send': {
       const mod = await import('./handlers/scheduled-message-send.js');
       return mod.handleScheduledMessageSend;
+    }
+    case 'agent-schedule-scan': {
+      const mod = await import('./handlers/agent-schedule-scan.js');
+      return mod.handleAgentScheduleScan;
     }
     case 'agent-heartbeat':
     case 'heartbeat-native': {
@@ -525,6 +549,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/message-alerts.js');
       return mod.handleMessageAlerts;
     }
+    case 'missed-mail': {
+      const mod = await import('./handlers/missed-mail.js');
+      return mod.handleMissedMail;
+    }
     case 'notification-attention-sync': {
       const mod = await import('./handlers/notification-attention-sync.js');
       return mod.handleNotificationAttentionSync;
@@ -547,6 +575,9 @@ async function getHandler(queueName: string, jobName: string): Promise<JobHandle
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return getScheduledJobHandler(jobName);
   if (queueName === QUEUE_NAMES.TASK_EFFECTS && jobName === 'task-status-effects') {
     return (await import('./handlers/task-status-effects.js')).handleTaskStatusEffects;
+  }
+  if (queueName === QUEUE_NAMES.WEB_SENDS && jobName === 'task-rule-web-send') {
+    return (await import('./handlers/task-rule-web-send.js')).handleTaskRuleWebSend;
   }
   return null;
 }
@@ -762,6 +793,7 @@ function launchClaimedGroup(queueName: QueueName, jobs: DequeuedJob[], grouped: 
 
 function queueBatchSize(queueName: QueueName): number {
   if (queueName === QUEUE_NAMES.SCHEDULED_JOBS) return ATTENTION_PROJECTION_BATCH_SIZE;
+  if (queueName === QUEUE_NAMES.WEB_SENDS) return Math.min(WEB_SENDS_BATCH_SIZE, WORKER_BATCH_SIZE);
   return queueName === QUEUE_NAMES.TASK_EFFECTS ? Math.min(TASK_EFFECTS_BATCH_SIZE, WORKER_BATCH_SIZE) : WORKER_BATCH_SIZE;
 }
 
@@ -973,6 +1005,9 @@ async function runStaleMaintenance(): Promise<void> {
     !due || due.approvals
       ? import('../routes/agent.js').then(mod => mod.recoverInterruptedApprovalsNow()).then(() => undefined, (err) => console.warn('[workers] interrupted approval recovery failed:'))
       : Promise.resolve(),
+    // Whether the files came near the storage limit (hosted installs only; reads the disk, not the database).
+    Promise.all([import('../lib/workspace-limits.js'), import('../lib/uploads-root.js')])
+      .then(([limits, root]) => limits.checkStorageUse(root.uploadsRoot())),
   ]);
 }
 
@@ -1042,8 +1077,9 @@ const DRIVE_PART_SWEEP_EVERY_MS = 30 * 60_000;
 /**
  * Files in drives (lib/drive-files.ts): every half hour, the part files a
  * crash mid-upload left (only those over an hour old, which no live upload
- * can be: one runs at most 15 minutes); then, while files in drives are
- * switched on, the files whose trash time (or whose drive's) has run out.
+ * can be: one runs at most 15 minutes) and the links to files that ended
+ * (lib/drive-file-links.ts); then, while files in drives are switched on, the
+ * files whose trash time (or whose drive's) has run out.
  */
 async function runDriveFileMaintenance(): Promise<void> {
   try {
@@ -1051,6 +1087,7 @@ async function runDriveFileMaintenance(): Promise<void> {
       driveFilePartsSweptAt = Date.now();
       const removed = await (await import('../lib/drive-file-store.js')).sweepStaleDriveFileParts();
       if (removed > 0) console.log(`[workers] Removed ${logNumber(removed)} unfinished drive upload(s)`);
+      await (await import('../lib/drive-file-links.js')).sweepEndedFileLinks();
     }
     if (!(await import('../lib/drive-files-flag.js')).driveFilesEnabled()) return;
     const purged = await (await import('../lib/drive-files.js')).purgeExpiredDriveFileTrash();
@@ -1118,6 +1155,7 @@ async function startWorkersInternal(opts?: {
       import('./handlers/reminder-fire.js').then((mod) => mod.rehydratePendingReminders()),
       import('./handlers/scheduled-message-send.js')
         .then((mod) => mod.rehydratePendingScheduledMessages()),
+      import('./handlers/event-reminder-fire.js').then((mod) => mod.rehydrateEventReminders()),
     ]);
     for (const result of hydrationResults) {
       if (result.status === 'rejected') {

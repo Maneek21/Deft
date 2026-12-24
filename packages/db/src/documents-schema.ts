@@ -295,6 +295,8 @@ export const documentEventLinks = pgTable('document_event_links', {
   org_id: text('org_id').notNull(),
   document_id: text('document_id').notNull(),
   event_id: text('event_id').notNull(),
+  /** The date the notes are for (YYYY-MM-DD), when the event repeats (upgrade 0.3.0-preview.172.15). */
+  event_date: text('event_date'),
   created_by: text('created_by'),
   created_at: createdAt(),
 }, (t) => [

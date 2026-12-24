@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { AgentSchedules } from '@/components/agent-schedules';
 import { AgentOwnerLeft } from '@/components/agent-owner-left';
 import { canManageAgent, othersPersonalAgentNote, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import { bringIntoView } from '@/lib/settings-request';
@@ -35,6 +36,8 @@ type DeveloperPayload = {
     owner_left?: boolean;
     is_active: boolean;
     runtime_kind?: string | null;
+    /** False for a member's own Claude or Codex. */
+    can_have_schedules?: boolean;
     job_title?: string | null;
     wake_mode?: string | null;
     certification_status?: string | null;
@@ -664,6 +667,8 @@ export default function DeveloperPage() {
           />
         </section>
       )}
+
+      {!needsOwner && data.employee.can_have_schedules !== false && <div className="mb-6"><AgentSchedules agentId={employeeId} /></div>}
 
       <section className="space-y-3">
         <Field

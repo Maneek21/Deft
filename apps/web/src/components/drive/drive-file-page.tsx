@@ -3,13 +3,14 @@
 // /f/<fileId>: one file in a drive (lib/drive-files.ts). Where it is (its
 // drive and folders), a preview or its download, its details and, for
 // editors who aren't guests, its versions. Editors also replace it with a
-// new version, rename, move and delete it.
+// new version, rename, move, delete it and share it outside the workspace.
 //
 // Previews (chooseDrivePreview): a PNG, JPEG, GIF or WebP image in <img>,
 // from a Blob whose type comes from this app's own allowlist; text and CSV
 // through GET /api/drive-files/:id/preview, as plain text or a table; a PDF in
 // the sandboxed PDF viewer (pdf-viewer.tsx) only when the API's capabilities
-// say pdf_viewer (on by default), otherwise as a download. Nothing else is
+// say pdf_viewer (on by default), otherwise as a download; video and audio in the
+// browser's own player (media-player.tsx), loaded only after Play. Nothing else is
 // shown here: a Blob of any other type would open on Deft's origin.
 
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
@@ -24,7 +25,7 @@ import { namesWithDefty } from '@/lib/collab-people';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
   CATEGORY_LABEL, chooseDrivePreview, downloadDriveFile, driveFileCategory, driveFileKey, driveFilePageKey, driveFilePreviewKey, driveFilesKey,
-  driveFileTrashKey, driveFileVersionsKey, fetchDriveFileBlob, formatBytes, parseCsvPreview, uploadDriveFile,
+  driveFileTrashKey, driveFileVersionsKey, fetchDriveFileBlob, formatBytes, LINKS_WORK_AGAIN, parseCsvPreview, uploadDriveFile,
   type DriveFileDetail, type DriveFileDto, type DriveFileVersion,
 } from '@/lib/drive-files';
 import { EmptyState } from '@/components/empty-state';
@@ -34,7 +35,10 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import { DriveFileIcon } from './drive-file-icon';
 import { DriveFileDeleteDialog, DriveFileMoveDialog, DriveFileRenameDialog } from './drive-file-dialogs';
 import { useDriveFilesCapabilities } from './drive-upload';
+import { FileLinksCard, ShareOutsideDialog, useFileLinks } from './file-links';
 import { PdfViewer } from './pdf-viewer';
+import { MediaPlayer } from './media-player';
+import { mayBePlayable } from '@/lib/drive-media';
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 
@@ -103,6 +107,8 @@ function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => v
   if (choice.kind === 'image') return <ImagePreview file={file} blobType={choice.blobType} />;
   if (choice.kind === 'text') return <TextPreview file={file} csv={null} />;
   if (choice.kind === 'csv') return <TextPreview file={file} csv={choice.delimiter} />;
+  // Keyed by version, so a new version starts over and a rename doesn't.
+  if (mayBePlayable(file)) return <MediaPlayer key={`${file.id}:${file.version_count}`} file={file} onDownload={onDownload} />;
   const reason = choice.reason === 'pdf'
     ? 'PDF preview is turned off on this server. Download the file to view it.'
     : choice.reason === 'download_only'
@@ -136,12 +142,17 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const fileCaps = useDriveFilesCapabilities();
   const detail = useSWR<DriveFileDetail>(driveFilePageKey(fileId, fileCaps.enabled), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
   const versions = useSWR<{ versions: DriveFileVersion[] }>(detail.data?.can_see_versions ? driveFileVersionsKey(fileId) : null, fetchJson);
+  // Links outside: edit on the drive, and not a guest, as for versions. The card reads the same key.
+  const canShareOutside = Boolean(detail.data?.can_edit && detail.data.can_see_versions);
+  const links = useFileLinks(canShareOutside ? fileId : null);
   const people = useSWR<Array<{ id: string; name: string | null }>>(detail.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), org?.defty_user_id ?? null), [people.data, org?.defty_user_id]);
   const [message, setMessage] = useState<string | null>(null);
+  /** Said after a change that went through. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | null>(null);
+  const [dialog, setDialog] = useState<'rename' | 'move' | 'delete' | 'share' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<{ sent: number; total: number } | null>(null);
   const menuAnchor = useRef<HTMLButtonElement>(null);
@@ -149,7 +160,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
 
   const refresh = async (driveIds: string[] = []) => {
     await Promise.allSettled([
-      detail.mutate(), versions.mutate(),
+      detail.mutate(), versions.mutate(), links.mutate(),
       ...driveIds.flatMap((id) => [mutate(driveFilesKey(id)), mutate(driveFileTrashKey(id))]),
     ]);
   };
@@ -166,6 +177,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
     if (busy) return;
     setBusy(true);
     setMessage(null);
+    setNotice(null);
     const outcome = await request();
     if (!outcome.ok) setMessage(outcome.message ?? 'Something went wrong');
     setBusy(false);
@@ -231,6 +243,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const menuItems: AppMenuItem[] = [
     { label: 'Rename', onSelect: () => setDialog('rename') },
     { label: 'Move…', onSelect: () => setDialog('move') },
+    ...(canShareOutside && links.data?.enabled ? [{ label: 'Share outside', onSelect: () => setDialog('share') }] : []),
     { label: 'Delete', danger: true, separatorBefore: true, onSelect: () => setDialog('delete') },
   ];
 
@@ -306,6 +319,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
           </div>
         </header>
         {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
+        {notice && <Callout tone="info" onClose={() => setNotice(null)}>{notice}</Callout>}
         {uploading && (
           <div role="status" aria-live="polite" className="flex flex-col gap-1">
             <span className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Uploading the new version…</span>
@@ -337,6 +351,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
                 <Detail label="Versions">{file.version_count}</Detail>
               </dl>
             </section>
+            {canShareOutside && <FileLinksCard fileId={file.id} onShare={() => setDialog('share')} />}
             {canSeeVersions && (
               <section aria-labelledby="file-versions-heading" className="deft-soft-card p-4">
                 <h2 id="file-versions-heading" className="deft-section-title pb-2" style={{ color: 'var(--on-surface)' }}>Versions</h2>
@@ -390,15 +405,17 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
           fileName={file.name} currentDriveId={drive.id} currentFolderId={file.folder_id} busy={busy} onClose={() => setDialog(null)}
           onMove={(target) => {
             void write(async () => {
-              const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
+              const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
                 'Could not move the file');
               if (outcome.ok) setDialog(null);
+              if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
               await refresh([drive.id, target.driveId]);
               return outcome;
             });
           }}
         />
       )}
+      {dialog === 'share' && canShareOutside && <ShareOutsideDialog file={file} onClose={() => setDialog(null)} />}
       {dialog === 'delete' && (
         <DriveFileDeleteDialog busy={busy} onClose={() => setDialog(null)} onConfirm={() => {
           void write(async () => {

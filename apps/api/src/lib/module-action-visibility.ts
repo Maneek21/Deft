@@ -1,3 +1,4 @@
+import { isPersonalAgentSql } from './personal-agent-rule.js';
 import { and, eq, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
@@ -220,12 +221,12 @@ export function actionContentVisibleSql(
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
   return sql<boolean>`COALESCE((
     ${requesterOrReviewerSql(options)}
-    OR ${specialApproval}
+    OR (${specialApproval} AND ${personalAgentActionSql(options)})
     OR ((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
         ELSE true
-      END) AND ${actionTargetsReadableSql(userId)})
+      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)})
   ), false)`;
 }
 
@@ -448,7 +449,16 @@ export function moduleRoleAudienceSql(
   role?: string,
   options?: ModuleAudienceOptions,
 ): SQL {
-  return sql`(${moduleRoleVisibilitySql(role, options)}) and (${privateDeftyActionAudienceSql(role, options)})`;
+  return sql`(${moduleRoleVisibilitySql(role, options)}) and (${privateDeftyActionAudienceSql(role, options)}) and ${personalAgentActionSql(options)}`;
+}
+
+/** What a member's own Claude or Codex did or proposes is read by its owner and by the agent itself, by no owner or admin. */
+export function personalAgentActionSql(options?: { userId?: string | SQL; agentEmployeeId?: string }): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM agent_employees private_agent
+    WHERE private_agent.org_id = ${agentActions.org_id} AND private_agent.id = ${agentActions.agent_employee_id}
+      AND ${isPersonalAgentSql(sql`private_agent.heartbeat_overrides`)}
+      AND private_agent.created_by IS DISTINCT FROM ${options?.userId ?? null}
+      AND private_agent.id IS DISTINCT FROM ${options?.agentEmployeeId ?? null})`;
 }
 
 /**

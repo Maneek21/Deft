@@ -12,11 +12,13 @@
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { platformContext, _clearPlatformContextCache } from '../src/lib/mcp-tools/context.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 import { env } from '../src/lib/env.js';
+import { calendarDayInZone } from '../src/lib/task-dates.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 
 const DATABASE_URL =
@@ -510,6 +512,48 @@ describe('platformContext', () => {
     assert.ok(!second.isError, `Second call should not error: ${second.content[0]?.text}`);
     const secondParsed = JSON.parse(second.content[0].text) as Record<string, unknown>;
     assert.strictEqual(secondParsed._cache_hit, true, 'Second call must be a cache hit');
+  });
+
+  test('5b. a cached answer has the workspace name and date of now, and no other workspace is touched', async () => {
+    const otherOrg = randomUUID();
+    const otherUser = randomUUID();
+    const otherEmployee = randomUUID();
+    await withClient(async (c) => {
+      const before = (await c.query('SELECT name, timezone FROM orgs WHERE id = $1', [ORG_ID])).rows[0];
+      try {
+        await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Elsewhere', $1)`, [otherOrg]);
+        await c.query(`INSERT INTO users (id, email, name) VALUES ($1, $1 || '@test.local', 'Elsewhere')`, [otherUser]);
+        await c.query(`INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, 'owner')`, [randomUUID(), otherOrg, otherUser]);
+        await c.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_byoa, created_by) VALUES ($1, $2, $3, 'Elsewhere', $1, 'custom', 'x', true, $3)`,
+          [otherEmployee, otherOrg, otherUser]);
+        const read = async (ctx: ToolContext) => {
+          const result = await platformContext({ caller_employee_slug: ctx.employee_slug }, ctx);
+          assert.ok(!result.isError, result.content[0]?.text);
+          return JSON.parse(result.content[0]!.text) as any;
+        };
+        const other = { ...makeCtx(), org_id: otherOrg, employee_id: otherEmployee, employee_slug: otherEmployee };
+        _clearPlatformContextCache();
+        await read(makeCtx());
+        const elsewhere = await read(other);
+        // The date is never the same in these two.
+        for (const zone of ['Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+          await c.query('UPDATE orgs SET name = $2, timezone = $3 WHERE id = $1', [ORG_ID, `Renamed ${zone}`, zone]);
+          const now = await read(makeCtx());
+          assert.equal(now._cache_hit, true);
+          assert.deepEqual(now.org, { id: ORG_ID, name: `Renamed ${zone}` });
+          assert.equal(now.date, calendarDayInZone(zone));
+        }
+        const still = await read(other);
+        assert.equal(still._cache_hit, true);
+        assert.deepEqual([still.org, still.date], [elsewhere.org, elsewhere.date]);
+      } finally {
+        await c.query('UPDATE orgs SET name = $2, timezone = $3 WHERE id = $1', [ORG_ID, before.name, before.timezone]);
+        await c.query('DELETE FROM agent_employees WHERE org_id = $1', [otherOrg]);
+        await c.query('DELETE FROM org_members WHERE org_id = $1', [otherOrg]);
+        await c.query('DELETE FROM users WHERE id = $1', [otherUser]);
+        await c.query('DELETE FROM orgs WHERE id = $1', [otherOrg]);
+      }
+    });
   });
 
   test('6. project allowlist updates replace cached active projects while null and [] stay unrestricted', async () => {

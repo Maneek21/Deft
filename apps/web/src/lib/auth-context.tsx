@@ -14,8 +14,10 @@ import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
 import { firstReadsFor } from './first-reads';
 import { signupRequestBody } from './setup-link';
+import { browserZone } from './time-zones';
 import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
+import { parseMailSettings, type MailSettings } from './mail-settings';
 import { oauthMarkerQuery } from './oauth-popup-marker';
 
 type NotificationPreferences = {
@@ -64,6 +66,8 @@ type Org = {
   id: string;
   name: string;
   slug: string;
+  /** The workspace logo's address (lib/avatar-photos.ts reads it); null while it has none. */
+  logo_url?: string | null;
   /** Defty's user id (GET /api/auth/me, M9): the web names it "Defty" for every viewer (lib/collab-people.ts). */
   defty_user_id?: string | null;
 };
@@ -73,6 +77,8 @@ type AuthContextType = {
   org: Org | null;
   /** Set while the workspace is paused (read-only), from GET /api/auth/me. */
   paused: PausedNotice | null;
+  /** The person's own email settings; null where Deft sends no email (self-hosted). */
+  mail?: MailSettings | null;
   loading: boolean;
   sessionCacheScope: string | null;
   /** Resolves with a challenge when the account still needs its code. */
@@ -83,6 +89,11 @@ type AuthContextType = {
   logout: (options?: LogoutOptions) => Promise<void>;
   replaceUser: (nextUser: User) => void;
   refreshUser: () => Promise<void>;
+  /**
+   * The workspace's name and logo as they are now, from Settings or a live event. Another workspace's are ignored.
+   * With `since`, the `org` of when the change was sent: ignored too when a live event came meanwhile, which is newer.
+   */
+  updateOrg: (next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => void;
   /** Taken before a request that may hand back a session later. */
   sessionTicket: () => SessionTicket;
   /** Installs that session only if nobody signed out or in since the ticket. */
@@ -204,6 +215,8 @@ const AUTH_PAGE_PATHS = new Set([
   '/signup',
   '/forgot-password',
   '/reset-password',
+  '/confirm-email',
+  '/stop-emails',
 ]);
 
 export function safePostLoginDestination(value: unknown): string | null {
@@ -234,6 +247,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [org, setOrg] = useState<Org | null>(null);
   const [paused, setPaused] = useState<PausedNotice | null>(null);
+  /** Kept with whose they are, so they are never shown for the next person in this tab. */
+  const [mailOf, setMailOf] = useState<{ userId: string; settings: MailSettings | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
   /** Set while a rate-limited identity check waits to retry: the delay before it does. */
@@ -248,7 +263,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const firstPathname = useRef(pathname);
   // These public forms do not require an authenticated session. Keeping them
   // mounted retains their in-memory credential while identity checks retry.
-  const credentialPage = pathname === '/reset-password' || pathname === '/invite' || pathname?.startsWith('/invite/');
+  const credentialPage = pathname === '/reset-password' || pathname === '/confirm-email' || pathname === '/stop-emails' || pathname === '/invite' || pathname?.startsWith('/invite/') || pathname === '/f/link' || pathname === '/d-shared';
   const authGeneration = useRef(new AuthRequestGeneration());
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<string | null>(null);
@@ -316,6 +331,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
+        setMailOf({ userId: data.user.id, settings: parseMailSettings(data.mail) });
         setConnectionInterrupted(false);
         setQuietRetryMs(null);
         // Use browser timezone if DB has default 'UTC' (means not yet auto-detected)
@@ -530,7 +546,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     try {
       // Hosted workspaces: the one-time setup token goes in the body, never in a URL.
-      const res = await api.post('/api/auth/signup', signupRequestBody(name, email, password, orgName, setupToken));
+      const res = await api.post('/api/auth/signup', signupRequestBody(name, email, password, orgName, setupToken, browserZone()));
       if (!authGeneration.current.isCurrent(generation)) return;
       const data = await readSignInResponse(res, 'Signup failed');
       if (!authGeneration.current.isCurrent(generation)) return;
@@ -589,8 +605,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUserTimezone(storedTz && storedTz !== 'UTC' ? storedTz : browserTz);
   }, []);
 
+  const updateOrg = useCallback((next: { id: string; name: string; logo_url: string | null }, since?: Org | null) => {
+    setOrg((current) => (current?.id === next.id && (since === undefined || since === current) ? { ...current, name: next.name, logo_url: next.logo_url } : current));
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, org, paused, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, sessionTicket, adoptSession }}>
+    <AuthContext.Provider value={{ user, org, paused, mail: user && mailOf?.userId === user.id ? mailOf.settings : null, loading, sessionCacheScope, login, verifyTwoStep, signup, logout, replaceUser, refreshUser: fetchMe, updateOrg, sessionTicket, adoptSession }}>
       {connectionInterrupted && !credentialPage ? <main className="min-h-dvh flex items-center justify-center bg-[var(--background)] p-6 text-[var(--on-surface)]">
         <div className="max-w-sm space-y-4 text-center" role="status">
           <h1 className="text-xl font-semibold">Reconnecting to Deft</h1>

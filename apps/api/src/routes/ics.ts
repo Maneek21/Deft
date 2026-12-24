@@ -11,6 +11,7 @@ import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { assignedToUserSql } from '../lib/my-tasks.js';
 import { eventDistanceSql, liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { notRepeatingSql, repeatingRows, seriesDates } from '../lib/event-repeat.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { icsFeedLimiter, type IcsFeedRateLimiter } from '../middleware/rate-limit.js';
@@ -127,6 +128,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     .where(
       and(
         liveHumanCalendarEventCondition(orgId, user.id),
+        notRepeatingSql,
         inArray(events.source, ['native', 'ics']),
         eq(events.event_type, 'calendar_event'),
         gte(events.timestamp, horizonStart),
@@ -135,6 +137,9 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
     )
     .orderBy(sql`${events.source} = 'native' DESC`, eventDistanceSql)
     .limit(1000);
+  // Repeating events with a date in that time, each as one series.
+  const seriesRows = (await repeatingRows(db, and(liveHumanCalendarEventCondition(orgId, user.id), lte(events.timestamp, horizonEnd))))
+    .filter((row) => seriesDates(row, horizonStart, horizonEnd, 1).length > 0).slice(0, 1000);
 
   const appUrl = env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
   const ics = generateICS(
@@ -147,6 +152,10 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         end: null,
         all_day: true,
         url: `${appUrl}/tasks?task=${t.project_prefix}-${t.number}`,
+      })),
+      ...seriesRows.map((e) => ({
+        uid: `native-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, start: e.timestamp,
+        repeating: e, url: `${appUrl}/calendar`,
       })),
       ...eventRows.map((e) => {
         const meta = (e.metadata ?? {}) as { end?: string | null; all_day?: boolean };

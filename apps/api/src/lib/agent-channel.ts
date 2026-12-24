@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
-import { channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
+import { personalAgentBlockedSql, channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { readAgentAccessPolicy, type AgentAccessPreset } from './agent-access-policy.js';
@@ -61,7 +61,7 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
 export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.171';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
-export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172';
+export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172.22';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
@@ -417,6 +417,7 @@ export async function resolveAgentChannelBearer(
       unhealthy: agentEmployees.unhealthy,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
+      blocked: personalAgentBlockedSql(),
     })
     .from(agentChannelTokens)
     .innerJoin(agentEmployees, eq(agentChannelTokens.agent_employee_id, agentEmployees.id))
@@ -440,7 +441,8 @@ export async function resolveAgentChannelBearer(
       throw new McpAuthError(403, 'agent_unhealthy',
         `Deft stopped ${row.name} after repeated errors. An owner or admin can restart it on its Usage page.`);
     }
-    if (!row.is_active) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
+    // Its window stays open and carries on by itself once this is on again.
+    if (!row.is_active || row.blocked) throw new McpAuthError(403, 'agent_paused', 'This agent is paused in Deft.');
     if (row.record_use) {
       await recordKeyUse(row);
     }
@@ -941,12 +943,13 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
       project_ids: agentEmployees.project_ids,
       is_active: agentEmployees.is_active,
       is_deleted: agentEmployees.is_deleted,
+      blocked: personalAgentBlockedSql(),
     })
     .from(agentEmployees)
     .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
     .limit(1);
 
-  if (!employee || !employee.is_active || employee.is_deleted) return null;
+  if (!employee || !employee.is_active || employee.is_deleted || employee.blocked) return null;
   const accessPolicy = readAgentAccessPolicy(employee);
   return {
     org_id: employee.org_id,

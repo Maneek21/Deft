@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { AIProviderBanner } from '@/components/ai-provider-banner';
+import { ConfirmEmailLine } from '@/components/confirm-email';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { formatMessageTime, formatFullDateLong } from '@/lib/time';
@@ -631,6 +632,7 @@ function DashboardBody() {
       {/* The end padding keeps the last widget above whatever covers the bottom of the screen. */}
       <div className="mx-auto w-full max-w-[1320px] px-4 pt-10 md:px-6" style={{ paddingBottom: 'calc(64px + var(--bottom-clear, 0px))' }}>
         <AIProviderBanner />
+        <ConfirmEmailLine closable />
         <Hero
           onStandup={handleStandup}
           standupGenerating={standupGenerating}
@@ -719,8 +721,8 @@ function DashboardBody() {
             </div>
             <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
               {core?.standup ? (
-                <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)]"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary)) }} />
+                <div className="text-[14px] leading-[1.55] text-[var(--on-surface-variant)] [&_a]:text-[var(--primary)] [&_a]:underline [&_a]:underline-offset-2"
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderSimpleMarkdown(core.standup.summary), undefined, 'own-pictures') }} />
               ) : standupGenerating ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[var(--on-surface-variant)]">
                   <Loader2 size={16} className="animate-spin" />

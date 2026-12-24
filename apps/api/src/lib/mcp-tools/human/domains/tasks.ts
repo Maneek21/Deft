@@ -10,9 +10,11 @@ import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } f
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
+import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
+import { startTaskRules } from '../../../task-rules.js';
 import { createTaskBundle, type CreatedTaskSummary, type TaskBundleSubtaskInput } from '../../../task-bundle.js';
 import { taskDispatchNotice } from '../../../agent-access-hint.js';
 import { inDeletedProject, PROJECT_DELETED } from '../../../deleted-project.js';
@@ -300,7 +302,8 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
       AND s.is_archived = false
     ORDER BY s.name ASC
   `);
-  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [] });
+  const latest_update = await latestProjectUpdateText({ orgId: ctx.org_id, userId: ctx.user_id }, args.project_id);
+  return textResult({ project, linked_spaces: (linkedSpaces as any).rows ?? [], latest_update });
 }
 
 type HumanTaskCreateArgs = {
@@ -545,6 +548,13 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
+        await startTaskRules(tx, {
+          orgId: ctx.org_id, actorUserId: ctx.user_id,
+          changes: [
+            ...(statusChanged && committedNextStatus ? [{ taskId, start: 'task.status_changed' as const, status: committedNextStatus }] : []),
+            ...(assigneeChanged && updated.assignee_id ? [{ taskId, start: 'task.assigned' as const }] : []),
+          ],
+        });
         return { task: updated, wrote: true };
       });
       task = txResult.task;
@@ -694,6 +704,9 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) return { kind: 'not_found' };
+      await startTaskRules(tx, {
+        orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
+      });
       return { kind: 'updated', task: updated, previousStatus: locked.status };
     });
     if (txOutcome.kind === 'not_found') return errorResult('task_transition: task not found');
@@ -898,12 +911,11 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
     completion_rate: summary.total_tasks > 0 ? Number((summary.done_tasks / summary.total_tasks).toFixed(2)) : 0,
   }));
 
-  if (hasSpecificProject) {
-    if (!result[0]) return errorResult('project_progress: project not found');
-    return textResult(result[0]);
-  }
-
-  return textResult({ projects: result });
+  if (hasSpecificProject && !result[0]) return errorResult('project_progress: project not found');
+  const shown = hasSpecificProject ? result.slice(0, 1) : result;
+  const updates = await latestProjectUpdateTexts({ orgId: ctx.org_id, userId: ctx.user_id }, shown.map(({ project }) => project.id));
+  const withUpdates = shown.map((summary) => ({ ...summary, latest_update: updates.get(summary.project.id) ?? null }));
+  return textResult(hasSpecificProject ? withUpdates[0]! : { projects: withUpdates });
 }
 
 /** Someone's personal agent leads a project only by its owner's choice, as on POST and PATCH /api/projects. */

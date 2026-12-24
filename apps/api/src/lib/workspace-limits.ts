@@ -11,7 +11,9 @@
  *   reservation held until each write settles), so uploads arriving together
  *   cannot pass it between them. A volume that cannot be measured refuses the
  *   write. On a hosted cell a write the disk refuses (ENOSPC) is removed and
- *   gets the same message.
+ *   gets the same message. Owners and admins get one notice once the files use
+ *   more than 80 % of what the limit allows, and the next only after use was
+ *   below 75 % (workspace-limit-notice.ts keeps that in the database).
  * - Outgoing requests: the requests Deft makes to addresses people give it
  *   (link previews, calendar feeds), each hop of a redirect counted, at most
  *   DEFT_HOSTED_LIMIT_OUTGOING_PER_MINUTE (60) a minute and
@@ -19,14 +21,16 @@
  *   is skipped and a feed sync waits; owners and admins get one notice an hour.
  * - Scheduled items: at most DEFT_HOSTED_LIMIT_SCHEDULED_MESSAGES (500)
  *   scheduled messages and DEFT_HOSTED_LIMIT_REMINDERS (2,000) reminders
- *   waiting at once.
+ *   waiting at once, those on events included (one for each person and event).
  *
  * Each setting is hosted-only (hosted-settings.ts) and strict: anything but a
  * whole number in range stops startup (validateWorkspaceLimitEnvironment).
  * It never opens a database connection itself.
  */
 import { statfs } from 'node:fs/promises';
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { dirname } from 'node:path';
+import { and, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eventReminders } from '@deft/db/event-reminders';
 import { reminders, scheduledMessages } from '@deft/db/schema';
 import { isHostedMode } from './hosted-mode.js';
 
@@ -162,6 +166,7 @@ export function _setWorkspaceLimitsForTest(limits: WorkspaceLimits | null | unde
   outgoingHead = 0;
   reservedBytes = 0;
   releases = 0;
+  storageUseSaid = null;
   lastNoticeAt.clear();
   lastLogAt.clear();
 }
@@ -280,6 +285,7 @@ export async function reserveStorage(dir: string, incomingBytes: number, now = D
     if (releases === seen) stats = sample;
   }
   if (stats === null) throw unavailable();
+  void observeStorageUse(storageUse(stats, limits, 0));
   // As `df` counts it: what is used, and what the volume can hold for Deft (root's reserve left out). A write takes whole blocks.
   const bsize = Math.max(1, stats.bsize);
   const incoming = Math.ceil(Math.max(0, incomingBytes) / bsize) * bsize;
@@ -301,6 +307,86 @@ export async function reserveStorage(dir: string, incomingBytes: number, now = D
     reservedBytes = Math.max(0, reservedBytes - incoming);
     releases += 1;
   };
+}
+
+/** How much of the storage limit is used before owners and admins are told, and below what they can be told again. */
+export const STORAGE_WARNING_SHARE = 0.8;
+const STORAGE_WARNING_REARM_SHARE = 0.75;
+
+export type StorageMeasure =
+  | { readonly hosted: true; readonly usedBytes: number; readonly limitBytes: number; readonly remainingBytes: number }
+  | { readonly hosted: false; readonly freeBytes: number };
+
+/** The files' use of the volume and the use from which a write is refused, by the same rules as reserveStorage. */
+function storageUse(stats: VolumeStats, limits: WorkspaceLimits, reserved: number): { usedBytes: number; limitBytes: number; remainingBytes: number } {
+  const bsize = Math.max(1, stats.bsize);
+  const usedBytes = (stats.blocks - stats.bfree) * bsize + reserved;
+  const capacity = (stats.blocks - stats.bfree + stats.bavail) * bsize;
+  const limitBytes = Math.max(0, Math.floor(Math.min(capacity * (limits.storagePercent / 100), capacity - limits.storageFreeMb * 1024 * 1024)));
+  // A write takes whole blocks.
+  return { usedBytes, limitBytes, remainingBytes: Math.floor(Math.max(0, limitBytes - usedBytes) / bsize) * bsize };
+}
+
+/** Whether use is past the point where owners and admins are warned. */
+export function isStorageNearLimit(use: { usedBytes: number; limitBytes: number }): boolean {
+  return use.usedBytes > use.limitBytes * STORAGE_WARNING_SHARE;
+}
+
+/** What the volume holding `dir` reports now, with the space held for running uploads unless `reserved` is false; null when it cannot be measured. */
+export async function measureStorage(dir: string, options: { readonly reserved?: boolean } = {}): Promise<StorageMeasure | null> {
+  let stats: VolumeStats;
+  try {
+    stats = await readVolume(dir).catch((error: unknown) => {
+      // Before the first upload the folder may not exist yet: it will be made on its parent's volume.
+      if ((error as { code?: unknown } | null)?.code !== 'ENOENT') throw error;
+      return readVolume(dirname(dir));
+    });
+  } catch {
+    return null;
+  }
+  const limits = workspaceLimits();
+  if (limits === null) return { hosted: false, freeBytes: Math.max(0, stats.bavail * stats.bsize) };
+  return { hosted: true, ...storageUse(stats, limits, options.reserved === false ? 0 : reservedBytes) };
+}
+
+export type StorageUseState = 'above' | 'below';
+/** Tells the workspace's owners and admins when the state is new; answers whether it was kept. */
+type StorageUseNotifier = (state: StorageUseState) => Promise<boolean>;
+let storageUseNotifier: StorageUseNotifier | null = null;
+/** The state this process last had kept, so a steady one costs nothing; null after a start. */
+let storageUseSaid: StorageUseState | null = null;
+let storageUseRunning: Promise<void> | null = null;
+
+/** Called once by the API at start (index.ts), as setWorkspaceLimitNotifier is. */
+export function setStorageUseNotifier(notify: StorageUseNotifier): void {
+  storageUseNotifier = notify;
+}
+
+/** Test seam only: another notifier (null: none), as after a start. */
+export function _setStorageUseNotifierForTest(notify: StorageUseNotifier | null): void {
+  storageUseNotifier = notify;
+  storageUseSaid = null;
+}
+
+/** Passes on that use went above 80 % of the limit, or below 75 %. Between the two nothing changes. Never throws. */
+async function observeStorageUse(use: { usedBytes: number; limitBytes: number }): Promise<void> {
+  const state: StorageUseState | null = isStorageNearLimit(use) ? 'above'
+    : use.usedBytes < use.limitBytes * STORAGE_WARNING_REARM_SHARE ? 'below' : null;
+  if (state === null || state === storageUseSaid || storageUseNotifier === null) return;
+  // One at a time; what a later sample says is passed on by the next one.
+  if (storageUseRunning !== null) return storageUseRunning;
+  storageUseRunning = storageUseNotifier(state)
+    .then((kept) => { if (kept) storageUseSaid = state; }, () => console.warn('[workspace-limit] admin notice failed'))
+    .finally(() => { storageUseRunning = null; });
+  return storageUseRunning;
+}
+
+/** The regular check (the upkeep tick): one look at the volume, and nothing on a self-hosted install. */
+export async function checkStorageUse(dir: string): Promise<void> {
+  if (workspaceLimits() === null) return;
+  // As in reserveStorage: a running upload may still fail, so the space held for it is not use yet.
+  const measured = await measureStorage(dir, { reserved: false });
+  if (measured?.hosted) await observeStorageUse(measured);
 }
 
 // ---- scheduled items ----------------------------------------------------------------------------
@@ -326,7 +412,8 @@ export async function assertScheduleRoom(tx: LimitExecutor, orgId: string, kind:
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`deft:workspace-limit:${kind}:${orgId}`}, 0))`);
   const waiting = kind === 'scheduled_messages'
     ? sql`SELECT count(*)::int AS n FROM ${scheduledMessages} WHERE ${and(eq(scheduledMessages.org_id, orgId), inArray(scheduledMessages.status, ['pending', 'sending']))}`
-    : sql`SELECT count(*)::int AS n FROM ${reminders} WHERE ${and(eq(reminders.org_id, orgId), eq(reminders.is_sent, false))}`;
+    : sql`SELECT (SELECT count(*) FROM ${reminders} WHERE ${and(eq(reminders.org_id, orgId), eq(reminders.is_sent, false))})::int
+        + (SELECT count(*) FROM ${eventReminders} WHERE ${and(eq(eventReminders.org_id, orgId), isNotNull(eventReminders.remind_at))})::int AS n`;
   const count = Number(rowsOf(await tx.execute(waiting))[0]?.n ?? 0);
   const limit = kind === 'scheduled_messages' ? limits.scheduledMessages : limits.reminders;
   if (count < limit) return;

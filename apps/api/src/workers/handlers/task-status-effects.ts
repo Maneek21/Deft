@@ -1,12 +1,13 @@
 // Handler: task-status-effects. What follows a task's status change, after the
 // person who made it has their answer: the assignee's notice, the agent's
-// event and the workflow rules.
+// event. The line in linked spaces and the task rules belong to the change
+// itself (lib/task-status-effects.ts, lib/task-rules.ts).
 //
-// Delivery is at least once. The notice, the agent's event and the rule jobs
-// commit together with the job's `applied` mark, so a repeated run does not
-// make them again; the Inbox copy of a notice is made once per notice.
+// Delivery is at least once. The notice and the agent's event commit together
+// with the job's `applied` mark, so a repeated run does not make them again;
+// the Inbox copy of a notice is made once per notice.
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { attentionItems, notifications, projects, taskActivity, tasks, users, workflowRules } from '@deft/db/schema';
+import { attentionItems, notifications, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { programPolls } from '../../lib/agent-personal-program.js';
 import { syncNotificationToAttention, transitionAttentionItem } from '../../lib/attention.js';
 import { db } from '../../lib/db.js';
@@ -15,8 +16,9 @@ import { publishTaskChannelEventForAssignee } from '../../lib/dispatch-agent-tas
 import { emitVisibleNotification } from '../../lib/notification-delivery.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { noticeSenderName } from '../../lib/people-visibility.js';
-import { enqueue, QUEUE_NAMES, RetryLaterJobError } from '../../lib/queues.js';
+import { RetryLaterJobError } from '../../lib/queues.js';
 import { activeInOrgSql } from '../../lib/resolve-assignee.js';
+import { startTaskRules } from '../../lib/task-rules.js';
 import type { TaskStatusEffects } from '../../lib/task-status-effects.js';
 import { visibleTaskSql } from '../../lib/task-visibility.js';
 import { jobOrgId } from '../job-org.js';
@@ -102,23 +104,12 @@ async function apply(job: JobData, change: TaskStatusEffects, orgId: string): Pr
       metadata: { task_id: task.id },
     }, { channel: 'tasks' }, tx) : null;
 
-    // Task 5.7: the rules on this status change (trigger_config.to_status).
-    const rules = await tx.select({ id: workflowRules.id, trigger_config: workflowRules.trigger_config })
-      .from(workflowRules)
-      .where(and(
-        eq(workflowRules.org_id, orgId),
-        eq(workflowRules.trigger_type, 'task.status_changed'),
-        eq(workflowRules.is_active, true),
-      ));
-    for (const rule of rules) {
-      const toStatus = (rule.trigger_config as Record<string, unknown> | null)?.to_status;
-      if (toStatus && toStatus !== change.new_status) continue;
-      await enqueue(QUEUE_NAMES.AGENT_JOBS, 'workflow-execute', {
-        workflow_id: rule.id,
-        task_id: task.id,
-        actor_user_id: change.actor_user_id,
-        org_id: orgId,
-      }, { executor: tx });
+    // A change queued before changes started the rules themselves: it does so here.
+    if (!change.rules_started) {
+      await startTaskRules(tx, {
+        orgId, actorUserId: change.actor_user_id,
+        changes: [{ taskId: task.id, start: 'task.status_changed', status: change.new_status }],
+      });
     }
 
     return { employeeId, notice };

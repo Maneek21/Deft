@@ -29,7 +29,11 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 
 ## AI and agents
 
-- Only workspace owners and admins can create agents. An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
+- Only workspace owners and admins can create shared agents. Every member can connect one [Claude Code and one Codex of their own](agent-bridge.md#your-own-claude-and-codex); guests cannot.
+- Your own Claude or Codex has fixed settings: it proposes changes for your approval and takes at most 50 actions a day. It has no apps, app records, connected tools, webhooks, triggers or schedules, and it does not run plans. Team details and workloads, calendar events and work records are not available to it either.
+- Your own Claude or Codex writes messages only where you asked it. In a direct message with you, it cannot post to a room or change a room's page; ask it in that room instead. It proposes a workspace page only in a room that everyone who can read the page is in.
+- Before going back to 171, turn **Personal agents** off under **Agent employees** and pause the ones that are connected. 171 does not know the switch or these limits.
+- An agent running on a person's own [Claude Code or Codex](agent-bridge.md) answers only its owner. You can't share it with anyone else, even if it was shared before the upgrade.
 - When you remove a person, Deft pauses their agents and revokes the keys. Check **Agent employees** after upgrading. Agents whose owner left before 171 can still be running.
 - Agents keep their existing names. If a name is blank, reserved (such as Defty) or already in use, an owner or admin must rename the agent before choosing **Take over**. An agent that shares a person's name won't receive mentions meant for that person.
 - A question posted directly in a room gives the agent no earlier messages. Use a thread for follow-up questions.
@@ -55,19 +59,25 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - The person who asked decides on an agent's proposal. An owner or admin with access steps in only when nobody asked or the requester cannot decide. Guests can see their own proposals in Deft but cannot approve or reject them. Deft offers no approval tools to guests' AI apps. Assigning an approver does not override this rule. Notifications, Attention and the personal MCP tools use the same rule to list and count approvals.
 - An employee's wiki page update is applied only while the fields it writes are unchanged since it was proposed, and a page creation only at the slug fixed when proposed; otherwise the approval ends and nothing is written. A plan created for an agent employee binds to an active employee of the same workspace. Connected tools are available to members, admins and owners, not to guests.
 - The daily standup and the meeting brief are written from prepared evidence with no tools, so they appear in their evidence-only form when the draft contains a link, approval or sign-off wording, or a task key that is not in the evidence. Meeting briefs go only to active members of the workspace the meeting belongs to. Run text (employee activity entries, diagnostics, plan step text) is limited to the people who may read it, which can be fewer than the people who see the entry; other members see the entry or status without the text.
-- Deft does not record what an employee's own runtime spends, so the per-employee daily cost budget (`daily_budget_cents`) never triggers. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
+- Deft does not record what an employee's own runtime spends, so it shows no cost and sets no money limit. The daily action cap (`max_daily_actions`) is enforced; use it and your runtime's own limits to bound cost.
 - Defty does not turn chat messages into tasks on its own (passive extraction is off unless an operator sets `DEFT_ENABLE_BACKGROUND_TASK_CAPTURE=1`). Defty does not manage agent employees, connections or triggers.
 
 ## Guests, chat and tasks
 
 - Realtime rooms and presence are per workspace: a person who belongs to two workspaces shows as online only in the workspace where their session is connected.
 - Guests can read company Knowledge only from their own rooms. They cannot change a project's name, description, icon or colour. They can add tasks only to projects they lead or that link to their rooms.
+- Guests see only the built-in task templates, not the workspace's own. A label a template needs that the workspace lacks is left out when a guest applies it. Descriptions in a template are plain text.
 - If two people replace the same selected word or number in a Drive document at the same time, their edits can run together. For example, replacing `2025` with `2026` and `2027` can leave `202726`.
+- **Import Excel** in a spreadsheet reads the first visible tab of an `.xlsx` file of up to 10 MB and replaces the sheet, for anyone who can edit it. The window shows the first rows and what is left out before anything changes, and **History** keeps the sheet from before. Only values are imported: a formula gives its last saved result, a merged area its value in the first cell. Percentages become plain numbers, times become text, and a currency a sheet does not have becomes a plain number. A column of digits kept as text, and whole numbers of 13 digits or more without a currency or thousands separators, stay text. A tab with more than 5,000 rows, 50 columns or 40,000 filled cells is refused, as are `.xls`, `.xlsb` and password-protected files.
+- **Export Excel** writes the current results of a spreadsheet, not its formulas, to one tab. Dates before March 1900 are written as text. Anyone who can open the spreadsheet can export it.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
+- **Export CSV** holds up to 10,000 tasks, subtasks included, and one export runs at a time for each person. **Completed** is empty for a task that was created as done. Text that a spreadsheet would run as a formula starts with an apostrophe.
+- **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
+- **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
 - Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
-- Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares.
+- Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares. A hosted workspace emails invitations, address confirmations, password resets to confirmed addresses, and one late email about unread messages. These emails carry no names and no message text.
 
 ## MCP and external tools
 
@@ -77,6 +87,12 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Native Slack, Gmail, GitHub, Google Calendar OAuth, Linear, and Notion connectors are not part of the current self-hosted v1 promise.
 - External tools should be connected through a customer-owned agent runtime or MCP server.
 - Calendar subscriptions through ICS are read-only and are fetched only from public internet addresses on ports 80 and 443, except exact feed URLs a self-hosted operator lists in `DEFT_CALENDAR_PRIVATE_URL_ALLOWLIST`; native Deft calendar events are writable inside Deft.
+- People on a Deft event say yes, maybe or no in Notifications or in the event, until it ends. Everybody on the event sees the answers, and its organizer has one notice with them. A guest answers and joins the meeting in Notifications only, because guests do not see calendar events. A guest who organizes an event gets answers only from people they share a room with. Agents and people outside the workspace are not told, no email is sent, and events from subscribed calendars, accepted invitations and events made by apps take no answer.
+- An event's meeting link is an https address or a channel. A channel's name shows only to people who can open it. Deft does not create Google Meet, Zoom or Microsoft Teams meetings.
+- A Deft event repeats every day, week or month, on the day of its first date. The 31st falls on the last day of a shorter month. An edit changes all its dates; one date can be deleted but not changed on its own. The clock time follows the time zone of the person who made it.
+- The published calendar feed has a repeating event as one series, with its deleted dates left out.
+- Everyone who sees an event can set their own reminder on it: at the start, or 5, 10 or 30 minutes, an hour or a day before. Nobody else sees it. A repeating event reminds before every date. An all-day event starts at the person's own midnight, also after a change of time zone. After a time in which the server was off, the reminder that was waiting comes late, and those of other missed dates do not come.
+- A single event that is taken out of a subscribed calendar goes from Deft after the next complete reading, unless it has already begun.
 
 ## Apps and Modules
 
@@ -106,8 +122,10 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - Web application only; no native desktop or mobile app.
 - No offline-first mode.
 - Huddles are browser-based and are not a substitute for a dedicated large-group meeting platform.
+- Cameras and screen sharing work in huddles of up to four people. One person at a time can share a screen, a window or a tab; when a fifth person joins, sharing stops and cameras go off. Sharing needs a computer: phones can watch only. The sound of the computer is not sent, and nothing is recorded. While someone shares, their screen takes the place of their camera.
 - Knowledge is link- and graph-oriented, not a full Notion-style block database system.
 - Task management does not currently target portfolio planning, sprint analytics, OKRs, billing, or a custom report builder.
 - Some lower-frequency settings and administrative flows have less dogfood depth than chat, tasks, knowledge, MCP, and agent workflows.
+- A Figma, YouTube or Loom block opens the whole file or video: a link to one Figma frame opens the file at its start, and a Figma branch stays a link. YouTube's player runs only when it learns where it is shown, so after **Load** YouTube gets the address of your workspace, never the document's. Figma and Loom get no address.
 
 These limitations should shrink over time. Track direction in [ROADMAP.md](../ROADMAP.md) and release-specific changes in [CHANGELOG.md](../CHANGELOG.md).

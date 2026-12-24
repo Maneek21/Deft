@@ -1,4 +1,5 @@
 import { mayRunApprovedAction } from './agent-personal-work.js';
+import { personalActionRefusal } from './mcp-tools/personal-access.js';
 import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
@@ -44,6 +45,7 @@ import { checkReplyStorm, STORM_THRESHOLD } from './storm-detector.js';
 import { DEFTY_NAME } from './ensure-defty-membership.js';
 import { assertScheduleRoom } from './workspace-limits.js';
 import { resolveSpaceTarget } from './resolve-space-target.js';
+import { startTaskRules } from './task-rules.js';
 import { createTaskBundle, loadCommittedTaskBundleRows, summarizeCreatedTaskBundle } from './task-bundle.js';
 import { bulkUpdateTasks, BulkTaskUpdateError } from './task-bulk-update.js';
 import { spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -70,7 +72,7 @@ import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-sugg
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams, DocumentWriteStopped } from './agent-document-write-tools.js';
 import {
-  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, endRefusedComment, preparePendingComment, publishAgentComment,
   storePendingCommentInTx, type PendingAgentComment,
 } from './document-comments.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
@@ -1695,6 +1697,12 @@ export async function executeAction(
     }, options?.approvedByUserId === undefined ? userId : options.approvedByUserId, options?.approvedByUserId === undefined)) {
       return { success: false, result: null, error: 'Only the owner of this personal agent can send it work.' };
     }
+    const personalRefusal = agentEmployeeId ? await personalActionRefusal(orgId, actionId) : null;
+    if (personalRefusal) {
+      // Final for a new document and a comment: having the right back later does not bring them back.
+      const ended = action === CREATE_DOCUMENT_ACTION || await endRefusedComment(orgId, actionId, action);
+      return { success: false, result: ended ? { ...TERMINAL_REFUSAL_RESULT } : null, error: personalRefusal };
+    }
     if (!options?.trustedHumanMcpPrincipal) {
       const referenceError = await validateNativeAgentMentionWrite(action, params, orgId, userId, agentEmployeeId ?? undefined);
       if (referenceError) return { success: false, result: null, error: referenceError };
@@ -2284,6 +2292,9 @@ export async function executeAction(
           }
           statusChanged = true;
           updatedTaskRow = updated;
+          await startTaskRules(tx, {
+            orgId, actorUserId: userId, changes: [{ taskId, start: 'task.status_changed', status: params.new_status }],
+          });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
         if (invalidTransitionError.value) return { success: false, result: null, error: invalidTransitionError.value };
@@ -2506,6 +2517,7 @@ export async function executeAction(
             assignee_id: newAssigneeId,
             metadata: buildTaskAssignmentRevisionMetadataSql(nextAssignmentRevisionId),
           }).where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), writableTaskCondition()));
+          await startTaskRules(tx, { orgId, actorUserId: userId, changes: [{ taskId, start: 'task.assigned' }] });
         });
         if (!lockedTaskFound) return { success: false, result: null, error: 'Task not found' };
 
