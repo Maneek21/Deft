@@ -100,8 +100,10 @@ personalAgentRoutes.put('/setting', async (c) => {
     const user = c.get('user') as AuthUser;
     const body = settingSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return invalid(c);
-    if (!(await setPersonalAgentsOn(user.org_id, user.id, body.data.enabled))) {
-      return c.json({ error: 'Only an owner or admin can change this.', code: 'FORBIDDEN' }, 403);
+    const result = await setPersonalAgentsOn(user.org_id, user.id, body.data.enabled);
+    if (result === 'not_allowed') return c.json({ error: 'Only an owner or admin can change this.', code: 'FORBIDDEN' }, 403);
+    if (result === 'unfinished') {
+      return c.json({ error: 'Personal agents are still off: their old requests could not all be cancelled. Try again.', code: 'TRY_AGAIN' }, 503);
     }
     return c.json({ enabled: body.data.enabled });
   } catch {

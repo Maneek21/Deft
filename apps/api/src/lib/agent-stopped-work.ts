@@ -430,6 +430,22 @@ const switchedOffWithWorkSql = () => and(
       and open_job.name in ('agent-employee-message', 'agent-employee-task') and open_job.data->>'employeeId' = ${agentEmployees.id}))`,
 )!;
 
+/**
+ * Held by each batch that cancels the work of personal agents (shared), before
+ * any row, and by the switch when it turns them on (alone). So no batch that
+ * read them as off is still cancelling once they are on.
+ */
+export async function lockPersonalAgentWork(tx: Tx, orgId: string, hold: 'batch' | 'switch'): Promise<void> {
+  const key = sql`hashtextextended(${`personal-agent-work:${orgId}`}, 0)`;
+  await tx.execute(hold === 'switch' ? sql`SELECT pg_advisory_xact_lock(${key})` : sql`SELECT pg_advisory_xact_lock_shared(${key})`);
+}
+
+/** Whether personal agents of this workspace, which has them off, still have something waiting. */
+export async function personalAgentWorkWaits(reader: Reader, orgId: string): Promise<boolean> {
+  const [waiting] = await reader.select({ id: agentEmployees.id }).from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), switchedOffWithWorkSql())).limit(1);
+  return Boolean(waiting);
+}
+
 type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false; personalOff?: false })
   | { orgId: string; personalOff: true; takeover?: false; employeeId?: never; askerId?: never; commentId?: never; oneBatch?: never }
   | {
@@ -445,6 +461,7 @@ type StopScope = (Scope & { orgId: string; oneBatch?: boolean; takeover?: false;
  * `finishStoppedAgentWork`.
  */
 export async function closeStoppedAgentWorkInTx(tx: Tx, scope: StopScope): Promise<StoppedAgentWork> {
+  if (scope.personalOff) await lockPersonalAgentWork(tx, scope.orgId, 'batch');
   const switchedOff = scope.personalOff ? (await tx.select({ id: agentEmployees.id }).from(agentEmployees)
     .where(and(eq(agentEmployees.org_id, scope.orgId), switchedOffWithWorkSql())).orderBy(agentEmployees.id).limit(AGENT_BATCH)).map((row) => row.id) : null;
   if (switchedOff?.length === 0) return { orgId: scope.orgId, requests: 0, messageEventIds: [], tasks: [], actionIds: [], notices: [], hasMore: false };
