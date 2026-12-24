@@ -16,7 +16,8 @@ import pg from 'pg';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
-import { actionContentVisibleSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
+import { approvalReviewFacts, readActionContentAnswers } from '../src/lib/approval-review-facts.js';
+import { actionContentVisibleSql, moduleActionCandidateSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from '../src/lib/agent-action-rule-scope.js';
 import { closeDb, db } from '../src/lib/db.js';
 import * as reference from './fixtures/action-rules-reference.js';
@@ -248,7 +249,26 @@ test('every reader sees the same actions as before', { skip }, async () => {
     const rule = (visible: typeof visibleModuleActionSql) => sql`${visibleCaptureActionSql({ id: id(reader.name), org_id: org })} AND ${visible(reader.role, optionsOf(reader))}`;
     const [then, now] = await Promise.all([answers(rule(reference.visibleModuleActionSql)), answers(rule(visibleModuleActionSql))]);
     assert.deepEqual(differing(now, then).slice(0, 3), [], reader.name);
+    // The lists ask this shorter rule first: it may let more through, never less.
+    const first = moduleActionCandidateSql(reader.role, optionsOf(reader));
+    if (!first) continue;
+    const candidates = await answers(first);
+    assert.deepEqual([...now].filter(([action, seen]) => seen === true && candidates.get(action) !== true), [], `${reader.name}: the shorter rule`);
+    if (reader.role === 'guest') assert.ok([...candidates.values()].some((answer) => answer !== true), 'it leaves some out');
   }
+});
+
+test('a list that hands on who reads the content gets the facts that a read of its own gives', { skip }, async () => {
+  let named = 0;
+  for (const [n, reader] of readers.entries()) {
+    const viewer = { id: id(reader.name), org_id: org, role: reader.role };
+    const some = Array.from({ length: 40 }, (_, at) => String(actions[(n * 97 + at * 53) % actions.length]!.id));
+    const handed = await db.transaction((tx) => readActionContentAnswers(tx, viewer, some), ONE_SNAPSHOT);
+    const [own, given] = [await approvalReviewFacts(viewer, some), await approvalReviewFacts(viewer, some, handed)];
+    assert.deepEqual(given, own, reader.name);
+    named += [...own.values()].filter((facts) => facts.target).length;
+  }
+  assert.ok(named > 20, `${named} name what they are about`);
 });
 
 test('with the checks of some actions only, the rules answer as before on those and never show another', { skip }, async () => {

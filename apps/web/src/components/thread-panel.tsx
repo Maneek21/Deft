@@ -362,6 +362,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Leaving a thread closes its picture, so coming back never reopens it.
   useEffect(() => { setLightbox(null); }, [messageId]);
   const [loading, setLoading] = useState(true);
+  const [catchUps, setCatchUps] = useState(0);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -412,7 +413,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
   const threadMessages = useMemo(() => [shownParent, ...replies], [shownParent, replies]);
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, threadMessages, !loading);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, threadMessages, loading ? 0 : 1 + catchUps);
   // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
   // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
   const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;
@@ -654,6 +655,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        setCatchUps((count) => count + 1);
         // The opening read already marks the thread. Later reads tell the
         // live reader how far the screen now goes.
         if (!reads.finishInitialLoad(ticket)) {

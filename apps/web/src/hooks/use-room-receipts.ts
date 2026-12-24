@@ -45,9 +45,12 @@ export function roomActions(waiting: readonly AgentAction[] = [], receipts: read
 
 /**
  * `messages`: what this list shows, oldest first; left out, the read asks for
- * the room's newest receipts. `loaded`: whether its history has been read.
+ * the room's newest receipts. `historyRead`: 0 until the history of this list
+ * has been read, then a number that changes when it is read again, after a
+ * lost connection for example.
  */
-export function useRoomReceipts(spaceId: string | null | undefined, messages?: readonly ReceiptMessage[], loaded = true) {
+export function useRoomReceipts(spaceId: string | null | undefined, messages?: readonly ReceiptMessage[], historyRead = 1) {
+  const loaded = historyRead > 0;
   const key = roomReceiptsKey(spaceId);
   const ids = useMemo(() => messages && receiptMessageIds(messages), [messages]);
   // Before the read below goes out, which asks about what is held then.
@@ -57,12 +60,15 @@ export function useRoomReceipts(spaceId: string | null | undefined, messages?: r
   // Q06: of the failures only a 429 is read again on its own (SWR polls no key whose last read failed, so it stayed failed).
   const { data, mutate } = useSWR(waits ? null : key, (room: string) => readRoomApprovals(room, async (signal) => {
     const urls = receiptReadUrls(room);
-    noteReceiptsAsked(room);
+    const nothingCame = noteReceiptsAsked(room);
     const lists = await Promise.all(urls.map(async (url) => {
       const response = await roomPendingApprovalsRequest(url, undefined, signal);
       if (!response.ok) throw roomApprovalsReadError(response, 'receipts');
       return await response.json() as Array<Parameters<typeof actionFromApproval>[0] & { id: string; message_id?: string | null }>;
-    }));
+    })).catch((error: unknown) => {
+      nothingCame();
+      throw error;
+    });
     // A server that does not know the ids answers each part with the same list.
     return receiptsByMessage([...new Map(lists.flat().map((row) => [row.id, row])).values()]);
   }), { refreshInterval: ROOM_PENDING_APPROVALS_REFRESH_MS, ...ROOM_APPROVALS_READ_OPTIONS, shouldRetryOnError: isRateLimitedRead });
@@ -70,15 +76,15 @@ export function useRoomReceipts(spaceId: string | null | undefined, messages?: r
   useRoomApprovalsView(key);
 
   // Older messages, a thread just opened or a history read again: their receipts are asked for at once.
-  const known = useRef<{ key: string; ids: ReadonlySet<string> } | null>(null);
+  const known = useRef<{ key: string; ids: ReadonlySet<string>; historyRead: number } | null>(null);
   useEffect(() => {
     if (!key || !ids || !loaded) { known.current = null; return; }
-    const before = known.current?.key === key ? known.current.ids : null;
-    known.current = { key, ids: new Set(ids) };
+    const before = known.current?.key === key && known.current.historyRead === historyRead ? known.current.ids : null;
+    known.current = { key, ids: new Set(ids), historyRead };
     if (!messagesLoadedSince(ids, before, askedAboutReceipts(key))) return;
     markRoomApprovalsStale(key);
     void mutate();
-  }, [key, ids, loaded, mutate]);
+  }, [key, ids, loaded, historyRead, mutate]);
 
   const receiptsFor = useCallback((messageId: string): readonly AgentAction[] => data?.[messageId] ?? [], [data]);
   return { receiptsKey: key, receiptsFor };

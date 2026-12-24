@@ -23,8 +23,8 @@ export function receiptMessageIds(messages: readonly ReceiptMessage[]): string[]
 
 /** What each list on screen holds, by the room's receipts key; undefined for a list that does not say. */
 const held = new Map<string, Set<{ ids: readonly string[] | undefined }>>();
-/** The messages the last read of a key asked about; null when it asked for the room's newest receipts. */
-const asked = new Map<string, ReadonlySet<string> | null>();
+/** The messages the last read of a key asked about; `ids` null when it asked for the room's newest receipts. */
+const asked = new Map<string, { ids: ReadonlySet<string> | null }>();
 
 /** A list on screen shows these messages now. Returns the release. */
 export function holdReceiptMessages(key: string, ids: readonly string[] | undefined): () => void {
@@ -60,15 +60,22 @@ export function receiptReadUrls(key: string): string[] {
   return urls;
 }
 
-/** A read of `key` goes out, about what is on screen now. */
-export function noteReceiptsAsked(key: string): void {
+/** A read of `key` goes out, about what is on screen now. Returns how to take that back when the read brings nothing. */
+export function noteReceiptsAsked(key: string): () => void {
   const ids = wanted(key);
-  asked.set(key, ids && new Set(ids));
+  const before = asked.get(key);
+  const now = { ids: ids && new Set(ids) };
+  asked.set(key, now);
+  return () => {
+    if (asked.get(key) !== now) return;
+    if (before) asked.set(key, before);
+    else asked.delete(key);
+  };
 }
 
 /** What the last read of `key` asked about: null for the newest receipts, undefined when none has gone out. */
 export function askedAboutReceipts(key: string): ReadonlySet<string> | null | undefined {
-  return asked.get(key);
+  return asked.get(key)?.ids;
 }
 
 /**

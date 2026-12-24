@@ -1,7 +1,8 @@
 /**
  * Which messages a read of a room's receipts asks about (lib/room-receipt-messages.ts, hooks/use-room-receipts.ts):
- * those on screen in the channel and its open thread. Older messages and an opened thread are asked about at once; one
- * new message is not a read of its own. The real SpaceChat and chat page, drawn in happy-dom.
+ * those on screen in the channel and its open thread. Older messages, an opened thread and what was missed while the
+ * connection was down are asked about at once; one new message is not a read of its own. The real SpaceChat and chat
+ * page, drawn in happy-dom.
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
@@ -44,6 +45,25 @@ test('the channel and its thread are asked about together, in addresses of at mo
   longest();
 });
 
+test('a read that brings nothing leaves its messages to be asked about', () => {
+  const key = `${PATH}?space_id=failed`;
+  const first = holdReceiptMessages(key, ['a']);
+  noteReceiptsAsked(key)();
+  assert.equal(askedAboutReceipts(key), undefined, 'as if none had gone out');
+  noteReceiptsAsked(key);
+  first();
+  const second = holdReceiptMessages(key, ['a', 'b']);
+  const nothingCame = noteReceiptsAsked(key);
+  assert.deepEqual([...askedAboutReceipts(key)!], ['a', 'b']);
+  nothingCame();
+  assert.deepEqual([...askedAboutReceipts(key)!], ['a']);
+  const late = noteReceiptsAsked(key);
+  noteReceiptsAsked(key);
+  late();
+  assert.deepEqual([...askedAboutReceipts(key)!], ['a', 'b'], 'a newer read stands');
+  second();
+});
+
 test('only messages out of the history are asked about at once', () => {
   const shown = new Set(['b', 'c']);
   assert.equal(messagesLoadedSince(['b', 'c'], shown, shown), false, 'nothing new');
@@ -65,9 +85,11 @@ import { chatContext } from 'settled-session';
 import { AuthContext, useAuth } from '@/lib/auth-context';
 import { ChatContext } from '@/lib/chat-context';
 import { setActiveSessionCacheScope } from '@/lib/session-cache';
+import { navigateClient } from 'next/navigation';
 import ChatPage from ${file('src/app/(app)/chat/page.tsx')};
 setActiveSessionCacheScope('mounted-session');
-const spaces = [{ id: 'c1', name: 'beacon-2-launch', type: 'channel', description: null, topic: null, is_default: false }];
+globalThis.__go = (url) => navigateClient(url, 'push');
+const spaces = [['c1', 'beacon-2-launch'], ['c2', 'garden']].map(([id, name]) => ({ id, name, type: 'channel', description: null, topic: null, is_default: false }));
 function Harness() {
   const [threadMessage, setThreadMessage] = useState(null);
   const [activeSpaceId, setActiveSpaceId] = useState('c1');
@@ -93,25 +115,29 @@ const done = (id: string, messageId: string) => ({
 
 /** The chat page; `knowsIds` false answers as a server from before the ids. */
 function open(url: string, knowsIds = true) {
-  const receipts = [done('r-old', 'old'), done('r-two', 'two'), done('r-reply', 'reply'), done('r-elsewhere', 'elsewhere')];
+  const receipts = [done('r-old', 'old'), done('r-two', 'two'), done('r-reply', 'reply'), done('r-elsewhere', 'elsewhere'), done('r-missed', 'missed'), done('r-garden', 'garden-one')];
   const reads: string[] = [];
+  const server = { missed: false, failing: false };
   const root = { ...said('two', 20), reply_count: 1 };
   const mounted = mount(code, url, {}, (_method, bare, full) => {
     if (bare === PATH) {
       reads.push(full);
+      if (server.failing) return { status: 500, body: { error: 'no', code: 'INTERNAL_ERROR' } };
       const ids = idsIn(full);
       return { body: ids && knowsIds ? receipts.filter((receipt) => ids.includes(receipt.message_id)) : receipts };
     }
     if (bare === '/api/messages/c1') return { body: full.includes('cursor=') || full.includes('before=')
-      ? { messages: [said('old', 5)], next_cursor: null } : { messages: [said('one', 10), root], next_cursor: 'more' } };
+      ? { messages: [said('old', 5)], next_cursor: null } : { messages: [said('one', 10), root, ...(server.missed ? [said('missed', 45)] : [])], next_cursor: 'more' } };
+    if (bare === '/api/messages/c2') return { body: { messages: [row('c2', 'garden-one', 'u-priya', 'Priya Shah', 'human', 12, 'Message garden-one')], next_cursor: null } };
     if (bare === '/api/messages/two/thread') return { body: { parent: root, replies: [said('reply', 25, 'two')] } };
-    if (bare === '/api/spaces/c1/members' || bare === '/api/members') return { body: [human('u-priya', 'Priya Shah'), agent('u-scout', 'Scout')] };
+    if (/^\/api\/spaces\/c\d\/members$/.test(bare) || bare === '/api/members') return { body: [human('u-priya', 'Priya Shah'), agent('u-scout', 'Scout')] };
     if (bare === '/api/spaces/c1') return { body: { id: 'c1', name: 'beacon-2-launch', type: 'channel' } };
+    if (bare === '/api/spaces/c2') return { body: { id: 'c2', name: 'garden', type: 'channel' } };
     return undefined;
   });
   opened.push(mounted);
   const shows = (id: string) => mounted.document.querySelector(`[data-approval-place="${id}"]`) !== null;
-  return { mounted, reads, shows, root };
+  return { mounted, reads, shows, root, server };
 }
 
 for (const knowsIds of [true, false]) {
@@ -147,4 +173,49 @@ test('an opened thread is asked about with the channel, and its receipt shows', 
   await pause(300);
   assert.deepEqual(reads.slice(1).map((url) => idsIn(url)!.sort()), [['one', 'reply', 'two']]);
   assert.ok(shows('r-two'));
+});
+
+test('a switch between rooms asks each room about its own messages, once a visit', async () => {
+  const { mounted, reads, shows } = open('http://127.0.0.1/chat?space=c1');
+  await until(mounted, () => shows('r-two'), 'the receipt in the first room');
+  await pause(300);
+  mounted.window.__go('/chat?space=c2');
+  await until(mounted, () => shows('r-garden'), 'the receipt in the second room');
+  await pause(300);
+  mounted.window.__go('/chat?space=c1');
+  await until(mounted, () => shows('r-two'), 'back in the first room');
+  await pause(500);
+  mounted.window.__go('/chat?space=c2');
+  await until(mounted, () => shows('r-garden'), 'and in the second again');
+  await pause(500);
+  assert.deepEqual(reads.map((url) => [new URL(url, 'http://127.0.0.1').searchParams.get('space_id'), idsIn(url)!.sort()]),
+    [['c1', ['one', 'two']], ['c2', ['garden-one']], ['c1', ['one', 'two']], ['c2', ['garden-one']]], 'one read each time it is joined');
+});
+
+test('one message missed while the connection was down is asked about when it is read', async () => {
+  const { mounted, reads, shows, server } = open('http://127.0.0.1/chat?space=c1');
+  await until(mounted, () => shows('r-two'), 'the receipt under its message');
+  await pause(300);
+  mounted.window.__deftDeliver('disconnect');
+  server.missed = true;
+  mounted.window.__deftDeliver('connect');
+  await until(mounted, () => shows('r-missed'), 'the receipt of the missed message');
+  assert.ok(shows('r-two'));
+  assert.deepEqual(idsIn(reads.at(-1)!)!.sort(), ['missed', 'one', 'two']);
+});
+
+test('receipts that could not be read are asked for again when the thread of such a message opens', async () => {
+  const { mounted, reads, shows, server, root } = open('http://127.0.0.1/chat?space=c1');
+  await until(mounted, () => shows('r-two'), 'the receipt under its message');
+  await pause(300);
+  server.failing = true;
+  mounted.window.__openThread(root);
+  await until(mounted, () => reads.length === 2, 'the read of the thread');
+  await pause(300);
+  assert.equal(shows('r-reply'), false);
+  server.failing = false;
+  mounted.window.__openThread(null);
+  await pause(300);
+  mounted.window.__openThread(root);
+  await until(mounted, () => shows('r-reply'), 'the receipt in the thread');
 });
