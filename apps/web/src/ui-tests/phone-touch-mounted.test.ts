@@ -124,3 +124,16 @@ test('task rules: each action has a line of 44 px to press on a phone, and the l
     }
   }
 });
+
+test('task rules: Copy beside the signing secret is 44 px high on a phone, and as it was with a mouse', async (t) => {
+  for (const [screen, least, most] of [[PHONE, 44, 44], [LAPTOP, 32, 36]] as const) {
+    const page = await open(t, 'rules', RULES, screen);
+    await page.getByRole('button', { name: 'New task rule' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Tell the printer');
+    await page.getByLabel('Send to a web address').check();
+    await page.getByLabel('Web address', { exact: true }).fill('https://orders.example.test/deft');
+    await page.getByRole('button', { name: 'Create task rule' }).click();
+    const copy = await height(page.getByRole('region', { name: 'Signing secret for Tell the printer' }).getByRole('button', { name: 'Copy' }));
+    assert.ok(copy >= least && copy <= most, `${copy} px`);
+  }
+});
