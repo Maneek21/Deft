@@ -30,7 +30,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test02SignIn() {
-        app.activate()
+        front()
         connect(server)
         find(text(app, "Sign in to your workspace"), 60)
         find(app.buttons["Change address"])
@@ -49,7 +49,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test04TurnOnNotifications() {
-        app.activate()
+        front()
         find(app.webViews.buttons["Test bad key"]).tap()
         waitForPage("BAD_PARAMS") { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
         find(app.webViews.buttons["Test alerts on"]).tap()
@@ -67,7 +67,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test05SendAMessageWithTheKeyboardOpen() {
-        app.activate()
+        front()
         openPage("/chat")
         waitForPage("the message box") { $0["composer"] is [String: Any] }
         find(messageBox).tap()
@@ -89,7 +89,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test06TapANotification() {
-        app.activate()
+        front()
         push("The oven is ready", url: "/inbox?lane=needs_you", tag: "tap")
         XCUIDevice.shared.press(.home)
         let shown = find(notification("The oven is ready"), 20)
@@ -100,7 +100,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test07TapANotificationFromAColdStart() {
-        app.activate()
+        front()
         push("Order for Saturday", url: "/settings/profile", tag: "cold")
         app.terminate()
         XCTAssertEqual(app.state, .notRunning)
@@ -111,7 +111,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test08ANotificationCannotLeaveTheServer() {
-        app.activate()
+        front()
         push("Elsewhere", url: "\(otherSite)/elsewhere", tag: "away")
         XCUIDevice.shared.press(.home)
         find(notification("Elsewhere"), 20).tap()
@@ -120,7 +120,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test09ADamagedMessageShowsTheGeneralText() {
-        app.activate()
+        front()
         push("Not to be seen", url: "/", tag: "damaged", damaged: true)
         XCUIDevice.shared.press(.home)
         find(notification("Open Deft to review."), 20)
@@ -129,7 +129,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test10AnotherSiteOpensInTheBrowser() {
-        app.activate()
+        front()
         openPage("/dashboard")
         find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
@@ -138,7 +138,7 @@ final class JourneyTests: XCTestCase {
         // Taken from the Mac: the simulator's screen can stand still while the browser starts, and XCUITest would call
         // its own late picture a failure of the app. What is tested is the line above.
         helper("/__test/picture", ["name": "12-another-site"])
-        app.activate()
+        front()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
     }
 
@@ -148,7 +148,7 @@ final class JourneyTests: XCTestCase {
                 XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").activate()
                 Thread.sleep(forTimeInterval: 2)
             }
-            app.activate()
+            front()
             let dark = page()["dark"] as? Bool ?? false
             let answer = helper("/__test/dark", ["dark": !dark])
             let end = Date().addingTimeInterval(20)
@@ -161,7 +161,7 @@ final class JourneyTests: XCTestCase {
     }
 
     func test12OfflineAndTryAgain() {
-        app.activate()
+        front()
         helper("/__test/offline", ["offline": true])
         helper("/__test/go", ["path": "/inbox"])
         find(app.staticTexts["Deft can’t be reached"], 40)
@@ -176,12 +176,12 @@ final class JourneyTests: XCTestCase {
     }
 
     func test13SignOut() {
-        app.activate()
+        front()
         push("Shown before signing out", url: "/", tag: "last")
         XCUIDevice.shared.press(.home)
         find(notification("Shown before signing out"), 20)
         Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
-        app.activate()
+        front()
         find(app.webViews.buttons["Open navigation"], 30).tap()
         find(text(app.webViews.firstMatch, "More options")).tap() // To iOS it is a pop-up button, not a button.
         find(text(app.webViews.firstMatch, "Log out")).tap()
@@ -192,14 +192,14 @@ final class JourneyTests: XCTestCase {
         openNotificationCentre()
         XCTAssertFalse(notification("Shown before signing out").waitForExistence(timeout: 3), "shown notifications are gone")
         // The server may not know yet. iOS shows what Apple still delivers, but without keys nobody can read it.
-        app.activate()
+        front()
         push("Sent after signing out", url: "/", tag: "after")
         XCUIDevice.shared.press(.home)
         XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 12))
     }
 
     func test14NewKeysAfterSigningInAgainAndANewAddressClearsAll() {
-        app.activate()
+        front()
         find(text(app, "Sign in to your workspace"), 30)
         signIn()
         find(app.webViews.buttons["Test alerts on"]).tap()
@@ -245,6 +245,15 @@ final class JourneyTests: XCTestCase {
     }
 
     private func notification(_ part: String) -> XCUIElement { text(phone, part) }
+
+    /// Brings the app to the front and makes sure of it: a busy simulator can answer `activate` and leave the app behind.
+    private func front(line: UInt = #line) {
+        for _ in 1...4 {
+            app.activate()
+            if app.wait(for: .runningForeground, timeout: 20) { return }
+        }
+        XCTFail("the app does not come to the front: \(app.state.rawValue)", line: line)
+    }
 
     private func openNotificationCentre() {
         let top = phone.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
