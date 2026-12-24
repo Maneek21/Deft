@@ -12,7 +12,7 @@ import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePaste
 import { onProjectChange } from '@/lib/project-changes';
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
-import { createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
+import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
 import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
@@ -148,8 +148,7 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
   };
 }
 
-/** The order each list comes in from the server. */
-const byPlace = (a: Task, b: Task) => a.sort_order - b.sort_order;
+/** The order My Tasks comes in from the server; a project's is byPlace. */
 const byLastChange = (a: Task, b: Task) => Date.parse(b.updated_at) - Date.parse(a.updated_at);
 
 type Address = Pick<URLSearchParams, 'get'>;
