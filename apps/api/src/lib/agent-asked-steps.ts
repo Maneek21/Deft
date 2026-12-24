@@ -1,8 +1,6 @@
-// What a person asked Defty for ("set it to p1, then post a summary in #random"), step by step,
-// against what Defty proposed. Each change waits on its own card, so a step that seems to have none
-// is named in the reply, in the words it was asked in. A wrong line is worse than none: only a few
-// plain orders are read, any other is passed over, and any card that is not surely about something
-// else answers for a step. This runs nothing.
+// What a person asked Defty for ("set it to p1, then post a summary in #random"), step by step, against what Defty proposed.
+// A write that was turned down is always named in the reply. A step that seems to have no card is named only when that is
+// sure: few plain orders are read, any other is passed over, and any card that can be about a step answers for it.
 import { htmlToText } from '@deft/shared/rich-text';
 
 export type ProposedStep = { action: string; params?: unknown };
@@ -10,6 +8,7 @@ type TaskName = { id?: string; identifier: string; title: string };
 type Kind = 'priority' | 'status' | 'due' | 'assign' | 'delete' | 'comment' | 'message' | 'create';
 /** `keys`: the tasks it names, or the room it posts in. */
 type Step = { text: string; kinds: Kind[]; keys: string[] };
+type Want = { step: Step; kind: Kind; key: string | null };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -17,9 +16,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> => value !==
 const VERBS = 'set|change|update|move|mark|raise|lower|bump|increase|decrease|put|make|edit|extend|postpone|clear|reset|close|finish|complete|resolve|reopen|cancel|assign|reassign|unassign|label|tag|untag'
   + '|comment|add|leave|create|open|write|log|track|delete|remove|archive|link|unlink|rename|post|reply|send|share|announce|message|dm|notify|tell|ping|publish|remind|schedule|book|save|record|capture'
   + '|convert|promote|merge|duplicate|copy|draft|prepare|summari[sz]e|find|list|show|check|give|explain|compare|read|review';
-const LEADS = String.raw`(?:(?:please|pls|also|then|and|next|now|finally|lastly|afterwards|after that|first|second|third|kindly|(?:can|could|would|will) you|(?:i|we) (?:want|need|would like) you to|i'd like you to)[\s,]+)*`;
-/** A verb that is a noun here ("the priority and label of") starts no step. */
-const ORDER = String.raw`(?:${VERBS})\b(?!\s*(?:$|[,.;:!?]|(?:of|and|or|is|are|was)\b))`;
+const LEADS = String.raw`(?:(?:please|pls|also|then|and|next|now|finally|lastly|afterwards|after that|first|second|third|kindly|(?:can|could|would|will) you|(?:i|we) (?:want|need|would like) you to|i'd like you to)[\s,]+){0,4}`;
+const ORDER = String.raw`(?:${VERBS})\b(?!\s*(?:$|[,.;:!?]|(?:of|and|or|is|are|was)\b))`; // "The priority and label of" starts no step.
 const STARTS = new RegExp(`^${LEADS}(${ORDER})`, 'i');
 /** With one of these the request holds a condition, a choice or something taken back, so nothing in it is sure. */
 const DOUBT = /\b(?:not|never|no|without|except|instead|unless|if|when|whenever|once|until|till|before|after(?! that)|whether|or|only|just|actually|forget|skip|ignore|nothing)\b|n't\b|\bdont\b/i;
@@ -28,6 +26,7 @@ const NOTHING = /^(?:please\s+)?(?:do\s+)?(?:this|these|the following)?(?:\s+(?:
 const BULLET = /^(?:[-*•]|\(?\d{1,2}[.)])\s+/;
 
 const KEY = '(?<![A-Za-z0-9])(?=[0-9]*[A-Z])[A-Z0-9]+-[0-9]+(?![A-Za-z0-9])';
+const IS_KEY = new RegExp(`^${KEY}$`);
 const prefixOf = (key: string) => key.slice(0, key.lastIndexOf('-')).toUpperCase();
 // What stands in a masked line for the title of a known task, and for quoted words.
 const TITLE = '\uE000', QUOTED = '\uE001';
@@ -38,10 +37,10 @@ const TASKS = `${TASK}(?:(?:,? and |, ?| ?& ?)${TASK})*`;
 const CUT = new RegExp(String.raw`(?:\s*[,;]\s*|\s+(?=(?:and|then|also)\b))(?=${LEADS}${ORDER})|(?<=\sto\s.{1,60}?)(?<!-\d{1,9})(?:,?\s+and|,)\s+(?=${TASKS}\s+to\s)`, 'gi');
 
 const STATUS = String.raw`to[\s-]?do|in[\s_-]progress|in[\s_-]review|done|completed?|finished|backlog|cancell?ed|closed`;
-/** A field or its value stands first, or after one of these words. */
-const field = (words: string) => new RegExp(String.raw`(?:^|\b(?:to|as|and)\s|,)\s*(?:the\s+)?["“']?(?:${words})\b`, 'i');
-const FIELDS: Partial<Record<Kind, RegExp>> = { priority: field('priority|p[0-3]'), status: field(`status|${STATUS}`), due: field('due|deadline'), assign: field('assignee') };
-const FIELD_ORDER = new RegExp(String.raw`^(?:set|change|update|move|mark|raise|lower|bump|increase|decrease|put|make|extend|postpone|clear|reset) (?:(${TASKS}|${QUOTED}+|it|them)(?:'s)?(?= )|its |(?=(?:the )?(?:priority|status|due date|deadline|assignee)\b))`, 'i');
+/** The name of a field stands first. A value can also stand after one of these words, and always ends its part of the order. */
+const field = (name: string, value = name) => new RegExp(String.raw`^(?:the\s+)?(?:${name})\b|(?:^|\b(?:to|as|and)\s|,)\s*["“']?(?:${value})(?=["”']?\s*(?:$|[,.;!?]|(?:and|or|then)\b))`, 'i');
+const FIELDS: Partial<Record<Kind, RegExp>> = { priority: field('priority', 'p[0-3]'), status: field('status', STATUS), due: field(String.raw`due(?! to\b)|deadline`, String.raw`(?:due|deadline)(?! to\b)(?: [\w-]+)?`), assign: field('assignee') };
+const FIELD_ORDER = new RegExp(String.raw`^(?:set|change|update|move|mark|raise|lower|bump|increase|decrease|put|make|extend|postpone|clear|reset) (?:(${TASKS}|${QUOTED}+|it|them)(?:'s)?(?= )|its |(?=(?:the )?(?:priority|status|due date|deadline|assignee)(?:$| to\b| (?:of|for|on) (?:${TASKS}|.+ to\b))))`, 'i');
 // With one of these the order is about more than a task's fields.
 const NO_TASK = /#|\b(?:labels?|tags?|titles?|names?|description|docs?|documents?|pages?|notes?|(?:spread)?sheets?|canvas|wiki|contacts?|deals?|records?|compan(?:y|ies)|leads?|stage|projects?|meetings?|events?)\b/i;
 /** The other orders. What they are about is the first group, or else in the words that match. */
@@ -72,11 +71,12 @@ function masked(text: string, titles: string[], prefixes: Set<string>): string {
 
 /** What a plain order changes, and the words for what it is about. No kinds when it is not one of those that are read. */
 function read(clause: string): { kinds: Kind[]; on: string } {
-  const head = NO_TASK.test(clause) ? null : FIELD_ORDER.exec(clause);
-  const rest = head ? clause.slice(head[0].length).trim() : '';
-  if (head) return { kinds: (Object.keys(FIELDS) as Kind[]).filter((kind) => FIELDS[kind]!.test(rest)), on: head[1] ?? new RegExp(`\\b(?:of|for|on) ${TASKS}`, 'i').exec(rest)?.[0] ?? '' };
+  const head = NO_TASK.test(clause) ? null : FIELD_ORDER.exec(clause), rest = head ? clause.slice(head[0].length).trim() : '';
+  // With another task in the rest it is not sure whose field it is.
+  if (head) return { kinds: (Object.keys(FIELDS) as Kind[]).filter((kind) => FIELDS[kind]!.test(rest) && !(head[1] && new RegExp(TASK, 'i').test(rest))), on: head[1] ?? new RegExp(`\\b(?:of|for|on) ${TASKS}`, 'i').exec(rest)?.[0] ?? '' };
   const [kind, words] = ORDERS.find(([, order]) => order.test(clause)) ?? [], found = words?.exec(clause);
-  return kind && found ? { kinds: [kind], on: found[1] ?? found[0] } : { kinds: [], on: clause };
+  // With a second room it is not sure which one it posts in.
+  return kind && found ? { kinds: [kind], on: kind === 'message' && /#.*#/.test(clause) ? '' : found[1] ?? found[0] } : { kinds: [], on: clause };
 }
 
 function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): Step[] {
@@ -87,8 +87,7 @@ function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): 
   const mask = (line: string) => masked(line, tasks.map((task) => task.title.replace(/\s+/g, ' ').trim()), prefixes);
   if (DOUBT.test(lines.map(mask).join('\n'))) return [];
   const steps: Step[] = [];
-  // `onTask`: whether "it" can be a task here. Not known before the first order.
-  let ended = false, onTask: boolean | undefined;
+  let ended = false, onTask: boolean | undefined; // Whether "it" can be a task here: not known before the first order.
   lines: for (const written of lines) {
     const line = written.replace(BULLET, ''), hidden = mask(line);
     for (const sentence of hidden.matchAll(/\S(?:.*?[.;!?](?=\s)|.*$)/g)) {
@@ -115,16 +114,15 @@ function askedSteps(request: string, tasks: TaskName[], prefixes: Set<string>): 
         verb = found?.[1] ?? verb;
         if (kind !== 'message') onTask = named || (kind !== undefined && certain);
         // Only the next item of a list is surely not a part of those words.
-        if (open && (!BULLET.test(written) || hidden.endsWith(':'))) return steps;
-        if (open) continue lines;
+        if (open) { if (!BULLET.test(written) || hidden.endsWith(':')) return steps; continue lines; }
       }
     }
   }
   return steps;
 }
 
-/** `keys`: the tasks or the room it is about, null when that is not clear. `many`: it can answer for more than one step. */
-type Card = { action: string; kinds: Kind[]; keys: string[] | null; many: boolean; used: boolean };
+/** `keys`: the tasks or rooms it is about, null when that is not clear. `many`: it can answer for more than one step. `vague`: it can change any field. `about` and `part`: what else says which one it is. */
+type Card = { action: string; kinds: Kind[]; keys: string[] | null; about: string[]; part: string; many: boolean; vague: boolean; used: boolean };
 /** The kind of a write by its name, and of a field that a write sets. */
 const KINDS: Record<string, Kind> = {
   update_task_status: 'status', close_task: 'status', reopen_task: 'status', set_priority: 'priority', assign_task: 'assign', set_due_date: 'due', delete_task: 'delete',
@@ -134,59 +132,66 @@ const KINDS: Record<string, Kind> = {
 const kindOf = (action: string): Kind | undefined => KINDS[action] ?? (/(?:^|_)(?:post|send)(?:_|$)/.test(action) ? 'message' : undefined);
 
 function cardOf({ action, params }: ProposedStep, tasks: TaskName[]): Card {
-  const given = isRecord(params) ? params : {}, kind = kindOf(action);
-  const many = kind === 'create' || ['task_update', 'update_task', 'bulk_update_tasks'].includes(action);
-  const fields = many ? Object.entries({ ...given, ...(given.patch as object), ...(given.updates as object) }) : [];
-  const refs = [given.resolved_task_id, given.task_identifier, given.task_id, action === 'delete_task' && given.id, given.task_identifiers, given.task_ids].flat().filter((ref) => typeof ref === 'string');
-  const known = refs.map((ref) => (tasks.find((task) => task.id === ref)?.identifier ?? ref).toUpperCase()).filter((ref) => new RegExp(`^${KEY}$`).test(ref));
-  const room = typeof given.space_name === 'string' && /^#?([a-z][\w-]*)$/i.exec(given.space_name);
+  const given = isRecord(params) ? params : {}, kind = kindOf(action), changes = [given.patch, given.updates].filter(isRecord), changed = changes.flatMap((change) => Object.keys(change)), many = kind === 'create' || changes.length > 0;
+  const text = (...values: unknown[]) => values.flat().filter((value): value is string => typeof value === 'string' && value !== '');
+  const keysIn = (values: string[]) => values.map((value) => {
+    const [found, other] = tasks.filter((task) => task.id === value || task.title.toLowerCase() === value.toLowerCase());
+    return (found && !other ? found.identifier : value).toUpperCase();
+  }).filter((key) => IS_KEY.test(key));
+  const rooms = text(given.space_name, given.requested_space_name).map((name) => `#${name.replace(/^#/, '').toUpperCase()}`);
+  const keys = [...new Set([...rooms, ...keysIn(text(...Object.values(given)))])], ids = text(given.task_id, given.task_ids, given.task_identifiers);
   return {
-    action, many, used: false, kinds: [...(kind ? [kind] : []), ...fields.flatMap(([name, value]) => value === undefined ? [] : KINDS[name] ?? [])],
+    action, many, used: false, kinds: [...(kind ? [kind] : []), ...(many ? Object.entries(Object.assign({}, given, ...changes) as object) : []).flatMap(([name, value]) => value === undefined ? [] : KINDS[name] ?? [])],
     // A new task is none of those that a step names. One of several that is known only by its id could be any.
-    keys: kind === 'create' ? [] : room ? [`#${room[1]!.toUpperCase()}`] : known.length && (!many || known.length === refs.length) ? known : null,
+    keys: kind === 'create' ? [] : keys.length && (!many || keysIn(ids).length === ids.length) ? keys : null,
+    vague: !kind && (!keys.length || action.startsWith('mcp__')) && !(changed.length && changed.every((name) => KINDS[name])),
+    // The first of these that it has. A connected tool can mean anything by a title, so there all of it counts.
+    about: [...(action.startsWith('mcp__') ? [] : [text(given.document_id, given.record_id, given.space_id, given.parent_message_id, given.user_id, given.note_id, given.decision_id), text(given.slug, given.title), text(given.content)]), [JSON.stringify({ ...given, idempotency_key: undefined })]].find((words) => words.length)!,
+    part: text(given.label_name, given.decision_id).join().toLowerCase(),
   };
 }
+/** Whether both are the same action on the same target. */
+const same = (one: Card, other: Card): boolean => one.action === other.action && one.part === other.part
+  && (one.keys?.length ? one.keys.every((key) => other.keys?.includes(key)) : one.about.some((words) => other.about.includes(words)));
 
-/** `refused`: writes that were turned down, so they surely have no card. `missed`: steps that were only read in the request. */
+/** `refused`: writes that were turned down, each in the words of its step or by its own name. `missed`: steps read in the request that no card answers for. */
 export type StepsLeftOut = { refused: string[]; missed: string[] };
-
-/**
- * The steps of `request` that none of `proposed` (or done at once) answers for, in its own words. `refused` names
- * the writes that were turned down: one that no single step here speaks of is said by its own name.
- */
-export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: TaskName[] = [], refused: string[] = []): StepsLeftOut {
-  const planned = (params: unknown): unknown[] => isRecord(params) && Array.isArray(params.steps) ? params.steps : [];
-  const cards = proposed.flatMap((step) => step.action !== 'create_plan' ? [step]
-    : planned(step.params).flatMap((one) => isRecord(one) && typeof one.tool === 'string' ? [{ action: one.tool, params: one.params }] : [])).map((step) => cardOf(step, tasks));
+export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: TaskName[] = [], refused: ProposedStep[] = []): StepsLeftOut {
+  const cards = proposed.flatMap((step): ProposedStep[] => step.action !== 'create_plan' ? [step] : !isRecord(step.params) || !Array.isArray(step.params.steps) ? []
+    : step.params.steps.flatMap((one) => isRecord(one) && typeof one.tool === 'string' ? [{ action: one.tool, params: one.params }] : [])).map((step) => cardOf(step, tasks));
   const prefixes = new Set([...tasks.map((task) => task.identifier), ...cards.flatMap((card) => card.keys ?? [])].map(prefixOf));
-  let open = askedSteps(request, tasks, prefixes).flatMap((step) => step.kinds.flatMap((kind) => (step.keys.length ? step.keys : [null]).map((key) => ({ step, kind, key }))));
+  let open: Want[] = askedSteps(request, tasks, prefixes).flatMap((step) => step.kinds.flatMap((kind) => (step.keys.length ? step.keys : [null]).map((key) => ({ step, kind, key }))));
 
   // The surest first: the same task or room, then a step that names none, then a card that names none.
-  const passes: Array<(keys: string[] | null, key: string | null) => boolean> = [
-    (keys, key) => key !== null && Boolean(keys?.includes(key)), (keys, key) => key === null && keys !== null, (keys, key) => key === null || keys === null,
-  ];
+  // The room in the words of a post can be one that it only speaks of, so any post that is left answers for it.
+  const passes: Array<(keys: string[] | null, key: string | null, kind: Kind) => boolean> = [(keys, key) => key !== null && Boolean(keys?.includes(key)),
+    (keys, key) => key === null && keys !== null, (keys, key, kind) => key === null || keys === null || kind === 'message'];
   for (const fits of passes) for (const card of cards.filter((one) => one.many || !one.used)) {
-    const taken = open.filter((want) => card.kinds.includes(want.kind) && fits(card.keys, want.key)).slice(0, card.many ? undefined : 1);
+    const taken = open.filter((want) => card.kinds.includes(want.kind) && fits(card.keys, want.key, want.kind)).slice(0, card.many ? undefined : 1);
     card.used ||= taken.length > 0;
-    open = open.filter((want) => !taken.includes(want));
+    // What is said twice of one task, or in one room, can be on one card.
+    open = open.filter((want) => !taken.some((one) => one === want || (one.kind === want.kind && one.key !== null && one.key === want.key)));
   }
-
   const said = (step: Step) => {
-    const mine = open.filter((want) => want.step === step);
-    const kinds = step.kinds.filter((kind) => mine.some((want) => want.kind === kind)), keys = step.keys.filter((key) => mine.some((want) => want.key === key));
-    const only = [...(kinds.length < step.kinds.length ? kinds.map((kind) => `the ${{ due: 'due date', assign: 'assignee' }[kind as string] ?? kind}`) : []), ...(keys.length < step.keys.length ? keys : [])];
+    const mine = open.filter((want) => want.step === step), kinds = step.kinds.filter((kind) => mine.some((want) => want.kind === kind)), keys = step.keys.filter((key) => mine.some((want) => want.key === key));
+    const inText = keys.length < step.keys.length && keys.every((key) => new RegExp(`${key}(?!\\d)`, 'i').test(step.text));
+    const only = [...(kinds.length < step.kinds.length ? kinds.map((kind) => `the ${{ due: 'due date', assign: 'assignee' }[kind as string] ?? kind}`) : []), ...(inText ? keys : [])];
     return only.length ? `${step.text} (only ${only.join(', ')})` : step.text;
   };
-  const sure = [...new Set(refused)].flatMap((action): Array<Step | string> => {
-    const kind = kindOf(action), asked = new Set(open.filter((want) => want.kind === kind).map((want) => want.step));
-    if (asked.size === 1) return [...asked];
-    // With a card of its kind it was tried again and then proposed.
-    return cards.some((card) => card.action === action || (kind && card.kinds.includes(kind))) ? [] : [action.split('__').pop()!.replaceAll('_', ' ')];
+  // With a card for the same it was tried again and then proposed.
+  const lost = refused.map((write) => cardOf(write, tasks)).filter((write, at, all) => !cards.some((card) => same(write, card)) && all.findIndex((one) => same(one, write)) === at);
+  const claimed = new Set<Step>();
+  const refusals = lost.map(({ action, kinds, keys }) => {
+    const could = open.filter((want) => kinds.includes(want.kind)), exact = could.filter((want) => want.key !== null && keys?.includes(want.key));
+    const fit = [...new Set((exact.length ? exact : could.filter((want) => want.key === null || !keys?.length)).map((want) => want.step))], own = fit.length === 1 && !claimed.has(fit[0]!);
+    fit.forEach((step) => claimed.add(step));
+    // Only a task or a room that the request itself holds is said with the name.
+    const written = (keys ?? []).filter((key) => /^#?[\w-]+$/.test(key)).flatMap((key) => new RegExp(`(?<![\\w-])${key}(?![\\w-])`, 'i').exec(request)?.[0] ?? []).map((key) => key.startsWith('#') ? key : key.toUpperCase());
+    return own ? said(fit[0]!) : `${action.split('__').pop()!.replaceAll('_', ' ')}${written.length ? ` (${written.join(', ')})` : ''}`;
   });
-  const refusals = sure.map((one) => typeof one === 'string' ? one : said(one));
-  open = open.filter((want) => !sure.includes(want.step));
-  // A new task can hold all that is said of a task without a key.
-  if (cards.some((card) => card.kinds[0] === 'create')) open = open.filter((want) => want.key !== null || want.kind === 'message');
+  // A new task can hold all that is said of a task without a key, and a card that is vague all about its fields.
+  const made = cards.some((card) => card.kinds[0] === 'create'), holds = (want: Want) => cards.some((card) => card.vague && want.kind in FIELDS && (want.key === null || card.keys?.includes(want.key)));
+  open = open.filter((want) => !claimed.has(want.step) && (want.kind === 'message' || !(made && want.key === null || holds(want))));
   // Any other card that is left and not clearly about something else answers for one step, but a comment on a document for none on a task.
   const spare = cards.filter((card) => !card.used && (!card.kinds.length || !card.keys));
   let documents = spare.filter((card) => card.action === 'comment_on_document').length, others = spare.length - documents;
@@ -196,19 +201,14 @@ export function stepsLeftOut(request: string, proposed: ProposedStep[], tasks: T
 
 const NOTE = /(?:^|\n\n)(?=(?:(?:This step is|These steps are) not on a card yet|I may have missed (?:this|these)):\n- )/;
 
-function listed(steps: string[]): string {
-  const lines = steps.slice(0, 10).map((step) => `- ${(step.length > 160 ? `${step.slice(0, 159).trimEnd()}…` : step).replace(/[\\`*_~[\]<>]/g, '\\$&')}`);
-  return [...lines, ...(steps.length > 10 ? [`- and ${steps.length - 10} more`] : [])].join('\n');
-}
-
 /** The end of a reply that names the steps without a card, and how to go on. Empty when there are none. */
 export function stepsNote({ refused, missed }: StepsLeftOut): string {
-  return [
-    refused.length === 1 ? `This step is not on a card yet:\n${listed(refused)}\n\nAsk me for it again on its own.` : '',
-    refused.length > 1 ? `These steps are not on a card yet:\n${listed(refused)}\n\nAsk me for them again, one at a time.` : '',
-    missed.length === 1 ? `I may have missed this:\n${listed(missed)}\n\nIf there is no card for it, ask me for it again on its own.` : '',
-    missed.length > 1 ? `I may have missed these:\n${listed(missed)}\n\nIf there is no card for one of them, ask me for it again on its own.` : '',
-  ].filter(Boolean).join('\n\n');
+  const part = (steps: string[], one: [string, string], several: [string, string]) => {
+    const lines = steps.slice(0, 10).map((step) => `- ${(step.length > 160 ? `${step.slice(0, 159).trimEnd()}…` : step).replace(/[\\`*_~[\]<>]/g, '\\$&')}`), [head, end] = steps.length > 1 ? several : one;
+    return lines.length ? [`${head}:\n${[...lines, ...(steps.length > 10 ? [`- and ${steps.length - 10} more`] : [])].join('\n')}\n\n${end}`] : [];
+  };
+  return [...part(refused, ['This step is not on a card yet', 'Ask me for it again on its own.'], ['These steps are not on a card yet', 'Ask me for them again, one at a time.']),
+    ...part(missed, ['I may have missed this', 'If there is no card for it, ask me for it again on its own.'], ['I may have missed these', 'If there is no card for one of them, ask me for it again on its own.'])].join('\n\n');
 }
 
 /** A reply, and the note at its end. What rewrites a reply leaves the note as it is. */
