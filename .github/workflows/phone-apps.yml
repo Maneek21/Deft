@@ -243,6 +243,7 @@ jobs:
           postgres=$(ls "$(brew --prefix pgvector)/share" | grep '^postgresql@' | sort -V | tail -1)
           brew install --quiet "$postgres"
           export PATH="$(brew --prefix "$postgres")/bin:$PATH"
+          echo "$(brew --prefix "$postgres")/bin" >> "$GITHUB_PATH"
           initdb -D "$RUNNER_TEMP/pg" -U postgres --auth=trust > /dev/null
           pg_ctl -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
           createdb -U postgres -h localhost deft_phone

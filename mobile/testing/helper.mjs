@@ -111,7 +111,7 @@ let rooms = null;
 async function say(text, mention) {
   if (!rooms) {
     const { user } = await as(PERSON, 'GET', '/api/auth/me');
-    const direct = await as(COLLEAGUE, 'POST', '/api/spaces', { type: 'dm', name: 'Direct message', user_ids: [user.id] });
+    const direct = await as(COLLEAGUE, 'POST', '/api/spaces', { type: 'dm', name: `${COLLEAGUE.name}, ${PERSON.name}`, user_ids: [user.id] });
     const spaces = await as(COLLEAGUE, 'GET', '/api/spaces');
     const general = (Array.isArray(spaces) ? spaces : spaces.spaces).find((space) => space.name === 'general');
     rooms = { person: user.id, direct: direct.id, channel: general.id };

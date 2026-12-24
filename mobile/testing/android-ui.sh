@@ -60,6 +60,7 @@ recorder=$!
 DELIVER=android mobile/testing/stack.sh start || exit 1
 timeout 1200 adb shell am instrument -w -r ing.deft.uitest/androidx.test.runner.AndroidJUnitRunner > "$OUT/instrument.txt"
 touch "$OUT/stop"
+echo "What Deft decided for each notification:"; mobile/testing/stack.sh sent
 adb shell pkill -INT screenrecord; sleep 3; kill "$recorder" 2>/dev/null; wait "$recorder" 2>/dev/null
 adb pull /sdcard/Android/data/ing.deft.uitest/files/. "$OUT/screens" >/dev/null
 adb logcat -d -v time > "$OUT/logcat.txt"

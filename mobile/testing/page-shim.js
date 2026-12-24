@@ -141,6 +141,7 @@
     const now = {
       path: location.pathname + location.search,
       bridge: window.deftApp ? { version: window.deftApp.version, platform: window.deftApp.platform } : null,
+      seen: document.visibilityState,
       dark: matchMedia('(prefers-color-scheme: dark)').matches,
       innerHeight: window.innerHeight,
       visible: view ? { top: Math.round(view.offsetTop), height: Math.round(view.height) } : null,
@@ -161,6 +162,7 @@
   addEventListener('DOMContentLoaded', () => {
     void readState();
     if (window.deftApp) probeFrame();
+    document.addEventListener('visibilitychange', report);
     setInterval(report, 400);
     setInterval(readState, 1000);
     setInterval(follow, 1000);

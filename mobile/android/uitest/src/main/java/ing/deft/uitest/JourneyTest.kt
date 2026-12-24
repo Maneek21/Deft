@@ -514,6 +514,8 @@ class JourneyTest {
      */
     private fun say(text: String, mention: Boolean = false, wait: Boolean = true): String {
         device.pressHome()
+        // A page that has ended reports no more; the last it said may be that it was seen.
+        if (shell("pidof $APP").isNotBlank()) waitForPage("a page that knows it is not seen") { it.getString("seen") == "hidden" }
         Thread.sleep(1500)
         val answer = helper("/__test/say", JSONObject().put("text", text).put("mention", mention).toString())
         if (wait) waitFor("the notification; relay: ${seen().getJSONArray("relay")}", 60) { shell("dumpsys notification --noredact").contains(text).takeIf { it } }

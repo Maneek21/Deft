@@ -2,6 +2,7 @@
 # Starts a real Deft for the UI tests: database, API, web app and helper.mjs in front of them.
 #   stack.sh prepare   an empty database becomes one with two made-up people in it
 #   stack.sh network   gives this machine a push relay's name, address and certificate. Only for a machine made for tests
+#   stack.sh sent      prints what Deft decided for each notification
 #   stack.sh start     serves it all. Needs DATABASE_URL, a built apps/web/.next and DELIVER=ios|android
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -58,7 +59,12 @@ start_api() {
   wait_for http://localhost:4011/health api.log
 }
 
-case "${1:?prepare or start}" in
+case "${1:?prepare, network, start or sent}" in
+  sent) # What Deft decided for each notification, in order.
+    psql "$DATABASE_URL" -At -F ' | ' -c "select to_char(d.created_at, 'HH24:MI:SS'), d.status, i.title, i.body, coalesce(d.last_error, '') ,
+      (select n.metadata->>'shown_in_app_at' from notifications n where n.id = i.metadata->>'legacy_notification_id')
+      from attention_deliveries d join attention_items i on i.id = d.attention_item_id order by d.created_at"
+    ;;
   prepare)
     pnpm db:push-full
     start_api
