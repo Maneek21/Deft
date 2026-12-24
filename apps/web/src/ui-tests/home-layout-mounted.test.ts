@@ -703,3 +703,21 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1190, 820], [390, 844]
   }
   assert.deepEqual(errors, []);
 });
+test('Filter by agent has 16 px text on a phone, upright and sideways, and 12 px elsewhere, in the row of the title', async (t) => {
+  const agents = [{ id: 'a1', name: 'Atlas', is_active: true }, { id: 'a2', name: 'The one that prints every poster', is_active: true }];
+  for (const [width, height, touch, size] of [[390, 844, true, 16], [844, 390, true, 16], [1024, 768, true, 12], [1190, 820, false, 12]] as const) {
+    const { page, errors } = await open(t, width, height, { touch, answers: { '/api/agent-employees': agents } });
+    const filter = page.getByLabel('Filter by agent');
+    await filter.waitFor();
+    for (const id of ['all', 'a2']) {
+      await filter.selectOption(id);
+      const seen = await filter.evaluate((el: HTMLElement) => {
+        const row = el.closest('header')!, title = row.querySelector('h3')!;
+        const [a, b, r] = [el, title, row].map((one) => one.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect];
+        return { size: Number.parseFloat(getComputedStyle(el).fontSize), row: r.height, line: b.height, apart: Math.abs(a.y + a.height / 2 - b.y - b.height / 2), cut: title.scrollWidth > title.clientWidth, right: a.right <= r.right };
+      });
+      assert.deepEqual({ ...seen, apart: seen.apart < 1 }, { size, row: seen.line, line: 22, apart: true, cut: false, right: true }, `${width}x${height}, ${id}`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});

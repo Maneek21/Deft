@@ -1325,7 +1325,8 @@ export function RichComposer({
                       event.preventDefault();
                       closeSchedule();
                     }}
-                    className="deft-menu-surface fixed z-50 w-64 py-1.5"
+                    // On a phone sideways the day and time are larger, and need the room.
+                    className="deft-menu-surface fixed z-50 w-64 py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
                     style={{
                       top: schedulePos.top,
                       right: schedulePos.right,
