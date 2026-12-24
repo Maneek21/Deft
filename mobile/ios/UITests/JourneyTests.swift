@@ -207,8 +207,13 @@ final class JourneyTests: XCTestCase {
         // The way a person finds it: hold the app's icon.
         XCUIDevice.shared.press(.home)
         let icon = phone.icons["Deft"].firstMatch
-        find(icon).press(forDuration: 1.5)
-        find(phone.buttons["Change address"]).tap()
+        let change = phone.buttons["Change address"]
+        for _ in 1...3 {
+            find(icon).press(forDuration: 0.8)
+            if change.waitForExistence(timeout: 5) && !phone.buttons["Done"].exists { break }
+            XCUIDevice.shared.press(.home) // Held too long, iOS lets the person move icons instead; this ends that.
+        }
+        find(change).tap()
         find(app.staticTexts["Change workspace address?"])
         picture("16-change-address")
         app.alerts.buttons["Change"].tap()
