@@ -58,8 +58,7 @@ case "$STEP" in
     ;;
   release)
     build release build -project mobile/ios/Deft.xcodeproj -scheme Deft -configuration Release -destination 'generic/platform=iOS' \
-      -derivedDataPath "$OUT/derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual AD_HOC_CODE_SIGNING_ALLOWED=YES \
-      AppIdentifierPrefix=TEAM123456.
+      -derivedDataPath "$OUT/derived" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual AD_HOC_CODE_SIGNING_ALLOWED=YES
     app="$OUT/derived/Build/Products/Release-iphoneos/Deft.app"
     [ -d "$app/PlugIns/NotificationService.appex" ] && [ -f "$app/PrivacyInfo.xcprivacy" ] || { echo "::error title=Release::a part is missing"; exit 1; }
     if plutil -p "$app/Info.plist" | grep -E "NSAppTransportSecurity|ui-test-token|localhost"; then echo "::error title=Release::a test setting is in it"; exit 1; fi
@@ -71,8 +70,8 @@ import plistlib, sys
 found = plistlib.load(open(sys.argv[1], 'rb'))
 app = sys.argv[2].endswith('.app')
 print(sys.argv[2].rsplit('/', 1)[1], found)
-# One group, so it is the default for the Keychain in both. Only the app registers with Apple.
-wanted = {'keychain-access-groups': ['TEAM123456.ing.deft.app.shared'], 'aps-environment': 'production' if app else None}
+# One group, so it is the default for the Keychain in both; a team's build puts its prefix before it. Only the app registers with Apple.
+wanted = {'keychain-access-groups': ['ing.deft.app.shared'], 'aps-environment': 'production' if app else None}
 for name, value in wanted.items():
     if found.get(name) != value:
         sys.exit(f'::error title=Release::{name} is {found.get(name)}, not {value}')
