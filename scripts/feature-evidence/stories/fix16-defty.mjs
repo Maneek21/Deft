@@ -14,11 +14,11 @@ const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 // A stand-in for the model, on this machine. It answers each request with the calls below, and once they are answered, with a sentence.
 const priority = { name: 'set_priority', arguments: { task_identifier: 'FAIR-2', priority: 'p1' } };
 const review = { name: 'update_task_status', arguments: { task_identifier: 'FAIR-2', new_status: 'in_progress' } };
-const post = (space_name) => ({ name: 'post_message', arguments: { space_name, content: 'The badges are next.' } });
+const post = (space_name, content = 'The badges are next.') => ({ name: 'post_message', arguments: { space_name, content } });
 const ANSWERS = [
   [THREE, [priority, review, post('updates')]],
   // The longer one first: both start at the same place.
-  [NOWHERE, [post('general'), post('nowhere')]],
+  [NOWHERE, [post('general'), post('nowhere', 'The doors open at nine.')]],
   [AGAIN, [post('general')]],
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
   [UNLINK, [{ name: 'remove_dependency', arguments: { source_task_identifier: 'FAIR-1', target_task_identifier: 'FAIR-2', type: 'blocks' } }, { name: 'set_priority', arguments: { task_identifier: 'FAIR-1', priority: 'p1' } }]],
