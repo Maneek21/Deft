@@ -33,7 +33,7 @@ const waiters: Array<{ weight: ImpexWorkWeight; start: (release: () => void) => 
 let activeUploads = 0;
 const activeUploadsByUser = new Map<string, number>();
 
-/** Acquire processing weight (`2` for `.docx`/`.zip`/`.xlsx` import or `.docx`/`.xlsx` export, `1` for `.md`/`.html` import). */
+/** Acquire processing weight (`2` for `.docx`/`.zip`/`.xlsx` import or `.docx`/`.xlsx` export, `1` for `.md`/`.html` import and for a large sheet's sort or CSV). */
 export function acquireImpexProcessingSlot(weight: ImpexWorkWeight): () => void {
   if (activeProcessingWeight + weight > MAX_PROCESSING_WEIGHT) {
     throw new ImpexBusyError();

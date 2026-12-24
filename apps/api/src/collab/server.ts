@@ -370,7 +370,7 @@ type DocSlot = DeriveSchedule & {
  * derives again.
  */
 type StoreOutcome = 'ok' | 'failed' | 'underived';
-/** `auto`: derived copies when due; `flush` and `final`: derived copies now if they're behind. */
+/** `auto`: derived copies when due; `flush` and `final`: derived copies now if they're behind; `state`: none. */
 type StoreMode = 'auto' | 'flush' | 'state' | 'final';
 
 /** Thrown from beforeUnloadDocument to keep a document loaded. No message, so Hocuspocus logs nothing. */

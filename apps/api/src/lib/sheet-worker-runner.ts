@@ -17,7 +17,7 @@ import type { SheetWorkerResponse } from './sheet-worker.js';
 /** The stored bytes up to which a sheet is small: about 2,000 cells, a few hundredths of a second of work. */
 export const SMALL_SHEET_BYTES = 100_000;
 const JOB_TIMEOUT_MS = 120_000;
-const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 200, maxYoungGenerationSizeMb: 16 };
+const RESOURCE_LIMITS = { maxOldGenerationSizeMb: 160, maxYoungGenerationSizeMb: 16 };
 
 const SOURCE_URL = new URL('./sheet-worker.ts', import.meta.url);
 const BUNDLE_DIR_URL = new URL('../../dist/sheet-worker/', import.meta.url);

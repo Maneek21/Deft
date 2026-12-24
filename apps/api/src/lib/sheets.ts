@@ -32,7 +32,7 @@ import {
   type XlsxFile,
 } from './sheet-jobs.js';
 import type { XlsxPreview } from './sheet-xlsx-import.js';
-import { runSheetJob } from './sheet-worker-runner.js';
+import { runSheetJob, SMALL_SHEET_BYTES } from './sheet-worker-runner.js';
 import { XLSX_IMPORT_LIMITS, XlsxError, xlsxFileTooLarge } from './xlsx-reader.js';
 
 type Reader = Pick<typeof db, 'select'>;
@@ -189,14 +189,6 @@ const sheetWhere = (orgId: string, documentId: string) => and(
 );
 const sheetJoin = and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id));
 
-/** The sheet's stored size, which says whether working on it needs a worker. */
-async function storedSheetBytes(orgId: string, documentId: string): Promise<number> {
-  const [row] = await db.select({ bytes: documentSpreadsheets.size_bytes }).from(documents)
-    .innerJoin(documentSpreadsheets, sheetJoin).where(sheetWhere(orgId, documentId)).limit(1);
-  if (!row) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
-  return Number(row.bytes);
-}
-
 /** The sheet as it is now, pending live edits included, to make a change from. Checks no access. */
 async function readSheetBase(orgId: string, documentId: string): Promise<SheetBase> {
   const state = readLiveDocument(documentId, orgId);
@@ -261,7 +253,7 @@ export async function sortSheetPermanently(i: {
   if (!roleAtLeast(role, 'edit')) {
     throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to sort this spreadsheet');
   }
-  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
     .from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
     .limit(1);
@@ -271,7 +263,7 @@ export async function sortSheetPermanently(i: {
   }
 
   let from!: SheetBase;
-  const { result } = await runSheetJob<'sort'>(await storedSheetBytes(i.orgId, i.documentId), async () => {
+  const { result } = await runSheetJob<'sort'>(Number(docRow.bytes), async () => {
     from = await readSheetBase(i.orgId, i.documentId);
     return {
       kind: 'sort', source: from.source, colId: i.colId, direction: i.direction,
@@ -335,7 +327,7 @@ async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, form
   const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
 
-  const [docRow] = await db.select({ title: documents.title, kind: documents.kind, is_deleted: documents.is_deleted })
+  const [docRow] = await db.select({ title: documents.title, kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
     .from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
     .limit(1);
@@ -344,13 +336,12 @@ async function exportSheet(i: SheetExport & { strictNeutralize?: boolean }, form
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets can be exported as ${format}`);
   }
 
-  const bytes = await storedSheetBytes(i.orgId, i.documentId);
   let body: string | Uint8Array | null = null;
   for (let unreadable = 0; body === null; unreadable += 1) {
     // The stored snapshot is the last one there is.
     if (unreadable > 2) throw new DocumentWriteRefused('INVALID_CONTENT');
     try {
-      const { result } = await runSheetJob<'export'>(bytes, async () => ({
+      const { result } = await runSheetJob<'export'>(Number(docRow.bytes), async () => ({
         kind: 'export', source: await readExportSource(i.orgId, i.documentId, unreadable > 0, unreadable > 1),
         format, title: docRow.title, strictNeutralize: i.strictNeutralize,
       }), { signal: i.signal, holdsSlot });
@@ -383,11 +374,11 @@ export async function exportSheetAsXlsx(i: SheetExport): Promise<{ bytes: Uint8A
   });
 }
 
-/** Refuses anyone who can't edit this spreadsheet. */
+/** Refuses anyone who can't edit this spreadsheet. Returns its stored size. */
 async function requireSheetImportAccess(
   i: { orgId: string; userId: string; documentId: string },
   format: 'CSV' | 'Excel',
-): Promise<void> {
+): Promise<number> {
   if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
@@ -396,7 +387,7 @@ async function requireSheetImportAccess(
       ? 'You need edit access to import CSV into this spreadsheet'
       : 'You need edit access to import an Excel file into this spreadsheet');
   }
-  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted, bytes: documents.size_bytes })
     .from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
     .limit(1);
@@ -404,6 +395,7 @@ async function requireSheetImportAccess(
   if (docRow.kind !== 'spreadsheet') {
     throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', `Only spreadsheets accept ${format} import`);
   }
+  return Number(docRow.bytes);
 }
 
 /**
@@ -423,11 +415,10 @@ export async function importCsvIntoSheet(i: {
   expectedRevision?: number;
   signal?: AbortSignal;
 }): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
-  await requireSheetImportAccess(i, 'CSV');
-
+  const sheetBytes = await requireSheetImportAccess(i, 'CSV');
   return importFileIntoSheet(i, {
     type: 'csv', csv: i.csv, delimiter: i.delimiter, hasHeader: i.hasHeader ?? true, importFormulas: i.importFormulas ?? false,
-  }, i.csv.length);
+  }, sheetBytes + i.csv.length);
 }
 
 /**
@@ -443,16 +434,16 @@ async function importFileIntoSheet(i: {
   mode?: ImportMode;
   expectedRevision?: number;
   signal?: AbortSignal;
-}, file: CsvFile | XlsxFile, fileBytes: number, holdsSlot = false): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
+}, file: CsvFile | XlsxFile, bytes: number, holdsSlot = false): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
   const mode = i.mode ?? 'replace';
   const format: ImportFormat = file.type === 'csv' ? 'CSV' : 'Excel';
   let from!: SheetBase;
-  const { result } = await runSheetJob<'import'>(fileBytes + await storedSheetBytes(i.orgId, i.documentId), async () => {
+  const { result } = await runSheetJob<'import'>(bytes, async () => {
     from = await readSheetBase(i.orgId, i.documentId);
     return { kind: 'import', source: from.source, file, mode };
   }, { signal: i.signal, holdsSlot }).catch(rethrowJobError);
-  // Reading the file takes time: access lost meanwhile refuses the import.
-  await requireSheetImportAccess(i, format);
+  // Access lost meanwhile refuses the import; the writer checks it once more.
+  if (holdsSlot || bytes > SMALL_SHEET_BYTES) await requireSheetImportAccess(i, format);
   let size = result.size;
 
   const written = await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
@@ -534,11 +525,11 @@ type XlsxUpload = {
   signal?: AbortSignal;
 };
 
-async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array) => Promise<T>): Promise<T> {
-  await requireSheetImportAccess(i, 'Excel');
+async function withXlsxUpload<T>(i: XlsxUpload, use: (bytes: Uint8Array, sheetBytes: number) => Promise<T>): Promise<T> {
+  const sheetBytes = await requireSheetImportAccess(i, 'Excel');
   try {
     const bytes = await readXlsxUpload(i.userId, i.body, i.contentLength);
-    return await withAwaitedImpexSlot(2, i.signal, () => use(bytes));
+    return await withAwaitedImpexSlot(2, i.signal, () => use(bytes, sheetBytes));
   } catch (error) {
     if (i.signal?.aborted) throw new DocumentRefusal(400, 'CANCELLED', 'This request was cancelled.');
     if (error instanceof XlsxError) throw new DocumentRefusal(error.status, error.code, error.message);
@@ -562,7 +553,7 @@ export async function importXlsxIntoSheet(i: XlsxUpload & {
   hasHeader?: boolean;
   expectedRevision?: number;
 }): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
-  return withXlsxUpload(i, (bytes) => importFileIntoSheet(i, { type: 'xlsx', bytes, hasHeader: i.hasHeader ?? true }, xlsxWork(bytes), true));
+  return withXlsxUpload(i, (bytes, sheetBytes) => importFileIntoSheet(i, { type: 'xlsx', bytes, hasHeader: i.hasHeader ?? true }, sheetBytes + xlsxWork(bytes), true));
 }
 
 /** A new sheet's content from CSV text, for createDocumentInTx (`sheetContent`). */
