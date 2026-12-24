@@ -40,7 +40,10 @@ export function outgoingMedia(microphone: MediaStream): OutgoingMedia {
   canvas.height = 16;
   // Before captureStream: Firefox refuses a canvas without a context.
   const paint = canvas.getContext('2d');
-  const place = canvas.captureStream(0).getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+  const drawn = canvas.captureStream(0);
+  const place = drawn.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+  // Firefox sends a picture through the stream, every other browser through its track.
+  const sender = 'requestFrame' in place ? place : drawn as unknown as Pick<CanvasCaptureMediaStreamTrack, 'requestFrame'>;
   return {
     stream: new MediaStream([...microphone.getAudioTracks(), place]),
     place,
@@ -49,7 +52,7 @@ export function outgoingMedia(microphone: MediaStream): OutgoingMedia {
         setTimeout(() => {
           if (place.readyState === 'ended') return;
           paint?.fillRect(0, 0, canvas.width, canvas.height);
-          place.requestFrame();
+          sender.requestFrame();
         }, wait);
       }
     },
