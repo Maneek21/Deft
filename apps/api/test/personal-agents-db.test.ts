@@ -489,7 +489,7 @@ test('no wait on the way to on is given more than what is left of the 20 seconds
     if (text === 'begin') allowed.delete(this);
     if (text.includes("'lock_timeout'")) allowed.set(this, Number(((args[1] as unknown[] | undefined) ?? (said as { values?: unknown[] }).values)![0]));
     // Each wait takes two seconds, or as long as it may.
-    if (allowed.has(this) && /pg_advisory_xact_lock|\bfor (no key )?update|\bfor share/.test(text)) {
+    if (allowed.has(this) && /pg_advisory_xact_lock|\bfor (no key )?update|\bfor share|^update "agent_actions"/.test(text)) {
       waits += 1;
       const left = Math.max(1, until - Date.now());
       if (allowed.get(this)! > left + 500) tooLong.push(`${allowed.get(this)} of ${Math.round(left)} ms: ${text.slice(0, 80)}`);
