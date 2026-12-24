@@ -355,8 +355,7 @@ type StoredNewSheet = SheetSize & { snapshot: SheetSnapshotV1 | SQL; computed: S
 
 function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined): StoredNewSheet {
   try {
-    const { snapshot, computed, ...rest } = newSheetContent(sheet ?? createEmptySheetSnapshot(), { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-    return { ...rest, snapshot, computed };
+    return newSheetContent(sheet ?? createEmptySheetSnapshot(), { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   } catch (error) {
     if (error instanceof SheetValidationError) throw invalid(error.message);
     if (error instanceof SheetJobRefusal) throw new DocumentRefusal(error.status, error.code, error.message);
