@@ -720,6 +720,87 @@ test('when someone else changes the type of the column being typed in, the cell 
   assert.deepEqual(errors, []);
 });
 
+const PICK_LIST = { type: 'select', options: [{ id: 'a', label: 'Open' }] };
+const setColumn = (page: any, col: number, meta: object) => page.evaluate(([c, m]: [number, object]) => (window as any).__setColumn(c, m), [col, meta]);
+/** No editor is open, B2 shows what is saved, and it is the chosen cell with the focus. */
+async function editIsOver({ page, cell, editor, bar, at, selected }: Awaited<ReturnType<typeof open>>) {
+  assert.equal(await page.getByLabel('Pick-list value').count(), 0);
+  assert.equal(await editor.count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Commit edit' }).count(), 0);
+  assert.deepEqual([await cell('B2').innerText(), await bar(), await at(1, 1), await selected()], ['Tea', 'Tea', 'Tea', 'B2']);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1');
+}
+
+const WAYS: Array<[string, string, (sheet: Awaited<ReturnType<typeof open>>) => Promise<unknown>]> = [
+  ['in the cell', '漢', ({ compose }) => compose('漢')],
+  ['in the input after F2', 'Tea pot', async ({ keyboard }) => { await keyboard.press('F2'); await keyboard.type(' pot'); }],
+  ['a composition in the input', 'Tea茶', async ({ keyboard, compose }) => { await keyboard.press('F2'); await compose('茶'); }],
+  ['in the input after a double click', 'Tea cup', async ({ keyboard, cell }) => { await cell('B2').dblclick(); await keyboard.press('End'); await keyboard.type(' cup'); }],
+  ['in the input after a composed word', '漢字a', async ({ keyboard, compose, insert }) => { await compose('漢字'); await insert('漢字'); await keyboard.type('a'); }],
+  ['in the formula bar', 'Tea bag', async ({ keyboard, page }) => { await page.getByLabel('Formula bar').click(); await keyboard.press('End'); await keyboard.type(' bag'); }],
+];
+for (const [way, text, type] of WAYS) {
+  test(`typing ends with one message that quotes the text when the column becomes a pick-list: ${way}`, async (t) => {
+    const sheet = await open(t);
+    const { cell, page, errors } = sheet;
+    await cell('B2').click();
+    await type(sheet);
+    await setColumn(page, 1, PICK_LIST);
+    await page.getByRole('alert').getByText(`This column is a pick-list now, so your text was not saved: “${text}”`, { exact: true }).waitFor({ timeout: 2000 });
+    await editIsOver(sheet);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await page.getByLabel('After', { exact: true }).click();
+    assert.equal(await page.getByRole('alert').count(), 0, 'told once');
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('an unchanged edit ends without a message when the column becomes a pick-list, and one that began in a pick-list goes on', async (t) => {
+  const sheet = await open(t);
+  const { cell, at, editor, page, errors, keyboard } = sheet;
+  for (const start of [() => keyboard.press('F2'), () => page.getByLabel('Formula bar').click()]) {
+    await cell('B2').click();
+    await start();
+    await setColumn(page, 1, PICK_LIST);
+    await editIsOver(sheet);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    await setColumn(page, 1, { type: 'auto' });
+  }
+  await cell('D2').click({ position: { x: 5, y: 5 } });
+  await keyboard.press('Enter');
+  await setColumn(page, 3, { options: [{ id: 'a', label: 'Open' }, { id: 'b', label: 'Closed' }] });
+  await page.getByLabel('Pick-list value').selectOption({ label: 'Closed' });
+  assert.equal(await at(1, 3), 'b');
+  // The column takes text for a while: what was typed then is quoted too.
+  await keyboard.press('Enter');
+  await setColumn(page, 3, { type: 'auto' });
+  await editor.focus();
+  await keyboard.press('End');
+  await keyboard.type('ig');
+  await setColumn(page, 3, { type: 'select' });
+  await page.getByText('This column is a pick-list now, so your text was not saved: “big”').waitFor();
+  assert.equal(await at(1, 3), 'b');
+  assert.deepEqual(errors, []);
+});
+
+test('when the row being typed in goes, the text is never shown at another cell', async (t) => {
+  const { cell, page, errors, keyboard } = await open(t);
+  await cell('B2').click();
+  await keyboard.press('F2');
+  await keyboard.type(' pot');
+  // What stands on the page each time it has changed, before it can be painted.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as any).__editsSeen = seen;
+    new MutationObserver(() => { seen.push(`${document.querySelector('[data-sheet-selection-label]')!.textContent} ${document.querySelector('[role="grid"] input:not([type="checkbox"])') ? 'open' : 'closed'} ${document.querySelector('[role="alert"]') ? 'told' : 'silent'}`); }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    (window as any).__deleteRow(1);
+  });
+  await page.getByText('That cell is no longer visible, so your text was not saved: “Tea pot”').waitFor();
+  const seen: string[] = await page.evaluate(() => (window as any).__editsSeen);
+  assert.deepEqual(seen.filter((state) => state.endsWith('silent')), [], 'the first change already has the message');
+  assert.deepEqual(errors, []);
+});
+
 test('two letters made with a dead key in a row both arrive', async (t) => {
   const { cell, at, compose, insert, imeKey, errors, keyboard, page } = await open(t);
   const cdp = await page.context().newCDPSession(page);
