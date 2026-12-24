@@ -66,6 +66,8 @@ export const wikiRoutes = new Hono();
 
 /** A whole page for an answer, without the text before the last save: that one is in the history, for those who may read it. */
 const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
+/** The same for the export file, without the embedding: search makes it from the text, and nothing reads it from the file. */
+const { embedding: _embedding, ...exportColumns } = pageColumns;
 
 // Helper: generate slug from title
 function slugify(title: string): string {
@@ -727,7 +729,7 @@ wikiRoutes.get('/export', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const pages = await db.select({
-      ...pageColumns,
+      ...exportColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
