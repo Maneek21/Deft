@@ -107,7 +107,8 @@ async function open(t: any, view: string, data: object, screen: object = PHONE, 
   await page.addScriptTag({ content: js });
   return page;
 }
-const height = async (locator: any) => Math.round((await locator.boundingBox())!.height);
+/** As drawn, not rounded: 43.5 px is not 44. */
+const height = async (locator: any): Promise<number> => locator.evaluate((el: Element) => el.getBoundingClientRect().height);
 
 const TEMPLATE = { id: 't1', name: 'Open day', description: null, category: null, updated_at: '2026-12-01T00:00:00.000Z',
   tasks: [{ title: 'Write the invitation', priority: 'p1', labels: ['Press'], due_offset_days: 2, subtasks: [] }] };
@@ -165,15 +166,15 @@ const CHECK = {
 const DAYS = Array.from({ length: 30 }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 24 + i)).toISOString().slice(0, 10), answers: 1, tokens_in: 100, tokens_out: 10 }));
 const AGENT = { id: 'a1', user_id: 'u1', program: 'claude', name: 'Claude (Ines)', slug: 'claude-ines', is_active: true, paused_by_admin: false, status: { state: 'setup_required', title: 'Not connected', detail: '' }, daily_action_count: 0, max_daily_actions: 50 };
 const PERSONAL = { enabled: true, can_connect: true, can_change_setting: false, programs: [{ id: 'claude', name: 'Claude' }], agents: [AGENT], mcp_url: `${ORIGIN}/mcp`, channel_url: `${ORIGIN}/channel` };
-const FOLDS: Array<[string, string, object, string | RegExp]> = [
-  ['the ignored columns of a CSV', 'tasks', { 'POST /api/task-imports/check': CHECK, '/api/task-imports': { imports: [] } }, /^Ignored: Colour/],
-  ['how to get a zip of docs', 'documents', { '/api/drives': { drives: [] } }, 'How to get a zip of your docs'],
-  ['each day of Usage', 'usage', { '/api/usage': { resets_at: '2026-12-24T00:00:00Z', agents: [], defty: { timezone: 'UTC', days: DAYS, models: [{ model: 'm', answers: 30, tokens_in: 3000, tokens_out: 300 }] } } }, 'Each day as a table'],
-  ['starting your own agent', 'agents', { '/api/personal-agents': PERSONAL }, /^(Setup steps|Start it again)/],
+const FOLDS: Array<[string, string, object, string | RegExp, number]> = [
+  ['the ignored columns of a CSV', 'tasks', { 'POST /api/task-imports/check': CHECK, '/api/task-imports': { imports: [] } }, /^Ignored: Colour/, 28],
+  ['how to get a zip of docs', 'documents', { '/api/drives': { drives: [] } }, 'How to get a zip of your docs', 28],
+  ['each day of Usage', 'usage', { '/api/usage': { resets_at: '2026-12-24T00:00:00Z', agents: [], defty: { timezone: 'UTC', days: DAYS, models: [{ model: 'm', answers: 30, tokens_in: 3000, tokens_out: 300 }] } } }, 'Each day as a table', 27.5],
+  ['starting your own agent', 'agents', { '/api/personal-agents': PERSONAL }, /^(Setup steps|Start it again)/, 28],
 ];
-for (const [what, view, data, words] of FOLDS) {
-  test(`a line that folds out, ${what}: 44 px on a phone, 28 with a mouse`, async (t) => {
-    for (const [screen, tall] of [[PHONE, 44], [LAPTOP, 28]] as const) {
+for (const [what, view, data, words, flat] of FOLDS) {
+  test(`a line that folds out, ${what}: 44 px on a phone, ${flat} with a mouse`, async (t) => {
+    for (const [screen, tall] of [[PHONE, 44], [LAPTOP, flat]] as const) {
       const page = await open(t, view, data, screen);
       if (view === 'tasks') {
         await page.locator('input[type=file]').setInputFiles({ name: 'tasks.csv', mimeType: 'text/csv', buffer: Buffer.from('Summary,Colour\nA,red') });
