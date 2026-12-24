@@ -637,6 +637,12 @@ div.pinned-dropdown-item + div.pinned-dropdown-item {
 }
 
 /* ── Scrollbar ───────────────────────────────────────────────── */
+/* Safari writes today's date or time in an empty field, like a real one. It is left empty, as on an iPhone, until somebody
+   goes into it. Only Safari knows the property asked for here; other browsers show their own pattern. */
+@supports (-webkit-nbsp-mode: space) {
+  input:is([type="date"], [type="time"], [type="datetime-local"])[value=""]:not(:focus, :focus-within)::-webkit-datetime-edit { opacity: 0; }
+}
+
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--surface-container-highest); border-radius: 2px; }

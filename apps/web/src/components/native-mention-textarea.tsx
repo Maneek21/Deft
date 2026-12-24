@@ -27,7 +27,7 @@ export function NativeMentionTextarea(props: TextareaHTMLAttributes<HTMLTextArea
     }}
     onBlur={e => { props.onBlur?.(e); close(); }}
     onKeyDown={e => {
-      if (menu && !e.nativeEvent.isComposing) {
+      if (menu && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
         if (e.key === 'Escape') { e.preventDefault(); close(); return; }
         if (popup.current?.onKeyDown(e.nativeEvent)) return;
       }
