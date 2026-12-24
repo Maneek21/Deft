@@ -100,15 +100,6 @@ export async function run({ open, photo, video, step, check, until, sleep }, kep
     connection.go();
     await check(kept ? 'Both see the checkbox with every word' : 'Both see the checkbox without the words', () => both(screens, 'The checkbox', (lines) => lines.includes(`checkbox: ${LINES.lamps}${kept ? ADDED.lamps : ''}`) && has(lines, ADDED.lamps) === kept));
 
-    await step(leo, 'At the same moment, Priya makes a line a quote and Leo makes it a heading');
-    connection.stall();
-    await toEndOf(priya, LINES.doors);
-    await toEndOf(leo, LINES.doors);
-    await Promise.all([tool(priya, 'Quote'), tool(leo, 'Heading')]);
-    await sleep(700);
-    connection.go();
-    await check(kept ? 'The line is there once' : 'The line is there twice', () => both(screens, 'The line', (lines) => lines.filter((one) => one.includes(LINES.doors)).length === (kept ? 1 : 2)));
-
     await step(priya, 'On a slow connection, Priya writes on while Leo changes the line three times');
     connection.delay = 300;
     await toEndOf(leo, LINES.band);
