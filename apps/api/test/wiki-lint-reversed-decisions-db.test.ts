@@ -657,6 +657,14 @@ test('two checks at once bring a page back once, 500 pages in a run, and only in
 
 test('501 removed pages come back in two nights, whatever else people deleted', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
+    // The table statistics are those of a new workspace: no pages, and nothing known about the log. Only a superuser may set them.
+    const superuser = (await f.client.query('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')).rows[0].rolsuper;
+    if (superuser) {
+      for (const table of ['wiki_ops_log', 'wiki_pages']) await f.client.query(`VACUUM ${table}`);
+      await f.client.query(`DELETE FROM pg_statistic WHERE starelid IN ('wiki_pages'::regclass, 'wiki_ops_log'::regclass)`);
+      await f.client.query(`UPDATE pg_class SET reltuples = 0, relpages = 1 WHERE oid = 'wiki_pages'::regclass`);
+      await f.client.query(`UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE oid = 'wiki_ops_log'::regclass`);
+    }
     // Every second page was deleted by a person: some with an entry of theirs after the check's, some with no removal by the check at all.
     await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, confidence, is_deleted, created_at, updated_at)
       SELECT gen_random_uuid()::text, $1, 'org', 'fact', CASE WHEN n % 2 = 0 THEN 'Removed' WHEN n % 4 = 1 THEN 'By a person since' ELSE 'By a person' END,
@@ -671,5 +679,7 @@ test('501 removed pages come back in two nights, whatever else people deleted', 
     assert.deepEqual(await live(), [{ title: 'Removed', n: 500 }]);
     await runWikiLintForOrg(f.orgId);
     assert.deepEqual(await live(), [{ title: 'Removed', n: 501 }]);
+    // The next tests find the pages table as in a new database: nothing known about it.
+    if (superuser) await f.client.query(`UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE oid = 'wiki_pages'::regclass`);
   });
 });
