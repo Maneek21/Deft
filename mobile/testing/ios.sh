@@ -52,7 +52,6 @@ case "$STEP" in
     status=0
     build unit test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
       -only-testing:DeftTests -resultBundlePath "$OUT/unit.xcresult" || status=1
-    grep "A download failed" "$OUT/results/unit.log" || true
     report "$OUT/unit.xcresult" "iPhone unit tests" || status=1
     exit $status
     ;;
@@ -105,7 +104,6 @@ PY
     report "$OUT/ui.xcresult" "iPhone UI tests" || status=1
     python3 mobile/testing/ios-results.py --pictures "$OUT/attachments" "$OUT/results/screens" || true
     python3 mobile/testing/ios-results.py --print "$OUT/results/screens" || true
-    xcrun simctl spawn "$id" log show --last 25m --style compact --predicate 'process == "Deft" AND (eventMessage CONTAINS "STEP" OR eventMessage CONTAINS "download failed")' 2>/dev/null | cut -c1-200 | tail -80 || true
     echo "Lines the notification extension wrote to the simulator's log (0: the system never started it):" \
       "$(xcrun simctl spawn "$id" log show --last 25m --style compact --predicate 'process == "NotificationService"' 2>/dev/null | grep -c NotificationService || true)"
     cp -R "$LOGS" "$OUT/results/server-logs" || true
