@@ -100,11 +100,15 @@ export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<Col
   };
 }
 
+/** New rows and columns for the end of the sheet, and the last row and column they were planned to follow. */
+export type SheetGrowth = { rows: string[]; cols: string[]; afterRow: string; afterCol: string };
+
 /** Validates a batch of cell updates against v1 cell/formula length & populated-cell caps without mutating Yjs. */
 export function applyCellBatchToYDoc(
   ydoc: Y.Doc,
   updates: Record<string, CellRawValue | null>,
   origin: unknown = LOCAL_UNDO_ORIGIN,
+  grow?: SheetGrowth,
 ): { ok: true } | { ok: false; message: string } {
   const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
   for (const val of Object.values(updates)) {
@@ -128,6 +132,15 @@ export function applyCellBatchToYDoc(
     return { ok: false, message: `Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.` };
   }
   ydoc.transact(() => {
+    if (grow && grow.rows.length > 0) ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).push(grow.rows);
+    if (grow && grow.cols.length > 0) {
+      const cols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
+      const colMeta = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
+      grow.cols.forEach((id, i) => {
+        colMeta.set(id, { name: columnIndexToLetter(cols.length + i), type: 'auto', width: SHEET_LIMITS.defaultColWidth });
+      });
+      cols.push(grow.cols);
+    }
     for (const [key, val] of Object.entries(updates)) {
       if (val === null || val === undefined || val === '') {
         cellsMap.delete(key);
@@ -141,29 +154,36 @@ export function applyCellBatchToYDoc(
 
 /**
  * Writes only if every cell in `expected` is still there and still holds what it held. The check and the write run
- * in one go, against the shared sheet itself, so nobody else's change can come between them.
+ * in one go, against the shared sheet itself, so nobody else's change can come between them. With `grow`, the new rows
+ * and columns are added in the same step, and only while the sheet still ends where it did and has room for them.
  */
 export function applyCellBatchToYDocIfUnchanged(
   ydoc: Y.Doc,
   updates: Record<string, CellRawValue | null>,
   expected: Record<string, CellRawValue | null>,
   origin: unknown = LOCAL_UNDO_ORIGIN,
+  grow?: SheetGrowth,
 ): { ok: true } | { ok: false; changed: true } | { ok: false; changed: false; message: string } {
   // Only the named cells are read: reading the whole sheet refuses one that has grown past its limits.
-  const rows = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray());
-  const cols = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray());
   const deletedRows = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
   const deletedCols = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
+  const rows = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray().filter((id) => deletedRows.get(id) !== true));
+  const cols = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray().filter((id) => deletedCols.get(id) !== true));
   const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  if (grow) {
+    if (grow.rows.length > 0 && ([...rows].at(-1) !== grow.afterRow || rows.size + grow.rows.length > SHEET_LIMITS.maxRows)) return { ok: false, changed: true };
+    if (grow.cols.length > 0 && ([...cols].at(-1) !== grow.afterCol || cols.size + grow.cols.length > SHEET_LIMITS.maxCols)) return { ok: false, changed: true };
+    for (const id of grow.rows) rows.add(id);
+    for (const id of grow.cols) cols.add(id);
+  }
   const moved = Object.entries(expected).some(([key, was]) => {
     const [rowId, colId] = key.split(':') as [string, string];
-    if (!rows.has(rowId) || deletedRows.get(rowId) === true) return true;
-    if (!cols.has(colId) || deletedCols.get(colId) === true) return true;
+    if (!rows.has(rowId) || !cols.has(colId)) return true;
     const now = cells.get(key);
     return (now === undefined || now === '' ? null : now) !== was;
   });
   if (moved) return { ok: false, changed: true };
-  const res = applyCellBatchToYDoc(ydoc, updates, origin);
+  const res = applyCellBatchToYDoc(ydoc, updates, origin, grow);
   return res.ok ? res : { ...res, changed: false };
 }
 
@@ -270,7 +290,10 @@ export type SheetModel = {
   applyCellBatchIfUnchanged: (
     updates: Record<string, CellRawValue | null>,
     expected: Record<string, CellRawValue | null>,
+    grow?: SheetGrowth,
   ) => boolean;
+  /** Writes cut cells back where they were, while those are still blank. The cut then no longer counts for undo. */
+  putBackCells: (cells: Record<string, CellRawValue | null>) => boolean;
   setCellRaw: (rowId: string, colId: string, raw: CellRawValue | null) => void;
   clearSelectionCells: () => void;
   insertRow: (atIndex: number) => void;
@@ -285,6 +308,7 @@ export type SheetModel = {
 };
 
 export const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
+const CUT_BACK_ORIGIN = 'sheet-cut-back';
 
 type SheetView = Pick<SheetModel, 'snapshot' | 'computed' | 'selection' | 'visibleRowIndices' | 'filters' | 'sort'> & {
   remoteMoves: number;
@@ -502,13 +526,22 @@ export function useSheetModel(args: {
   );
 
   const applyCellBatchIfUnchanged = useCallback(
-    (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>) => {
+    (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>, grow?: SheetGrowth) => {
       if (!canEdit || !ydoc) return true;
-      const res = applyCellBatchToYDocIfUnchanged(ydoc, updates, expected, LOCAL_UNDO_ORIGIN);
+      const res = applyCellBatchToYDocIfUnchanged(ydoc, updates, expected, LOCAL_UNDO_ORIGIN, grow);
       if (res.ok) return true;
       if (res.changed) return false;
       setNotice(res.message);
       return true;
+    },
+    [canEdit, ydoc],
+  );
+
+  const putBackCells = useCallback(
+    (cells: Record<string, CellRawValue | null>) => {
+      if (!canEdit || !ydoc) return false;
+      const blank = Object.fromEntries(Object.keys(cells).map((key) => [key, null]));
+      return applyCellBatchToYDocIfUnchanged(ydoc, cells, blank, CUT_BACK_ORIGIN).ok;
     },
     [canEdit, ydoc],
   );
@@ -729,6 +762,7 @@ export function useSheetModel(args: {
     getCellDisplayFormulaOrRaw,
     setCellInputIfUnchanged,
     applyCellBatchIfUnchanged,
+    putBackCells,
     setCellRaw,
     clearSelectionCells,
     insertRow,

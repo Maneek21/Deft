@@ -364,3 +364,10 @@ test('document editor CSS styles all internal and external link marks with prima
   const css = readFileSync(path.resolve(process.cwd(), 'src/app/globals.css'), 'utf8');
   assert.match(css, /\.deft-document-editor a\[href\]\s*\{[^}]*color:\s*var\(--primary\)[^}]*text-decoration:\s*underline/s);
 });
+
+test('the app shortcuts work on a chosen sheet cell, which can take text, and not in the editor open in one', () => {
+  const cell = { tagName: 'DIV', isContentEditable: true, getAttribute: (name: string) => (name === 'role' ? 'gridcell' : null), closest: () => null };
+  assert.equal(isEditableEventTarget(cell as unknown as EventTarget), false);
+  assert.equal(isEditableEventTarget({ ...cell, tagName: 'INPUT' } as unknown as EventTarget), true);
+  assert.equal(isEditableEventTarget({ ...cell, getAttribute: () => null } as unknown as EventTarget), true);
+});

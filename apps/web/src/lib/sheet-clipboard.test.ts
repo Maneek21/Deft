@@ -154,4 +154,55 @@ describe('sheet-clipboard', () => {
       assert.equal(pasted.updates[cellKey(snap.rows[1]!, snap.cols[1]!)], '00123');
     }
   });
+
+  const plan = (rows: number, cols: number, targetVisibleRow: number, targetCol: number, text: string, more = {}) => {
+    const snapshot = createEmptySnapshot(rows, cols);
+    return { snapshot, plan: buildPastePlan({ snapshot, visibleRowIndices: snapshot.rows.map((_, i) => i), targetVisibleRow, targetCol, text, ...more }) };
+  };
+
+  it('adds the rows and columns a paste needs past the last ones, and writes every cell', () => {
+    const { snapshot, plan: result } = plan(3, 2, 2, 1, 'a\tb\tc\nd\te\t=A4');
+    assert.ok(result.ok);
+    assert.deepEqual([result.grow.rows.length, result.grow.cols.length], [1, 2]);
+    assert.ok(result.grow.rows.every((id) => !snapshot.rows.includes(id)));
+    const rows = [...snapshot.rows, ...result.grow.rows];
+    const cols = [...snapshot.cols, ...result.grow.cols];
+    assert.deepEqual(result.updates, {
+      [cellKey(rows[2]!, cols[1]!)]: 'a', [cellKey(rows[2]!, cols[2]!)]: 'b', [cellKey(rows[2]!, cols[3]!)]: 'c',
+      [cellKey(rows[3]!, cols[1]!)]: 'd', [cellKey(rows[3]!, cols[2]!)]: 'e',
+      [cellKey(rows[3]!, cols[3]!)]: a1ToCanonical('=A4', rows, cols),
+    });
+    assert.deepEqual([result.endVisibleRow, result.endCol], [3, 3]);
+  });
+
+  it('adds nothing for blank cells past the last row or column', () => {
+    const { plan: result } = plan(3, 2, 2, 1, 'a\t\t\n\t\t\n');
+    assert.ok(result.ok);
+    assert.deepEqual(result.grow, { rows: [], cols: [] });
+    assert.equal(Object.keys(result.updates).length, 1);
+  });
+
+  it('grows up to the size limits, and past them says how much does not fit', () => {
+    const column = (count: number) => Array.from({ length: count }, () => 'x').join('\n');
+    const full = plan(4998, 1, 4997, 0, column(3)).plan;
+    assert.ok(full.ok);
+    assert.equal(full.grow.rows.length, 2);
+
+    const rows = plan(4998, 1, 4997, 0, column(4)).plan;
+    assert.ok(!rows.ok);
+    assert.equal(rows.message, 'Nothing was pasted: 1 row does not fit. A sheet has at most 5,000 rows. Copy fewer cells, or paste higher up.');
+
+    const both = plan(4998, 49, 4999 - 2, 48, `a\tb\tc\n${column(5)}`).plan;
+    assert.ok(!both.ok);
+    assert.equal(both.message, 'Nothing was pasted: 3 rows and 1 column do not fit. A sheet has at most 5,000 rows and 50 columns. Copy fewer cells, or paste higher up or further left.');
+  });
+
+  it('adds no rows below a filtered or sorted view, but does add columns', () => {
+    const rows = plan(5, 2, 1, 0, 'a\nb\nc', { visibleRowIndices: [0, 3, 4], filteredOrSorted: true }).plan;
+    assert.ok(!rows.ok);
+    assert.equal(rows.message, 'Nothing was pasted: 1 row does not fit below the rows shown. Reset the view to see every row in its own order, then paste again.');
+    const cols = plan(5, 2, 1, 1, 'a\tb', { visibleRowIndices: [0, 3, 4], filteredOrSorted: true }).plan;
+    assert.ok(cols.ok);
+    assert.deepEqual([cols.grow.rows.length, cols.grow.cols.length], [0, 1]);
+  });
 });

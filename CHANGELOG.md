@@ -10,6 +10,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Pasting into a spreadsheet adds the rows and columns it needs, and one undo takes it all back. A paste that cannot fit writes nothing and says how many rows and columns are too many.
+- Typing Chinese, Japanese, Korean, emoji or accented letters on a chosen spreadsheet cell starts the cell with exactly what you typed.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
