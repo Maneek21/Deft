@@ -376,7 +376,7 @@ async function postRun(tx: AgentManagementTx, row: AgentScheduleRow, webhook?: W
   if (!message) throw new Error('Schedule message insert returned no row');
   if (webhook?.file) await attachOutsideData(tx, message, webhook.file, webhook.storageKey);
   await enqueueMessageAlerts(tx, {
-    orgId: row.org_id, spaceId: room.id, messageId: message.id, mentionedUserIds: [agent.user_id], nativeRecipientIds: [], content, parentId: null, plainBroadcasts: true,
+    orgId: row.org_id, spaceId: room.id, messageId: message.id, senderId: row.owner_user_id, mentionedUserIds: [agent.user_id], nativeRecipientIds: [], content, parentId: null, plainBroadcasts: true,
   });
   await enqueueAgentEmployeeMessageJobs({ employeeIds: [agent.id], isDirect: room.type === 'dm' },
     { messageId: message.id, spaceId: room.id, orgId: row.org_id }, tx);

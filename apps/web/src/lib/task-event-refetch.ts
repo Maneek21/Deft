@@ -22,6 +22,8 @@ export type TaskListScope = {
   dependsOnTaskFields: boolean;
   /** Ids currently shown. */
   shownIds: ReadonlySet<string>;
+  /** A shown task counts subtasks. One of those, of any project, is not in the list but changes the row of its parent. */
+  countsSubtasks: boolean;
 };
 
 export function taskEventIds(payload: TaskEventPayload | null | undefined): string[] {
@@ -51,10 +53,26 @@ export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boo
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   const ids = taskEventIds(payload);
   if (ids.some((id) => scope.shownIds.has(id))) return true;
-  if (scope.dependsOnTaskFields) return taskEventTouches(payload, ['assignee_id', 'parent_task_id']);
+  if (scope.dependsOnTaskFields) {
+    // The metadata says who may see a task: a subtask hidden or shown since counts otherwise in its parent.
+    return taskEventTouches(payload, ['assignee_id', 'parent_task_id', 'metadata', ...(scope.countsSubtasks ? ['status'] : [])]);
+  }
   if (scope.projectId === null) return false;
   const projectId = payload && typeof payload.project_id === 'string' ? payload.project_id : null;
   return projectId === null || projectId === scope.projectId;
+}
+
+/**
+ * Whether the rows of the tasks an event names are not enough. Another parent changes the rows of both parents, and the
+ * event names neither. The metadata and the assignee say who may see a task: one that this person may not see any more
+ * does not lead to its parent, which still counts it, and a guest is not told of it in a change of many.
+ */
+export function taskEventNeedsWholeList(payload: TaskEventPayload, scope: TaskListScope): boolean {
+  const ids = taskEventIds(payload);
+  const fields: unknown[] = Array.isArray(payload.changed_fields) ? payload.changed_fields : [];
+  if (ids.length === 0 || fields.includes('parent_task_id')) return true;
+  if (!fields.includes('metadata') && !fields.includes('assignee_id')) return false;
+  return Array.isArray(payload.task_ids) || (scope.countsSubtasks && ids.some((id) => !scope.shownIds.has(id)));
 }
 
 /**

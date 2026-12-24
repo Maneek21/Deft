@@ -548,7 +548,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
           { kind: 'message', id: insertedMessage.id }, normalizedContent);
         await enqueueMessageAlerts(tx, {
-          orgId: user.org_id, spaceId, messageId: insertedMessage.id, mentionedUserIds, nativeRecipientIds, content: normalizedContent,
+          orgId: user.org_id, spaceId, messageId: insertedMessage.id, senderId: user.id, mentionedUserIds, nativeRecipientIds, content: normalizedContent,
           parentId: parsed.data.parent_id ?? null,
         });
         announced?.();

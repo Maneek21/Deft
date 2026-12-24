@@ -700,6 +700,12 @@ const taskPairs: Record<string, (people: { person: string; other: string }) => P
     await rule(other);
     return { first: move(other, further), second: async () => (await Promise.all([remove(person)(), move(other, mine)()])).find((one) => one.status !== 200) ?? { status: 200, body: null } };
   },
+  'a task of a project with a linked room is moved while who made the room is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person }), room = await ws.room('private', [person, other, owner]);
+    await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${ws.projectId}, ${room})`);
+    await rule(other);
+    return { first: move(other, task), second: remove(person) };
+  },
   'a rule runs while its task is moved': async ({ person, other }) => {
     const task = await ws.task(other, { assigneeId: person });
     return { first: await run(await rule(other), task, other), second: move(other, task) };
@@ -765,6 +771,7 @@ for (const [what, pair] of Object.entries(taskPairs)) {
   test(`${what} at once`, options, () => together(what, async () => ({
     ...await pair({ person: await ws.person('Tia', 'admin'), other: await ws.person('Ugo', 'admin') }), allowed: [200, 201, 400, 403, 404, 409],
     undo: async () => {
+      await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${ws.projectId}`);
       await ws.run(sql`DELETE FROM workflow_runs WHERE rule_id IN (SELECT id FROM workflow_rules WHERE org_id = ${ws.orgId})`);
       await ws.run(sql`DELETE FROM workflow_rules WHERE org_id = ${ws.orgId}`);
     },
