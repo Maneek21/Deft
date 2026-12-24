@@ -21,10 +21,9 @@ function jsonObject(part: string | undefined): Record<string, unknown> | null {
 
 /** The `t` and `k` of an `Authorization: vapid t=…, k=…` header (RFC 8292), each exactly once. */
 function parameters(header: string | undefined): { t: string; k: string } | null {
-  const rest = /^vapid +(.+)$/i.exec(header ?? '')?.[1];
-  if (!rest) return null;
+  if (!header || !/^vapid /i.test(header)) return null;
   const found = new Map<string, string>();
-  for (const part of rest.split(',')) {
+  for (const part of header.slice('vapid '.length).split(',')) {
     const match = /^\s*([A-Za-z]+)\s*=\s*"?([A-Za-z0-9._-]+)"?\s*$/.exec(part);
     if (!match || found.has(match[1]!.toLowerCase())) return null;
     found.set(match[1]!.toLowerCase(), match[2]!);

@@ -98,6 +98,8 @@ test('VAPID: only the server whose key the device was made for may send', async 
   const cases: Array<[string, string | null, number, string]> = [
     ['missing', null, 401, 'VAPID_MISSING'],
     ['another scheme', `Bearer ${t1}`, 401, 'VAPID_MALFORMED'],
+    ['no parameters', 'vapid', 401, 'VAPID_MALFORMED'],
+    ['only spaces before a word', `vapid ${' '.repeat(12_000)}t`, 401, 'VAPID_MALFORMED'],
     ['no key', `vapid t=${t1}`, 401, 'VAPID_MALFORMED'],
     ['two tokens', `vapid t=${t1}, t=${t1}, k=${k1}`, 401, 'VAPID_MALFORMED'],
     ['not a token', `vapid t=abc, k=${k1}`, 401, 'VAPID_MALFORMED'],

@@ -216,7 +216,7 @@ const front = createServer(async (request, response) => {
     request.pipe(upstream);
   } catch (error) {
     console.error('[helper]', error);
-    if (!response.headersSent) json(response, 500, { error: String(error) });
+    if (!response.headersSent) json(response, 500, { error: 'It failed; the log of the helper says why.' });
   }
 });
 front.on('upgrade', (request, socket, head) => {
