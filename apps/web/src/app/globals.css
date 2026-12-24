@@ -1734,7 +1734,7 @@ textarea.deft-input { padding-block: 7px; }
    A phone sideways is up to 956 px wide; a tablet is never this low in full screen. In the base layer, because of two
    !important rules the earlier layer wins: this one then also counts for a field with a utility such as `text-[12px]!`. */
 @layer base {
-  @media (max-width: 767px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
+  @media screen and (max-width: 767px), screen and (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
     input:not(.deft-doc-title):not(.deft-place-title):not(.text-\[18px\]),
     textarea:not(.deft-doc-title),
     select,
