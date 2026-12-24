@@ -391,6 +391,8 @@ test('a long title is cut in the first line, and whole in the rows', () => {
     const { headline } = approvalRequest({ ...card, names });
     assert.ok(headline.length < 140 && headline.endsWith('…"'), headline);
     assert.ok(blocksText(approvalContent(card, { key: 'k', names }).blocks).includes(title), ref);
+    const { blocks } = approvalContent({ id: 'a', action: 'delete_task', params: { id: ref }, proposer: 'defty' }, { key: 'k', names });
+    assert.equal(namedIn(blocks), `Task BCN-17 "${title}"`, `${ref}: also in the box that asks once more`);
   }
 });
 
