@@ -393,6 +393,32 @@ class JourneyTest {
         look()
     }
 
+    @Test fun a12i_theWebViewsProcessEndsBehindAnotherApp() {
+        start()
+        openPage("/inbox")
+        val loaded = page().getDouble("loaded")
+        device.pressHome()
+        waitForPage("a page that knows it is not seen") { it.getString("seen") == "hidden" }
+        endPageProcess()
+        Thread.sleep(4000)
+        assertEquals("no page is loaded behind another app", null, pageProcess())
+        start()
+        val state = waitForPage("the same page again") { it.getDouble("loaded") != loaded }
+        assertTrue("${state.getString("path")}", state.getString("path").startsWith("/inbox"))
+    }
+
+    @Test fun a12j_theWebViewsProcessEndsAgainAndAgain() {
+        start()
+        Thread.sleep(10_000) // The last step's end counts no more.
+        repeat(3) { endPageProcess() }
+        find(By.text("Deft can’t be reached"))
+        picture("14j-ended-again-and-again")
+        val loaded = page().getDouble("loaded")
+        find(By.text("Try again")).click()
+        waitForPage("the page it was on") { it.getDouble("loaded") != loaded && it.getString("path").startsWith("/inbox") }
+        assertFalse(device.hasObject(By.text("Deft can’t be reached")))
+    }
+
     @Test fun a13_signOut() {
         say("Shown before signing out")
         Thread.sleep(10_000) // While it pops up it lies over the page's own buttons.
@@ -628,6 +654,16 @@ class JourneyTest {
     private fun texts() = runCatching {
         device.findObjects(By.pkg(APP)).mapNotNull { it.text ?: it.contentDescription }.filter { it.isNotBlank() }.joinToString("|").take(500)
     }.getOrDefault("?")
+
+    /** The process of the app's web view; the browser has others, under its own name. */
+    private fun pageProcess(): String? = shell("ps -A -o PID,NAME").lines().map { it.trim().split(Regex("\\s+")) }
+        .firstOrNull { it.size > 1 && "webview" in it[1] && "sandboxed_process" in it[1] }?.first()
+
+    private fun endPageProcess() {
+        val process = waitFor("the page's process") { pageProcess() }
+        shell("kill -9 $process")
+        waitFor("its end") { (pageProcess() != process).takeIf { it } }
+    }
 
     private fun shell(command: String): String = device.executeShellCommand(command)
 

@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
@@ -92,6 +93,10 @@ class MainActivity : ComponentActivity() {
     private var web: WebView? = null
     private var bridge: Bridge? = null
     private var failed = false
+    private val ends = PageEnds()
+
+    /** The web view's process ended while the app was not in front: a new one is made when it is again. */
+    private var renew = false
     private var retryUrl: String? = null
     private var keyboardShown = false
     private var edges = 0
@@ -160,6 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         started = true
+        if (renew) renewWeb()
         askWhereToSave()
     }
 
@@ -170,7 +176,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(state: Bundle) {
         super.onSaveInstanceState(state)
-        state.putString("page", if (failed) retryUrl else web?.url ?: retryUrl)
+        state.putString("page", currentPage())
         state.putString("problem", addressProblem)
         state.putString("photo", photo?.path)
         state.putStringArrayList("to_save", ArrayList(toSave.map { it.path }))
@@ -354,6 +360,17 @@ class MainActivity : ComponentActivity() {
         show(Screen.OFFLINE)
     }
 
+    /** The page that is open, or the one that is wanted. */
+    private fun currentPage() = if (failed) retryUrl else web?.url ?: retryUrl
+
+    /** After the web view's process ended: the same page again, or the offline screen when that happened too often. */
+    private fun renewWeb() {
+        renew = false
+        val origin = store.origin ?: return
+        createWeb(origin)
+        if (failed) showOffline(retryUrl) else tryAgain()
+    }
+
     private fun closeWeb() {
         web?.let {
             webHolder.removeView(it)
@@ -457,11 +474,12 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (view === web) {
-                val url = view.url
-                createWeb(origin)
-                load(url?.takeIf { destinationOf(it, origin) == Destination.INSIDE } ?: "$origin/")
-            }
+            if (view !== web) return true
+            retryUrl = currentPage()
+            failed = ends.tooMany(SystemClock.elapsedRealtime())
+            closeWeb()
+            renew = true
+            if (started) renewWeb()
             return true
         }
     }
@@ -718,15 +736,14 @@ class MainActivity : ComponentActivity() {
             val view = web
             if (view == null || !started || printing?.info?.state == PrintJobInfo.STATE_CREATED) return closed()
             val name = cleanFileName(view.title, getString(R.string.app_name))
-            val printer = getSystemService(PrintManager::class.java)
-            if (printer == null) {
-                say(R.string.print_failed)
-                return closed()
+            printing = openPanel(closed, { say(R.string.print_failed) }) { answer ->
+                getSystemService(PrintManager::class.java)?.print(name, PagePrint(view.createPrintDocumentAdapter(name), answer), null)
             }
-            printing = printer.print(name, PagePrint(view.createPrintDocumentAdapter(name), closed), null)
         }
 
         override fun received(file: PageFile) {
+            // The person chose another address meanwhile. (Without a web view there can still be an address: see `renew`.)
+            if (store.origin == null) return deleteReceived(file.file)
             deft.fileWork.execute { deleteOld(File(cacheDir, FILES)) }
             if (file.show) return showElsewhere(file)
             toSave.addLast(file.file)
