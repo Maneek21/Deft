@@ -4,7 +4,7 @@ import test, { after, before, mock } from 'node:test';
 import pg from 'pg';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-// A request with several steps: each step gets its own card, or the reply
+// A request with several steps: each write gets its own card, or the reply
 // names it. The handler, the runner and the database are real; the model is not.
 type Call = { name: string; input: Record<string, unknown> };
 let turns: Array<{ calls?: Call[]; text?: string }> = [];
@@ -66,7 +66,8 @@ const THREE = 'Set the priority of Test C to p1, move it to To do, then post a s
 const priority = { name: 'set_priority', input: { task_identifier: 'BCN-17', priority: 'p1' } };
 const status = { name: 'update_task_status', input: { task_identifier: 'BCN-17', new_status: 'todo' } };
 const post = { name: 'post_message', input: { space_name: 'random', content: 'Test C is up next.' } };
-const NOTE = /not on a card yet|I may have missed/;
+const NOTE = /on a card yet/;
+const named = (step: string) => `This step is not on a card yet:\n- ${step}\n\nAsk me for it again on its own.`;
 
 type Run = (requestId: string) => Promise<Record<string, unknown>>;
 async function ask(content: string, script: typeof turns, run?: Run): Promise<{ text: string; cards: Array<{ action: string; approval_status: string }> }> {
@@ -85,16 +86,12 @@ async function ask(content: string, script: typeof turns, run?: Run): Promise<{ 
 }
 const text = 'I set that up. The approval card is below this message.';
 
-test('three steps asked, one card: the other two are named, with how to go on', skip, async () => {
-  const { text: reply, cards } = await ask(THREE, [{ calls: [priority] }, { text }]);
-  assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
-  assert.ok(reply.endsWith('I may have missed these:\n- move it to To do\n- post a summary in #random\n\nIf there is no card for one of them, ask me for it again on its own.'), reply);
-});
-
-test('three steps asked, two cards: the third is named', skip, async () => {
-  const { text: reply, cards } = await ask(THREE, [{ calls: [priority, status] }, { text }]);
-  assert.deepEqual(cards.map((card) => card.action), ['set_priority', 'update_task_status']);
-  assert.ok(reply.endsWith('I may have missed this:\n- post a summary in #random\n\nIf there is no card for it, ask me for it again on its own.'), reply);
+test('fewer cards than steps, and nothing turned down: nothing is added', skip, async () => {
+  for (const calls of [[priority], [priority, status]]) {
+    const { text: reply, cards } = await ask(THREE, [{ calls }, { text }]);
+    assert.equal(cards.length, calls.length);
+    assert.doesNotMatch(reply, NOTE);
+  }
 });
 
 test('three steps asked, three cards: nothing is added', skip, async () => {
@@ -108,23 +105,7 @@ test('a step that a rule refuses is named, with the reason', skip, async () => {
   const { text: reply, cards } = await ask('Set the priority of Test C to p1 and post a summary in #nowhere', [{ calls: [priority, lost] }, { text }]);
   assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
   assert.match(reply, /nowhere" was not found/);
-  assert.match(reply, /This step is not on a card yet:\n- post a summary in #nowhere\n/);
-});
-
-test('a refused step is named as such when another one of its kind has a card', skip, async () => {
-  const lost = { name: 'post_message', input: { space_name: 'nowhere', content: 'Test C is up next.' } };
-  for (const request of ['post a summary in #random and post a summary in #nowhere', 'post a summary in #nowhere and post a summary in #random']) {
-    const { text: reply, cards } = await ask(request, [{ calls: [post, lost] }, { text }]);
-    assert.deepEqual(cards.map((card) => card.action), ['post_message']);
-    assert.ok(reply.endsWith('This step is not on a card yet:\n- post a summary in #nowhere\n\nAsk me for it again on its own.'), reply);
-  }
-});
-
-test('the words of a comment are no steps', skip, async () => {
-  const comment = { name: 'comment_on_task', input: { task_identifier: 'BCN-17', content: 'Move it to To do.' } };
-  const { text: reply, cards } = await ask('Comment on BCN-17 saying move it to To do and post it in #random', [{ calls: [comment] }, { text }]);
-  assert.deepEqual(cards.map((card) => card.action), ['comment_on_task']);
-  assert.doesNotMatch(reply, NOTE);
+  assert.ok(reply.endsWith(named('post message (#nowhere)')), reply);
 });
 
 test('one plain step is answered as before', skip, async () => {
@@ -138,7 +119,7 @@ test('a refused write is named beside a card of the same action, whichever was a
   for (const calls of [[post, lost], [lost, post]]) {
     const { text: reply, cards } = await ask('Post a summary in #random and #nowhere', [{ calls }, { text }]);
     assert.deepEqual(cards.map((card) => card.action), ['post_message']);
-    assert.ok(reply.endsWith('This step is not on a card yet:\n- post message (#nowhere)\n\nAsk me for it again on its own.'), reply);
+    assert.ok(reply.endsWith(named('post message (#nowhere)')), reply);
   }
 });
 
@@ -167,4 +148,81 @@ test('a write that waits on its card is not named, one that failed without a car
   });
   assert.deepEqual(cards.map((card) => card.action), ['set_priority']);
   assert.ok(reply.endsWith('This step is not on a card yet:\n- set due date (BCN-17)\n\nAsk me for it again on its own.'), reply);
+});
+
+const page = randomUUID(), oldTask = randomUUID();
+// A stray key on the write that has its card would show in the note if that one were named.
+const stray = { task_identifier: 'BCN-17' };
+const TWO: Array<[what: string, request: string, valid: Call, lost: Call, name: string, before?: () => Promise<unknown>]> = [
+  ['tasks by id', 'Move BCN-17 and BCN-99', { name: 'update_task_status', input: { task_identifier: taskId, new_status: 'todo' } }, { name: 'update_task_status', input: { task_identifier: 'BCN-99', new_status: 'todo' } }, 'update task status (BCN-99)'],
+  ['a page by a title in other letters', 'Write up BCN-17', { name: 'wiki_write', input: { title: 'LAUNCH plan', content: 'New words.', ...stray } }, { name: 'wiki_write', input: { slug: 'no-such-page', content: 'New words.' } }, 'wiki write',
+    () => client.query("INSERT INTO wiki_pages (id,org_id,slug,title,content,type,scope,user_id) VALUES ($1,$2,$3,'Launch plan','Old words.','concept','user',$4)", [page, orgId, `launch-plan-${s}`, ownerId])],
+  ['a room by id', 'Post about BCN-17', { name: 'post_message', input: { space_id: roomId, space_name: 'the big room', content: 'It is next.', ...stray } }, { name: 'post_message', input: { space_name: 'nowhere', content: 'It is next.' } }, 'post message'],
+  ['a task by id in an archived project', 'Move BCN-99 and the old one', { name: 'update_task_status', input: { task_identifier: oldTask, new_status: 'todo' } }, { name: 'update_task_status', input: { task_identifier: 'BCN-99', new_status: 'todo' } }, 'update task status (BCN-99)', async () => {
+    const old = randomUUID();
+    await client.query("INSERT INTO projects (id,org_id,name,prefix,lead_id,task_counter,is_archived) VALUES ($1,$2,'Old fair','OLD',$3,1,true)", [old, orgId, ownerId]);
+    await client.query("INSERT INTO tasks (id,org_id,project_id,number,title,created_by,status) VALUES ($1,$2,$3,1,'Old one',$4,'backlog')", [oldTask, orgId, old, ownerId]);
+  }],
+  ['new tasks with one title', 'Create the task Book the crane in Beacon and in Harbour', { name: 'create_task', input: { title: 'Book the crane', project_name: 'Beacon' } }, { name: 'create_task', input: { title: 'Book the crane', project_name: 'Harbour' } }, 'create task'],
+];
+for (const [what, request, valid, lost, name, prepare] of TWO) test(`two writes of one kind, ${what}: only the one that was turned down is named`, skip, async () => {
+  await prepare?.();
+  for (const calls of [[valid, lost], [lost, valid]]) {
+    const { text: reply, cards } = await ask(request, [{ calls }, { text }]);
+    assert.deepEqual(cards.map((card) => card.action), [valid.name]);
+    assert.ok(reply.endsWith(named(name)), reply);
+  }
+});
+
+test('more writes than fit in one reply, after one that is done: each is named once', skip, async () => {
+  const comments = ['BCN-17', 'BCN-18', 'BCN-19', 'BCN-20'].map((key) => ({ name: 'comment_on_task', input: { task_identifier: key, content: 'Next.' } }));
+  const { text: reply, cards } = await ask('Remember it, and comment on BCN-17, BCN-18, BCN-19 and BCN-20', [], async () => ({
+    text, assistantBlocks: [], model: 'made-up', tokensIn: 0, tokensOut: 0, citations: [], metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
+    pendingActions: comments.map((call) => ({ action: call.name, params: call.input, approval_tier: 'quick' })),
+    executedActions: [{ actionId: null, action: 'app_action_batch_propose', params: {}, success: true, readOnly: false }],
+  }));
+  assert.deepEqual(cards, []);
+  assert.ok(reply.endsWith(`These steps are not on a card yet:\n${comments.map((call) => `- comment on task (${call.input.task_identifier})`).join('\n')}\n\nAsk me for them again, one at a time.`), reply);
+});
+
+test('a write that the runner turned down is named unless the same target is proposed after it', skip, async (t) => {
+  const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  t.after(() => { if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before; });
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  const comment = (key: string, content: string) => ({ name: 'comment_on_task', input: { task_identifier: key, content } });
+  const bad = `[[deft:person:${randomUUID()}]] it is next`;
+  const cases: Array<[Call, Call, string | null]> = [
+    [comment('BCN-17', bad), comment('BCN-17', 'It is next.'), null],
+    [comment('BCN-17', 'It is next.'), comment('BCN-17', bad), 'comment on task (BCN-17)'],
+    [comment('BCN-17', 'It is next.'), comment('BCN-18', bad), 'comment on task (BCN-18)'],
+  ];
+  for (const [first, second, name] of cases) for (const script of [[{ calls: [first, second] }, { text }], [{ calls: [first] }, { calls: [second] }, { text }]]) {
+    const { text: reply, cards } = await ask('Say on BCN-17 and BCN-18 that it is next', script);
+    assert.deepEqual(cards.map((card) => card.action), ['comment_on_task']);
+    if (name) assert.ok(reply.endsWith(named(name)), reply);
+    else assert.doesNotMatch(reply, NOTE);
+  }
+});
+
+test('a write that the model repeats while it checks its answer keeps its card and is not named, another one is', skip, async () => {
+  const unchecked = { text: `It is on [the task](/tasks?task=${randomUUID()}).` };
+  for (const [repeated, name] of [[priority, null], [{ name: 'set_priority', input: { task_identifier: 'BCN-18', priority: 'p1' } }, 'set priority (BCN-18)']] as const) {
+    const { text: reply, cards } = await ask('Set BCN-17 and BCN-18 to p1', [{ calls: [priority] }, unchecked, { calls: [repeated] }, { text }]);
+    assert.deepEqual([asked, cards.map((card) => card.action)], [4, ['set_priority']]);
+    if (name) assert.ok(reply.endsWith(named(name)), reply);
+    else assert.doesNotMatch(reply, NOTE);
+  }
+});
+
+test('what is stored of a reply, its card and an unfinished draft holds only what was prepared', skip, async () => {
+  const lost = { name: 'post_message', input: { space_name: 'nowhere', content: 'Test C is up next.' } };
+  await ask('Post a summary in #random and #nowhere', [{ calls: [post, lost] }, { text }]);
+  await ask('Post a summary in #nowhere', [{ calls: [lost] }, { text }]);
+  const { rows: stored } = await client.query("SELECT metadata FROM messages WHERE space_id = $1 AND metadata ? 'is_agent_reply' ORDER BY created_at DESC LIMIT 2", [dmId]);
+  const { rows: [card] } = await client.query('SELECT * FROM agent_actions WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1', [orgId]);
+  const drafts = stored[0].metadata.defty_pending.draft.actions;
+  assert.deepEqual([drafts.length, stored[1].metadata.pending_actions.length], [1, 1]);
+  assert.deepEqual(Object.keys(drafts[0]).sort(), ['action', 'agent_employee_id', 'approval_tier', 'mcp_connection_id', 'params', 'tool_use_id']);
+  assert.deepEqual(Object.keys(stored[1].metadata.pending_actions[0]).sort(), ['action', 'approval_tier', 'id', 'status']);
+  assert.doesNotMatch(JSON.stringify([stored, card]), /prepared":|Symbol/);
 });
