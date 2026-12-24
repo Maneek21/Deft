@@ -77,14 +77,14 @@
 // or any other field never reaches other people (rule C4: the people rule
 // can't be applied to a broadcast, so each viewer names people by id).
 //
-// Text typed into a block that somebody else replaces (a new kind, an indent,
-// a move) goes to the block that took its place (collab/replaced-blocks.ts):
-// looked for last in beforeHandleMessage, moved in afterHandleMessage under
-// the same writer lock, as a change of its own (KEEP_ORIGIN) that counts in
-// the size and is credited to whoever typed it. When it would pass
-// docMaxBytes, or fails, only the person's own change is applied. A page that
-// comes back with changes the server lacks is asked for them before it gets
-// what it missed (askFirst), since Yjs in the page would drop such text.
+// Text typed into a block that somebody else replaces (a new kind, a move)
+// goes to the block that took its place (collab/replaced-blocks.ts): looked
+// for last in beforeHandleMessage, moved in afterHandleMessage under the same
+// writer lock, as a change of its own (KEEP_ORIGIN) that counts in the size
+// and is credited to whoever typed it. When it would pass docMaxBytes, or
+// fails, only the person's own change is applied. A page says what it had
+// seen where that matters (seenOf), and sends changes again that a dead
+// connection lost (apps/web/src/lib/collab-own-changes.ts).
 //
 // Access changes (closeForAccessChange, subscribed to onDocumentAccessChanged)
 // read the role again for every connection the change can touch: the
@@ -155,7 +155,7 @@ import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import crossws from 'crossws/adapters/node';
 import type { Peer } from 'crossws';
-import { Hocuspocus, OutgoingMessage, type Connection, type Document as HocuspocusDocument } from '@hocuspocus/server';
+import { Hocuspocus, type Connection, type Document as HocuspocusDocument } from '@hocuspocus/server';
 import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
@@ -195,7 +195,7 @@ import {
 import { withinSheetCellCap } from './format-adapter.js';
 import { ReplacedBlocks, type Frame } from './replaced-blocks.js';
 import { deriveDue, markDerived, trackLiveChange, type DeriveSchedule } from './derive-schedule.js';
-import { boundFor, chargeFor, SizeAccount, type DecodedUpdate } from './size-account.js';
+import { boundFor, chargeFor, ID_WRITEBACK_BYTES, SizeAccount, type DecodedUpdate } from './size-account.js';
 import { hasTaken, holdsOrdinaryStructs, sheetCellsAfter } from './sheet-update-check.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -280,12 +280,11 @@ const listenerRun = new AsyncLocalStorage<ListenerRunToken>();
 const STORE_RETRY_MS = [5_000, 30_000, 120_000] as const;
 /** The fence reads a role at most this many times for one frame before failing closed. */
 const FENCE_ATTEMPTS = 5;
-/** How long a page may take to send what the server doesn't have before its own sync request is answered. */
-const ASK_FIRST_MS = 5_000;
-/** The clients kept in DocSlot.typists. */
-const MAX_TYPISTS = 10_000;
 
-/** The origin of changes that keep text typed into a replaced block (collab/replaced-blocks.ts): stored like any change, credited by keepReplacedText. */
+/** The type of Hocuspocus's Stateless frames. */
+const STATELESS_FRAME = 5;
+
+/** The origin of changes that keep text typed into a replaced block: stored like any change, credited by keepReplacedText. */
 const KEEP_ORIGIN = { source: 'local', context: { deft: 'keep-text' } } as const;
 
 /** Context Hocuspocus carries for a connection: the socket's key, then the CollabContext from onAuthenticate. */
@@ -308,20 +307,8 @@ type SocketEntry = {
   expiryTimer: NodeJS.Timeout | null;
   /** The awareness client ids this connection holds states for (AWARENESS_CLIENTS_PER_CONNECTION at most). */
   awarenessClients: Set<number>;
-  /** The Yjs client of its page, once known. */
-  page: number | null;
-  /** Its first sync request, held until the server has its unsent changes (askFirst). */
-  heldSync: Uint8Array | null;
-  /** The server has asked for those changes, or let the request through. */
-  askedFirst: boolean;
-  heldTimer: NodeJS.Timeout | null;
-  /** Its unsent changes, held while the server asks for the page's whole document (deliver). */
-  heldReply: Uint8Array | null;
-  askedAll: boolean;
-  /** The clocks its page had seen when it connected, until its sync request is answered. */
+  /** The clocks its page had seen, as it last said (seenOf). */
   seen: Map<number, number> | null;
-  /** ReplacedBlocks.framesHandled when the page last told where its cursor is. */
-  cursorAt: number;
 };
 
 /**
@@ -336,9 +323,9 @@ type Admission = {
   measured: { bytes: number; covered: number } | null;
   /** What Yjs held back before the frame applied: a frame it only holds back still changes the state to store. */
   heldBack: readonly [Uint8Array | null, Uint8Array | null];
-  /** For a document: what the frame is about to delete, for collab/replaced-blocks.ts. */
-  replacing: Frame | null;
   decoded: DecodedUpdate;
+  /** For a document: what the frame is about to delete, for collab/replaced-blocks.ts. */
+  replacing?: Frame;
   /** For a spreadsheet that may go on being checked from its frames alone: the frame, and DocSlot.sheetCells once the document has taken it. */
   sheet: { cells: number; decoded: DecodedUpdate } | null;
 };
@@ -383,12 +370,8 @@ type DocSlot = DeriveSchedule & {
    * ran, or when it failed and they were put back.
    */
   creditsInFlight: TrackedBlockCredits[];
-  /** Text typed into blocks that somebody else replaces (collab/replaced-blocks.ts); null for a spreadsheet. */
+  /** Text typed into blocks that somebody else replaces; null for a spreadsheet, or when that is turned off. */
   replaced: ReplacedBlocks | null;
-  /** The person behind each Yjs client that sent content since the document was loaded. */
-  typists: Map<number, string>;
-  /** By a page's Yjs client: ReplacedBlocks.framesHandled when its last connection closed. */
-  leftAt: Map<number, number>;
   /** Who put in each person's tag since the document was loaded (collab/mention-credits.ts). */
   mentionCredits: TrackedMentionCredits;
   lastEdit: { userId: string; at: Date } | null;
@@ -514,13 +497,22 @@ export function syncUpdateOf(frame: Uint8Array): Uint8Array | null {
   }
 }
 
-/** The sync type of a Hocuspocus Sync frame and what it carries (0: a page's state vector; 1: a sync reply; 2: an update), or null. */
-function syncOf(frame: Uint8Array): { type: number; payload: Uint8Array } | null {
+/** Whether a frame is a sync reply (syncUpdateOf), which carries all its page has and not one change. */
+function isSyncReply(frame: Uint8Array): boolean {
+  const reader = frameReader(frame);
+  reader.skip(reader.readVarUint());
+  reader.readVarUint();
+  return reader.readVarUint() === 1;
+}
+
+/** What a page says it has seen, in a Stateless frame `seen:<base64 state vector>`; null for any other frame. */
+function seenOf(frame: Uint8Array): Map<number, number> | null {
   try {
     const reader = frameReader(frame);
     reader.skip(reader.readVarUint());
-    if (reader.readVarUint() !== 0) return null;
-    return { type: reader.readVarUint(), payload: reader.bytes(reader.readVarUint()) };
+    if (reader.readVarUint() !== STATELESS_FRAME) return null;
+    const payload = Buffer.from(reader.bytes(reader.readVarUint())).toString('latin1');
+    return payload.startsWith('seen:') ? Y.decodeStateVector(Buffer.from(payload.slice(5), 'base64')) : null;
   } catch {
     return null;
   }
@@ -683,7 +675,7 @@ function createCollabServer(): CollabServer {
       documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), sheetCells: null, revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
-      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, typists: new Map(), leftAt: new Map(), mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
+      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
   }
@@ -770,11 +762,6 @@ function createCollabServer(): CollabServer {
     entry.closed = true;
     if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
     entry.expiryTimer = null;
-    if (entry.heldTimer) clearTimeout(entry.heldTimer);
-    entry.heldTimer = null;
-    entry.heldSync = null;
-    entry.heldReply = null;
-    if (entry.page !== null) entry.slot?.leftAt.set(entry.page, entry.slot.replaced?.framesHandled ?? 0);
     if (entry.ctx) {
       const set = bySid.get(entry.ctx.sid);
       set?.delete(entry);
@@ -961,7 +948,7 @@ function createCollabServer(): CollabServer {
     // broadcasts it, from the frame alone where that is certain
     // (collab/sheet-update-check.ts), else in full on a scratch copy.
     if (slot.kind !== 'spreadsheet' && account.fitsFast(charge)) {
-      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, replacing: null, decoded, sheet: null });
+      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, decoded, sheet: null });
       return true;
     }
     let after: { bytes: number; exact: boolean; bound: number };
@@ -977,7 +964,7 @@ function createCollabServer(): CollabServer {
       if (overBudget(copyBytes)) return dropFrame(entry, connection, 'busy');
       const cells = slot.sheetCells !== null && account.fitsFast(charge) ? sheetCellsAfter(document, update, decoded, slot.sheetCells) : null;
       if (cells !== null) {
-        admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, replacing: null, decoded, sheet: { cells, decoded } });
+        admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, decoded, sheet: { cells, decoded } });
         return true;
       }
       testState.sheetFullChecks += 1;
@@ -1018,28 +1005,19 @@ function createCollabServer(): CollabServer {
     const seq = account.admit(charge);
     // The measurement covers this frame and everything applied before it; its
     // bound (exact, or boundFor) re-bases the estimate once the frame has been applied.
-    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack, replacing: null, decoded, sheet });
+    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack, decoded, sheet });
     return true;
   }
 
   // ---------------------------------------------------------------------
   // Text typed into replaced blocks (collab/replaced-blocks.ts)
 
-  /** Copies what an admitted frame is about to delete, and notes whose content it brings. Never refuses the frame. */
-  function beforeReplacing(entry: SocketEntry, connection: Connection, document: Y.Doc, frame: Uint8Array): void {
+  /** Copies what an admitted frame is about to delete. Never refuses the frame. */
+  function beforeReplacing(entry: SocketEntry, connection: Connection, frame: Uint8Array): void {
     const admitted = admissions.get(connection);
-    const slot = entry.slot;
-    if (!admitted || !slot?.replaced) return;
+    if (!admitted?.slot.replaced) return;
     try {
-      const brought = new Set<number>();
-      for (const { id, length } of admitted.decoded.structs) if (id.clock + length > Y.getState(document.store, id.client)) brought.add(id.client);
-      if (brought.size === 1) [entry.page] = [...brought] as [number];
-      entry.page ??= [...entry.awarenessClients][0] ?? null;
-      for (const client of brought) if (!slot.typists.has(client)) slot.typists.set(client, entry.ctx!.userId);
-      if (slot.typists.size > MAX_TYPISTS) for (const client of [...slot.typists.keys()].slice(0, MAX_TYPISTS / 2)) slot.typists.delete(client);
-      if (slot.leftAt.size > MAX_TYPISTS) for (const client of [...slot.leftAt.keys()].slice(0, MAX_TYPISTS / 2)) slot.leftAt.delete(client);
-      admitted.replacing = slot.replaced.before(admitted.decoded, { page: entry.page, whole: syncOf(frame)?.type === 1, seen: entry.seen, cursorAt: entry.cursorAt,
-        leftAt: entry.seen && entry.page !== null ? slot.leftAt.get(entry.page) ?? null : null });
+      admitted.replacing = admitted.slot.replaced.before(admitted.decoded, { user: entry.ctx!.userId, whole: isSyncReply(frame), seen: entry.seen });
     } catch {
       console.error('[collab] looking for replaced blocks failed; the change is applied without it');
     }
@@ -1058,115 +1036,15 @@ function createCollabServer(): CollabServer {
         || normalizedCopyBytes(document, slot.kind).bytes + bytes <= COLLAB_LIMITS.docMaxBytes);
       if (!done) return;
       const fragment = document.getXmlFragment(DOCUMENT_FRAGMENT);
-      for (const { element, author } of done.texts) {
+      for (const { element, user } of done.texts) {
         const block = topLevelOf(element as Y.AbstractType<unknown>, fragment);
-        const userId = slot.typists.get(author);
-        if (block && userId) creditBlock(slot.blockCredits, block, userId);
+        if (block && user) creditBlock(slot.blockCredits, block, user);
       }
-      for (const { from, to, author } of done.mentions) carryMention(slot.mentionCredits, from, to, slot.typists.get(author) ?? null);
+      for (const { from, to, user } of done.mentions) carryMention(slot.mentionCredits, from, to, user);
+      if (done.error) throw new Error('not everything was moved');
     } catch {
       console.error('[collab] keeping text typed into a replaced block failed; the change itself is applied');
     }
-  }
-
-  /**
-   * A page that comes back asks for what it missed, and Yjs then drops the
-   * text it typed into a block that was replaced meanwhile, before the page
-   * has sent it. So when a page has content the server lacks, the server
-   * first asks for that, and answers once it has come (or after ASK_FIRST_MS).
-   */
-  function askFirst(entry: SocketEntry): void {
-    const held = entry.heldSync;
-    if (!held || entry.askedFirst || entry.closed) return;
-    const document = entry.slot ? hocuspocus.documents.get(entry.slot.name) : undefined;
-    let lacks = false;
-    try {
-      if (document && entry.slot?.replaced && entry.ctx && !entry.ctx.readOnly) {
-        const seen = Y.decodeStateVector(syncOf(held)!.payload);
-        entry.seen = seen;
-        for (const [client, clock] of seen) if (clock > Y.getState(document.store, client)) lacks = true;
-      }
-    } catch {
-      // Hocuspocus answers a request that can't be read as it always does.
-    }
-    entry.askedFirst = true;
-    if (!lacks || !document) {
-      answerHeld(entry);
-      return;
-    }
-    ask(entry, document);
-  }
-
-  /** Asks a page for what it has and `document` lacks; its own request is answered after ASK_FIRST_MS in any case. */
-  function ask(entry: SocketEntry, document: Y.Doc): void {
-    if (entry.heldTimer) clearTimeout(entry.heldTimer);
-    entry.heldTimer = setTimeout(() => answerHeld(entry), ASK_FIRST_MS);
-    entry.heldTimer.unref();
-    // writeFirstSyncStepFor reads nothing but the document's state vector.
-    entry.peer.send(new OutgoingMessage(entry.address!).createSyncMessage().writeFirstSyncStepFor(document as HocuspocusDocument).toUint8Array());
-  }
-
-  /** Hands over what was held for a page: its changes, then its sync request. */
-  function answerHeld(entry: SocketEntry): void {
-    const held = [entry.heldReply, entry.heldSync];
-    entry.heldReply = null;
-    entry.heldSync = null;
-    if (entry.heldTimer) clearTimeout(entry.heldTimer);
-    entry.heldTimer = null;
-    for (const frame of held) if (frame && !entry.closed) entry.client.handleMessage(frame);
-  }
-
-  /**
-   * A page's reply to askFirst. When it holds text for a block that was
-   * replaced before this document was loaded (a restart, an unload), nothing
-   * here says where the text belongs, but the page still has that block:
-   * the server asks for the page's whole document once and takes a copy of
-   * the block from it. That document itself is never applied. True when the
-   * reply was dealt with.
-   */
-  function recallFrom(entry: SocketEntry, frame: Uint8Array, reply: Uint8Array): boolean {
-    const replaced = entry.slot?.replaced;
-    if (!replaced || entry.closed) return false;
-    let page: Y.Doc | null = null;
-    try {
-      if (!entry.askedAll) {
-        if (!replaced.misses(Y.decodeUpdate(reply))) return false;
-        entry.askedAll = true;
-        entry.heldReply = frame.slice();
-        page = new Y.Doc();
-        ask(entry, page);
-        return true;
-      }
-      if (!entry.heldReply) return false;
-      if (!overBudget(() => reply.byteLength * HEAP_FACTOR)) {
-        page = new Y.Doc();
-        Y.applyUpdate(page, reply);
-        replaced.recall(page.getXmlFragment(DOCUMENT_FRAGMENT));
-      }
-      answerHeld(entry);
-      return true;
-    } catch {
-      console.error('[collab] recalling replaced blocks from a page failed; its changes are applied without them');
-      if (!entry.heldReply) return false;
-      answerHeld(entry);
-      return true;
-    } finally {
-      page?.destroy();
-    }
-  }
-
-  /** Hands an admitted frame to Hocuspocus; a page's first sync request waits (askFirst). */
-  function deliver(entry: SocketEntry, frame: Uint8Array): void {
-    const sync = syncOf(frame);
-    if (sync?.type === 0 && !entry.askedFirst && !entry.heldSync) {
-      entry.heldSync = frame.slice();
-      if (entry.connected) askFirst(entry);
-      return;
-    }
-    const isReply = sync?.type === 1 && entry.askedFirst && entry.heldSync !== null;
-    if (isReply && recallFrom(entry, frame, sync.payload)) return;
-    entry.client.handleMessage(frame);
-    if (isReply) answerHeld(entry);
   }
 
   // ---------------------------------------------------------------------
@@ -1178,8 +1056,11 @@ function createCollabServer(): CollabServer {
    * reservation), because Yjs fires no event for structs it holds back.
    */
   function trackUpdate(slot: DocSlot, origin: unknown, transaction: Y.Transaction, update: Uint8Array): void {
-    // Its deletions only remove what the size already counts.
-    if (origin === KEEP_ORIGIN) slot.size.settle(slot.size.admit(chargeFor(update, null)));
+    if (origin === KEEP_ORIGIN) {
+      let deleted = 0;
+      Y.iterateDeletedStructs(transaction, transaction.deleteSet, () => { deleted += 1; });
+      slot.size.settle(slot.size.admit(chargeFor(update, null) + deleted * ID_WRITEBACK_BYTES));
+    }
     // A checked frame sets it again once it has applied (afterHandleMessage).
     slot.sheetCells = null;
     // Server-made changes (block ids, the size warning, writes) are stored by whoever made them.
@@ -1498,9 +1379,7 @@ function createCollabServer(): CollabServer {
 
     async connected(payload) {
       const entry = entryOf(payload.context);
-      if (!entry || entry.closed) return;
-      entry.connected = true;
-      askFirst(entry);
+      if (entry && !entry.closed) entry.connected = true;
     },
 
     async onTokenSync(payload) {
@@ -1547,12 +1426,8 @@ function createCollabServer(): CollabServer {
         }
         // Last: a frame that passes this counts as received before the expiry.
         if (expired(entry)) return void dropFrame(entry, connection, 'unauthenticated');
-        if (update && !connection.readOnly) beforeReplacing(entry, connection, payload.document, payload.update);
-        else if (syncOf(payload.update)?.type === 0) {
-          // Answered next: from then on the page knows what the document holds now.
-          entry.seen = null;
-          entry.cursorAt = 0;
-        }
+        if (update && !connection.readOnly) beforeReplacing(entry, connection, payload.update);
+        else if (entry.slot?.replaced) entry.seen = seenOf(payload.update) ?? entry.seen;
       } catch {
         // Never leave the frame applicable after a failure here (afterHandleMessage
         // releases the lock and gives back any admission: the connection is read-only).
@@ -1616,7 +1491,6 @@ function createCollabServer(): CollabServer {
         }
         frameBytes += bytes;
         payload.states.set(clientId, relayedAwarenessState(state, userId));
-        entry.cursorAt = entry.slot?.replaced?.framesHandled ?? 0;
       }
       for (const clientId of payload.removedClients) if (!entry.awarenessClients.has(clientId)) payload.removedClients.delete(clientId);
     },
@@ -1632,7 +1506,7 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, typists: new Map(), leftAt: new Map(), mentionCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
+        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, mentionCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
         retryAttempt: 0, pendingMentionAt: undefined,
       });
       let finish!: () => void;
@@ -1659,7 +1533,9 @@ function createCollabServer(): CollabServer {
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
           // DEFT_KEEP_REPLACED_TEXT=false turns this off without a new version.
-          replaced: row.kind === 'spreadsheet' || process.env.DEFT_KEEP_REPLACED_TEXT === 'false' ? null : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT)),
+          replaced: row.kind === 'spreadsheet' || process.env.DEFT_KEEP_REPLACED_TEXT === 'false' ? null
+            : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT), (client) => document.awareness.states.has(client)
+              || [...sockets.values()].some((entry) => entry.slot === slot && Boolean(entry.seen?.has(client)))),
         });
         document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction, update));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
@@ -1765,7 +1641,7 @@ function createCollabServer(): CollabServer {
         const client = hocuspocus.handleConnection(peer.websocket as WebSocket, peer.request as Request, { socketKey: key });
         const entry: SocketEntry = {
           key, peer, client, closed: false, address: null, documentId: null, slot: null, ctx: null, accessGeneration: 0, connected: false,
-          expiryTimer: null, awarenessClients: new Set(), page: null, heldSync: null, askedFirst: false, heldTimer: null, heldReply: null, askedAll: false, seen: null, cursorAt: 0,
+          expiryTimer: null, awarenessClients: new Set(), seen: null,
         };
         sockets.set(key, entry);
         peers.set(peer, entry);
@@ -1775,7 +1651,7 @@ function createCollabServer(): CollabServer {
         const entry = peers.get(peer);
         if (!entry) return;
         const frame = message.uint8Array();
-        if (admitFrame(entry, frame)) deliver(entry, frame);
+        if (admitFrame(entry, frame)) entry.client.handleMessage(frame);
       },
       close(peer, event) {
         const entry = peers.get(peer);

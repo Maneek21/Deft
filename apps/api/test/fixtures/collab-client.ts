@@ -3,7 +3,8 @@
  * (collab/server.ts) on an HTTP server of its own, next to the real
  * Socket.io server, and clients that connect to it:
  * - `connectCollab`: a Hocuspocus provider over the `ws` package, which
- *   records every close code and does not reconnect unless asked;
+ *   records every close code and does not reconnect unless asked (`asPage`:
+ *   it keeps its own changes as the web app's page does);
  * - `rawCollab`: a bare WebSocket, for crafted frames (`collabFrames`).
  * Tokens are real web sessions (createWebSession); `reissueToken` signs
  * another access token for the same session with a chosen lifetime, as a
@@ -16,6 +17,7 @@ import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { keepOwnChanges } from '../../../web/src/lib/collab-own-changes.js';
 import { jsonToText, yDocToJson } from '@deft/doc-schema';
 import { getCollabServer, type CollabServer } from '../../src/collab/server.js';
 import { env } from '../../src/lib/env.js';
@@ -131,7 +133,7 @@ export function ydocText(ydoc: Y.Doc): string {
   return jsonToText(yDocToJson(ydoc));
 }
 
-export function connectCollab(i: { url: string; documentId: string; token: string | (() => string); reconnect?: boolean }): CollabTestClient {
+export function connectCollab(i: { url: string; documentId: string; token: string | (() => string); reconnect?: boolean; asPage?: boolean }): CollabTestClient {
   const ydoc = new Y.Doc();
   const closes: CloseInfo[] = [];
   const closeWaiters: Array<(c: CloseInfo) => void> = [];
@@ -156,6 +158,7 @@ export function connectCollab(i: { url: string; documentId: string; token: strin
     document: ydoc,
     token: i.token,
   });
+  if (i.asPage) keepOwnChanges(provider);
   provider.attach();
   const client: CollabTestClient = {
     provider, socket, ydoc, closes,

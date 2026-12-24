@@ -8,22 +8,20 @@ import { yUndoPluginKey } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 import { ReplacedBlocks } from '../../../api/src/collab/replaced-blocks';
 import { yDocToJson } from '../../../../packages/doc-schema/src/convert';
+import { repairSeed } from './random-int';
 import { openShared, paragraph, type Person, type Repairing } from './shared-editing';
 
 /** The API's repair around each update, as apps/api/src/collab/server.ts runs it. */
-export function repairing(server: Y.Doc, client?: number, latency = 0): Repairing & { restart(): void } {
-  let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), client);
+export function repairing(server: Y.Doc): Repairing & { restart(): void } {
+  let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'));
   return {
     /** The server forgets everything but the document. */
-    restart() { blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), client && client + server.store.clients.size); },
-    returns(page, reply) {
-      if (blocks.misses(Y.decodeUpdate(reply))) blocks.recall(page.getXmlFragment('default'));
-    },
-    left: () => blocks.framesHandled,
-    receive(update, page, apply, whole, seen, leftAt) {
-      const frame = blocks.before(Y.decodeUpdate(update), { page, whole, seen, cursorAt: Infinity, leftAt, latency });
+    restart() { blocks = new ReplacedBlocks(server, server.getXmlFragment('default')); },
+    receive(update, user, apply, whole, seen) {
+      const frame = blocks.before(Y.decodeUpdate(update), { user, whole, seen });
       apply();
-      blocks.after(frame, 'repair');
+      const error = blocks.after(frame, 'repair')?.error;
+      if (error) throw error;
     },
   };
 }
@@ -32,9 +30,15 @@ export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'resta
 export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart'];
 
 type Problem = 'lost' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
-export type Outcome = { seed: number; problems: Partial<Record<Problem, number>>; log?: string };
+type Problems = Partial<Record<Problem, number>>;
+export type Outcome = {
+  seed: number; problems: Problems; log?: string;
+  /** What people did in each round, and what was wrong when everybody was back. */
+  rounds: Array<{ actions: string; problems: Problems }>;
+};
 
-function random(seed: number) {
+/** Numbers below `below`; the same seed always gives the same ones. */
+export function random(seed: number) {
   let state = (seed * 2654435761) >>> 0;
   return (below: number) => {
     state = (Math.imul(state ^ (state >>> 15), 2246822519) + 1013904223) >>> 0;
@@ -56,7 +60,7 @@ type Letter = {
   joinedBy: Set<string>;
 };
 
-const KINDS = ['heading', 'paragraph', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'codeBlock', 'indent', 'outdent'] as const;
+export const KINDS = ['heading', 'paragraph', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'codeBlock', 'indent', 'outdent'] as const;
 export type KindChange = typeof KINDS[number];
 
 /** Changes the kind of the block `id` as the toolbar, the shortcuts and the slash menu do. */
@@ -121,14 +125,15 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
     paragraph('z', start()),
   ];
   const names = ['Ana', 'Ben', 'Cy'].slice(0, group === 'three' || (group !== 'two' && chance(30)) ? 3 : 2);
-  const repairClient = 1 + below(0xfffff);
+  repairSeed(1 + below(0xfffff));
   let api: ReturnType<typeof repairing> | null = null;
   const doc = openShared(content, names, {
     clientIds: names.map((_, i) => 0x1000000 + below(0x10000000) * 8 + i),
-    ...(repaired ? { repairing: (server: Y.Doc) => (api = repairing(server, repairClient)) } : {}),
+    ...(repaired ? { repairing: (server: Y.Doc) => (api = repairing(server)) } : {}),
   });
   const log: string[] = [];
-  const problems: Outcome['problems'] = {};
+  let problems: Problems = {};
+  const rounds: Outcome['rounds'] = [];
   const report = (problem: Problem, what: string) => {
     problems[problem] = (problems[problem] ?? 0) + 1;
     log.push(`!! ${problem}: ${what}`);
@@ -229,28 +234,9 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
     if (verbose) log.push(`   ${textBlocks(person.editor.state.doc).map((block) => `${block.id}:${block.kind}=${block.letters.map(([letter]) => letter).join('')}`).join(' | ')}`);
   };
 
-  try {
-    for (let round = 1 + below(3); round > 0; round -= 1) {
-      const away = doc.people.filter(() => chance(75));
-      for (const person of away) person.away();
-      const turns = doc.people.flatMap((person, i) => Array.from({ length: 1 + below(4) }, () => ({ person, changer: i === 0 || group === 'everyone' || (group === 'undo' && i === 1 && chance(30)) })));
-      for (let left = turns.length; left > 0; left -= 1) {
-        const [turn] = turns.splice(below(turns.length), 1);
-        act(turn!.person, turn!.changer);
-      }
-      while (away.length > 0) {
-        const [person] = away.splice(below(away.length), 1);
-        // A restart closes every connection, and what waited to be sent is only found by comparing.
-        const how = group === 'restart' ? 'reopened' : (['merged', 'queued', 'synced', 'reopened'] as const)[below(4)]!;
-        if (group === 'restart' && chance(40)) {
-          log.push('the server restarts');
-          (api as ReturnType<typeof repairing> | null)?.restart();
-        }
-        log.push(`${person!.mark} is back, ${how}`);
-        person!.back(how);
-        if (verbose) log.push(`   server ${textBlocks(person!.editor.schema.nodeFromJSON(doc.saved())).map((block) => `${block.id}:${block.kind}=${block.letters.map(([letter]) => letter).join('')}`).join(' | ')}`);
-      }
-    }
+  /** Looks at the document and at everybody's editor. */
+  const judge = () => {
+    problems = {};
     // Everybody has the same document. The editors may add the last empty paragraph, each with an id of its own, before it is saved.
     const saved = JSON.stringify(doc.saved());
     const isEmpty = (block?: JSONContent) => block?.type === 'paragraph' && !block.content;
@@ -282,17 +268,60 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
     }
     const ids = blocks.map((block) => block.id);
     for (const id of new Set(ids)) if (ids.filter((one) => one === id).length > 1) report('twice', id);
+  };
+
+  try {
+    for (let round = 1 + below(3); round > 0; round -= 1) {
+      const from = log.length;
+      const away = doc.people.filter(() => chance(75));
+      for (const person of away) person.away();
+      const turns = doc.people.flatMap((person, i) => Array.from({ length: 1 + below(4) }, () => ({ person, changer: i === 0 || group === 'everyone' || (group === 'undo' && i === 1 && chance(30)) })));
+      for (let left = turns.length; left > 0; left -= 1) {
+        const [turn] = turns.splice(below(turns.length), 1);
+        act(turn!.person, turn!.changer);
+      }
+      while (away.length > 0) {
+        const [person] = away.splice(below(away.length), 1);
+        // A restart closes every connection, and what waited to be sent is only found by comparing.
+        const how = group === 'restart' ? 'reopened' : (['merged', 'queued', 'synced', 'reopened'] as const)[below(4)]!;
+        if (group === 'restart' && chance(40)) {
+          log.push('the server restarts');
+          (api as ReturnType<typeof repairing> | null)?.restart();
+        }
+        log.push(`${person!.mark} is back, ${how}`);
+        person!.back(how);
+        if (verbose) log.push(`   server ${textBlocks(person!.editor.schema.nodeFromJSON(doc.saved())).map((block) => `${block.id}:${block.kind}=${block.letters.map(([letter]) => letter).join('')}`).join(' | ')}`);
+      }
+      const actions = log.slice(from).filter((line) => !line.startsWith(' ')).join('\n').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '~');
+      judge();
+      rounds.push({ actions, problems });
+    }
   } catch (error) {
     report('broken', error instanceof Error ? String(error.stack) : String(error));
   } finally {
     doc.close();
   }
-  return { seed, problems, ...(verbose || problems.broken ? { log: log.join('\n') } : {}) };
+  return { seed, problems, rounds, ...(verbose || problems.broken ? { log: log.join('\n') } : {}) };
 }
 
-/** `count` trials from `from`. Returns those with a problem. */
-export function trials(from: number, count: number, group: Group, repaired: boolean): Outcome[] {
-  return Array.from({ length: count }, (_, i) => trial(from + i, group, repaired)).filter((outcome) => Object.keys(outcome.problems).length > 0);
+const total = (problems: Problems) => Object.values(problems).reduce((sum, count) => sum + count, 0);
+
+export type Compared = { seed: number; without: Problems; repaired: Problems; worse: boolean };
+
+/**
+ * `count` trials from `from`, each without and with the repair. After a round that the repair changed people see other
+ * documents and do other things; `worse` is what went wrong with it and not without it as long as they did the same.
+ */
+export function compare(from: number, count: number, group: Group): Compared[] {
+  return Array.from({ length: count }, (_, i) => {
+    const seed = from + i;
+    const [without, repaired] = [trial(seed, group, false), trial(seed, group, true)];
+    let worse = Boolean(repaired.problems.broken);
+    for (let round = 0; round < repaired.rounds.length && repaired.rounds[round]!.actions === without.rounds[round]?.actions; round += 1) {
+      worse ||= total(repaired.rounds[round]!.problems) > total(without.rounds[round]!.problems);
+    }
+    return { seed, without: without.problems, repaired: repaired.problems, worse };
+  });
 }
 
 /** What a document shows: each text block's kind, id and text, with the marks of formatted text and what stands around it. */
@@ -311,7 +340,7 @@ export function shown(json: JSONContent): string {
 }
 
 const CALL = 'The call is on Thursday.';
-type Case = { name: string; blocks: JSONContent[]; act(ana: Person, ben: Person): void; expect: string; latency?: number };
+type Case = { name: string; blocks: JSONContent[]; act(ana: Person, ben: Person, restart: () => void): void; expect: string};
 const call = (...more: JSONContent[]) => [paragraph('p1', CALL), ...(more.length > 0 ? more : [paragraph('p2', 'Next line.')])];
 const three = (): JSONContent => ({ type: 'bulletList', attrs: { id: 'l' }, content: ['One', 'Two', 'Three'].map((text, i) => item('listItem', `i${i + 1}`, text)) });
 const NOTE = ' Bring the price list.';
@@ -334,6 +363,21 @@ function meet(ana: Person, ben: Person, how: 'online' | 'typist away' | 'other a
     ben.at(id, at).type(text);
     ana.back('synced');
   }
+}
+
+/** Puts a copy of the block `id` behind it, with the same id. */
+function copySameId(person: Person, id: string): void {
+  person.at(id, 0);
+  const { tr, selection: { $from } } = person.editor.state;
+  person.editor.view.dispatch(tr.insert($from.after(1), $from.node(1)));
+}
+
+/** Puts a table where the empty block `id` was. */
+function tableFor(person: Person, id: string): void {
+  person.at(id, 0);
+  const { tr, schema, selection: { $from } } = person.editor.state;
+  const cell = schema.nodes.tableCell!.create(null, schema.nodes.paragraph!.create({ id: 'cell' }));
+  person.editor.view.dispatch(tr.delete($from.before(1), $from.after(1)).insert($from.before(1), schema.nodes.table!.create({ id: 'table' }, schema.nodes.tableRow!.create(null, cell))));
 }
 
 const KINDS_SHOWN: Record<Exclude<KindChange, 'indent' | 'outdent' | 'paragraph'>, string> = {
@@ -384,7 +428,7 @@ export const cases: Case[] = [
     expect: 'bulletList>paragraph O\nbulletList>paragraph ne more\nbulletList>paragraph Two\nbulletList>paragraph Three\nparagraph End.',
   },
   {
-    name: 'somebody splits what they just typed in an item', blocks: [three(), paragraph('p2', 'End.')], latency: 5_000,
+    name: 'somebody splits what they just typed in an item', blocks: [three(), paragraph('p2', 'End.')],
     act(ana) { ana.at('i1', 3).type(' and then some more'); ana.at('i1', 1).enter(); },
     expect: 'bulletList>paragraph O\nbulletList>paragraph ne and then some more\nbulletList>paragraph Two\nbulletList>paragraph Three\nparagraph End.',
   },
@@ -401,12 +445,12 @@ export const cases: Case[] = [
   {
     name: 'one joins a block while the other changes its kind, queued', blocks: [paragraph('p0', 'First. '), ...call()],
     act(ana, ben) { ben.away(); changeKind(ben, 'p1', 'heading'); ben.at('p1', CALL.length).type(NOTE); ana.at('p1', 0).backspace(); ben.back('queued'); },
-    expect: `paragraph First.\nheading ${CALL}${NOTE}\nparagraph Next line.`,
+    expect: `paragraph First. ${CALL}\nheading ${CALL}${NOTE}\nparagraph Next line.`,
   },
   {
     name: 'one joins a block while the other changes its kind, synced', blocks: [paragraph('p0', 'First. '), ...call()],
     act(ana, ben) { ben.away(); changeKind(ben, 'p1', 'heading'); ben.at('p1', CALL.length).type(NOTE); ana.at('p1', 0).backspace(); ben.back('synced'); },
-    expect: `paragraph First.\nheading ${CALL}${NOTE}\nparagraph Next line.`,
+    expect: `paragraph First. ${CALL}\nheading ${CALL}${NOTE}\nparagraph Next line.`,
   },
   {
     name: 'taking back a kind change keeps what others typed since', blocks: call(),
@@ -416,7 +460,7 @@ export const cases: Case[] = [
   {
     name: 'making it again keeps it too', blocks: call(),
     act(ana, ben) { changeKind(ana, 'p1', 'codeBlock'); ana.undo(); ben.at('p1', CALL.length).type(NOTE); ana.redo(); },
-    expect: `codeBlock ${CALL}${NOTE}\nparagraph Next line.`,
+    expect: `codeBlock ${CALL}\nparagraph ${NOTE}\nparagraph Next line.`,
   },
   {
     name: 'taking back a list keeps an item others added', blocks: [paragraph('p0', 'First.'), ...call()],
@@ -485,16 +529,83 @@ export const cases: Case[] = [
     act(ana, ben) { changeKind(ana, 'p1', 'heading'); ana.copyBlock('p1', 2); ben.at('p1', CALL.length).type(NOTE); },
     expect: `heading ${CALL}${NOTE}\nparagraph Next line.\nheading ${CALL}\nparagraph`,
   },
+  ...(['merged', 'queued', 'synced'] as const).flatMap((how): Case[] => [
+    ...['Something else.', 'T'].map((text): Case => ({
+      name: `a block emptied, written anew as "${text}" and changed holds just that, ${how}`, blocks: call(),
+      act(ana, ben) {
+        changeKind(ana, 'p1', 'heading');
+        ben.at('p1', CALL.length).type(NOTE);
+        ana.away().at('p1', 0, CALL.length + NOTE.length).backspace().type(text);
+        changeKind(ana, 'p1', 'heading');
+        ana.back(how);
+      },
+      expect: `paragraph ${text}\nparagraph Next line.`,
+    })),
+    ...[' draft', 't'].map((text): Case => ({
+      name: `"${text}" typed again after somebody deleted it stays, ${how}`, blocks: [paragraph('p1', `My${text}`), paragraph('p2', 'Next line.')],
+      act(ana, ben) {
+        ben.at('p1', 2, 2 + text.length).backspace();
+        ana.away();
+        changeKind(ana, 'p1', 'heading');
+        ana.at('p1', 2).type(text);
+        ana.back(how);
+      },
+      expect: `heading My${text}\nparagraph Next line.`,
+    })),
+    ...[' is on', 'Thursday.', 'price'].map((text): Case => ({
+      name: `"${text}" of a deleted block, typed in another one, brings nothing else along, ${how}`, blocks: call(),
+      act(ana, ben) {
+        ben.at('p1', CALL.length).type(' price').backspace(6);
+        ana.away();
+        ben.at('p1', CALL.length).type(NOTE);
+        ana.editor.commands.deleteRange({ from: 0, to: CALL.length + 2 });
+        ana.at('p2', 10).type(text).back(how);
+      },
+      expect: `paragraph Next line.${text}`,
+    })),
+    {
+      name: `text typed in front of the last block is in the heading it becomes, ${how}`, blocks: [paragraph('p0', 'First.'), paragraph('p1', 'test')],
+      act(ana, ben) { ana.away(); ben.at('p1', 0).type('t'); changeKind(ana, 'p1', 'heading'); ana.back(how); },
+      expect: 'paragraph First.\nheading ttest\nparagraph',
+    },
+    ...[false, true].map((again): Case => ({
+      name: `a new block that holds the end of the one before stays${again ? ' when the server started again' : ''}, ${how}`, blocks: [paragraph('p1', 'Question: Yes'), paragraph('p2', 'End.')],
+      act(ana, ben, restart) {
+        ana.away();
+        changeKind(ana, 'p1', 'heading');
+        ben.at('p1', 13).enter().type('Yes');
+        if (again) restart();
+        ana.back(how);
+      },
+      expect: 'heading Question: Yes\nparagraph Yes\nparagraph End.',
+    })),
+    {
+      name: `what is typed in an empty block doesn't go into the table that somebody puts in its place, ${how}`, blocks: [paragraph('p1', 'First.'), paragraph('p2'), paragraph('p3', 'End.')],
+      act(ana, ben) { ana.away(); ben.at('p2', 0).type('Mine'); tableFor(ana, 'p2'); ana.back(how); },
+      expect: 'paragraph First.\ntable>tableRow>tableCell>paragraph\nparagraph End.',
+    },
+  ]),
+  {
+    name: 'a letter that a deleted block ended with, typed in another one, brings nothing along', blocks: [paragraph('p1', 'Alpha'), paragraph('p2', 'Bet')],
+    act(ana, ben) { ben.at('p1', 5).type('!'); ana.editor.commands.deleteRange({ from: 0, to: 8 }); ana.at('p2', 3).type('a'); ben.at('p2', 4).type('!'); },
+    expect: 'paragraph Beta!',
+  },
+  {
+    name: 'a copy with the same id beside a block that changed three times stays', blocks: call(),
+    act(ana) { changeKind(ana, 'p1', 'heading'); changeKind(ana, 'p1', 'heading'); copySameId(ana, 'p1'); },
+    expect: `paragraph ${CALL}\nparagraph ${CALL}\nparagraph Next line.`,
+  },
 ];
 
 /** Runs one case: what is saved, what everybody's editor shows, and where Ben's next letter lands. */
 export async function run(name: string, repaired = true): Promise<{ saved: string; editors: string[]; next: string }> {
-  const { blocks, act, latency } = cases.find((one) => one.name === name)!;
-  const doc = openShared(blocks, ['Ana', 'Ben'], { clientIds: [0x1000001, 0x1000002], ...(repaired ? { repairing: (server: Y.Doc) => repairing(server, 7, latency) } : {}) });
+  const { blocks, act } = cases.find((one) => one.name === name)!;
+  let api: ReturnType<typeof repairing> | null = null;
+  const doc = openShared(blocks, ['Ana', 'Ben'], { clientIds: [0x1000001, 0x1000002], ...(repaired ? { repairing: (server: Y.Doc) => (api = repairing(server)) } : {}) });
   await new Promise((resolve) => { setTimeout(resolve, 20); });
   try {
     const [ana, ben] = doc.people as [Person, Person];
-    act(ana, ben);
+    act(ana, ben, () => { (api as ReturnType<typeof repairing> | null)?.restart(); });
     const seen = { saved: shown(doc.saved()), editors: doc.people.map((person) => shown(person.editor.getJSON())) };
     ben.type('#');
     return { ...seen, next: shown(doc.saved()) };

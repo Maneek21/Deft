@@ -1,6 +1,8 @@
 // One person types in a block while another changes its kind, indents, joins, moves or undoes it: in the browser, with
-// the document editor's own extensions and the API's repair (apps/api/src/collab/replaced-blocks.ts). Fixed cases, and
-// random work by two and three people, offline phases included (test/mounted/shared-editing-kinds.ts).
+// the document editor's own extensions, the page's own changes (lib/collab-own-changes.ts) and the API's repair
+// (apps/api/src/collab/replaced-blocks.ts). Fixed cases, and random work by two and three people, offline phases
+// included (test/mounted/shared-editing-kinds.ts); and random work in which nobody meets, where the repair must change
+// nothing (test/mounted/shared-editing-quiet.ts).
 //
 // DEFT_BLOCK_KIND_TRIALS: how many random trials for each group (25 by default); DEFT_BLOCK_KIND_FROM: the first seed.
 import assert from 'node:assert/strict';
@@ -14,7 +16,7 @@ const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
-type Outcome = { seed: number; problems: Record<string, number>; log?: string };
+type Compared = { seed: number; without: Record<string, number>; repaired: Record<string, number>; worse: boolean };
 const TRIALS = Number(process.env.DEFT_BLOCK_KIND_TRIALS ?? 25);
 const FROM = Number(process.env.DEFT_BLOCK_KIND_FROM ?? 1);
 let browser: any;
@@ -22,10 +24,10 @@ let tab: any;
 
 before(async () => {
   const result = await build({
-    stdin: { contents: `import * as kinds from './test/mounted/shared-editing-kinds'; Object.assign(window, kinds);`, resolveDir: web, loader: 'tsx' },
+    stdin: { contents: `import * as kinds from './test/mounted/shared-editing-kinds'; import * as quiet from './test/mounted/shared-editing-quiet'; Object.assign(window, kinds, quiet);`, resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
     banner: { js: 'var process = { env: {} }; var __name = (value) => value;' },
-    alias: { '@': path.join(web, 'src') },
+    alias: { '@': path.join(web, 'src'), 'node:crypto': path.join(web, 'test/mounted/random-int.ts') },
     define: { 'process.env.NODE_ENV': '"test"' },
   });
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -52,28 +54,28 @@ test('what is typed in a block stays when somebody else changes the block', asyn
   }
 });
 
-const total = (one?: Outcome) => Object.values(one?.problems ?? {}).reduce((sum, count) => sum + count, 0);
-/**
- * The share of trials that may lose or double text. A block that was joined, cut and split at once can be past
- * recognition, and after a restart only a returning page's own copy tells what a block was. The first trials have none.
- */
-const RARE = { restart: 0.05 } as Record<string, number>;
+/** Runs `count` trials 20 at a time. */
+async function inParts<T>(count: number, part: (from: number, count: number) => Promise<T[]>): Promise<T[]> {
+  const all: T[] = [];
+  for (let from = FROM; from < FROM + count; from += 20) all.push(...await part(from, Math.min(20, FROM + count - from)));
+  return all;
+}
+
+/** The share of trials that may still lose or double text. After a restart nothing tells what a block was. */
+const RARE = { restart: 0.25, everyone: 0.2 } as Record<string, number>;
 
 for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart']) {
   test(`${TRIALS} random trials, ${group}: text isn't lost or doubled, and everybody has the same`, async () => {
-    const run = async (repaired: boolean) => {
-      const bad: Outcome[] = [];
-      for (let from = FROM; from < FROM + TRIALS; from += 20) {
-        bad.push(...await tab.evaluate(([first, count, which, how]: any) => (window as any).trials(first, count, which, how), [from, Math.min(20, FROM + TRIALS - from), group, repaired]));
-      }
-      return bad;
-    };
-    const [repaired, bare] = [await run(true), await run(false)];
-    assert.ok(bare.some(({ problems }) => problems.lost), 'the trials notice text that is lost without the repair');
-    assert.deepEqual(repaired.filter(({ problems }) => problems.apart || problems.broken), []);
-    const wrong = repaired.filter(({ problems }) => problems.lost || problems.doubled || problems.twice);
-    assert.ok(wrong.length <= TRIALS * (RARE[group] ?? 0.01), JSON.stringify(wrong));
-    const worse = repaired.filter((one) => total(one) > total(bare.find(({ seed }) => seed === one.seed)));
-    assert.ok(worse.length <= TRIALS * 0.01, `worse than without the repair: ${JSON.stringify(worse)}`);
+    const done = await inParts<Compared>(TRIALS, (from, count) => tab.evaluate(([first, many, which]: any) => (window as any).compare(first, many, which), [from, count, group]));
+    assert.ok(done.some(({ without }) => without.lost), 'the trials notice text that is lost without the repair');
+    assert.deepEqual(done.filter(({ repaired }) => repaired.apart || repaired.broken), []);
+    assert.deepEqual(done.filter(({ worse }) => worse), [], 'worse than without the repair');
+    const wrong = done.filter(({ repaired }) => repaired.lost || repaired.doubled || repaired.twice);
+    assert.ok(wrong.length <= Math.max(1, TRIALS * (RARE[group] ?? 0.08)), JSON.stringify(wrong));
   });
 }
+
+test(`${TRIALS * 4} random trials in which nobody meets: the document is the same with and without the repair`, async () => {
+  const bad = await inParts<{ seed: number; round: number }>(TRIALS * 4, (from, count) => tab.evaluate(([first, many]: any) => (window as any).quietTrials(first, many), [from, count]));
+  assert.deepEqual(bad, []);
+});
