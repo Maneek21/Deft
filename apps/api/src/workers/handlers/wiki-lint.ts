@@ -8,6 +8,7 @@ import { db } from '../../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog } from '@deft/db/schema';
 import { eq, and, sql, lt, desc, gt, inArray, type SQL } from 'drizzle-orm';
 import { llm } from '../../lib/llm.js';
+import { lowConfidencePageSql } from '../../lib/wiki-low-confidence.js';
 import { getOrgAIConfig } from '../../lib/org-ai-config.js';
 
 export async function handleWikiLint(job: JobData): Promise<void> {
@@ -185,15 +186,13 @@ async function lintOrg(orgId: string, startedAt: string): Promise<{
     await writeNote(page.id, 'stale', `Page "${page.title}" is stale (not updated in 90+ days, confidence ${page.confidence})`);
   }
 
-  // 3. Flag low-confidence pages (< 0.5) for review, except reversed decisions:
-  // reversing a decision sets confidence=0.2 and adds the 'reversed' tag, so it is low on purpose.
+  // 3. Flag low-confidence pages for review, except reversed decisions (lib/wiki-low-confidence.ts)
   const lowConfPages = await db.select({ id: wikiPages.id, title: wikiPages.title, confidence: wikiPages.confidence })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
-      lt(wikiPages.confidence, 0.5),
-      sql`NOT COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`,
+      lowConfidencePageSql,
     ));
 
   for (const page of lowConfPages) {

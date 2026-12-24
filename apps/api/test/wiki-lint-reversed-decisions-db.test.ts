@@ -334,6 +334,21 @@ test('an old page gets each note once in 90 days and keeps its confidence and da
   });
 });
 
+test('Health check and Stats list what has a low confidence, not a decision that was reversed', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    await insertWikiPage(f, { title: 'Reversed', confidence: 0.2, tags: ['reversed'] });
+    const open = await insertWikiPage(f, { title: 'Active and unsure', confidence: 0.1, tags: null });
+    const fact = await insertWikiPage(f, { type: 'fact', title: 'A fact with that tag', confidence: 0.2, tags: ['reversed'] });
+    const read = async (path: string) => (await f.app.request(`/api/wiki/${path}`)).json();
+    const [doctor, stats] = [await read('doctor'), await read('stats')];
+    assert.deepEqual(doctor.issues.low_confidence.map((page: any) => page.id), [open, fact]);
+    assert.equal(doctor.summary.low_confidence, 2);
+    assert.deepEqual(stats.needs_review.map((page: any) => page.id), [open, fact]);
+  });
+});
+
 test('notes that earlier versions wrote count, those of another workspace do not, and the log line says what was found', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (other) => {
     await withFixture(async (f) => {
