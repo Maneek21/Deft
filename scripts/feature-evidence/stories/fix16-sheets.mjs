@@ -15,6 +15,10 @@ export async function setup({ api }) {
   made.typed = await sheet(shared, 'Banners', LIST);
   made.days = await sheet(shared, 'Days', wide);
   made.closed = await sheet(await drive('For comments', 'comment'), 'Final list', LIST);
+  for (const theme of ['light', 'dark']) {
+    const id = await drive(`Set up, ${theme}`, 'edit');
+    made[theme] = { drive: id, sheet: await sheet(id, 'Set up', LIST) };
+  }
 }
 
 /** Keys as an input method sends them, with real composition events. */
@@ -186,6 +190,26 @@ export async function run({ open, photo, video, step, check, until, api, expect 
       await shows(one, `${column}3`, theme === 'light' ? '1' : '');
     });
     await photo(one, 'The column became a pick-list while a word was typed');
+
+    // The right to edit goes while a word is typed.
+    const typist = await open('member', { theme });
+    await ready(typist, made[theme].sheet);
+    await cell(typist, 'C2').click();
+    await (await inputMethod(typist)).compose('ㅎ', '하', '한');
+    await shows(typist, 'C2', '한');
+    await api('admin', 'PATCH', `/api/drives/${made[theme].drive}`, { default_role: 'view' });
+    await check(`Someone who may no longer edit sees the saved cell, and their word in the message, ${theme}`, async () => {
+      await typist.getByText('You can no longer edit this sheet, so your text was not saved: “한”').waitFor();
+      await shows(typist, 'C2', 'Needs power');
+      await until(async () => await typist.locator('[data-sheet-formula-input]').getAttribute('placeholder') === 'Read-only', 'the formula bar is read-only');
+      return !Object.values((await saved(made[theme].sheet)).snapshot.cells).includes('한');
+    });
+    await check(`The message is still there when the page has connected again, ${theme}`, async () => {
+      await typist.getByText('Reconnecting…').waitFor({ state: 'hidden' });
+      await typist.getByText('Connecting…').waitFor({ state: 'hidden' });
+      await typist.getByText('so your text was not saved: “한”').waitFor();
+    });
+    await photo(typist, 'The right to edit went while a word was typed');
   }
 
   const reader = await open('member2');
