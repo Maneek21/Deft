@@ -25,7 +25,9 @@ import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { DriveTrashList } from '@/components/drive/drive-trash-list';
 import { DriveUploadButton } from '@/components/drive/drive-upload';
 import { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
-import { applyCellBatchToYDoc, applyCellBatchToYDocIfUnchanged, deleteColsInYDoc, deleteRowsInYDoc } from '@/components/sheets/use-sheet-model';
+import {
+  applyCellBatchToYDoc, applyCellBatchToYDocIfUnchanged, cutCellsInYDoc, deleteColsInYDoc, deleteRowsInYDoc, LOCAL_UNDO_ORIGIN, takeCutBackInYDoc, type CutStep,
+} from '@/components/sheets/use-sheet-model';
 import { membersKey } from '@/components/documents/document-keys';
 import { AuthContext } from '@/lib/auth-context';
 import { driveMembersKey } from '@/lib/drive-actions';
@@ -1444,70 +1446,223 @@ test('cells of deleted rows do not count towards the limit of filled cells', () 
   ydoc.destroy();
 });
 
-test('after a cut that was put back, undo and redo go on as if there had been no cut', async (t) => {
+test('a cut is taken back while it is the last change and its cells are untouched, and otherwise nothing changes', async (t) => {
   const { snapshot, ydoc, at } = sheet();
-  applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[1]!, snapshot.cols[0]!)]: 'Water' }, 'seed');
+  const water = cellKey(snapshot.rows[1]!, snapshot.cols[0]!);
+  applyCellBatchToYDoc(ydoc, { [water]: 'Water' }, 'seed');
   const button = (page: { doc: Document }, name: string) => page.doc.querySelector<HTMLButtonElement>(`button[aria-label^="${name}"]`)!;
-  const clipboard: Clipboard = { text: '' };
-  await mounted(t, editor(ydoc), clipboard, async (page) => {
-    const refusedPaste = async () => {
+  await mounted(t, editor(ydoc), { text: '' }, async (page) => {
+    const refusedPaste = async (end: RegExp) => {
+      const before = grid(ydoc);
       await page.pick('3:2');
       await page.press('Paste');
-      assert.match(said(page), /back in their place/);
+      assert.match(said(page), end);
+      if (end === kept) assert.deepEqual(grid(ydoc), before);
     };
+    const back = /The cut cells are back in their place\./;
+    const kept = /The cut cells are still on the clipboard\./;
     const write = async (cell: string, value: string) => {
       await page.pick(cell);
       await page.type(value);
       await page.click('button[aria-label="Commit edit"]');
     };
+    const undo = () => page.click('button[aria-label^="Undo"]');
+    const redo = () => page.click('button[aria-label^="Redo"]');
     // Sorted, so that a paste of two rows on the last one is refused.
     await page.click('button[aria-label^="Column B"]');
     await page.click('[role="dialog"] button', 'A → Z');
     const cutTwo = async () => { await page.pick('0:0'); await page.press('Select range'); await page.pick('1:0'); await page.press('Cut'); };
 
     await cutTwo();
-    await refusedPaste();
+    await refusedPaste(back);
     assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
     assert.equal(button(page, 'Undo').disabled, true, 'an untouched sheet has nothing to undo');
-    assert.equal(button(page, 'Redo').disabled, true);
+    // What can be redone is the cut.
+    await redo();
+    assert.deepEqual([at(0, 0), at(1, 0)], [null, null]);
+    await undo();
 
     // The last change is the one that filled a cut cell.
     await write('1:0', 'Milk');
     await cutTwo();
-    assert.equal(at(1, 0), null);
-    await refusedPaste();
-    assert.equal(at(1, 0), 'Milk');
-    await page.click('button[aria-label^="Undo"]');
+    await refusedPaste(back);
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Milk']);
+    await undo();
     assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
     assert.equal(button(page, 'Undo').disabled, true);
 
-    // What could be redone before the cut still can.
-    await cutTwo();
-    await refusedPaste();
-    await page.click('button[aria-label^="Redo"]');
-    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Milk']);
-    assert.equal(button(page, 'Redo').disabled, true);
-
-    // A change made between the cut and the paste stays a step of its own.
+    // Another change came after the cut: every step stays, and undo goes through them one by one.
     await cutTwo();
     await write('2:2', 'Honey');
-    await refusedPaste();
-    assert.deepEqual([at(0, 0), at(1, 0), at(2, 2)], ['Tea', 'Milk', 'Honey']);
-    await page.click('button[aria-label^="Undo"]');
-    assert.deepEqual([at(0, 0), at(1, 0), at(2, 2)], ['Tea', 'Milk', null]);
-    await page.click('button[aria-label^="Undo"]');
+    await refusedPaste(kept);
+    await undo();
+    assert.deepEqual([at(0, 0), at(1, 0), at(2, 2)], [null, null, null]);
+    await undo();
     assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
     assert.equal(button(page, 'Undo').disabled, true);
 
-    // A cut that nobody takes back is undone and redone as ever.
-    await page.pick('0:0');
-    await page.press('Cut');
-    await page.click('button[aria-label^="Undo"]');
-    assert.equal(at(0, 0), 'Tea');
-    await page.click('button[aria-label^="Redo"]');
-    assert.equal(at(0, 0), null);
+    // The cut was undone and redone meanwhile: undo and redo still work after the refused paste.
+    await write('1:0', 'Milk');
+    await cutTwo();
+    await undo();
+    await redo();
+    await refusedPaste(kept);
+    await undo();
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Milk']);
+    await undo();
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
+
+    // Somebody else filled a cut cell and emptied it again: it stays empty.
+    await cutTwo();
+    await act(async () => {
+      applyCellBatchToYDoc(ydoc, { [water]: 'Theirs' }, 'remote');
+      applyCellBatchToYDoc(ydoc, { [water]: null }, 'remote');
+    });
+    await refusedPaste(kept);
+    assert.deepEqual([at(0, 0), at(1, 0)], [null, null]);
   });
   ydoc.destroy();
+});
+
+test('300 random orders of changes by two people, with cuts, undo, redo and refused pastes, change only what each step names', () => {
+  const COUNT = 300;
+  let taken = 0;
+  let kept = 0;
+  let compared = 0;
+  let left = 0;
+  for (let seed = 1; seed <= COUNT; seed += 1) {
+    let state = seed;
+    const random = (below: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return Math.floor((state / 2 ** 32) * below);
+    };
+    const { snapshot, ydoc } = sheet();
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+    ydoc.on('update', (update: Uint8Array, origin: unknown) => { if (origin !== 'synced') Y.applyUpdate(other, update, 'synced'); });
+    other.on('update', (update: Uint8Array, origin: unknown) => { if (origin !== 'synced') Y.applyUpdate(ydoc, update, 'synced'); });
+    // As the sheet itself makes it.
+    const um = new Y.UndoManager([
+      ...[SHEET_YDOC_KEYS.meta, SHEET_YDOC_KEYS.deletedRows, SHEET_YDOC_KEYS.deletedCols, SHEET_YDOC_KEYS.colMeta, SHEET_YDOC_KEYS.cells].map((name) => ydoc.getMap(name)),
+      ydoc.getArray(SHEET_YDOC_KEYS.rows), ydoc.getArray(SHEET_YDOC_KEYS.cols),
+    ], { trackedOrigins: new Set([LOCAL_UNDO_ORIGIN]) });
+    const read = (doc = ydoc) => {
+      const { rows, cells } = yDocToSnapshot(doc);
+      return new Map(rows.flatMap((row) => snapshot.cols.map((col) => [cellKey(row, col), cells[cellKey(row, col)] ?? null] as const)));
+    };
+    const start = read();
+    const theirs = new Set<string>(); // cells the other person wrote to
+    const theirText = new Map<string, unknown>(); // what stands there from them, until this person writes over it
+    // Yjs does not bring back what a cell held before it was cleared, filled and emptied by undo, once a new change has
+    // ended the redo steps. Such cells are left out of the last comparison.
+    const emptiedByUndo = new Set<string>();
+    const given = new Set<string>();
+    const inStep = new Set<string>();
+    let cut: CutStep | null = null;
+    let held: Record<string, string | number | boolean | null> = {};
+    let untouched = false; // nothing at all happened since the cut
+    let cutCellWritten = false;
+    const story: string[] = [];
+    const say = (what: string) => `seed ${seed}: ${[...story, what].join(', ')}`;
+
+    for (let step = 0; step < 16; step += 1) {
+      const before = read();
+      const keys = [...before.keys()];
+      const key = keys[random(keys.length)]!;
+      const kind = random(12);
+      // Changes made one after the other quickly are one undo step. Yjs does not bring back what a cell held before such a
+      // step when the step filled and emptied the cell, so no step here writes to a cell twice.
+      if (random(2) || inStep.has(key)) { um.stopCapturing(); inStep.clear(); }
+      inStep.add(key);
+      let may = new Set<string>();
+      const mine = (values: Record<string, string | null>) => {
+        may = new Set(Object.keys(values));
+        const was = Object.fromEntries(Object.keys(values).map((k) => [k, before.get(k)!]));
+        assert.equal(applyCellBatchToYDocIfUnchanged(ydoc, values, was).ok, true);
+        for (const k of may) theirText.delete(k);
+        // Clearing a blank cell writes nothing.
+        if (Object.entries(values).some(([k, value]) => k in held && (value !== null || was[k] !== null))) cutCellWritten = true;
+        untouched = false;
+      };
+      const theirsNow = (value: string | null) => {
+        may.add(key);
+        applyCellBatchToYDoc(other, { [key]: value }, 'typed');
+        theirs.add(key);
+        if (value === null) theirText.delete(key); else theirText.set(key, value);
+        if (key in held && (value !== null || before.get(key) !== null)) cutCellWritten = true;
+        untouched = false;
+      };
+      if (kind <= 1) { story.push(`write ${keys.indexOf(key)}`); mine({ [key]: `mine ${step}` }); }
+      else if (kind === 2) { story.push(`clear ${keys.indexOf(key)}`); mine({ [key]: null }); }
+      else if (kind === 3) { story.push(`their write ${keys.indexOf(key)}`); theirsNow(`theirs ${step}`); }
+      else if (kind === 4) { story.push(`their clear ${keys.indexOf(key)}`); theirsNow(null); }
+      else if (kind === 5 && before.size > 6) {
+        story.push(`their row ${keys.indexOf(key)}`);
+        const row = key.split(':')[0]!;
+        assert.equal(deleteRowsInYDoc(other, [row], 'typed').ok, true);
+        for (const k of keys) if (k.startsWith(`${row}:`)) { may.add(k); theirs.add(k); theirText.delete(k); if (k in held) cutCellWritten = true; }
+        untouched = false;
+      } else if (kind === 6 || kind === 5) {
+        const second = keys[random(keys.length)]!;
+        story.push(`cut ${keys.indexOf(key)} ${keys.indexOf(second)}`);
+        cut?.stop();
+        held = { [key]: before.get(key)!, [second]: before.get(second)! };
+        may = new Set([key, second]);
+        const result = cutCellsInYDoc(ydoc, um, held);
+        assert.equal(result.res.ok, true);
+        cut = result.cut;
+        assert.equal(cut !== null, Object.values(held).some((value) => value !== null), say('a step for text only'));
+        for (const k of may) theirText.delete(k);
+        untouched = true;
+        cutCellWritten = false;
+      } else if (kind === 7 || kind === 8) {
+        story.push(kind === 7 ? 'undo' : 'redo');
+        const step = kind === 7 ? um.undo() : um.redo();
+        // Undo and redo change this person's own cells. What the other person wrote stands.
+        may = new Set(keys.filter((k) => !theirText.has(k)));
+        if (step) {
+          untouched = false;
+          if (Object.keys(held).some((k) => read().get(k) !== before.get(k))) cutCellWritten = true;
+        }
+      } else if (cut) {
+        story.push('refused paste');
+        const back = takeCutBackInYDoc(ydoc, um, cut);
+        const now = read();
+        if (untouched) assert.equal(back, true, say('a cut nobody touched is taken back'));
+        if (cutCellWritten) assert.equal(back, false, say('a cell written to since stays as it is'));
+        if (back) {
+          may = new Set(Object.keys(held));
+          for (const [k, value] of Object.entries(held)) assert.equal(now.get(k), value, say(`cell ${keys.indexOf(k)} has its text again`));
+          taken += 1;
+        } else kept += 1;
+        cut = null;
+        held = {};
+      }
+      const after = read();
+      if (kind === 7 || kind === 8) {
+        for (const [k, value] of after) if (value === null && before.get(k) !== null) emptiedByUndo.add(k); else if (value !== null) emptiedByUndo.delete(k);
+      } else if (um.redoStack.length === 0) {
+        for (const k of emptiedByUndo) given.add(k);
+        emptiedByUndo.clear();
+      }
+      for (const [k, value] of after) if (!may.has(k)) assert.equal(value, before.get(k), say(`cell ${keys.indexOf(k)} was not part of the last step`));
+      assert.deepEqual(read(other), after, say('both have the same sheet'));
+    }
+
+    // Text of theirs that was cut or written over comes back too; only cells they never wrote to are compared.
+    while (um.undoStack.length > 0) um.undo();
+    for (const [k, value] of read()) {
+      if (theirs.has(k)) continue;
+      if (given.has(k) && start.get(k) !== null) { left += 1; continue; }
+      assert.equal(value, start.get(k), say(`everything undone, cell ${k}`));
+      compared += 1;
+    }
+    um.destroy();
+    ydoc.destroy();
+    other.destroy();
+  }
+  assert.ok(taken >= 40 && kept >= 20, `both ends of a refused paste were tried: ${taken} and ${kept}`);
+  assert.ok(left * 50 < compared, `nearly every cell was compared: ${compared}, without ${left}`);
 });
 
 test('a new column is named by its place, not counting a deleted column that is still listed', async (t) => {
