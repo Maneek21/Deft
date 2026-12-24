@@ -6,9 +6,10 @@ export const hosted = false;
 const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
 const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
-const DUPLICATE = 'Duplicate Print the posters and move it to In progress';
+const COMMENT = 'Move Print the posters to In progress and comment on FAIR-1 "The paper is here"';
 const NOWHERE = 'Post a summary in #general and post a summary in #nowhere';
-const RENAME = 'Rename FAIR-1 to "Print the large posters" and create a task to notify support';
+const NEW_TASK = 'Set FAIR-1 to p1 and create a task to notify support';
+const UNLINK = 'Remove the dependency between FAIR-1 and FAIR-2 and set FAIR-1 to p1';
 const REMINDER = 'Remind me to post the announcement in #general tomorrow';
 const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 
@@ -19,8 +20,9 @@ const ANSWERS = [
   [THREE, [priority]],
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
   [`Move ${BADGES} to In progress`, [review]],
-  [DUPLICATE, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
-  [RENAME, [{ name: 'create_task', arguments: { title: 'Notify support', project_name: 'Autumn fair' } }]],
+  [COMMENT, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
+  [UNLINK, [{ name: 'remove_dependency', arguments: { source_task_identifier: 'FAIR-1', target_task_identifier: 'FAIR-2', type: 'blocks' } }, { name: 'set_priority', arguments: { task_identifier: 'FAIR-1', priority: 'p1' } }]],
+  [NEW_TASK, [{ name: 'create_task', arguments: { title: 'Notify support', project_name: 'Autumn fair' } }]],
   [NOWHERE, [{ name: 'post_message', arguments: { space_name: 'general', content: 'The badges are next.' } }, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
   [REMINDER, [{ name: 'create_reminder', arguments: { content: 'Post the announcement in #general', remind_at: new Date(Date.now() + 86_400_000).toISOString() } }]],
   [`Comment on ${LONG}`, [{ name: 'comment_on_task', arguments: { task_identifier: 'FAIR-7', content: 'Leo has the last twelve forms.' } }]],
@@ -124,10 +126,10 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   // One card does not answer for two steps, the reason of a refusal stays, and the words of a reminder are no steps.
   const nadia = await open('owner');
   await nadia.goto(room('owner'));
-  await ask(nadia, DUPLICATE);
+  await ask(nadia, COMMENT);
   await check('The step that the card does not answer for is named', async () => {
     await named(nadia, 'Defty wants to move FAIR-1 "Print the posters"');
-    for (const words of ['I may have missed this:', 'Duplicate Print the posters', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+    for (const words of ['I may have missed this:', 'comment on FAIR-1 "The paper is here"', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
   await photo(nadia, 'One card, one step');
   await ask(nadia, NOWHERE);
@@ -136,12 +138,19 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     for (const words of ['This step is not on a card yet:', 'post a summary in #nowhere', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
   await photo(nadia, 'A refused step beside a card of its kind');
-  await ask(nadia, RENAME);
-  await check('The card of a new task does not answer for the new title of another', async () => {
+  await ask(nadia, NEW_TASK);
+  await check('The card of a new task does not answer for a step on another one', async () => {
     await card(nadia).getByText(/^Defty wants to create a task/).waitFor();
-    for (const words of ['I may have missed this:', 'Rename FAIR-1 to "Print the large posters"', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+    for (const words of ['I may have missed this:', 'Set FAIR-1 to p1', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
   await photo(nadia, 'A new task beside a step on another one');
+  await ask(nadia, UNLINK);
+  await check('Both steps have their card, and nothing is added', async () => {
+    await nadia.getByText('Defty wants to unlink FAIR-1 "Print the posters" and FAIR-2 "Order the name badges"', { exact: true }).last().waitFor();
+    await nadia.getByText('Defty wants to set the priority of FAIR-1 "Print the posters"', { exact: true }).last().waitFor();
+    return await nadia.getByText('Remove the dependency between FAIR-1 and FAIR-2', { exact: true }).count() === 0;
+  });
+  await photo(nadia, 'Two steps, two cards');
   await ask(nadia, REMINDER);
   await check('A reminder gets its card, and nothing is said about its words', async () => {
     await card(nadia).getByText(/^Defty wants to set a reminder/).waitFor();
