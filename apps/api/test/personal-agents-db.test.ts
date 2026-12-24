@@ -475,6 +475,35 @@ test('on does not wait longer than that for something another request holds', op
   assert.equal((await pressOn(admin)).status, 200);
 });
 
+test('no wait on the way to on is given more than what is left of the 20 seconds', options, async () => {
+  await offWithWork();
+  const { default: pg } = await import('pg');
+  const [query, now] = [pg.Client.prototype.query, Date.now];
+  let ahead = 0, waits = 0;
+  const allowed = new Map<object, number>(), tooLong: string[] = [];
+  Date.now = () => now() + ahead;
+  const until = now() + 20_000;
+  pg.Client.prototype.query = function (this: object, ...args: unknown[]) {
+    const said = args[0] as { text?: string; values?: unknown[] } | string;
+    const text = (typeof said === 'string' ? said : said?.text ?? '').toLowerCase();
+    if (text === 'begin') allowed.delete(this);
+    if (text.includes("'lock_timeout'")) allowed.set(this, Number(((args[1] as unknown[] | undefined) ?? (said as { values?: unknown[] }).values)![0]));
+    // Each wait takes two seconds, or as long as it may.
+    if (allowed.has(this) && /pg_advisory_xact_lock|\bfor (no key )?update|\bfor share/.test(text)) {
+      waits += 1;
+      const left = Math.max(1, until - Date.now());
+      if (allowed.get(this)! > left + 500) tooLong.push(`${allowed.get(this)} of ${Math.round(left)} ms: ${text.slice(0, 80)}`);
+      ahead += Math.min(2_000, allowed.get(this)!);
+    }
+    return (query as (...all: unknown[]) => unknown).apply(this, args);
+  } as never;
+  try { await pressOn(admin); } finally { pg.Client.prototype.query = query; Date.now = now; }
+  assert.ok(waits > 8, `${waits} waits`);
+  assert.deepEqual(tooLong, []);
+  assert.ok(ahead <= 20_100, `${ahead} ms of waiting`);
+  assert.equal((await pressOn(admin)).status, 200);
+});
+
 test('two admins and a sweep at the same moment leave nothing old and nothing stuck, 20 times', options, async () => {
   const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
   const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
