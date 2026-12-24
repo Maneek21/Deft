@@ -84,10 +84,6 @@ jobs:
             if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
           done
           echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
-      - name: Lock files
-        run: |
-          ./gradlew -q :app:testDebugUnitTest :app:lintRelease :app:assemble :uitest:assembleDebug --write-locks > /dev/null
-          for file in app/gradle.lockfile uitest/gradle.lockfile; do echo "=== $file"; cat "$file"; done
       - name: Count
         if: always()
         run: |
@@ -203,8 +199,11 @@ jobs:
         with: { name: ios-built }
       - name: Database and the built Deft
         run: |
-          brew install --quiet postgresql@17 pgvector
-          export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
+          brew install --quiet pgvector
+          # The Postgres this pgvector was built for.
+          postgres=$(ls "$(brew --prefix pgvector)/share" | grep '^postgresql@' | sort -V | tail -1)
+          brew install --quiet "$postgres"
+          export PATH="$(brew --prefix "$postgres")/bin:$PATH"
           initdb -D "$RUNNER_TEMP/pg" -U postgres --auth=trust > /dev/null
           pg_ctl -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
           createdb -U postgres -h localhost deft_phone
