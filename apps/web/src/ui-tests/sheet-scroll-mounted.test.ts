@@ -199,8 +199,11 @@ test('scrolling is free on a narrow screen, by touch', async (t) => {
   const { page, cell, place, selected, settle } = await open(t, SHEET, { width: 390, height: 700 }, true);
   await cell('B5').tap();
   const session = await page.context().newCDPSession(page);
-  const swipe = async (xDistance: number, yDistance: number) => {
+  /** False once the edge is reached. */
+  const swipe = async (xDistance: number, yDistance: number, first: boolean) => {
     const was = await place();
+    const [before, end, least] = yDistance ? [was.top, was.maxTop, 100] : [was.left, was.maxLeft, 50];
+    if (!first && end - before < 1) return false;
     const send = (type: string, touchPoints: { x: number; y: number }[]) => session.send('Input.dispatchTouchEvent', { type, touchPoints });
     await send('touchStart', [{ x: 250, y: 500 }]);
     for (let step = 1; step <= 10; step += 1) await send('touchMove', [{ x: 250 + (xDistance * step) / 10, y: 500 + (yDistance * step) / 10 }]);
@@ -208,10 +211,13 @@ test('scrolling is free on a narrow screen, by touch', async (t) => {
     await settle();
     await settle();
     const now = await place();
-    assert.ok(yDistance ? now.top > was.top + 100 : now.left > was.left + 50, `moved on: ${JSON.stringify([was, now])}`);
+    const after = yDistance ? now.top : now.left;
+    // How far a swipe glides differs, so a later one may move less and end at the edge.
+    assert.ok(after > before + least || (!first && after > before && end - after < 1), `moved on: ${JSON.stringify([was, now])}`);
+    return end - after >= 1;
   };
-  for (let i = 0; i < 6; i += 1) await swipe(0, -250);
-  for (let i = 0; i < 6; i += 1) await swipe(-150, 0);
+  for (let i = 0, more = true; more && i < 6; i += 1) more = await swipe(0, -250, i === 0);
+  for (let i = 0, more = true; more && i < 6; i += 1) more = await swipe(-150, 0, i === 0);
   assert.equal(await selected(), 'B5');
 });
 
