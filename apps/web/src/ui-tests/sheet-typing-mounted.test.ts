@@ -724,11 +724,12 @@ const PICK_LIST = { type: 'select', options: [{ id: 'a', label: 'Open' }] };
 const setColumn = (page: any, col: number, meta: object) => page.evaluate(([c, m]: [number, object]) => (window as any).__setColumn(c, m), [col, meta]);
 /** No editor is open, B2 shows what is saved, and it is the chosen cell with the focus. */
 async function editIsOver({ page, cell, editor, bar, at, selected }: Awaited<ReturnType<typeof open>>) {
+  // An edit that ends without a message leaves nothing else to wait for before the page is drawn again.
+  await page.getByRole('button', { name: 'Commit edit' }).waitFor({ state: 'detached', timeout: 2000 });
   assert.equal(await page.getByLabel('Pick-list value').count(), 0);
   assert.equal(await editor.count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Commit edit' }).count(), 0);
   assert.deepEqual([await cell('B2').innerText(), await bar(), await at(1, 1), await selected()], ['Tea', 'Tea', 'Tea', 'B2']);
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1', null, { timeout: 2000 });
 }
 
 const WAYS: Array<[string, string, (sheet: Awaited<ReturnType<typeof open>>) => Promise<unknown>]> = [
@@ -761,6 +762,7 @@ test('an unchanged edit ends without a message when the column becomes a pick-li
   for (const start of [() => keyboard.press('F2'), () => page.getByLabel('Formula bar').click()]) {
     await cell('B2').click();
     await start();
+    await page.getByRole('button', { name: 'Commit edit' }).waitFor({ timeout: 2000 });
     await setColumn(page, 1, PICK_LIST);
     await editIsOver(sheet);
     assert.equal(await page.getByRole('alert').count(), 0);

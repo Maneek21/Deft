@@ -8,6 +8,7 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
+import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
@@ -791,6 +792,8 @@ function buildTargetClarificationMessage(warnings: string[]) {
 }
 
 const MAX_INLINE_APPROVAL_ACTIONS = 3;
+/** Which prepared write an action comes from. A spread keeps it, and JSON leaves it out. */
+const PREPARED = Symbol('prepared');
 const INLINE_STATUS_UPDATE_APPROVAL_TIER = 'quick' as const;
 
 function normalizePendingApprovalTier(action: any) {
@@ -2357,7 +2360,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // "could not create a valid approval card" clarification. Derive the same
     // stable key the action compiler would, so every module write survives to
     // the approval queue. No permission, consent, or tenant check is touched.
-    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions, requestMessageId);
+    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions.map((action, index) => ({ ...action, [PREPARED]: index })), requestMessageId);
     const enrichedPendingActions = wantsDiscussionTask
       ? enrichDiscussionTaskActions(pendingActionsWithStableKeys, discussionSourceMessages)
       : pendingActionsWithStableKeys;
@@ -2480,9 +2483,20 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // When a read was held to the readers and left something out, the reply
     // says so (#629), and that includes a document the shared-chat rule held
     // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
-    const agentReplyContent = withLeftOutLine(replyWithEdits,
+    const answeredContent = withLeftOutLine(replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
+    // A proposed write that was dropped here is named, unless one that is on a card or done has the same target. A card counts as the
+    // model wrote it and with its target resolved. Without any card the reply already asks for what is missing.
+    const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
+    const planned = doneAtOnce.flatMap((action: any) => action.action === 'create_plan' && Array.isArray(action.params?.steps)
+      ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
+    const prepared = new Set(pendingActions.map((action: any) => action[PREPARED]));
+    const surviving = [...pendingActions, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
+    const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));
+    // Over the limit, its own warning says how to go on.
+    const agentReplyContent = readOnlyRequest || inlineLimitExceeded || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
+      : withStepsNote(answeredContent, refusedWritesNote(dropped, pendingDraft?.request_text ?? content, askerApprovalTasks));
 
     const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.
