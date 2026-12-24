@@ -61,9 +61,11 @@ start_api() {
 
 case "${1:?prepare, network, start or sent}" in
   sent) # What Deft decided for each notification, in order.
-    psql "$DATABASE_URL" -At -F ' | ' -c "select to_char(d.created_at, 'HH24:MI:SS'), d.status, i.title, i.body, coalesce(d.last_error, '') ,
+    psql "$DATABASE_URL" -At -F ' | ' -c "select to_char(d.created_at, 'HH24:MI:SS'), d.status, i.title, i.body, coalesce(d.last_error, ''), i.state, i.version,
+      (select string_agg(to_char(e.created_at, 'HH24:MI:SS') || ' ' || e.event_type, ', ' order by e.created_at) from attention_events e where e.attention_item_id = i.id),
       (select n.metadata->>'shown_in_app_at' from notifications n where n.id = i.metadata->>'legacy_notification_id')
       from attention_deliveries d join attention_items i on i.id = d.attention_item_id order by d.created_at"
+    echo "What the pages changed on the server:"; grep -F '[page]' "$LOGS/helper.log" | grep -v socket.io | tail -40
     ;;
   prepare)
     pnpm db:push-full

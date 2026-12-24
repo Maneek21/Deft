@@ -31,6 +31,14 @@ final class JourneyTests: XCTestCase {
         connect("https://localhost:4443") // Its certificate is one nobody trusts.
         find(text(app, "localhost:4443 has no secure connection, so Deft did not open it."))
         picture("02b-certificate-not-trusted")
+        // The relay's certificate is one this simulator was told to trust. So the app gets there, and finds no Deft.
+        // A simulator that has only just started may take a moment to know it.
+        let there = text(app, "There is no Deft server at push.deft-phone.test")
+        for _ in 1...6 where !there.exists {
+            connect("https://push.deft-phone.test")
+            _ = there.waitForExistence(timeout: 20)
+        }
+        find(there)
     }
 
     func test02SignIn() {
@@ -352,6 +360,7 @@ final class JourneyTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
         for _ in 1...3 where !item.exists {
+            for _ in 1...3 where !icon.isHittable { phone.swipeLeft() } // It is on another page of icons.
             find(icon).press(forDuration: 1)
             // Held a little too long on a slow machine, the icons can be moved instead of a menu opening.
             if !item.waitForExistence(timeout: 5) { XCUIDevice.shared.press(.home) }

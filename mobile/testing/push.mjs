@@ -4,6 +4,7 @@ import { createServer as createHttp } from 'node:http';
 import { createServer as createHttp2 } from 'node:http2';
 import { createServer as createHttps } from 'node:https';
 import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { readConfig } from '../push-relay/src/config.ts';
 import { createRelay } from '../push-relay/src/relay.ts';
@@ -18,10 +19,20 @@ const text = (stream) => new Promise((resolve, reject) => {
   stream.on('end', () => resolve(Buffer.concat(parts).toString()));
   stream.on('error', reject);
 });
-const listen = (server, port, host) => new Promise((resolve, reject) => {
+const listenOnce = (server, port, host) => new Promise((resolve, reject) => {
   server.once('error', reject);
-  server.listen(port, host, () => resolve(server.address().port));
+  server.listen(port, host, () => { server.off('error', reject); resolve(server.address().port); });
 });
+/** On a machine that has only just started, something else can still hold a port for a moment. */
+async function listen(server, port, host) {
+  for (let tries = 1; ; tries += 1) {
+    try { return await listenOnce(server, port, host); } catch (error) {
+      if (error.code !== 'EADDRINUSE' || tries === 40) throw error;
+      if (tries === 1) console.log(`port ${port} is taken: ${spawnSync('sudo', ['lsof', '-nP', `-iTCP:${port}`]).stdout}`);
+      await new Promise((done) => { setTimeout(done, 1000); });
+    }
+  }
+}
 const signed = (token, key, options) => {
   const [head, claims, signature] = String(token).split('.');
   return Boolean(signature) && verify('sha256', Buffer.from(`${head}.${claims}`), { key, ...options }, Buffer.from(signature, 'base64url'));

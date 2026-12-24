@@ -190,6 +190,8 @@ const front = createServer(async (request, response) => {
     if (pathname.startsWith('/__test/')) return await testRoute(request, response, pathname);
     if (offline) return request.socket.destroy();
     const port = toApi(pathname) ? API : WEB;
+    // What the pages change on the server, with the time: the log says why Deft did or did not send something.
+    if (request.method !== 'GET' && request.method !== 'HEAD') console.log(`[page] ${new Date().toISOString().slice(11, 23)} ${request.method} ${pathname} from ${request.headers.referer ?? '?'}`);
     const headers = { ...request.headers };
     delete headers['accept-encoding'];
     const upstream = httpRequest({ host: '127.0.0.1', port, path: request.url, method: request.method, headers }, (answer) => {
