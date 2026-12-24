@@ -918,10 +918,13 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
     if (!space) return c.json(NOT_A_MEMBER, 403);
 
     // Only creator can remove members; an owner a guest from the general room
-    // when its creator is gone (lib/general-guests.ts).
-    const deleted = space.created_by === user.id
-      ? await removeSpaceMember(user.org_id, spaceId, userId)
-      : await removeSpaceMember(user.org_id, spaceId, userId, (tx) => ownerMayRemoveGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId }));
+    // when its creator is gone (lib/general-guests.ts). Anyone else is answered
+    // without a lock; the owner is asked about again under it.
+    const isCreator = space.created_by === user.id;
+    const ownerMay = (reader: Pick<typeof db, 'select'>) =>
+      ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
+    const mayTry = isCreator || (space.is_default && !space.is_archived && space.type === 'public' && await ownerMay(db));
+    const deleted = mayTry ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
     if (!deleted) {
       return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }
