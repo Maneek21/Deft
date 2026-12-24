@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useLinkToken } from '@/lib/use-link-token';
+import { postOrSay } from '@/lib/auth-request';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -34,24 +35,10 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
     }
 
     setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/api/auth/reset-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Reset failed');
-      }
-
-      setSuccess(true);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    const problem = await postOrSay(`${API_URL}/api/auth/reset-password`, { token, password }, (_status, said) => said ?? 'Reset failed');
+    if (problem) setError(problem);
+    else setSuccess(true);
+    setLoading(false);
   };
 
   if (token === undefined) {
