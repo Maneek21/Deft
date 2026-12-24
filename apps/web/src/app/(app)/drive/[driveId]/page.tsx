@@ -46,7 +46,7 @@ import {
   downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
 } from '@/lib/drive-files';
 
-type DriveDetail = { id: string; name: string; icon: string | null; kind: DriveListItem['kind']; system_key?: string | null; role: MemberRole | null };
+type DriveDetail = { id: string; name: string; icon: string | null; kind: DriveListItem['kind']; system_key?: string | null; is_mine?: boolean; role: MemberRole | null };
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 const TAB_LABEL: Record<DriveTab, string> = { documents: 'Documents', trash: 'Trash', members: 'Members' };

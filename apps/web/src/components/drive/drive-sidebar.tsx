@@ -128,7 +128,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           />
         )}
       </div>
-      {settingsOpen && <DriveSettingsDialog drive={drive} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <DriveSettingsDialog drive={drive} onClose={() => setSettingsOpen(false)} onRemoved={onNav} />}
       {open && (
         <div className="pl-3">
           {tree.error ? (

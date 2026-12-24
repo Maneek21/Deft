@@ -10,6 +10,7 @@ import { useSWRConfig } from 'swr';
 import { Trash2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { DRIVES_KEY, driveKey, driveWrite, type WriteOutcome } from '@/lib/drive-actions';
+import { FAVORITE_DOCUMENTS_KEY, FAVORITE_FILES_KEY, RECENT_DOCUMENTS_KEY, RECENT_FILES_KEY, SHARED_DOCUMENTS_KEY } from '@/lib/drive-home';
 import type { DriveListItem } from '@/lib/drive-tree';
 import ConfirmDialog from '../confirm-dialog';
 import { AppDialog } from '../overlay-primitives';
@@ -17,7 +18,12 @@ import { useToast } from '../toast';
 
 export type DriveSettingsTarget = Pick<DriveListItem, 'id' | 'name' | 'kind'> & { system_key?: string | null; is_mine?: boolean };
 
-export function DriveSettingsDialog({ drive, onClose }: { drive: DriveSettingsTarget; onClose: () => void }) {
+/** Drive home's lists of what is in the drives (lib/drive-home.ts). */
+const HOME_KEYS = [FAVORITE_DOCUMENTS_KEY, RECENT_DOCUMENTS_KEY, SHARED_DOCUMENTS_KEY, FAVORITE_FILES_KEY, RECENT_FILES_KEY];
+type HomeRows = { documents?: Array<{ drive_id: string }>; files?: Array<{ drive_id: string }> };
+
+/** `onRemoved`: the drive was deleted. */
+export function DriveSettingsDialog({ drive, onClose, onRemoved }: { drive: DriveSettingsTarget; onClose: () => void; onRemoved?: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
   const toast = useToast();
@@ -61,8 +67,13 @@ export function DriveSettingsDialog({ drive, onClose }: { drive: DriveSettingsTa
     toast({ message: `“${drive.name}” is deleted` });
     if (pathname === `/drive/${drive.id}`) router.replace('/drive');
     void refresh();
+    // What was in it leaves Drive home and Favourites at once; the lists are read again as well.
+    const others = <T extends { drive_id: string }>(rows: T[]) => rows.filter((row) => row.drive_id !== drive.id);
+    void mutate<HomeRows>((key) => typeof key === 'string' && HOME_KEYS.some((home) => key.endsWith(home)),
+      (now) => now && { ...now, ...(now.documents && { documents: others(now.documents) }), ...(now.files && { files: others(now.files) }) });
+    onRemoved?.();
   });
-  const canSave = !busy && name.trim() !== '' && name !== drive.name;
+  const canSave = !busy && name.trim() !== '' && name.trim() !== drive.name.trim();
 
   return (
     <>

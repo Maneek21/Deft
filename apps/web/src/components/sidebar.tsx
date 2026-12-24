@@ -566,7 +566,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
         ))}
       </div>
 
-      {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} />}
+      {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} onRemoved={onNav} />}
       {createProjectOpen && typeof document !== 'undefined' && createPortal(
         <CreateProjectModal
           onClose={() => setCreateProjectOpen(false)}

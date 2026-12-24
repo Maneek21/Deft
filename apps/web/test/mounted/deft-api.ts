@@ -17,10 +17,11 @@ import {
 
 type Route = { status?: number; body: unknown };
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(headers),
     json: async () => body,
     text: async () => JSON.stringify(body),
   } as Response;
@@ -58,8 +59,8 @@ async function call(method: string, path: string): Promise<Response> {
   // and release it later. 'network-error' models a failed fetch.
   const override = typeof window !== 'undefined' ? await window.__deftApiOverride?.(method, bare, path) : undefined;
   if (override === 'network-error') throw new TypeError('Failed to fetch');
-  const found = override ?? route(bare, method);
-  return jsonResponse(found.body, found.status ?? 200);
+  const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);
+  return jsonResponse(found.body, found.status ?? 200, found.headers);
 }
 
 export const api = {
