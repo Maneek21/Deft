@@ -208,4 +208,38 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     assert.ok(updated.has(cellKey(snap.rows[3]!, colId)));
     assert.equal(ev.getComputed(cellKey(snap.rows[3]!, colId)).d, '$60.00');
   });
+
+  it('says that incremental values match a full evaluation only while the step limit cannot be reached', () => {
+    const snap = createEmptySnapshot(30, 4);
+    const at = (r: number, c: number) => cellKey(snap.rows[r % 30]!, snap.cols[c % 4]!);
+    for (let r = 0; r < 30; r += 1) snap.cells[at(r, 0)] = r;
+    const ev = new SheetEvaluator(snap);
+    assert.equal(ev.matchesFullEvaluation(), false);
+    ev.evaluateAll();
+    assert.equal(ev.matchesFullEvaluation(), true);
+    const limited = (maxSteps: number) => Object.values(evaluateSheet(snap, { maxSteps }).values).some((v) => v.d === '#LIMIT!');
+    let seed = 7;
+    const pick = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    for (let i = 0; i < 150; i += 1) {
+      const range = `#{${at(pick(30), pick(4))}}:#{${at(pick(30), pick(4))}}`;
+      const key = at(pick(30), pick(4));
+      const value = [`=SUM(${range})`, `=IF(#{${at(pick(30), 0)}}>9, MAX(${range}), COUNT(${range}))`, `=#{${at(pick(30), pick(4))}}+1`, pick(20), null][pick(5)]!;
+      if (value === null) delete snap.cells[key];
+      else snap.cells[key] = value;
+      ev.applyCellChanges({ [key]: value });
+      // The fewest steps a full evaluation gets by with.
+      let [low, high] = [0, SHEET_LIMITS.maxEvalSteps];
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (limited(middle)) low = middle + 1;
+        else high = middle;
+      }
+      assert.equal(ev.matchesFullEvaluation(low - 1), false, `step ${i}`);
+    }
+    ev.applyCellChanges({ [at(0, 0)]: 5 }, { maxSteps: 1 });
+    ev.applyCellChanges({ [at(29, 0)]: `=#{${at(0, 0)}}+1` }, { maxSteps: 1 });
+    assert.equal(ev.matchesFullEvaluation(), false);
+    ev.evaluateAll();
+    assert.equal(ev.matchesFullEvaluation(), true);
+  });
 });

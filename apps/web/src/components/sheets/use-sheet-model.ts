@@ -36,6 +36,7 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
+import { LiveSheetValues } from '@/lib/sheet-live-values';
 import { SHEET_SORT_STATE_MAX_CHARS, sheetStateFingerprint, whenEditsAcknowledged } from '@/lib/sheet-sort-fence';
 import {
   clampSelectionToView,
@@ -435,7 +436,6 @@ export function useSheetModel(args: {
 }): SheetModel {
   const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor } = args;
 
-  const evaluatorRef = useRef<SheetEvaluator | null>(null);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
   const lastCutRef = useRef<CutStep | null>(null);
 
@@ -485,14 +485,11 @@ export function useSheetModel(args: {
   useEffect(() => {
     if (!ydoc) return;
 
-    const rebuildFromDoc = (remote: boolean) => {
+    const live = new LiveSheetValues(ydoc);
+    const rebuildFromDoc = (remote: boolean, change?: Y.Transaction) => {
       try {
-        const nextSnap = yDocToSnapshot(ydoc);
-        const ev = evaluatorRef.current ?? new SheetEvaluator();
-        evaluatorRef.current = ev;
-        ev.loadSnapshot(nextSnap);
-        const nextComputed = ev.evaluateAll();
-        setView((prev) => updateView(prev, { snapshot: nextSnap, computed: nextComputed }, remote));
+        const values = live.read(change);
+        setView((prev) => updateView(prev, values, remote));
         const metaMap = ydoc.getMap('deft_meta');
         setSizeWarning(metaMap.get('size_warning') === true);
       } catch {
@@ -524,7 +521,7 @@ export function useSheetModel(args: {
     um.on('stack-item-popped', syncUndoFlags);
     syncUndoFlags();
 
-    const onUpdate = (_update: Uint8Array, origin: unknown) => rebuildFromDoc(origin !== LOCAL_UNDO_ORIGIN && origin !== um);
+    const onUpdate = (_update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction) => rebuildFromDoc(origin !== LOCAL_UNDO_ORIGIN && origin !== um, change);
     ydoc.on('update', onUpdate);
 
     return () => {
