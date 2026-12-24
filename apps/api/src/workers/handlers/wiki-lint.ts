@@ -1,6 +1,7 @@
 import { logId, logNumber } from '../../lib/log-metadata.js';
 // Handler: wiki-lint — daily health check for wiki pages
-// Detects orphaned pages, stale content, low-confidence entries, and contradictions.
+// Notes orphaned pages, stale content, low-confidence entries, and contradictions in
+// wiki_ops_log for review. It never changes or removes a page.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog } from '@deft/db/schema';
@@ -18,7 +19,6 @@ export async function handleWikiLint(job: JobData): Promise<void> {
 
   let totalOrphaned = 0;
   let totalStale = 0;
-  let totalDecayed = 0;
   let totalLowConfidence = 0;
   let totalContradictions = 0;
 
@@ -27,7 +27,6 @@ export async function handleWikiLint(job: JobData): Promise<void> {
       const results = await lintOrg(org_id);
       totalOrphaned += results.orphaned;
       totalStale += results.stale;
-      totalDecayed += results.decayed;
       totalLowConfidence += results.lowConfidence;
       totalContradictions += results.contradictions;
     } catch (err) {
@@ -35,19 +34,17 @@ export async function handleWikiLint(job: JobData): Promise<void> {
     }
   }
 
-  console.log(`[wiki-lint] Complete — orphaned: ${logNumber(totalOrphaned)}, stale: ${logNumber(totalStale)}, decayed: ${logNumber(totalDecayed)}, low-confidence: ${logNumber(totalLowConfidence)}, contradictions: ${logNumber(totalContradictions)}`);
+  console.log(`[wiki-lint] Complete — orphaned: ${logNumber(totalOrphaned)}, stale: ${logNumber(totalStale)}, low-confidence: ${logNumber(totalLowConfidence)}, contradictions: ${logNumber(totalContradictions)}`);
 }
 
 async function lintOrg(orgId: string): Promise<{
   orphaned: number;
   stale: number;
-  decayed: number;
   lowConfidence: number;
   contradictions: number;
 }> {
   let orphaned = 0;
   let stale = 0;
-  let decayed = 0;
   let lowConfidence = 0;
   let contradictions = 0;
 
@@ -82,7 +79,8 @@ async function lintOrg(orgId: string): Promise<{
     }
   }
 
-  // 2. Find stale pages — not updated in 90+ days AND confidence < 0.7
+  // 2. Find stale pages — not updated in 90+ days AND confidence < 0.7.
+  // A page stays stale until somebody edits it, so it is noted once in 90 days, not every night.
   const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   const stalePages = await db.select({ id: wikiPages.id, title: wikiPages.title, confidence: wikiPages.confidence })
     .from(wikiPages)
@@ -91,66 +89,38 @@ async function lintOrg(orgId: string): Promise<{
       eq(wikiPages.is_deleted, false),
       lt(wikiPages.updated_at, ninetyDaysAgo),
       lt(wikiPages.confidence, 0.7),
+      // NOT IN reads the log once; as NOT EXISTS it may be joined page by page
+      sql`${wikiPages.id} NOT IN (
+        SELECT noted.page_id FROM wiki_ops_log noted
+        WHERE noted.org_id = ${orgId} AND noted.page_id IS NOT NULL
+          AND noted.operation = 'lint' AND noted.details->>'issue' = 'stale'
+          AND noted.created_at > NOW() - INTERVAL '90 days'
+      )`,
     ));
 
   for (const page of stalePages) {
     stale++;
-    // Reduce confidence by 0.1
-    const newConfidence = Math.max(0, page.confidence - 0.1);
-    await db.update(wikiPages)
-      .set({ confidence: newConfidence })
-      .where(eq(wikiPages.id, page.id));
-
     await db.insert(wikiOpsLog).values({
       org_id: orgId,
       operation: 'lint',
       page_id: page.id,
       details: {
         issue: 'stale',
-        message: `Page "${page.title}" is stale (90+ days, confidence ${page.confidence} → ${newConfidence})`,
+        message: `Page "${page.title}" is stale (not updated in 90+ days, confidence ${page.confidence})`,
       },
       performed_by: 'system',
     });
   }
 
-  // 3. Decay — soft-delete pages with confidence < 0.3, skipping reversed decisions
-  // (reversing a decision sets confidence=0.2 and adds the 'reversed' tag; reversed
-  // decisions should remain visible and marked reversed rather than vanishing on lint).
-  const decayedPages = await db.select({ id: wikiPages.id, title: wikiPages.title })
-    .from(wikiPages)
-    .where(and(
-      eq(wikiPages.org_id, orgId),
-      eq(wikiPages.is_deleted, false),
-      lt(wikiPages.confidence, 0.3),
-      sql`NOT COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`,
-    ));
-
-  for (const page of decayedPages) {
-    decayed++;
-    await db.update(wikiPages)
-      .set({ is_deleted: true })
-      .where(eq(wikiPages.id, page.id));
-
-    await db.insert(wikiOpsLog).values({
-      org_id: orgId,
-      operation: 'lint',
-      page_id: page.id,
-      details: {
-        issue: 'decayed',
-        message: `Page "${page.title}" soft-deleted due to confidence below 0.3`,
-      },
-      performed_by: 'system',
-    });
-  }
-
-  // 4. Flag low-confidence pages (0.3 - 0.5) for review
+  // 3. Flag low-confidence pages (< 0.5) for review, except reversed decisions:
+  // reversing a decision sets confidence=0.2 and adds the 'reversed' tag, so it is low on purpose.
   const lowConfPages = await db.select({ id: wikiPages.id, title: wikiPages.title, confidence: wikiPages.confidence })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
       lt(wikiPages.confidence, 0.5),
-      sql`${wikiPages.confidence} >= 0.3`,
+      sql`NOT COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`,
     ));
 
   for (const page of lowConfPages) {
@@ -167,7 +137,7 @@ async function lintOrg(orgId: string): Promise<{
     });
   }
 
-  // 5. Contradiction detection — compare linked pages for conflicting claims
+  // 4. Contradiction detection — compare linked pages for conflicting claims
   try {
     // Get pages that are linked to each other
     const linkedPairs = await db.execute(sql`
@@ -242,5 +212,5 @@ Rules:
     console.warn('[wiki-lint] Contradiction detection failed:');
   }
 
-  return { orphaned, stale, decayed, lowConfidence, contradictions };
+  return { orphaned, stale, lowConfidence, contradictions };
 }

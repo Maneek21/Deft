@@ -1,10 +1,9 @@
 /**
- * Regression test: daily wiki-lint decay must not soft-delete reversed decisions.
+ * The daily wiki-lint looks and notes. It never changes or removes a page.
  *
  * Reversing a decision via PATCH /api/decisions/:id sets confidence=0.2 and
- * appends 'reversed' to wiki_pages.tags. wiki-lint step 3 soft-deletes pages
- * with confidence < 0.3, so reversed decisions must be excluded from decay
- * while the confidence < 0.3 rule stays unchanged for all other pages.
+ * appends 'reversed' to wiki_pages.tags. That confidence is low on purpose,
+ * so a reversed decision is not noted as low confidence; other pages are.
  *
  * Run against a disposable DB:
  *   DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
@@ -119,6 +118,14 @@ async function insertWikiPage(
   return id;
 }
 
+async function lintNotes(f: Fixture, pageId: string): Promise<Array<{ issue: string; message: string }>> {
+  return (await f.client.query(
+    `SELECT details->>'issue' AS issue, details->>'message' AS message FROM wiki_ops_log
+     WHERE org_id = $1 AND page_id = $2 AND operation = 'lint' ORDER BY created_at`,
+    [f.orgId, pageId],
+  )).rows;
+}
+
 /**
  * Scope only handleWikiLint's top-level org discovery to the disposable fixture org
  * so canonical CI seed orgs in deft_test are never modified; every query inside
@@ -176,11 +183,8 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
     assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'confidence rule itself stays 0.2');
     assert.ok(row.tags.includes('reversed'), 'reversed tag remains intact');
 
-    const decayedLogs = (await f.client.query(
-      `SELECT id FROM wiki_ops_log WHERE org_id = $1 AND page_id = $2 AND details->>'issue' = 'decayed'`,
-      [f.orgId, decisionId],
-    )).rows;
-    assert.equal(decayedLogs.length, 0, 'no decayed ops-log entry should be recorded for a reversed decision');
+    const notes = await lintNotes(f, decisionId);
+    assert.ok(!notes.some((note) => note.issue === 'low_confidence'), 'a reversed decision is not noted as low confidence');
 
     const getOne = await f.app.request(`/api/decisions/${decisionId}`);
     assert.equal(getOne.status, 200, 'reversed decision remains readable via GET /api/decisions/:id');
@@ -196,7 +200,7 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
   });
 });
 
-test('stale 90+ day reversed decision still survives wiki-lint decay', { skip: !canRun, concurrency: false }, async () => {
+test('stale 90+ day reversed decision stays as it is', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
     const oldReversedId = await insertWikiPage(f, {
       type: 'decision',
@@ -209,15 +213,16 @@ test('stale 90+ day reversed decision still survives wiki-lint decay', { skip: !
     await runWikiLintForOrg(f.orgId);
 
     const row = (await f.client.query(
-      'SELECT is_deleted, tags FROM wiki_pages WHERE id = $1',
+      'SELECT is_deleted, confidence, tags FROM wiki_pages WHERE id = $1',
       [oldReversedId],
     )).rows[0];
+    assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'its confidence stays 0.2');
     assert.equal(row.is_deleted, false, 'old reversed decision must not be soft-deleted');
     assert.ok(row.tags.includes('reversed'));
   });
 });
 
-test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, non-decision reversed tags, and reactivated decisions', { skip: !canRun, concurrency: false }, async () => {
+test('wiki-lint keeps low-confidence pages: non-reversed pages, NULL tags, non-decision reversed tags, and reactivated decisions', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
     const lowFactId = await insertWikiPage(f, {
       type: 'fact',
@@ -277,21 +282,53 @@ test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, 
     assert.equal(reactRes.status, 200);
     await f.client.query('UPDATE wiki_pages SET confidence = 0.2 WHERE id = $1', [reactivatedDecisionId]);
 
-    await runWikiLintForOrg(f.orgId);
-
-    const rows = (await f.client.query(
-      'SELECT id, is_deleted FROM wiki_pages WHERE org_id = $1',
+    const pages = async () => (await f.client.query(
+      'SELECT id, is_deleted, confidence, version, updated_at::text FROM wiki_pages WHERE org_id = $1 ORDER BY id',
       [f.orgId],
     )).rows;
-    const byId = new Map(rows.map((r: any) => [r.id as string, Boolean(r.is_deleted)]));
+    const before = await pages();
+    assert.equal(before.length, 7);
 
-    assert.equal(byId.get(lowFactId), true, 'low-confidence fact must still decay');
-    assert.equal(byId.get(nullTagsFactId), true, 'low-confidence page with NULL tags must still decay');
-    assert.equal(byId.get(nonDecisionTaggedReversedId), true, 'non-decision page tagged reversed must still decay');
-    assert.equal(byId.get(unreversedLowDecisionId), true, 'unreversed decision without reversed tag must still decay');
-    assert.equal(byId.get(nullTagsDecisionId), true, 'unreversed decision with NULL tags must still decay');
-    assert.equal(byId.get(reactivatedDecisionId), true, 'reactivated decision that later drops below 0.3 must decay');
-    assert.equal(byId.get(boundaryFactId), false, 'page at confidence 0.3 boundary must not decay');
+    await runWikiLintForOrg(f.orgId);
+
+    assert.deepEqual(await pages(), before, 'all seven are still there, with their confidence and date');
+    for (const id of [lowFactId, nullTagsFactId, nonDecisionTaggedReversedId, unreversedLowDecisionId, nullTagsDecisionId, boundaryFactId, reactivatedDecisionId]) {
+      assert.deepEqual((await lintNotes(f, id)).map((note) => note.issue).sort(), ['low_confidence', 'orphaned']);
+    }
+  });
+});
+
+test('an old page is noted as stale once in 90 days and keeps its confidence and date, so Health check lists it', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    const updatedAt = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    const oldId = await insertWikiPage(f, { type: 'fact', title: 'Printer setup', confidence: 0.4, updatedAt });
+    const veryLowId = await insertWikiPage(f, { type: 'fact', title: 'Door code', confidence: 0.2, updatedAt });
+
+    await runWikiLintForOrg(f.orgId);
+    await runWikiLintForOrg(f.orgId);
+
+    for (const [id, confidence] of [[oldId, 0.4], [veryLowId, 0.2]] as const) {
+      const [page] = await db.select().from(wikiPages).where(and(eq(wikiPages.org_id, f.orgId), eq(wikiPages.id, id)));
+      assert.equal(page!.is_deleted, false);
+      assert.equal(page!.confidence, confidence);
+      assert.equal(page!.version, 1);
+      assert.equal(page!.updated_at.getTime(), updatedAt.getTime());
+      const notes = await lintNotes(f, id);
+      assert.equal(notes.filter((note) => note.issue === 'stale').length, 1);
+      assert.ok(notes.some((note) => note.issue === 'low_confidence'));
+      for (const note of notes) assert.doesNotMatch(note.message, /→|soft-deleted/);
+    }
+
+    const doctor = await (await f.app.request('/api/wiki/doctor')).json();
+    assert.deepEqual(doctor.issues.stale.map((page: any) => page.id).sort(), [oldId, veryLowId].sort());
+    for (const page of doctor.issues.stale) assert.equal(new Date(page.updated_at).getTime(), updatedAt.getTime());
+    assert.deepEqual(doctor.issues.low_confidence.map((page: any) => page.id), [veryLowId, oldId]);
+
+    await f.client.query("UPDATE wiki_ops_log SET created_at = created_at - interval '91 days' WHERE org_id = $1", [f.orgId]);
+    await runWikiLintForOrg(f.orgId);
+    assert.equal((await lintNotes(f, oldId)).filter((note) => note.issue === 'stale').length, 2, 'noted again after 90 days');
   });
 });
 
