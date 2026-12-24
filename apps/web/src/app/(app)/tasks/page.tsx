@@ -12,6 +12,7 @@ import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
 import { PASTE_LIMIT, pastedLines } from '@/lib/pasted-tasks';
 import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePasteBox } from '@/lib/paste-boxes';
 import { onProjectChange } from '@/lib/project-changes';
+import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
@@ -114,20 +115,6 @@ type Task = {
   sign_off?: SignOffMark | null;
   created_at: string;
   updated_at: string;
-};
-
-type Project = {
-  id: string;
-  name: string;
-  prefix: string;
-  color: string | null;
-  description: string | null;
-  lead_id: string | null;
-  task_counter: number;
-  total_tasks: number;
-  done_tasks: number;
-  /** False where a guest sees the project only through a task (the API refuses a new one). */
-  can_add_tasks?: boolean;
 };
 
 type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
@@ -448,9 +435,9 @@ export default function TasksPage() {
     async function loadProjects() {
       let data: Project[] | null = null;
       try {
-        const res = await api.get('/api/projects');
-        if (res.ok) data = await res.json();
-      } catch { /* no connection: shown as the same error */ }
+        // The side menu may have read the list a moment ago.
+        data = await readProjectList(sessionCacheScope, projectsAttempt === 0);
+      } catch { /* refused, or no connection: shown as the same error */ }
       if (!active || !isSameWebSession(session, api.getAccessToken())) return;
       if (data) {
         keepProjects(sessionCacheScope, data, readIn);

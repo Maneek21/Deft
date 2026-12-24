@@ -36,7 +36,7 @@ import { nativeCreateWithExecutor, NativeCreateError } from './native-create.js'
 import { resolveNativeMentions } from './native-mentions.js';
 import { emitVisibleNotification } from './notification-delivery.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
-import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds } from './people-visibility.js';
+import { canSeePerson, noticeSenderName, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from './people-visibility.js';
 import { plainMentionIds } from './plain-mentions.js';
 import { toPlainText } from './plain-text.js';
 import { canManageProjectLifecycle } from './project-lifecycle.js';
@@ -148,11 +148,44 @@ const newestUpdate = (orgId: string) => db.select().from(projectUpdates)
 /** The mark of every project the reader can open that has one and is not archived. */
 export async function projectHealthMarks(actor: Actor) {
   const newest = newestUpdate(actor.orgId);
-  return db.select({ project_id: projects.id, health: newest.health, created_at: newest.created_at }).from(projects)
+  return db.select({ project_id: projects.id, health: newest.health, created_at: newest.created_at, edited_at: newest.edited_at }).from(projects)
     .innerJoin(orgMembers, and(eq(orgMembers.org_id, projects.org_id), eq(orgMembers.user_id, actor.userId), eq(orgMembers.is_active, true)))
     .innerJoinLateral(newest, sql`true`)
     .where(and(eq(projects.org_id, actor.orgId), eq(projects.is_deleted, false), eq(projects.is_archived, false), visibleListedProjectSql(actor.userId, actor.orgId)));
 }
+
+/**
+ * The newest update of each project in a list of the projects `viewer` can
+ * open: join `newest` on `on` and its writer on `writer`, select `columns`
+ * under one name and hand them to `of`. The rules are those of a project's
+ * own page of updates: only an active member reads them or may post one.
+ */
+export function newestProjectUpdates(viewer: PeopleViewer) {
+  const newest = newestUpdate(viewer.orgId);
+  // Neither names a column of the statement around it, so PostgreSQL works each out once.
+  const seat = sql`FROM org_members updates_member JOIN users updates_reader ON updates_reader.id = updates_member.user_id
+    WHERE updates_member.org_id = ${viewer.orgId} AND updates_member.user_id = ${viewer.userId} AND updates_member.is_active = true`;
+  const personRole = sql<string | null>`(SELECT updates_member.role::text ${seat} AND updates_reader.kind = 'human'
+    AND NOT EXISTS (SELECT 1 FROM agent_employees updates_employee WHERE updates_employee.user_id = updates_reader.id AND updates_employee.org_id = ${viewer.orgId}))`;
+  return {
+    newest, on: sql`(SELECT true ${seat})`, writer: eq(users.id, newest.author_id),
+    columns: {
+      id: newest.id, health: newest.health, note: newest.note, created_at: newest.created_at, edited_at: newest.edited_at,
+      author_id: newest.author_id, author_name: users.name, author_seen: sql<boolean>`${personVisibleSql(viewer, newest.author_id)}`,
+      person_role: personRole,
+    },
+    of: ({ author_seen, person_role, ...row }: NewestRow, project: { lead_id: string | null; is_archived: boolean }) => ({
+      newest_update: row.id === null ? null : {
+        ...row, author_id: author_seen ? row.author_id : null, author_name: author_seen ? row.author_name : 'A collaborator',
+      },
+      can_post_update: !project.is_archived && canManageProjectLifecycle(person_role, viewer.userId, project.lead_id),
+    }),
+  };
+}
+type NewestRow = {
+  id: string | null; health: ProjectHealth | null; note: string | null; created_at: Date | null; edited_at: Date | null;
+  author_id: string | null; author_name: string | null; author_seen: boolean; person_role: string | null;
+};
 
 async function viewOf(tx: CoreDatabaseTransaction, actor: Actor, access: Access, projectId: string, id: string): Promise<ProjectUpdateView | undefined> {
   const rows = await tx.select(columns).from(projectUpdates).innerJoin(users, eq(users.id, projectUpdates.author_id))

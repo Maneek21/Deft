@@ -19,7 +19,7 @@ const section = (id: string, name: string, space_ids: string[] = [], is_open = t
 /** The section routes, on window.__sections; `__refuse` answers the next change with it, `__late` holds each answer to a change that many ms, `__asked` holds what was sent. */
 const SECTIONS = `(() => { const rest = ${SERVER}; window.__asked = []; const answer = (method, bare, full) => {
   if (!bare.startsWith('/api/space-sections')) return rest(method, bare, full);
-  if (method === 'GET') { if (window.__sectionsDown) return { status: 500, body: { error: 'No', code: 'NO' } }; return { body: { sections: JSON.parse(JSON.stringify(window.__sections)) } }; }
+  if (method === 'GET') { if (window.__sectionsDown) return { status: 500, body: { error: 'No', code: 'NO' } }; return { body: { sections: JSON.parse(JSON.stringify(window.__sections)), ...!window.__olderServer && { live: true } } }; }
   const body = { POST: window.__deftLastPost, PATCH: window.__deftLastPatch, PUT: window.__deftLastPut }[method]; window.__asked.push([method, bare.replace('/api/space-sections', ''), body]);
   if (window.__refuse) { const answer = window.__refuse; window.__refuse = null; return answer; }
   const id = bare.split('/').pop();
@@ -42,8 +42,8 @@ before(async () => {
 });
 after(() => browser?.close());
 
-type Options = { sections?: SpaceSection[]; unread?: Record<string, number>; phone?: boolean; down?: boolean; at?: string; role?: string; channels?: typeof CHANNELS; calls?: string[] };
-async function open(t: any, { sections = [], unread = {}, phone = false, down = false, at = 'general', role = 'member', channels = CHANNELS, calls = [] }: Options = {}) {
+type Options = { sections?: SpaceSection[]; unread?: Record<string, number>; phone?: boolean; down?: boolean; at?: string; role?: string; channels?: typeof CHANNELS; calls?: string[]; olderServer?: boolean };
+async function open(t: any, { sections = [], unread = {}, phone = false, down = false, at = 'general', role = 'member', channels = CHANNELS, calls = [], olderServer = false }: Options = {}) {
   const session = await browser.newContext({ reducedMotion: 'reduce', viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 900 }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   await session.addInitScript('globalThis.__name = (value) => value;');
@@ -56,9 +56,9 @@ async function open(t: any, { sections = [], unread = {}, phone = false, down = 
   await page.goto(`${ORIGIN}/chat?space=${at}`);
   await page.evaluate((data: any) => {
     const w = window as any;
-    w.__deftTestData = data; w.__sections = data.sections; w.__sectionsDown = data.down; w.__deftTestUser = { timezone: 'Europe/Paris', role: data.role };
+    w.__deftTestData = data; w.__sections = data.sections; w.__sectionsDown = data.down; w.__olderServer = data.olderServer; w.__deftTestUser = { timezone: 'Europe/Paris', role: data.role };
     localStorage.setItem('deft-sidebar-collapsed', 'false');
-  }, { spaces: channels, people: PEOPLE, sections, down, role, unread: Object.entries(unread).map(([space_id, count]) => ({ space_id, unread: count })) });
+  }, { spaces: channels, people: PEOPLE, sections, down, olderServer, role, unread: Object.entries(unread).map(([space_id, count]) => ({ space_id, unread: count })) });
   await page.evaluate(`window.__deftApiOverride = ${SECTIONS}`);
   await page.addScriptTag({ content: calls.length ? js.replace('NODE_ENV: "test" }', 'NODE_ENV: "test", NEXT_PUBLIC_FEATURE_HUDDLES: "true" }') : js });
   await page.locator('#page').waitFor();
@@ -351,4 +351,60 @@ test('300 channels in 20 sections: sorted in one pass over the list, and all in 
   assert.deepEqual([...parted.sections.map((one) => [one.name, one.spaces.map((space) => space.id)]), ['Spaces', parted.rest.map((space) => space.id)]], wanted);
   const app = await open(t, { channels: many, sections, at: 'c-000' });
   await app.shows(wanted);
+});
+
+const reads = (page: any): Promise<number> => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path === '/api/space-sections').length);
+const tell = (page: any, event: string, payload?: unknown) => page.evaluate(([name, data]: [string, unknown]) => (window as any).__deftDeliver(name, data), [event, payload]);
+/** Back at the window a while later: a list that is read at every return is read now. */
+const look = (page: any) => page.evaluate(() => { const at = (window as any).__at = ((window as any).__at ?? 0) + 60_000, now = (window as any).__now ??= Date.now; Date.now = () => now() + at; window.dispatchEvent(new Event('focus')); });
+
+test('the sections are read again when the server tells of a change and after a lost connection, not at every return', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work')] });
+  await app.shows([['Work', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+  // The first connection after loading.
+  await tell(app.page, 'connect');
+  await tell(app.page, 'presence:init', []);
+  await app.page.waitForTimeout(5100);
+  await look(app.page);
+  await app.page.waitForTimeout(150);
+  assert.equal(await reads(app.page), 1);
+  // Another device.
+  await app.page.evaluate(() => { (window as any).__sections[0].space_ids = ['launch']; });
+  await tell(app.page, 'space_sections:changed', { org_id: 'o1' });
+  await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
+  assert.equal(await reads(app.page), 2);
+  await tell(app.page, 'disconnect', 'transport close');
+  await app.page.evaluate(() => { (window as any).__sections[0].space_ids = ['launch', 'design']; });
+  await tell(app.page, 'connect');
+  await tell(app.page, 'presence:init', []);
+  await app.shows([['Work', ['design', 'launch']], ['Spaces', ['general', 'random']]]);
+  // Without a connection nobody tells: a return reads.
+  await tell(app.page, 'disconnect', 'transport close');
+  const before = await reads(app.page);
+  await look(app.page);
+  await app.page.waitForFunction((count: number) => (window as any).__deftApiCalls.filter((call: any) => call.method === 'GET' && call.path === '/api/space-sections').length > count, before);
+});
+
+test('a change made here is read once, though the server tells this page of it too', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work')] });
+  await app.shows([['Work', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+  const before = await reads(app.page);
+  await app.page.evaluate(() => { (window as any).__late = 200; });
+  await app.menu.getByRole('link', { name: 'launch' }).dragTo(app.menu.getByRole('group', { name: 'Work' }));
+  await app.page.waitForFunction(() => (window as any).__asked.length === 1);
+  await tell(app.page, 'space_sections:changed', { org_id: 'o1' });
+  await app.page.waitForTimeout(500);
+  assert.equal(await reads(app.page), before + 1);
+  await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
+});
+
+test('with a server that does not tell of changes, a return to the window reads the sections', async (t) => {
+  const app = await open(t, { sections: [section('s1', 'Work')], olderServer: true });
+  await app.shows([['Work', []], ['Spaces', ['general', 'design', 'launch', 'random']]]);
+  await app.page.waitForTimeout(5100);
+  const before = await reads(app.page);
+  await app.page.evaluate(() => { (window as any).__sections[0].space_ids = ['launch']; });
+  await look(app.page);
+  await app.shows([['Work', ['launch']], ['Spaces', ['general', 'design', 'random']]]);
+  assert.equal(await reads(app.page), before + 1);
 });
