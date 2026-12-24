@@ -23,7 +23,7 @@ import {
   setStatusFromArgs,
   openDeftyDm,
 } from '@/lib/quick-actions';
-import { createReminderFromArgs, REMINDER_HELP } from '@/lib/reminder-command';
+import { createReminderFromArgs } from '@/lib/reminder-command';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { isQuickFindShortcut, SEARCH_OPENED_EVENT } from '@/lib/global-shortcuts';
 import { DO_NOT_DISTURB, NO_STATUS, useOwnStatus } from '@/hooks/use-own-status';
@@ -157,10 +157,10 @@ export function CommandPalette() {
       label: 'Set reminder',
       icon: Clock,
       prompt: {
-        placeholder: 'e.g. 30m check email',
+        placeholder: 'e.g. 30m check email, tomorrow 9am check email',
         submit: async (args) => {
           // Here the words are typed without the command in front.
-          toast({ message: await createReminderFromArgs(api, args, REMINDER_HELP.replaceAll('/remind ', '')) });
+          toast({ message: await createReminderFromArgs(api, args, '') });
         },
       },
     },
