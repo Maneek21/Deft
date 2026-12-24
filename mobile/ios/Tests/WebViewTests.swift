@@ -17,6 +17,7 @@ final class WebViewTests: XCTestCase {
         window = nil
         server = nil
         Server.saved = before
+        Server.clearing = false
         _ = PendingPage.shared.take()
         Downloads.clearLeftovers()
     }
@@ -235,6 +236,24 @@ final class WebViewTests: XCTestCase {
         try await wait("a page") { server.paths.isEmpty ? nil : true }
         try await Task.sleep(nanoseconds: 1_000_000_000)
         XCTAssertEqual(server.paths, ["/chat/1"])
+    }
+
+    func testAStartFinishesRemovingTheLastServersData() async throws {
+        let cookies = WKWebsiteDataStore.default().httpCookieStore
+        await cookies.setCookie(try XCTUnwrap(HTTPCookie(properties: [.domain: "deft.example.org", .path: "/", .name: "left", .value: "over", .expires: Date().addingTimeInterval(3600)])))
+        let kept = await cookies.allCookies()
+        XCTAssertTrue(kept.contains { $0.name == "left" })
+        // Closed in the middle, also right at its beginning.
+        Server.clearing = true
+        Server.saved = Origin("https://deft.example.org")
+        let root = RootViewController()
+        show(root)
+        XCTAssertFalse(root.children.contains { $0 is AddressViewController }, "nothing can be entered yet")
+        try await wait("the address screen") { root.children.contains { $0 is AddressViewController } ? true : nil }
+        let left = await cookies.allCookies()
+        XCTAssertFalse(left.contains { $0.name == "left" })
+        XCTAssertFalse(Server.clearing)
+        XCTAssertNil(Server.saved)
     }
 
     func testTheEdgesHaveThePagesColour() async throws {

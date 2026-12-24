@@ -8,7 +8,13 @@ final class RootViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Colour.surface
-        if let origin = Server.saved { openServer(origin) } else { showAddressScreen("") }
+        if Server.clearing {
+            Task { await clearLastServer("") }
+        } else if let origin = Server.saved {
+            openServer(origin)
+        } else {
+            showAddressScreen("")
+        }
     }
 
     override var childForStatusBarStyle: UIViewController? { current }
@@ -54,19 +60,21 @@ final class RootViewController: UIViewController {
         )
         question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         question.addAction(UIAlertAction(title: "Change", style: .destructive) { [weak self] _ in
-            Task { await self?.leaveServer(origin) }
+            Server.clearing = true
+            Task { await self?.clearLastServer(origin.label) }
         })
         present(question, animated: true)
     }
 
     /// The server's session, stored data, notifications and keys all go before another can be chosen.
-    private func leaveServer(_ origin: Origin) async {
+    private func clearLastServer(_ typed: String) async {
         Server.saved = nil
         Push.shared.disable()
         // First the page: while it runs it could write its session back.
         (current as? WebViewController)?.close()
         show(UIViewController())
         await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        showAddressScreen(origin.label)
+        Server.clearing = false
+        showAddressScreen(typed)
     }
 }
