@@ -10,6 +10,50 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.1] — 2026-12-24 (prerelease)
+
+A small update for the first day of a new team, with fixes for problems found while testing 171.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Guests you already invited keep the channels they are in.** If they should not read #general, remove them from it.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### People and teams
+
+- Guests start with no channels. Before, a guest you invited was added to #general and every other default channel and could read them. Now they see only the channels someone adds them to. When you make a guest a member, they join the default channels.
+- You can sign in whatever the capital letters in your email address. Inviting someone with different capitals finds the account they already have.
+- You can use any photo of yourself up to 20 MB as your avatar. Larger photos are cropped to a small square. Before, saving failed for photos over about 48 KB.
+- Changing one setting of a team leaves its other settings as they were.
+
+### Chat
+
+- The unread numbers beside Chat, each room and each direct message follow new messages without a reload.
+- The cursor stays in the message box after you send. What you type while a message is on its way becomes the next one.
+- A message that your own AI app posts for you reaches other people at once, with the same notices and unread numbers as one you typed.
+- An open conversation with a file in it stays in place when a notice stands above it.
+
+### Tasks and dates
+
+- A task description stays editable when a line starts or ends with a space, and after an AI action.
+- The person who added a file to a task can remove it. Workspace owners and admins can remove any.
+- A date typed into a sheet, the task table or the due date filter is kept as typed. A date left half typed changes nothing.
+- A request to Defty that names its own task no longer gets a card for a task from Defty's previous answer.
+
+### Knowledge, documents and sheets
+
+- When someone else saved a Knowledge page you are editing, your save no longer replaces theirs. Your draft stays, and you can read the new version or save yours anyway.
+- An agent's edit to a document keeps what people typed after the agent read it. When both changed the same words, the agent reads the document again first.
+- When an agent asked in a comment cannot open the document, the writer is told so.
+- A sheet scrolls freely away from the selected cell, and stays in place when others add or delete rows and columns.
+
+### Calendar and settings
+
+- A repeating event in a connected calendar shows on every date, from about a month back to about a year ahead.
+- Policies & audit opens again after Defty has made a document.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.
