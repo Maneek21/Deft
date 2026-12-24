@@ -1,0 +1,164 @@
+export const title = 'Paste a list of tasks, and settings for projects and drives';
+export const hosted = false;
+export const expected = [];
+
+const lines = (count) => Array.from({ length: count }, (_, i) => `Stand ${i + 1}: unpack and set up`);
+const ids = {};
+
+export async function setup({ api }) {
+  const project = async (name, prefix) => (await api('admin', 'POST', '/api/projects', { name, prefix, color: '#3B82F6' })).id;
+  ids.list = await project('Stand list', 'STA');
+  ids.long = await project('Setup day', 'SET');
+  ids.spring = await project('Spring fair', 'SPR');
+  ids.old = await project('Old website', 'OLD');
+  await api('admin', 'POST', `/api/projects/${ids.spring}/tasks`, { title: 'Ask for the permit' });
+  await api('admin', 'DELETE', `/api/projects/${ids.old}`);
+  ids.drive = (await api('admin', 'POST', '/api/drives', { name: 'Fair plans', kind: 'private' })).drive.id;
+  ids.press = (await api('admin', 'POST', '/api/drives', { name: 'Press kit', kind: 'private' })).drive.id;
+}
+
+export async function run({ open, photo, video, step, check, seen, api, until }) {
+  const dialog = (page, name) => page.getByRole('dialog', { name });
+  const box = (page) => page.getByLabel('Task titles, one on each line');
+  const board = (id) => `/tasks?project=${id}&view=board`;
+  const made = async (id) => (await api('admin', 'GET', `/api/projects/${id}/tasks`)).map((task) => task.title);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const projectNames = async () => (await api('admin', 'GET', '/api/projects')).map((project) => project.name);
+
+  // ── Pasting tasks
+  await video('A pasted list becomes tasks in the same order', ['admin'], async (page) => {
+    await page.goto(board(ids.list));
+    await seen(page, 'No tasks');
+    await step(page, 'A list of 212 lines is pasted');
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+    await box(page).fill(lines(212).join('\n'));
+    await check('The window says how many lines are too many', () => seen(page, '212 lines are 12 too many. You can create up to 200 tasks at once.'));
+    await step(page, 'Create waits until the list fits');
+    await check('Create cannot be pressed', () => dialog(page, 'Paste task titles').getByRole('button', { name: 'Create' }).isDisabled());
+    await step(page, 'With 60 lines, the window shows 60 tasks before anything is made');
+    await box(page).fill(lines(60).join('\n'));
+    await check('The number is 60', () => dialog(page, 'Paste task titles').getByText('60 tasks', { exact: true }).waitFor());
+    await step(page, 'Create makes them one after the other and shows how far it is');
+    await page.getByRole('button', { name: 'Create 60' }).click();
+    await check('It ends with 60 tasks created', () => page.getByText('60 tasks created').waitFor({ timeout: 40_000 }));
+    await step(page, 'The board lists them in the order of the list');
+    await check('All 60 are there, in order', async () => same(await made(ids.list), lines(60)));
+    await check('The first card is the first line', async () => /^Stand 1:|Stand 1: /.test(await page.locator('[data-column="backlog"] [data-task-card]').first().innerText()));
+    await step(page, 'Nothing is missing');
+    await check('The page counts 60 tasks', () => seen(page, '60 tasks'));
+    await step(page, 'After a reload the order is the same');
+    await page.reload();
+    await seen(page, 'Stand 1: unpack and set up');
+    await check('The first card is still the first line', async () => /Stand 1: /.test(await page.locator('[data-column="backlog"] [data-task-card]').first().innerText()));
+  });
+  {
+    const page = await open('admin');
+    await page.goto(board(ids.long));
+    await seen(page, 'No tasks');
+    await page.getByRole('button', { name: 'Paste tasks' }).click();
+    await box(page).fill(lines(60).join('\n'));
+    await check('The number of tasks shows before they are made', () => page.getByRole('button', { name: 'Create 60' }).waitFor());
+    await photo(page, 'Sixty pasted lines are sixty tasks');
+    await box(page).fill(lines(212).join('\n'));
+    await check('Too many lines are counted, and Create waits', async () => { await seen(page, /are 12 too many/); return dialog(page, 'Paste task titles').getByRole('button', { name: 'Create' }).isDisabled(); });
+    await photo(page, 'More lines than fit');
+    await check('Nothing was made', async () => (await made(ids.long)).length === 0);
+  }
+
+  // ── A project
+  const openSettings = async (page, name) => {
+    await page.getByRole('button', { name: `More for ${name}` }).click();
+    await page.getByRole('menuitem', { name: 'Project settings' }).click();
+    await dialog(page, 'Project settings').waitFor();
+  };
+  await video('A project is renamed, archived and restored', ['admin'], async (page) => {
+    await page.goto(board(ids.spring));
+    await seen(page, 'Ask for the permit');
+    await step(page, 'The settings open from the project in the side menu');
+    await openSettings(page, 'Spring fair');
+    await check('The window is open', () => dialog(page, 'Project settings').getByLabel('Name').waitFor());
+    await step(page, 'The project gets a new name');
+    await dialog(page, 'Project settings').getByLabel('Name').press('ControlOrMeta+a');
+    await dialog(page, 'Project settings').getByLabel('Name').pressSequentially('Garden fair', { delay: 60 });
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await check('The page and the side menu show it', () => Promise.all([page.locator('h1').getByText('Garden fair').waitFor(), page.getByRole('button', { name: 'More for Garden fair' }).waitFor()]));
+    await step(page, 'Archiving asks first and says what happens to the tasks');
+    await openSettings(page, 'Garden fair');
+    await dialog(page, 'Project settings').getByRole('button', { name: /^Archive project/ }).click();
+    await check('The question names the project', () => dialog(page, 'Archive “Garden fair”?').getByText(/tasks are kept/).waitFor());
+    await step(page, 'The project leaves the side menu');
+    await dialog(page, 'Archive “Garden fair”?').getByRole('button', { name: 'Archive project' }).click();
+    await check('It is gone from the menu', () => page.getByRole('button', { name: 'More for Garden fair' }).waitFor({ state: 'detached' }));
+    await step(page, 'Archived and deleted projects are in one place');
+    await page.locator('h1').getByRole('button').click();
+    await page.getByRole('button', { name: 'Archived and deleted projects' }).click();
+    await check('Both kinds are listed', () => Promise.all([page.getByRole('button', { name: 'Restore Garden fair' }).waitFor(), page.getByText(/days left to restore/).waitFor()]));
+    await step(page, 'Restore brings it back');
+    await page.getByRole('button', { name: 'Restore Garden fair' }).click();
+    await check('It is a project again, with its task', async () => { await until(async () => (await projectNames()).includes('Garden fair'), 'the project is back'); return same(await made(ids.spring), ['Ask for the permit']); });
+    await step(page, 'It is in the side menu again');
+    await page.goto(board(ids.spring));
+    await check('The menu and the page show it with its task', () => Promise.all([page.getByRole('button', { name: 'More for Garden fair' }).waitFor(), seen(page, 'Ask for the permit')]));
+  });
+  for (const [person, screen, name] of [['admin', {}, 'Project settings'], ['admin', { phone: true }, 'Project settings']]) {
+    const page = await open(person, screen);
+    await page.goto(board(ids.spring));
+    await page.locator('h1').getByRole('button', { name: 'Garden fair' }).click();
+    await page.getByRole('button', { name: 'Project settings' }).click();
+    await check('Rename, lead, archive and delete are there', async () => { for (const part of ['Archive project', 'Delete project']) await dialog(page, 'Project settings').getByRole('button', { name: new RegExp(`^${part}`) }).waitFor(); await dialog(page, 'Project settings').getByLabel(/Project lead/).waitFor(); });
+    await photo(page, name);
+  }
+  {
+    const page = await open('admin', { theme: 'dark' });
+    await page.goto('/settings/projects');
+    await check('A deleted project says how long it can be restored', () => seen(page, /7 days left to restore/));
+    await photo(page, 'Archived and deleted projects');
+    const guest = await open('guest');
+    await guest.goto('/settings/projects');
+    await check('A guest is not shown any', async () => { await seen(guest, 'Guests can’t restore projects'); return await guest.getByText('Old website').count() === 0; });
+    await check('A member who does not lead it cannot archive it', () => api('member', 'PATCH', `/api/projects/${ids.spring}`, { is_archived: true }).then(() => false, (error) => error.status === 403));
+  }
+
+  // ── A drive
+  await video('A drive is renamed and deleted', ['admin'], async (page) => {
+    await page.goto(`/drive/${ids.drive}`);
+    await page.locator('h1', { hasText: 'Fair plans' }).waitFor();
+    await step(page, 'The drive’s page has its settings');
+    await page.getByRole('button', { name: 'Drive settings' }).click();
+    await check('The window is open', () => dialog(page, 'Drive settings').getByLabel('Name').waitFor());
+    await step(page, 'The drive gets a new name');
+    await dialog(page, 'Drive settings').getByLabel('Name').press('ControlOrMeta+a');
+    await dialog(page, 'Drive settings').getByLabel('Name').pressSequentially('Garden plans', { delay: 60 });
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await check('The page and the side menu show it', () => Promise.all([page.locator('h1', { hasText: 'Garden plans' }).waitFor(), page.getByRole('button', { name: 'More for Garden plans' }).waitFor()]));
+    await step(page, 'The same settings open from the side menu');
+    await page.getByRole('button', { name: 'More for Garden plans' }).click();
+    await page.getByRole('menuitem', { name: 'Drive settings' }).click();
+    await check('The window is open again', () => dialog(page, 'Drive settings').waitFor());
+    await step(page, 'Deleting asks first and says it cannot be taken back');
+    await dialog(page, 'Drive settings').getByRole('button', { name: /^Delete drive/ }).click();
+    await check('The question says so', () => dialog(page, 'Delete “Garden plans”?').getByText(/cannot be taken back/).waitFor());
+    await step(page, 'The drive is gone and its page closes');
+    await dialog(page, 'Delete “Garden plans”?').getByRole('button', { name: 'Delete drive' }).click();
+    await check('The drives show without it', async () => { await page.waitForURL(/\/drive$/); await page.getByRole('button', { name: 'More for Garden plans' }).waitFor({ state: 'detached' }); });
+    await step(page, 'My drive says why it cannot be renamed or deleted');
+    await page.getByRole('button', { name: 'More for My drive' }).click();
+    await page.getByRole('menuitem', { name: 'Drive settings' }).click();
+    await check('It is said in one sentence', () => seen(page, 'It keeps its name and can’t be deleted.'));
+    await step(page, 'Escape closes the window');
+    await page.keyboard.press('Escape');
+    await check('It is closed', () => dialog(page, 'Drive settings').waitFor({ state: 'detached' }));
+  });
+  for (const screen of [{}, { phone: true, theme: 'dark' }]) {
+    const page = await open('admin', screen);
+    await page.goto(`/drive/${ids.press}`);
+    await page.getByRole('button', { name: 'Drive settings' }).click();
+    if (!screen.phone) {
+      await dialog(page, 'Drive settings').getByRole('button', { name: /^Delete drive/ }).click();
+      await check('The question says that it is final', () => dialog(page, 'Delete “Press kit”?').getByText(/cannot be taken back/).waitFor());
+    } else {
+      await check('The name and Delete are there', () => dialog(page, 'Drive settings').getByRole('button', { name: /^Delete drive/ }).waitFor());
+    }
+    await photo(page, screen.phone ? 'Drive settings' : 'Deleting a drive asks first');
+  }
+}
