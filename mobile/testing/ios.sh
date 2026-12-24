@@ -97,7 +97,7 @@ PY
     watchdog=$!
     trap 'kill "$watchdog" 2> /dev/null || true' EXIT
     build ui test-without-building -xctestrun "$(ls "$OUT"/products/*.xctestrun)" -destination "id=$id" \
-      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 240 -resultBundlePath "$OUT/ui.xcresult" || status=1
+      -only-testing:DeftUITests -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$OUT/ui.xcresult" || status=1
     kill "$watchdog" 2> /dev/null || true
     pkill -f "tail -f $OUT/results/ui.log" || true
     kill -INT "$recorder"; wait "$recorder" 2>/dev/null || true

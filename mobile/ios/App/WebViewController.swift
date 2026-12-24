@@ -26,6 +26,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var ends: [Date] = []
     private var lastTap = Date.distantPast
     private var printing = false
+    private var pageColour: UIColor?
+    private var looking: Task<Void, Never>?
 
     init(origin: Origin) {
         self.origin = origin
@@ -86,8 +88,19 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         watching = [
-            web.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.showBar() } },
-            web.observe(\.underPageBackgroundColor) { [weak self] _, _ in MainActor.assumeIsolated { self?.colourEdges() } },
+            web.observe(\.url) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    self?.showBar()
+                    self?.lookAtPage()
+                }
+            },
+            web.observe(\.underPageBackgroundColor) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    self?.pageColour = nil
+                    self?.colourEdges()
+                    self?.lookAtPage()
+                }
+            },
         ]
     }
 
@@ -97,6 +110,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         name.lineBreakMode = .byTruncatingMiddle
         let change = Make.button(Text.changeAddress, primary: false) { [weak self] in self?.onChangeAddress?() }
         change.setContentCompressionResistancePriority(.required, for: .horizontal)
+        change.setContentHuggingPriority(.required, for: .horizontal)
         let row = UIStackView(arrangedSubviews: [name, change])
         row.alignment = .center
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -144,10 +158,35 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     /// The strip behind the clock takes the page's own colour, light or dark, and what stands on it follows.
     private func colourEdges() {
-        view.backgroundColor = offline.isHidden && shown != nil ? web.underPageBackgroundColor : Colour.surface
+        view.backgroundColor = offline.isHidden && shown != nil ? pageColour ?? web.underPageBackgroundColor : Colour.surface
         bar.overrideUserInterfaceStyle = preferredStatusBarStyle == .lightContent ? .dark : .light
         setNeedsStatusBarAppearanceUpdate()
     }
+
+    /// Some pages, sign-in for one, lay a colour of their own over the page's background: the edges take what is at the
+    /// top. A page inside the web app is drawn some time after its address changed, so it is looked at a few times.
+    private func lookAtPage() {
+        looking?.cancel()
+        looking = Task { [weak self] in
+            for wait in [0, 300, 700, 2000] {
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000)
+                guard let self, !Task.isCancelled else { return }
+                let found = try? await self.web.callAsyncJavaScript(WebViewController.colourAtTheTop, contentWorld: .defaultClient) as? [Double]
+                guard !Task.isCancelled else { return }
+                self.pageColour = found.flatMap { $0.count == 3 ? UIColor(red: $0[0] / 255, green: $0[1] / 255, blue: $0[2] / 255, alpha: 1) : nil }
+                self.colourEdges()
+            }
+        }
+    }
+
+    /// Red, green and blue of the first thing under the top edge that is not see-through, or null.
+    private static let colourAtTheTop = """
+        for (const element of document.elementsFromPoint(innerWidth / 2, 1)) {
+          const parts = getComputedStyle(element).backgroundColor.match(/^rgb\\((\\d+), (\\d+), (\\d+)\\)$/);
+          if (parts) return parts.slice(1).map(Number);
+        }
+        return null;
+        """
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
@@ -178,6 +217,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func close() {
         Push.shared.onChanged = nil
         watching = []
+        looking?.cancel()
         web.stopLoading()
         web.navigationDelegate = nil
         web.configuration.userContentController.removeAllScriptMessageHandlers()
@@ -264,6 +304,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        lookAtPage()
         Push.shared.onChanged = { [weak self] in self?.tellPageAboutToken() }
         if Push.shared.changed { tellPageAboutToken() }
     }

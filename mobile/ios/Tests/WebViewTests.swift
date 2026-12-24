@@ -236,6 +236,15 @@ final class WebViewTests: XCTestCase {
         }
     }
 
+    func testTheEdgesHaveTheColourAtTheTopOfThePage() async throws {
+        let (controller, _) = try await open("<style>body { margin: 0; background: rgb(250, 250, 250) }</style><div style='height: 100vh; background: rgb(200, 100, 0)'><p>page</p></div>")
+        let brown = UIColor(red: 200 / 255, green: 100 / 255, blue: 0, alpha: 1)
+        try await wait("the colour, not \(String(describing: controller.view.backgroundColor))") { controller.view.backgroundColor == brown ? true : nil }
+        // The page inside changes, without a new document.
+        _ = try await run(controller, "history.pushState(null, '', '/inside'); setTimeout(() => document.querySelector('div').remove(), 200); return ''")
+        try await wait("the page's own colour") { controller.view.backgroundColor == brown ? nil : true }
+    }
+
     // ---- Small screens and large text
 
     func testTheNativeScreensScrollWhenThereIsNoRoom() async throws {

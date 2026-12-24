@@ -93,6 +93,7 @@ final class JourneyTests: XCTestCase {
         push("The oven is ready", url: "/inbox?lane=needs_you", tag: "tap")
         XCUIDevice.shared.press(.home)
         let shown = find(notification("The oven is ready"), 20)
+        Thread.sleep(forTimeInterval: 0.7) // It slides in.
         picture("08-notification")
         shown.tap()
         waitForPage("the inbox") { self.path($0).hasPrefix("/inbox") }
@@ -138,6 +139,7 @@ final class JourneyTests: XCTestCase {
         find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
+        find(text(browser, "Another site"), 60)
         Thread.sleep(forTimeInterval: 3)
         picture("12-another-site")
         app.activate()
@@ -240,6 +242,7 @@ final class JourneyTests: XCTestCase {
         waitForPage("sign-in page, no subscription") {
             self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil
         }
+        findOnPage("Sign in to your workspace")
         picture("22-signed-out")
         setDark(true)
         picture("23-sign-in-dark")
@@ -318,7 +321,7 @@ final class JourneyTests: XCTestCase {
 
     /// The button in the corner of a screen of iOS itself.
     private func close(line: UInt = #line) {
-        let names = NSPredicate(format: "label IN {'Done', 'Close', 'Cancel'}")
+        let names = NSPredicate(format: "label MATCHES[c] 'done|close|cancel'")
         find(app.buttons.matching(names).firstMatch, line: line).tap()
     }
 
