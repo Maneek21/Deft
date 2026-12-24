@@ -9,7 +9,7 @@
  *   pnpm --filter @deft/api exec tsx --test test/collab-replaced-blocks.test.ts
  */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { inspect } from 'node:util';
 import * as Y from 'yjs';
 import { jsonToYDoc, yDocToJson } from '@deft/doc-schema';
@@ -43,14 +43,15 @@ function open(content: JSONContent[], pages = 2, isTaken?: (client: number) => b
   const server = jsonToYDoc({ type: 'doc', content });
   const blocks = new ReplacedBlocks(server, server.getXmlFragment('default'), isTaken);
   const start = Y.encodeStateAsUpdate(server);
-  const docs = Array.from({ length: pages }, () => {
+  const docs = Array.from({ length: pages }, (_, i) => {
     const d = new Y.Doc();
+    d.clientID = 2 ** 30 + i;
     Y.applyUpdate(d, start);
     return d;
   });
   /** The server takes `update` of page `page`. */
   const take = (update: Uint8Array, page: Y.Doc, sender: Partial<Sender> = {}, allow?: (bytes: number) => boolean): Repair | null => {
-    const frame = blocks.before(Y.decodeUpdate(update), { user: `u${docs.indexOf(page)}`, whole: false, seen: null, ...sender });
+    const frame = blocks.before(Y.decodeUpdate(update), { user: `u${docs.indexOf(page)}`, whole: false, ...sender });
     Y.applyUpdate(server, update);
     return blocks.after(frame, 'keep', allow);
   };
@@ -156,17 +157,19 @@ test('what somebody deleted in the old block is deleted in the new one, in eithe
   }
 });
 
-test('two replacements of one block become one, with everybody\'s text', () => {
+test('two replacements of one block both stay, and text that moved is where its page has it, once', () => {
   const doc = open([p('a', 'one two')], 3);
   const [ana, ben, cy] = doc.docs;
+  const typed = change(ben, () => run(ben, 'a').insert(3, ' B'));
   const late = change(cy, () => run(cy, 'a').insert(0, 'C '));
-  change(ben, () => run(ben, 'a').insert(3, ' B'));
-  const bens = Y.mergeUpdates([Y.encodeStateAsUpdate(ben), replace(ben, 'a', 'codeBlock')]);
-  change(ana, () => run(ana, 'a').insert(7, ' A'));
-  doc.take(Y.mergeUpdates([Y.encodeStateAsUpdate(ana), replace(ana, 'a', 'heading')]), ana);
-  doc.take(bens, ben);
+  const heading = replace(ana, 'a', 'heading');
+  doc.take(heading, ana);
+  doc.take(typed, ben);
+  assert.equal(doc.shown(), 'heading#a(one B two)');
+  doc.take(replace(ben, 'a', 'codeBlock'), ben);
+  assert.equal(doc.shown(), 'heading#a(one two) | codeBlock#a(one B two)');
   doc.take(late, cy);
-  assert.equal(doc.shown(), 'codeBlock#a(C one B two A)');
+  assert.equal(doc.shown(), 'heading#a(C one two) | codeBlock#a(one B two)');
 });
 
 test('a deleted block stays deleted, and a copy with the same id is left alone', () => {
@@ -248,40 +251,10 @@ test('a document loaded after the replacement is as Yjs leaves it', () => {
   const loaded = new Y.Doc();
   Y.applyUpdate(loaded, Y.encodeStateAsUpdate(doc.server));
   const blocks = new ReplacedBlocks(loaded, loaded.getXmlFragment('default'));
-  const frame = blocks.before(Y.decodeUpdate(typed), { user: 'u1', whole: false, seen: null });
+  const frame = blocks.before(Y.decodeUpdate(typed), { user: 'u1', whole: false });
   Y.applyUpdate(loaded, typed);
   assert.equal(blocks.after(frame, 'keep'), null);
   assert.equal(shown(yDocToJson(loaded)), 'heading#a(one two) | paragraph#b(end)');
-});
-
-/** The block `id` becomes a heading, and its element the empty paragraph `next` behind it, as the editor does it with the last block. */
-const useAgain = (d: Y.Doc, id: string, next: string) => change(d, () => {
-  const old = found(d, id);
-  const fragment = d.getXmlFragment('default');
-  const made = new Y.XmlElement('heading');
-  made.setAttribute('id', id);
-  made.insert(0, [run(d, id).clone()]);
-  old.setAttribute('id', next);
-  run(d, next).delete(0, run(d, next).length);
-  fragment.insert(fragment.toArray().indexOf(old), [made]);
-});
-const seenBy = (d: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(d));
-
-test('text in an element that is used for another block goes to the block it was typed in when its page said what it had seen', () => {
-  for (const [first, isTold] of [['text', true], ['heading', true], ['text', false], ['heading', false]] as const) {
-    const doc = open([p('z', 'end'), p('a', 'test')]);
-    const [ana, ben] = doc.docs;
-    const typed = change(ben, () => run(ben, 'a').insert(0, 't'));
-    const [ben0, ana0] = [seenBy(ben), seenBy(ana)];
-    const heading = useAgain(ana, 'a', 'n');
-    const sends = [() => doc.take(typed, ben, { seen: isTold ? ben0 : null }), () => doc.take(heading, ana, { seen: isTold ? ana0 : null })];
-    for (const send of first === 'text' ? sends : sends.reverse()) send();
-    assert.equal(doc.shown(), isTold ? 'paragraph#z(end) | heading#a(ttest) | paragraph#n()' : 'paragraph#z(end) | heading#a(test) | paragraph#n(t)');
-    // Somebody who knows types in the paragraph behind it.
-    Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
-    doc.take(change(ana, () => run(ana, 'n').insert(0, 'new')), ana, { seen: seenBy(ana) });
-    assert.match(doc.shown(), /paragraph#n\(newt?\)$/);
-  }
 });
 
 test('a block cut in two by one change, the first part of another kind, keeps the rest behind it', () => {
@@ -290,7 +263,6 @@ test('a block cut in two by one change, the first part of another kind, keeps th
   const added = change(ben, () => run(ben, 'a').insert(3, 'c'));
   doc.take(added, ben);
   Y.applyUpdate(ana, added);
-  const seen = seenBy(ana);
   doc.take(change(ana, () => {
     const old = found(ana, 'a');
     const made = new Y.XmlElement('heading');
@@ -299,7 +271,7 @@ test('a block cut in two by one change, the first part of another kind, keeps th
     old.setAttribute('id', 'n');
     run(ana, 'n').delete(0, 2);
     ana.getXmlFragment('default').insert(1, [made]);
-  }), ana, { seen });
+  }), ana);
   assert.equal(doc.shown(), 'paragraph#z(end) | heading#a(ab) | paragraph#n(cc)');
 });
 
@@ -396,36 +368,114 @@ test('an object in a text that a mention cuts stays, once, and so does every blo
   assert.equal(inside.filter((one) => one === 'nativeMention').length, 1);
 });
 
-test('after an error in the middle no block is there twice, and what was written is credited', (t) => {
-  const doc = open([p('a', 'one two')], 3);
-  const [ana, ben, cy] = doc.docs;
-  const late = change(cy, () => run(cy, 'a').insert(0, 'C '));
-  doc.take(late, cy);
+/** A mention of `id`, or a line break. */
+const tagOf = (id: string) => { const tag = new Y.XmlElement('nativeMention'); tag.setAttribute('kind', 'person'); tag.setAttribute('id', id); return tag; };
+const lettersOf = (d: Y.Doc) => new Set((JSON.stringify(yDocToJson(d)).match(/[\u4e00-\u9fff]|"u-\d+"/g) ?? []));
+
+/** Takes `last` of `page` with an error at the first, second, … write of the repair, until there is none any more. */
+function failing(t: TestContext, prepare: () => { doc: ReturnType<typeof open>; last: Uint8Array; page: Y.Doc; deleted?: string }): number {
+  for (let at = 1; ; at += 1) {
+    const { doc, last, page, deleted = '' } = prepare();
+    const plain = new Y.Doc();
+    Y.applyUpdate(plain, Y.encodeStateAsUpdate(doc.server));
+    const before = lettersOf(plain);
+    Y.applyUpdate(plain, last);
+    const stays = [...lettersOf(plain)].filter((letter) => !deleted.includes(letter));
+    let calls = 0;
+    let isAfter = false;
+    const after = doc.blocks.after.bind(doc.blocks);
+    doc.blocks.after = (...args) => { isAfter = true; try { return after(...args); } finally { isAfter = false; } };
+    for (const [type, name] of [[Y.XmlText, 'insert'], [Y.XmlText, 'applyDelta'], [Y.XmlText, 'delete'], [Y.XmlFragment, 'insert'], [Y.XmlFragment, 'delete']] as const) {
+      const real = (type.prototype as unknown as Record<string, (...args: unknown[]) => unknown>)[name]!;
+      t.mock.method(type.prototype as unknown as Record<string, (...args: unknown[]) => unknown>, name, function (this: unknown, ...args: unknown[]) {
+        if (isAfter && (calls += 1) === at) throw new Error('broken');
+        assert.ok(!isAfter || calls <= at, 'nothing is written after an error');
+        return real.apply(this, args);
+      });
+    }
+    const repair = doc.take(last, page);
+    t.mock.restoreAll();
+    const now = lettersOf(doc.server);
+    assert.deepEqual(stays.filter((letter) => !now.has(letter)), [], `an error at write ${at} (${before.size} letters before)`);
+    if (calls < at) return at - 1;
+    assert.ok(repair!.error instanceof Error);
+    assert.ok(doc.blocks.bytes < 3_000, 'the memory starts afresh');
+    // And the document goes on.
+    Y.applyUpdate(page, Y.encodeStateAsUpdate(doc.server));
+    doc.take(change(page, () => page.getXmlFragment('default').push([found(page, 'z').clone()])), page);
+  }
+}
+
+test('after an error at any write, what the document had is still there, and nothing more is written', (t) => {
+  // Two people replace a block, with text that others typed in either.
+  failing(t, () => {
+    const doc = open([p('a', '一二'), p('z', 'end')], 3);
+    const [ana, ben, cy] = doc.docs;
+    doc.take(change(cy, () => run(cy, 'a').insert(0, '三')), cy);
+    doc.take(replace(ana, 'a', 'heading'), ana);
+    Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
+    doc.take(change(ana, () => { run(ana, 'a').insert(1, '四', { bold: {} }); run(ana, 'a').insert(0, '五'); }), ana);
+    return { doc, last: replace(ben, 'a', 'codeBlock'), page: ben };
+  });
+  // Late text, mentions in the middle of a text, a deletion and a new item, for a list that became another one.
+  const writes = failing(t, () => {
+    const doc = open([list('l', p('a', '一二三四五六'), p('b', '七八九')), p('z', 'end')], 3);
+    const [ana, ben] = doc.docs;
+    const last = change(ben, () => {
+      const el = found(ben, 'a');
+      const old = run(ben, 'a');
+      old.delete(4, 1);
+      old.delete(2, 3);
+      old.insert(2, '十', { bold: {} });
+      el.insert(1, [tagOf('u-1'), new Y.XmlText('四六')]);
+      (el.get(2) as Y.XmlText).insert(1, '百');
+      el.insert(2, [new Y.XmlText('千'), tagOf('u-2')]);
+      const item = new Y.XmlElement('listItem');
+      const inner = new Y.XmlElement('paragraph');
+      inner.setAttribute('id', 'n');
+      inner.insert(0, [new Y.XmlText('万'), tagOf('u-3'), new Y.XmlText('丈')]);
+      item.insert(0, [inner]);
+      found(ben, 'l').insert(1, [item]);
+    });
+    doc.take(change(ana, () => {
+      const made = new Y.XmlElement('orderedList');
+      made.setAttribute('id', 'l');
+      made.insert(0, found(ana, 'l').toArray().map((one) => (one as Y.XmlElement).clone()));
+      ana.getXmlFragment('default').delete(0, 1);
+      ana.getXmlFragment('default').insert(0, [made]);
+    }), ana);
+    return { doc, last, page: ben, deleted: '三四五六' };
+  });
+  assert.ok(writes >= 8, `${writes} writes`);
+});
+
+test('a text of hundreds of pieces and line breaks moves whole', () => {
+  const doc = open([p('a', 'end'), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  const typed = change(ben, () => {
+    const content: Array<Y.XmlText | Y.XmlElement> = [];
+    for (let i = 0; i < 400; i += 1) {
+      content.push(new Y.XmlText(`<${i}>`));
+      if (i < 350) content.push(new Y.XmlElement('hardBreak'));
+    }
+    found(ben, 'a').insert(0, content);
+  });
   doc.take(replace(ana, 'a', 'heading'), ana);
   Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
-  doc.take(change(ana, () => run(ana, 'a').insert(9, ' A', { bold: {} })), ana);
-  const insert = Y.XmlText.prototype.insert;
-  let calls = 0;
-  t.mock.method(Y.XmlText.prototype, 'insert', function (this: Y.XmlText, ...args: Parameters<typeof insert>) {
-    calls += 1;
-    if (calls === 2) throw new Error('broken');
-    insert.apply(this, args);
-  });
-  const repair = doc.take(replace(ben, 'a', 'codeBlock'), ben)!;
-  t.mock.restoreAll();
-  assert.ok(repair.error instanceof Error);
-  assert.equal(repair.texts.length, 1);
-  assert.equal(doc.server.getXmlFragment('default').length, 1);
-  assert.equal(doc.blocks.bytes < 2_000, true, 'the memory starts afresh');
-  // And the document goes on.
-  Y.applyUpdate(ben, Y.encodeStateAsUpdate(doc.server));
-  doc.take(change(ben, () => run(ben, 'a').insert(0, 'B ')), ben);
-  assert.match(doc.shown(), /^codeBlock#a\(B /);
+  // Each letter of the heading is a piece of its own.
+  doc.take(change(ana, () => { for (let i = 0; i < 900; i += 1) run(ana, 'a').insert(0, 'x', i % 2 ? { bold: {} } : {}); }), ana);
+  const started = performance.now();
+  const repair = doc.take(typed, ben);
+  assert.ok(performance.now() - started < 3_000);
+  assert.equal(repair?.error, null);
+  const shownNow = doc.shown();
+  for (let i = 0; i < 400; i += 1) assert.equal(shownNow.split(`<${i}>`).length, 2, `piece ${i}`);
+  assert.equal(shownNow.split('↵').length - 1, 350);
 });
 
 test('the bound that is asked for covers what is written', () => {
   const marks = { bold: {}, italic: {}, link: { href: `https://example.com/${'x'.repeat(300)}` } };
-  for (const twice of [false, true]) {
+  for (const isLast of [false, true]) {
     const doc = open([p('a', 'one two three')], 3);
     const [ana, ben, cy] = doc.docs;
     const made = replace(ben, 'a', 'codeBlock');
@@ -438,14 +488,13 @@ test('the bound that is asked for covers what is written', () => {
         found(cy, 'a').insert(0, [new Y.XmlText('ü'), tag]);
       }
     });
-    const [first, last] = twice ? [typed, made] : [replace(ana, 'a', 'heading'), typed];
-    doc.take(first, twice ? cy : ana);
-    if (twice) doc.take(replace(ana, 'a', 'heading'), ana);
+    const [first, last] = isLast ? [typed, made] : [replace(ana, 'a', 'heading'), typed];
+    doc.take(first, isLast ? cy : ana);
     let bound = 0;
     let size = 0;
     const count = (update: Uint8Array, origin: unknown) => { if (origin === 'keep') size = update.byteLength; };
     doc.server.on('update', count);
-    assert.ok(doc.take(last, twice ? ben : cy, {}, (bytes) => { bound = bytes; return true; }));
+    assert.ok(doc.take(last, isLast ? ben : cy, {}, (bytes) => { bound = bytes; return true; }));
     assert.ok(size > 100 && bound >= size, `${bound} covers ${size}`);
   }
 });
@@ -480,7 +529,7 @@ test('looking at an update changes nothing', () => {
   const kept = () => inspect(Object.entries(doc.blocks).filter(([key]) => key !== 'doc' && key !== 'fragment'), { depth: Infinity, maxArrayLength: Infinity });
   const before = kept();
   assert.match(before, /one two/);
-  for (let i = 0; i < 5; i += 1) doc.blocks.before(Y.decodeUpdate(replace(ben, 'a', i % 2 ? 'paragraph' : 'codeBlock')), { user: 'u1', whole: false, seen: null });
+  for (let i = 0; i < 5; i += 1) doc.blocks.before(Y.decodeUpdate(replace(ben, 'a', i % 2 ? 'paragraph' : 'codeBlock')), { user: 'u1', whole: false });
   assert.equal(kept(), before);
 });
 
@@ -617,4 +666,262 @@ test('what comes for a block that was replaced is counted too, with its attribut
     assert.ok(doc.blocks.bytes <= REMEMBERED_BYTES);
   }
   assert.ok(isDropped, 'dropped at the limit');
+});
+
+/** An update that only deletes `ranges`, as [client, clock, len]. */
+function deleting(ranges: Array<[number, number, number]>): Uint8Array {
+  const bytes: number[] = [];
+  const write = (value: number) => { let left = value; while (left > 127) { bytes.push(128 | (left % 128)); left = Math.floor(left / 128); } bytes.push(left); };
+  const clients = new Map<number, Array<[number, number]>>();
+  for (const [client, clock, len] of ranges) clients.set(client, [...(clients.get(client) ?? []), [clock, len]]);
+  write(0);
+  write(clients.size);
+  for (const [client, list] of clients) {
+    write(client);
+    write(list.length);
+    for (const [clock, len] of list) { write(clock); write(len); }
+  }
+  return Uint8Array.from(bytes);
+}
+
+test('ranges of a delete set that repeat or overlap cost and keep what joined ones do', () => {
+  const pieces = () => open([p('a', 'end'), p('b', 'end')]);
+  const kept = new Set<number>();
+  for (const isRepeated of [false, true]) {
+    const doc = pieces();
+    const [ana] = doc.docs;
+    for (let i = 0; i < 5_000; i += 1) run(ana, 'a').insert(0, 'k', i % 2 ? { bold: {} } : {});
+    doc.take(Y.encodeStateAsUpdate(ana), ana);
+    const [client, len] = [ana.clientID, Y.getState(ana.store, ana.clientID)];
+    const one: [number, number, number] = [client, 0, len];
+    // Whole, in halves that overlap, empty, and one by one.
+    const update = deleting(isRepeated ? Array.from({ length: 20_000 }, (_, i): [number, number, number] => (i % 4 === 0 ? one : i % 4 === 1 ? [client, 0, Math.ceil(len * 0.7)] : i % 4 === 2 ? [client, Math.floor(len / 2), len - Math.floor(len / 2)] : [client, i % len, 0])) : [one]);
+    const plain = new Y.Doc();
+    Y.applyUpdate(plain, Y.encodeStateAsUpdate(doc.server));
+    const took = timed(doc, plain, update, ana);
+    assert.ok(took.with < 300 + 3 * took.without, `${Math.round(took.with)} ms, ${Math.round(took.without)} ms without`);
+    assert.equal(doc.shown(), 'paragraph#a(end) | paragraph#b(end)');
+    kept.add(doc.blocks.bytes);
+  }
+  assert.equal(kept.size, 1, 'the same memory');
+});
+
+test('text and mentions that Yjs held back are credited to who sent them when somebody else\'s update lets them in', () => {
+  const doc = open([p('a', 'one two')], 3);
+  const [ana, ben, cy] = doc.docs;
+  // Cy types behind Ben's letter, which the server doesn't have yet.
+  const first = change(ben, () => run(ben, 'a').insert(3, 'B'));
+  Y.applyUpdate(cy, first);
+  const second = change(cy, () => { run(cy, 'a').insert(4, 'C'); found(cy, 'a').insert(1, [tagOf('u-1')]); });
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(second, cy);
+  const repair = doc.take(first, ben)!;
+  assert.equal(doc.shown(), 'heading#a(oneBC two@u-1)');
+  assert.deepEqual(repair.texts.map((one) => one.user).sort(), ['u1', 'u2', 'u2']);
+  assert.deepEqual(repair.mentions.map((one) => one.user), ['u2']);
+});
+
+/** Ana and Ben with one document, each change known to both at once. */
+function together(content: JSONContent[]) {
+  const doc = open(content);
+  const [ana, ben] = doc.docs;
+  return { ...doc, ana, ben, step(update: Uint8Array, from: Y.Doc) {
+    doc.take(update, from);
+    for (const page of [ana, ben]) Y.applyUpdate(page, Y.encodeStateAsUpdate(doc.server), 'server');
+  } };
+}
+const moveTo = (d: Y.Doc, id: string, index: number, first: () => void = () => {}) => change(d, () => {
+  first();
+  const fragment = d.getXmlFragment('default');
+  const old = found(d, id);
+  const made = old.clone();
+  fragment.delete(fragment.toArray().indexOf(old), 1);
+  fragment.insert(index, [made]);
+});
+
+test('a block moved back to where it was is no undo: what was deleted in the same change stays deleted', () => {
+  const { step, ana, ben, shown: now } = together([p('a', 'plan'), p('b', 'end'), p('c', 'more')]);
+  step(moveTo(ana, 'a', 1), ana);
+  step(change(ben, () => run(ben, 'a').insert(4, ' - confidential')), ben);
+  step(moveTo(ana, 'a', 0, () => run(ana, 'a').delete(4, 15)), ana);
+  assert.equal(now(), 'paragraph#a(plan) | paragraph#b(end) | paragraph#c(more)');
+});
+
+test('taking back a kind change keeps what others typed since, and what they deleted since stays deleted', () => {
+  for (const by of ['ben', 'ana'] as const) {
+    const { step, ana, ben, shown: now } = together([p('a', 'Hello world'), p('b', 'end')]);
+    const undo = new Y.UndoManager(ana.getXmlFragment('default'), { captureTimeout: 0 });
+    step(replace(ana, 'a', 'heading'), ana);
+    if (by === 'ana') undo.stopCapturing();
+    step(change(ben, () => { if (by === 'ben') run(ben, 'a').delete(5, 6); run(ben, 'a').insert(5, ' everyone'); }), ben);
+    let sent: Uint8Array | null = null;
+    ana.on('update', (update: Uint8Array, origin: unknown) => { if (origin !== 'server') sent = update; });
+    undo.undo();
+    step(sent!, ana);
+    assert.equal(now(), by === 'ben' ? 'paragraph#a(Hello everyone) | paragraph#b(end)' : 'paragraph#a(Hello everyone world) | paragraph#b(end)');
+  }
+});
+
+test('a deletion reaches the replacement when it comes with changes the server has', () => {
+  const doc = open([p('a', 'one two'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  const first = change(ben, () => run(ben, 'a').insert(3, ' more'));
+  const second = change(ben, () => run(ben, 'a').delete(8, 4));
+  doc.take(first, ben);
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  assert.equal(doc.shown(), 'heading#a(one more two) | paragraph#b(end)');
+  const both = Y.mergeUpdates([first, second]);
+  doc.take(both, ben);
+  assert.equal(doc.shown(), 'heading#a(one more) | paragraph#b(end)');
+  // Known as a whole: nothing changes, whatever was typed since.
+  Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
+  doc.take(change(ana, () => run(ana, 'a').insert(8, ' two')), ana);
+  assert.equal(doc.take(both, ben), null);
+  assert.equal(doc.shown(), 'heading#a(one more two) | paragraph#b(end)');
+});
+
+test('text for a replaced block arrives when the same update deletes another replaced block', () => {
+  const doc = open([p('a', 'Alpha'), p('b', 'Bravo'), p('c', 'Charlie')]);
+  const [ana, ben] = doc.docs;
+  const late = change(ben, () => {
+    ben.getXmlFragment('default').delete(0, 1);
+    run(ben, 'b').insert(5, ' IMPORTANT');
+  });
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(replace(ana, 'b', 'heading'), ana);
+  doc.take(late, ben);
+  assert.equal(doc.shown(), 'heading#a(Alpha) | heading#b(Bravo IMPORTANT) | paragraph#c(Charlie)');
+});
+
+test('a replaced block that its page joined to another replaced one is there once, with what else was typed', () => {
+  const doc = open([p('a', 'Alpha'), p('b', 'Bravo'), p('c', 'Charlie')]);
+  const [ana, ben] = doc.docs;
+  const late = change(ben, () => {
+    ben.getXmlFragment('default').delete(1, 1);
+    run(ben, 'a').insert(5, 'Bravo');
+    run(ben, 'a').insert(0, 'My ');
+  });
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(replace(ana, 'b', 'heading'), ana);
+  doc.take(late, ben);
+  assert.equal(doc.shown(), 'heading#a(My Alpha) | heading#b(Bravo) | paragraph#c(Charlie)');
+});
+
+test('a new item stays when words were deleted from the one before it and somebody changed that item with the list', () => {
+  const doc = open([list('l', p('a', 'Hello world'), p('b', 'two')), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(change(ben, () => {
+    run(ben, 'a').delete(5, 6);
+    const item = new Y.XmlElement('listItem');
+    const inner = new Y.XmlElement('paragraph');
+    inner.setAttribute('id', 'n');
+    inner.insert(0, [new Y.XmlText('Important!')]);
+    item.insert(0, [inner]);
+    found(ben, 'l').insert(1, [item]);
+  }), ben);
+  doc.take(change(ana, () => {
+    const made = new Y.XmlElement('orderedList');
+    made.setAttribute('id', 'l');
+    made.insert(0, found(ana, 'l').toArray().map((one) => (one as Y.XmlElement).clone()));
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').insert(0, [made]);
+    run(ana, 'a').insert(11, '!');
+  }), ana);
+  assert.match(doc.shown(), /^orderedList#l\(listItem\(paragraph#a\(Hello.*!\)\), listItem\(paragraph#n\(Important!\)\), listItem\(paragraph#b\(two\)\)\)/);
+});
+
+test('mentions that arrive for a replaced block are forgotten with it, and nothing is kept without an author', () => {
+  const doc = open([p('a', 'one'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  const late = change(ben, () => { for (let i = 0; i < 50; i += 1) found(ben, 'a').insert(0, [tagOf(`u-${i}`), new Y.XmlElement('hardBreak')]); });
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(late, ben);
+  const kept = doc.blocks as unknown as { blocks: Map<string, unknown>; roots: Map<unknown, number>; forget(roots: unknown[]): void; authors: Map<number, unknown[]>; noteAuthor(client: number, clock: number, len: number, author: null): void };
+  kept.forget([...kept.roots.keys()]);
+  assert.deepEqual([kept.blocks.size, kept.roots.size], [0, 0]);
+  const { size } = kept.authors;
+  kept.noteAuthor(7, 0, 3, null);
+  assert.equal(kept.authors.size, size);
+});
+
+test('what is kept has a bound when every update uses the client id of moved text, or is held back', () => {
+  const doc = open([p('a', 'one'), p('b', 'end')], 3);
+  const [ana, ben, cy] = doc.docs;
+  const known = new Set(doc.server.store.clients.keys());
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  for (let i = 0; i < 1_500; i += 1) {
+    doc.take(change(ben, () => run(ben, 'a').insert(0, 'k')), ben);
+    if (i > 300) continue;
+    const own = [...doc.server.store.clients.keys()].find((client) => !known.has(client) && ![ana, ben, cy].some((page) => page.clientID === client))!;
+    known.add(own);
+    Y.applyUpdate(cy, Y.encodeStateAsUpdate(doc.server));
+    cy.clientID = own;
+    doc.take(change(cy, () => run(cy, 'b').insert(0, 'c')), cy);
+  }
+  for (const [key, value] of Object.entries(doc.blocks)) if (value instanceof Set) assert.ok(value.size <= 100, `${key} has ${value.size}`);
+  const alone = new Y.Doc();
+  alone.getText('x').insert(0, 'x');
+  const before = doc.blocks.bytes;
+  for (let i = 0; i < 1_200; i += 1) {
+    alone.clientID = 5_000 + i;
+    const first = change(alone, () => alone.getText('x').insert(0, 'x'));
+    assert.ok(first);
+    doc.take(change(alone, () => alone.getText('x').insert(0, 'y')), ben);
+  }
+  const { heldBack } = doc.blocks as unknown as { heldBack: Map<number, string> };
+  assert.ok(heldBack.size > 0 && heldBack.size <= 1_000);
+  assert.ok(doc.blocks.bytes >= before + heldBack.size * 50, 'and is counted');
+});
+
+test('elements outside the document\'s own content are never looked at', () => {
+  const doc = open([p('a', 'one two'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(change(ben, () => run(ben, 'a').insert(3, ' more')), ben);
+  // The block goes, and one with its id comes in another part of the Yjs document.
+  doc.take(change(ana, () => {
+    const made = new Y.XmlElement('heading');
+    made.setAttribute('id', 'a');
+    made.insert(0, [new Y.XmlText('one two')]);
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('other').insert(0, [made]);
+  }), ana);
+  assert.equal(((doc.server.getXmlFragment('other').get(0) as Y.XmlElement).get(0) as Y.XmlText).toString(), 'one two');
+  assert.equal(doc.shown(), 'paragraph#b(end)');
+});
+
+test('a mention that became text in a code block goes as a whole, and text typed before it stands before it', () => {
+  for (const at of ['start', 'middle']) {
+    const doc = open([p('a', 'one'), p('b', 'end')]);
+    const [ana, ben] = doc.docs;
+    const tag = change(ben, () => found(ben, 'a').insert(at === 'start' ? 0 : 1, [tagOf('u-1')]));
+    const typed = change(ben, () => found(ben, 'a').insert(at === 'start' ? 0 : 1, [new Y.XmlText('X')]));
+    const gone = change(ben, () => found(ben, 'a').delete(at === 'start' ? 1 : 2, 1));
+    doc.take(replace(ana, 'a', 'codeBlock'), ana);
+    doc.take(tag, ben);
+    doc.take(typed, ben);
+    const name = '[[deft:person:u-1]]';
+    assert.equal(doc.shown(), `codeBlock#a(${at === 'start' ? `X${name}one` : `oneX${name}`}) | paragraph#b(end)`);
+    doc.take(gone, ben);
+    assert.equal(doc.shown(), `codeBlock#a(${at === 'start' ? 'Xone' : 'oneX'}) | paragraph#b(end)`);
+  }
+});
+
+test('an empty item put before one of a replaced list, whose element the editor uses for it, takes no text away', () => {
+  const doc = open([list('l', p('a', 'one'), p('b', 'two')), p('z', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(change(ana, () => {
+    const made = found(ana, 'l').clone();
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').push([made]);
+  }), ana);
+  doc.take(change(ben, () => {
+    const old = found(ben, 'a');
+    const item = new Y.XmlElement('listItem');
+    item.insert(0, [old.clone()]);
+    old.setAttribute('id', 'n');
+    old.delete(0, 1);
+    found(ben, 'l').insert(1, [item]);
+  }), ben);
+  assert.match(doc.shown(), /paragraph#a\(one\)/);
+  assert.equal(doc.shown().split('one').length, 2);
 });

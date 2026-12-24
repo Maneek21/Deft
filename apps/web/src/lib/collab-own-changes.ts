@@ -1,19 +1,13 @@
-// What a document's page keeps and tells for the live-editing server's sake
-// (apps/api/src/collab/replaced-blocks.ts).
+// What a document's page keeps for the live-editing server's sake
+// (apps/api/src/collab/replaced-blocks.ts): its own latest changes.
 //
-// Its own changes: when a connection died unnoticed, what the page sent since
-// is lost. The server then asks for what it doesn't have, and the page's
-// answer is one change with everything it ever saw deleted, which doesn't
-// tell what the page knew when it replaced a block. So the page keeps its
-// latest changes as it made them, and when a block was replaced or taken away
-// in those that the server doesn't have, sends them again right before it
-// answers. A change the server had already does nothing there.
-//
-// What it had seen: the editor may use the element of one block for another
-// block, and then only this tells whether somebody typed in it as the one or
-// as the other. It is sent as the page's state vector: when it connects, when
-// it is in sync, before a change of its own that uses an element for another
-// block, and after one that arrived.
+// When a connection died unnoticed, what the page sent since is lost. The
+// server then asks for what it doesn't have, and the page's answer is one
+// change with everything it ever saw deleted, which doesn't tell what the
+// page knew when it replaced a block. So the page keeps its latest changes as
+// it made them, and when a block was replaced or taken away in those that the
+// server doesn't have, sends them again right before it answers. A change the
+// server had already does nothing there.
 import type { HocuspocusProvider, onMessageParameters } from '@hocuspocus/provider';
 import * as Y from 'yjs';
 
@@ -26,12 +20,6 @@ const SYNC = 0;
 const REQUEST = 0;
 
 export type OwnChanges = {
-  /** The connection is gone: what the page has seen stays as it is until the next one. */
-  left(): void;
-  /** What the page had seen when it made what it hasn't sent: the state vector to tell a server it connects to again. */
-  seen(): Uint8Array;
-  /** It has heard from the server again. */
-  back(): void;
   /**
    * The page's changes that a server with the state vector `has` lacks, in order, when a block was replaced or taken
    * away in them; none otherwise, or when they aren't all kept. Those between two such changes are one.
@@ -40,13 +28,11 @@ export type OwnChanges = {
   destroy(): void;
 };
 
-/** Follows `ydoc`. `isRemote` tells the origins of changes that came from the server. `tellSeen` is called when the server should know. */
-export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boolean, tellSeen: () => void): OwnChanges {
+/** Follows `ydoc`. `isRemote` tells the origins of changes that came from the server. */
+export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boolean): OwnChanges {
   let kept: Array<{ update: Uint8Array; client: number; from: number; to: number; replaces: boolean }> = [];
   let replaces = false;
   let bytes = 0;
-  /** What the page had seen when its connection went. */
-  let atLeave: Uint8Array | null = null;
 
   const onTransaction = (transaction: Y.Transaction) => {
     replaces = false;
@@ -55,15 +41,6 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
       const type = (struct as { content?: { type?: { nodeName?: string } } }).content?.type;
       if (type?.nodeName) replaces = true;
     });
-    for (const [type, keys] of transaction.changed as Map<Y.AbstractType<unknown>, Set<string | null>>) {
-      const id = keys.has('id') ? type._map.get('id') : undefined;
-      // Another id in place of the one it had, or none.
-      if (id && (id.deleted || id.left)) {
-        replaces = true;
-        tellSeen();
-        return;
-      }
-    }
   };
   const onUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
     if (isRemote(origin)) return;
@@ -79,9 +56,6 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
   ydoc.on('update', onUpdate);
 
   return {
-    left() { atLeave ??= Y.encodeStateVector(ydoc); },
-    seen: () => atLeave ?? Y.encodeStateVector(ydoc),
-    back() { atLeave = null; },
     missing(has) {
       const clocks = Y.decodeStateVector(has);
       // Everything after the last change the server surely has; a change that only deletes says nothing itself.
@@ -106,36 +80,29 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
   };
 }
 
-/** The payload of the message that tells a state vector. */
-export function seenMessage(stateVector: Uint8Array): string {
-  let text = '';
-  for (const byte of stateVector) text += String.fromCharCode(byte);
-  return `seen:${btoa(text)}`;
-}
-
-/** Does all this for the document of `provider`. Returns what ends it. */
+/** Does all this for the document of `provider`, while its page may write. Returns what ends it. */
 export function keepOwnChanges(provider: HocuspocusProvider): () => void {
-  const tell = () => provider.sendStateless(seenMessage(own.seen()));
-  const own = followOwnChanges(provider.document, (origin) => origin === provider, () => {
-    // One that arrived: the page is in touch with the server.
-    if (provider.isAuthenticated) own.back();
-    tell();
-  });
-  // Right before what waited for the connection is sent.
-  provider.on('connect', tell);
-  provider.on('synced', () => {
-    own.back();
-    tell();
-  });
-  provider.on('close', () => own.left());
-  provider.on('message', ({ message }: onMessageParameters) => {
+  let own: OwnChanges | null = null;
+  const forget = () => {
+    own?.destroy();
+    own = null;
+  };
+  // Only the server says whether the page may write, and it may say something else on the next connection.
+  const onAuthenticated = () => {
+    if (provider.authorizedScope === 'readonly') forget(); else own ??= followOwnChanges(provider.document, (origin) => origin === provider);
+  };
+  const onMessage = ({ message }: onMessageParameters) => {
+    if (!own) return;
     // The server's request for what it doesn't have, which comes before what the page misses.
     message.readVarString();
-    if (message.readVarUint() !== SYNC || message.readVarUint() !== REQUEST || provider.authorizedScope === 'readonly') return;
-    const missing = own.missing(message.readVarUint8Array());
-    if (missing.length === 0) return;
-    tell();
-    for (const update of missing) provider.documentUpdateHandler(update, null);
-  });
-  return () => own.destroy();
+    if (message.readVarUint() !== SYNC || message.readVarUint() !== REQUEST) return;
+    for (const update of own.missing(message.readVarUint8Array())) provider.documentUpdateHandler(update, null);
+  };
+  provider.on('authenticated', onAuthenticated);
+  provider.on('message', onMessage);
+  return () => {
+    provider.off('authenticated', onAuthenticated);
+    provider.off('message', onMessage);
+    forget();
+  };
 }

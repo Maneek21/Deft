@@ -82,9 +82,8 @@
 // for last in beforeHandleMessage, moved in afterHandleMessage under the same
 // writer lock, as a change of its own (KEEP_ORIGIN) that counts in the size
 // and is credited to whoever typed it. When it would pass docMaxBytes, or
-// fails, only the person's own change is applied. A page says what it had
-// seen where that matters (seenOf), and sends changes again that a dead
-// connection lost (apps/web/src/lib/collab-own-changes.ts).
+// fails, only the person's own change is applied. A page sends changes again
+// that a dead connection lost (apps/web/src/lib/collab-own-changes.ts).
 //
 // Access changes (closeForAccessChange, subscribed to onDocumentAccessChanged)
 // read the role again for every connection the change can touch: the
@@ -281,12 +280,6 @@ const STORE_RETRY_MS = [5_000, 30_000, 120_000] as const;
 /** The fence reads a role at most this many times for one frame before failing closed. */
 const FENCE_ATTEMPTS = 5;
 
-/** The type of Hocuspocus's Stateless frames. */
-const STATELESS_FRAME = 5;
-/** The longest state vector a page may tell, as sent, and what one of its clients takes in memory. */
-const SEEN_MAX_BYTES = 64 * 1024;
-const SEEN_CLIENT_BYTES = 64;
-
 /** The origin of changes that keep text typed into a replaced block: stored like any change, credited by keepReplacedText. */
 const KEEP_ORIGIN = { source: 'local', context: { deft: 'keep-text' } } as const;
 
@@ -310,8 +303,6 @@ type SocketEntry = {
   expiryTimer: NodeJS.Timeout | null;
   /** The awareness client ids this connection holds states for (AWARENESS_CLIENTS_PER_CONNECTION at most). */
   awarenessClients: Set<number>;
-  /** The clocks its page had seen, as it last said (seenOf). */
-  seen: Map<number, number> | null;
 };
 
 /**
@@ -508,25 +499,6 @@ function isSyncReply(frame: Uint8Array): boolean {
   return reader.readVarUint() === 1;
 }
 
-/**
- * What a page says it has seen, in a Stateless frame `seen:<base64 state
- * vector>`: null when that can't be read or is too long; undefined for any
- * other frame.
- */
-function seenOf(frame: Uint8Array): Map<number, number> | null | undefined {
-  try {
-    const reader = frameReader(frame);
-    reader.skip(reader.readVarUint());
-    if (reader.readVarUint() !== STATELESS_FRAME) return undefined;
-    const payload = reader.bytes(reader.readVarUint());
-    if (payload.length > SEEN_MAX_BYTES) return null;
-    const text = Buffer.from(payload).toString('latin1');
-    return text.startsWith('seen:') ? Y.decodeStateVector(Buffer.from(text.slice(5), 'base64')) : undefined;
-  } catch {
-    return null;
-  }
-}
-
 function isOwnOrigin(origin: unknown): boolean {
   return origin === SYSTEM_ORIGIN || origin === WRITER_ORIGIN;
 }
@@ -651,7 +623,6 @@ function createCollabServer(): CollabServer {
   const memoryEstimate = () => {
     let total = coldReservedBytes;
     for (const slot of docs.values()) total += slotMemory(slot);
-    for (const { seen } of sockets.values()) if (seen) total += seen.size * SEEN_CLIENT_BYTES;
     return total;
   };
   /** Until a document has loaded its size is unknown, so it counts the largest a document of its kind may be. */
@@ -1027,7 +998,7 @@ function createCollabServer(): CollabServer {
     const admitted = admissions.get(connection);
     if (!admitted?.slot.replaced) return;
     try {
-      admitted.replacing = admitted.slot.replaced.before(admitted.decoded, { user: entry.ctx!.userId, whole: isSyncReply(frame), seen: entry.seen });
+      admitted.replacing = admitted.slot.replaced.before(admitted.decoded, { user: entry.ctx!.userId, whole: isSyncReply(frame) });
     } catch {
       console.error('[collab] looking for replaced blocks failed; the change is applied without it');
     }
@@ -1437,10 +1408,6 @@ function createCollabServer(): CollabServer {
         // Last: a frame that passes this counts as received before the expiry.
         if (expired(entry)) return void dropFrame(entry, connection, 'unauthenticated');
         if (update && !connection.readOnly) beforeReplacing(entry, connection, payload.update);
-        else if (entry.slot?.replaced) {
-          const seen = seenOf(payload.update);
-          if (seen !== undefined) entry.seen = seen;
-        }
       } catch {
         // Never leave the frame applicable after a failure here (afterHandleMessage
         // releases the lock and gives back any admission: the connection is read-only).
@@ -1547,8 +1514,7 @@ function createCollabServer(): CollabServer {
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
           // DEFT_KEEP_REPLACED_TEXT=false turns this off without a new version.
           replaced: row.kind === 'spreadsheet' || process.env.DEFT_KEEP_REPLACED_TEXT === 'false' ? null
-            : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT), (client) => document.awareness.states.has(client)
-              || [...sockets.values()].some((entry) => entry.slot === slot && Boolean(entry.seen?.has(client)))),
+            : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT), (client) => document.awareness.states.has(client)),
         });
         document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction, update));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
@@ -1654,7 +1620,7 @@ function createCollabServer(): CollabServer {
         const client = hocuspocus.handleConnection(peer.websocket as WebSocket, peer.request as Request, { socketKey: key });
         const entry: SocketEntry = {
           key, peer, client, closed: false, address: null, documentId: null, slot: null, ctx: null, accessGeneration: 0, connected: false,
-          expiryTimer: null, awarenessClients: new Set(), seen: null,
+          expiryTimer: null, awarenessClients: new Set(),
         };
         sockets.set(key, entry);
         peers.set(peer, entry);

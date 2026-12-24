@@ -1,8 +1,8 @@
 // One person types in a block while another changes its kind, indents, joins, moves or undoes it: in the browser, with
 // the document editor's own extensions, the page's own changes (lib/collab-own-changes.ts) and the API's repair
 // (apps/api/src/collab/replaced-blocks.ts). Fixed cases, and random work by two and three people, offline phases
-// included (test/mounted/shared-editing-kinds.ts); and random work in which nobody meets, where the repair must change
-// nothing (test/mounted/shared-editing-quiet.ts).
+// included, also with writes of the repair that fail (test/mounted/shared-editing-kinds.ts); and random work in which
+// nobody meets, where the repair must change nothing (test/mounted/shared-editing-quiet.ts).
 //
 // DEFT_BLOCK_KIND_TRIALS: how many random trials for each group (25 by default); DEFT_BLOCK_KIND_FROM: the first seed.
 import assert from 'node:assert/strict';
@@ -61,7 +61,10 @@ async function inParts<T>(count: number, part: (from: number, count: number) => 
   return all;
 }
 
-/** The share of trials that may still lose or double text. After a restart nothing tells what a block was. */
+/**
+ * The share of trials that may still lose text, or double it where it isn't without the repair: two people who replace one
+ * block at once leave two blocks. After a restart nothing tells what a block was.
+ */
 const RARE = { restart: 0.25, everyone: 0.2 } as Record<string, number>;
 
 for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart']) {
@@ -70,10 +73,17 @@ for (const group of ['two', 'three', 'undo', 'everyone', 'formatted', 'restart']
     assert.ok(done.some(({ without }) => without.lost), 'the trials notice text that is lost without the repair');
     assert.deepEqual(done.filter(({ repaired }) => repaired.apart || repaired.broken), []);
     assert.deepEqual(done.filter(({ worse }) => worse), [], 'worse than without the repair');
-    const wrong = done.filter(({ repaired }) => repaired.lost || repaired.doubled || repaired.twice);
+    const more = (repaired = 0, without = 0) => repaired > without;
+    const wrong = done.filter(({ repaired, without }) => repaired.lost || more(repaired.doubled, without.doubled) || more(repaired.twice, without.twice));
     assert.ok(wrong.length <= Math.max(1, TRIALS * (RARE[group] ?? 0.08)), JSON.stringify(wrong));
   });
 }
+
+test(`${TRIALS * 4} random trials in which a write of the repair fails: nothing that the document had is gone`, async () => {
+  const done = await inParts<{ bad: unknown[]; failed: number }>(TRIALS * 4, async (from, count) => [await tab.evaluate(([first, many]: any) => (window as any).failingTrials(first, many), [from, count])]);
+  assert.ok(done.some(({ failed }) => failed > 0), 'some writes failed');
+  assert.deepEqual(done.flatMap(({ bad }) => bad), []);
+});
 
 test(`${TRIALS * 4} random trials in which nobody meets: the document is the same with and without the repair`, async () => {
   const bad = await inParts<{ seed: number; round: number }>(TRIALS * 4, (from, count) => tab.evaluate(([first, many]: any) => (window as any).quietTrials(first, many), [from, count]));

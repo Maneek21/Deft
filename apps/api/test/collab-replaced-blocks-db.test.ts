@@ -116,7 +116,7 @@ for (const lost of [false, true]) {
     await settled([a, b], ['heading#a Alpha typed online', 'paragraph#b Bravo']);
   });
 
-  test(`two people changing one block's kind leave it once (${how})`, { skip }, async (t) => {
+  test(`two people changing one block's kind leave both, and moved text once (${how})`, { skip }, async (t) => {
     const documentId = await newDocument('Both change', p('a', 'Alpha'), p('b', 'Bravo'));
     const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
     const offline = await away(b);
@@ -126,11 +126,14 @@ for (const lost of [false, true]) {
     changeKind(a, 'a', 'heading');
     await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
     await offline.back(lost);
-    await settled([a, b], ['codeBlock#a Ben Alpha Ana', 'paragraph#b Bravo']);
+    // Which one comes first is up to their Yjs clients.
+    await pollUntil(() => blocks(a).length === 3 && blocks(b).length === 3, 'both blocks');
+    assert.deepEqual([...blocks(a)].sort(), ['codeBlock#a Ben Alpha', 'heading#a Alpha Ana', 'paragraph#b Bravo']);
+    assert.deepEqual(blocks(b), blocks(a));
   });
 }
 
-test('text typed in the last block, which became a heading, is in the heading and not in the paragraph behind it', { skip }, async (t) => {
+test('text typed in the last block, whose element became the paragraph behind a heading, is there', { skip }, async (t) => {
   for (const when of ['before', 'after', 'offline']) {
     const documentId = await newDocument('Last block', p('a', 'Alpha'), p('b', 'test'));
     const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
@@ -147,10 +150,7 @@ test('text typed in the last block, which became a heading, is in the heading an
     });
     await pollUntil(() => when === 'before' || !a.provider.hasUnsyncedChanges, 'sent');
     await offline.back(when === 'offline');
-    await settled([a, b], ['paragraph#a Alpha', `heading#b ${when === 'before' ? 'ttest' : 'testt'}`, 'paragraph#c ']);
-    // Both know the paragraph now.
-    type(b, 'c', 0, 'new');
-    await settled([a, b], ['paragraph#a Alpha', `heading#b ${when === 'before' ? 'ttest' : 'testt'}`, 'paragraph#c new']);
+    await settled([a, b], ['paragraph#a Alpha', 'heading#b test', 'paragraph#c t']);
   }
 });
 

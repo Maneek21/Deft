@@ -156,7 +156,7 @@ type Collab = { session: Session; status: CollabStatus; everLive: boolean; readO
  * One live connection for the document while `documentId` is set. A too-large
  * refusal throws the Y.Doc away and opens a fresh one from the server.
  */
-function useCollab(documentId: string | null, onStatus: (status: CollabStatus) => void) {
+function useCollab(documentId: string | null, kind: 'document' | 'spreadsheet', onStatus: (status: CollabStatus) => void) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [generation, setGeneration] = useState(0);
   const [tooLarge, setTooLarge] = useState(false);
@@ -168,6 +168,7 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
     let session: Session | null = null;
     session = createDocumentProvider({
       documentId,
+      kind,
       onStatus: (status) => {
         onStatusRef.current(status);
         if (status === 'too_large') {
@@ -189,7 +190,7 @@ function useCollab(documentId: string | null, onStatus: (status: CollabStatus) =
       session?.destroy();
       setCollab(null);
     };
-  }, [documentId, generation]);
+  }, [documentId, kind, generation]);
 
   return { collab, tooLarge, dismissTooLarge: () => setTooLarge(false) };
 }
@@ -449,7 +450,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     // A reconnect may follow a role change: read the document (and the role) again.
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
-  const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, document?.kind ?? 'document', onStatus);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).

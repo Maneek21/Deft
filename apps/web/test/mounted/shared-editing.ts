@@ -56,8 +56,8 @@ export type Person = {
 
 /** What the API's server does around a person's update (apps/api/src/collab/server.ts), for a test to run it here. */
 export type Repairing = {
-  /** Applies the update of `user` with `apply`; `whole` when it is a sync reply; `seen`: the clocks their page had seen, as it last said. */
-  receive(update: Uint8Array, user: string, apply: () => void, whole: boolean, seen: Map<number, number>): void;
+  /** Applies the update of `user` with `apply`; `whole` when it is a sync reply. */
+  receive(update: Uint8Array, user: string, apply: () => void, whole: boolean): void;
 };
 
 export type SharedDocument = {
@@ -170,7 +170,7 @@ export function openShared(
   content: JSONContent[], names: string[] = ['Ana', 'Ben'], options: { repairing?: (server: Y.Doc) => Repairing; clientIds?: number[] } = {},
 ): SharedDocument {
   const server = jsonToYDoc(withIds({ type: 'doc', content }));
-  const rooms: Array<{ ydoc: Y.Doc; awareness: Presence; away: boolean; missed: Uint8Array[]; unsent: Uint8Array[]; late: Uint8Array[]; own: OwnChanges | null; told: Map<number, number> }> = [];
+  const rooms: Array<{ ydoc: Y.Doc; awareness: Presence; away: boolean; missed: Uint8Array[]; unsent: Uint8Array[]; late: Uint8Array[]; own: OwnChanges | null }> = [];
 
   const repairing = options.repairing?.(server) ?? null;
   /** With `repairing`: what the server changed while it handled one update. It goes out as one, to everybody. */
@@ -198,7 +198,7 @@ export function openShared(
     }
     const sent: Uint8Array[] = outgoing = [];
     try {
-      repairing.receive(update, String(rooms.indexOf(room)), () => { Y.applyUpdate(server, update, ydoc); }, whole, room.told);
+      repairing.receive(update, String(rooms.indexOf(room)), () => { Y.applyUpdate(server, update, ydoc); }, whole);
     } finally {
       outgoing = null;
     }
@@ -215,10 +215,9 @@ export function openShared(
     ydoc.clientID = options.clientIds?.[index] ?? index + 1;
     Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(server));
     const awareness = new Presence(ydoc, () => rooms.map((one) => one.awareness));
-    const room = { ydoc, awareness, away: false, missed: [] as Uint8Array[], unsent: [] as Uint8Array[], late: [] as Uint8Array[], own: null as OwnChanges | null, told: Y.decodeStateVector(Y.encodeStateVector(ydoc)) };
+    const room = { ydoc, awareness, away: false, missed: [] as Uint8Array[], unsent: [] as Uint8Array[], late: [] as Uint8Array[], own: null as OwnChanges | null };
     rooms.push(room);
-    const tell = () => { room.told = Y.decodeStateVector(room.own!.seen()); };
-    if (repairing) room.own = followOwnChanges(ydoc, (origin) => origin === server, () => { if (!room.away) tell(); });
+    if (repairing) room.own = followOwnChanges(ydoc, (origin) => origin === server);
     ydoc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === server) return;
       if (room.away) room.unsent.push(update);
@@ -301,7 +300,6 @@ export function openShared(
       ends: () => ({ anchor: editor.state.selection.anchor, head: editor.state.selection.head }),
       away() {
         room.away = true;
-        room.own?.left();
         return person;
       },
       back(how = 'merged') {
@@ -311,18 +309,15 @@ export function openShared(
         room.unsent = [];
         if (how === 'synced' || how === 'reopened') {
           if (room.own) {
-            tell();
             for (const update of room.own.missing(Y.encodeStateVector(server))) receive(update, ydoc);
             // The server's request comes before what the page misses.
             receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
           }
           Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(ydoc)), server);
-          room.own?.back();
-          if (room.own) tell(); else receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
+          if (!room.own) receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
           catchUp(room);
           return person;
         }
-        if (room.own) tell();
         const again = how === 'queued' ? room.own?.missing(Y.encodeStateVector(server)) ?? [] : [];
         // Coming back is one message each way, as the live connection sends it.
         if (missed.length > 0) Y.applyUpdate(ydoc, Y.mergeUpdates(missed), server);
@@ -330,8 +325,6 @@ export function openShared(
         else if (unsent.length > 0) receive(Y.mergeUpdates(unsent), ydoc);
         // The server's request for what it lacks is older than what came from the queue.
         for (const update of again) receive(update, ydoc);
-        room.own?.back();
-        if (room.own) tell();
         catchUp(room);
         return person;
       },

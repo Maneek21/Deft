@@ -14,15 +14,39 @@ import { openShared, paragraph, type Person, type Repairing } from './shared-edi
 /** The API's server with the repair turned off. */
 export const plain = (): Repairing => ({ receive: (_update, _user, apply) => apply() });
 
+/** Runs `work`, in which the write number `at` fails. */
+function withError<T>(at: number, work: () => T): T {
+  const methods = [[Y.XmlText, 'insert'], [Y.XmlText, 'applyDelta'], [Y.XmlText, 'delete'], [Y.XmlFragment, 'insert'], [Y.XmlFragment, 'delete']] as const;
+  const kept = methods.map(([type, name]) => [type.prototype as unknown as Record<string, unknown>, name, (type.prototype as unknown as Record<string, unknown>)[name]] as const);
+  let count = 0;
+  for (const [prototype, name, method] of kept) {
+    prototype[name] = function (this: unknown, ...args: unknown[]) {
+      count += 1;
+      if (count === at) throw new Error('This write fails.');
+      return (method as (...all: unknown[]) => unknown).apply(this, args);
+    };
+  }
+  try { return work(); } finally { for (const [prototype, name, method] of kept) prototype[name] = method; }
+}
+
+/** What says which write of a repair fails, and hears the text of the document before and after it. */
+export type Failing = { at(): number; repaired(before: string, after: string, failed: boolean): void };
+
 /** The API's repair around each update, as apps/api/src/collab/server.ts runs it. */
-export function repairing(server: Y.Doc): Repairing & { restart(): void } {
+export function repairing(server: Y.Doc, failing: Failing | null = null): Repairing & { restart(): void } {
   let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'));
   return {
     /** The server forgets everything but the document. */
     restart() { blocks = new ReplacedBlocks(server, server.getXmlFragment('default')); },
-    receive(update, user, apply, whole, seen) {
-      const frame = blocks.before(Y.decodeUpdate(update), { user, whole, seen });
+    receive(update, user, apply, whole) {
+      const frame = blocks.before(Y.decodeUpdate(update), { user, whole });
       apply();
+      if (failing) {
+        const before = JSON.stringify(yDocToJson(server));
+        const done = withError(failing.at(), () => blocks.after(frame, 'repair'));
+        failing.repaired(before, JSON.stringify(yDocToJson(server)), Boolean(done?.error));
+        return;
+      }
       const error = blocks.after(frame, 'repair')?.error;
       if (error) throw error;
     },
@@ -32,7 +56,7 @@ export function repairing(server: Y.Doc): Repairing & { restart(): void } {
 export type Group = 'two' | 'three' | 'undo' | 'everyone' | 'formatted' | 'restart';
 export const GROUPS: readonly Group[] = ['two', 'three', 'undo', 'everyone', 'formatted', 'restart'];
 
-type Problem = 'lost' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
+type Problem = 'dropped' | 'lost' | 'doubled' | 'returned' | 'order' | 'place' | 'format' | 'twice' | 'apart' | 'broken';
 type Problems = Partial<Record<Problem, number>>;
 export type Outcome = {
   seed: number; problems: Problems; log?: string;
@@ -103,7 +127,7 @@ function textBlocks(doc: Node): Array<{ id: string; kind: string; letters: Array
 }
 
 /** One trial. The same seed always does the same. */
-export function trial(seed: number, group: Group, repaired: boolean, verbose = false): Outcome {
+export function trial(seed: number, group: Group, repaired: boolean, verbose = false, failing: { count: number } | null = null): Outcome {
   const below = random(seed);
   const chance = (percent: number) => below(100) < percent;
   let next = 0x4e00;
@@ -130,9 +154,18 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
   const names = ['Ana', 'Ben', 'Cy'].slice(0, group === 'three' || (group !== 'two' && chance(30)) ? 3 : 2);
   repairSeed(1 + below(0xfffff));
   let api: ReturnType<typeof repairing> | null = null;
+  const breaks = random(seed + 1);
+  /** Letters that nobody deleted and that a repair took out of the document. */
+  let dropped = 0;
   const doc = openShared(content, names, {
     clientIds: names.map((_, i) => 0x1000000 + below(0x10000000) * 8 + i),
-    ...(repaired ? { repairing: (server: Y.Doc) => (api = repairing(server)) } : {}),
+    ...(repaired ? { repairing: (server: Y.Doc) => (api = repairing(server, failing && {
+      at: () => 1 + breaks(6),
+      repaired(before, after, failed) {
+        if (failed) failing.count += 1;
+        for (const [letter, one] of letters) if (one.fate === 'stays' && before.includes(letter) && !after.includes(letter)) dropped += 1;
+      },
+    })) } : {}),
   });
   const log: string[] = [];
   let problems: Problems = {};
@@ -304,6 +337,7 @@ export function trial(seed: number, group: Group, repaired: boolean, verbose = f
   } finally {
     doc.close();
   }
+  if (dropped > 0) problems.dropped = dropped;
   return { seed, problems, rounds, ...(verbose || problems.broken ? { log: log.join('\n') } : {}) };
 }
 
@@ -325,6 +359,13 @@ export function compare(from: number, count: number, group: Group): Compared[] {
     }
     return { seed, without: without.problems, repaired: repaired.problems, worse };
   });
+}
+
+/** The seeds from `from` in which a repair with a write that fails takes something out of the document, and how many failed. */
+export function failingTrials(from: number, count: number): { bad: Array<{ seed: number; problems: Problems }>; failed: number } {
+  const failing = { count: 0 };
+  const bad = Array.from({ length: count }, (_, i) => trial(from + i, GROUPS[(from + i) % GROUPS.length]!, true, false, failing)).filter(({ problems }) => problems.dropped || problems.broken || problems.apart);
+  return { bad: bad.map(({ seed, problems }) => ({ seed, problems })), failed: failing.count };
 }
 
 /** What a document shows: each text block's kind, id and text, with the marks of formatted text and what stands around it. */
@@ -400,9 +441,9 @@ export const cases: Case[] = [
       expect: `paragraph ${CALL}${NOTE}\nparagraph Next line.`,
     },
     {
-      name: `the last block becomes a heading while somebody types, ${how}`, blocks: [paragraph('p0', 'First.'), paragraph('p1', CALL)],
+      name: `the last block becomes a heading, and what somebody types meanwhile is in the paragraph behind it, ${how}`, blocks: [paragraph('p0', 'First.'), paragraph('p1', CALL)],
       act: (ana, ben) => meet(ana, ben, how, 'p1', () => changeKind(ana, 'p1', 'heading')),
-      expect: `paragraph First.\nheading ${CALL}${NOTE}\nparagraph`,
+      expect: `paragraph First.\nheading ${CALL}\nparagraph ${NOTE}`,
     },
     {
       name: `an item is indented while somebody types, ${how}`, blocks: [three(), paragraph('p2', 'End.')],
@@ -420,9 +461,9 @@ export const cases: Case[] = [
       expect: `paragraph First. ${CALL}${NOTE}\nparagraph Next line.`,
     },
     {
-      name: `a block is moved while somebody types, ${how}`, blocks: call(),
-      act: (ana, ben) => meet(ana, ben, how, 'p1', () => { ana.moveBlock('p1', 1); }),
-      expect: `paragraph Next line.\nparagraph ${CALL}${NOTE}`,
+      name: `a block is moved while somebody types, ${how}`, blocks: call(paragraph('p2', 'Next line.'), paragraph('p3', 'One more.')),
+      act: (ana, ben) => meet(ana, ben, how, 'p3', () => { ana.moveBlock('p3', 0); }, 'xx'),
+      expect: `paragraph Onexx more.\nparagraph ${CALL}\nparagraph Next line.`,
     },
   ]),
   {
@@ -439,11 +480,6 @@ export const cases: Case[] = [
     name: 'a block is moved twice before its page heard back', blocks: [paragraph('p1', CALL), paragraph('p2', 'Next line.'), paragraph('p3', 'One more.')],
     act(ana, ben) { ana.away(); ana.moveBlock('p1', 1).moveBlock('p1', 2); ben.at('p1', CALL.length).type(NOTE); ana.back('queued'); },
     expect: `paragraph Next line.\nparagraph One more.\nparagraph ${CALL}${NOTE}`,
-  },
-  {
-    name: 'a block is moved there and back before its page heard back', blocks: call(),
-    act(ana, ben) { ana.away(); ana.moveBlock('p1', 1).moveBlock('p1', 0); ana.moveBlock('p1', 1); ben.at('p1', CALL.length).type(NOTE); ana.back('queued'); },
-    expect: `paragraph Next line.\nparagraph ${CALL}${NOTE}`,
   },
   {
     name: 'one joins a block while the other changes its kind, queued', blocks: [paragraph('p0', 'First. '), ...call()],
@@ -471,14 +507,14 @@ export const cases: Case[] = [
     expect: `paragraph First.\nparagraph ${CALL}\nparagraph Second item.\nparagraph Next line.`,
   },
   {
-    name: 'two people change one block at once', blocks: call(),
+    name: 'two people change one block at once, and both blocks stay', blocks: call(),
     act(ana, ben) { ana.away(); ben.away(); changeKind(ana, 'p1', 'heading'); ana.at('p1', 0).type('Ana: '); changeKind(ben, 'p1', 'blockquote'); ben.at('p1', CALL.length).type(NOTE); ana.back('queued'); ben.back('queued'); },
-    expect: `blockquote>paragraph Ana: ${CALL}${NOTE}\nparagraph Next line.`,
+    expect: `heading Ana: ${CALL}\nblockquote>paragraph ${CALL}${NOTE}\nparagraph Next line.`,
   },
   {
-    name: 'two people make the same list at once', blocks: [paragraph('p1', 'One'), paragraph('p2', 'Two'), paragraph('p3', 'End.')],
+    name: 'two people make the same list at once, and both lists stay', blocks: [paragraph('p1', 'One'), paragraph('p2', 'Two'), paragraph('p3', 'End.')],
     act(ana, ben) { ana.away(); ben.away(); for (const person of [ana, ben]) { person.select(['p1', 0], ['p2', 3]); person.editor.commands.toggleBulletList(); } ana.at('p1', 3).type(' A'); ben.at('p2', 3).type(' B'); ana.back('synced'); ben.back('synced'); },
-    expect: 'bulletList>paragraph One A\nbulletList>paragraph Two B\nparagraph End.',
+    expect: 'bulletList>paragraph One A\nbulletList>paragraph Two\nbulletList>paragraph One\nbulletList>paragraph Two B\nparagraph End.',
   },
   {
     name: 'formatted text, a line break and a mention move along', blocks: call(),
@@ -567,9 +603,9 @@ export const cases: Case[] = [
       expect: `paragraph Next line.${text}`,
     })),
     {
-      name: `text typed in front of the last block is in the heading it becomes, ${how}`, blocks: [paragraph('p0', 'First.'), paragraph('p1', 'test')],
+      name: `text typed in front of the last block, which becomes a heading, is in the paragraph behind it, ${how}`, blocks: [paragraph('p0', 'First.'), paragraph('p1', 'test')],
       act(ana, ben) { ana.away(); ben.at('p1', 0).type('t'); changeKind(ana, 'p1', 'heading'); ana.back(how); },
-      expect: 'paragraph First.\nheading ttest\nparagraph',
+      expect: 'paragraph First.\nheading test\nparagraph t',
     },
     ...[false, true].map((again): Case => ({
       name: `a new block that holds the end of the one before stays${again ? ' when the server started again' : ''}, ${how}`, blocks: [paragraph('p1', 'Question: Yes'), paragraph('p2', 'End.')],
@@ -589,9 +625,9 @@ export const cases: Case[] = [
     },
   ]),
   {
-    name: 'an item cut in two before the server started again is there once when the whole list changes', blocks: [three(), paragraph('p2', 'End.')],
+    name: 'an item cut in two before the server started again stays when the whole list changes', blocks: [three(), paragraph('p2', 'End.')],
     act(ana, ben, restart) { ana.away(); ben.at('i2', 1).enter(); restart(); changeKind(ana, 'i1', 'orderedList'); ana.back('queued'); },
-    expect: 'orderedList>paragraph One\norderedList>paragraph Two\norderedList>paragraph Three\nparagraph End.',
+    expect: 'orderedList>paragraph One\norderedList>paragraph Two\norderedList>paragraph wo\norderedList>paragraph Three\nparagraph End.',
   },
   {
     name: 'an item cut in two stays cut when the whole list changes', blocks: [three(), paragraph('p2', 'End.')],
