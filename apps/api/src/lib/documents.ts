@@ -145,7 +145,14 @@ async function lockDriveForEditInTx(tx: Tx, actor: DriveActor, driveId: string, 
  * frozen, since a frozen drive's chat folders give nothing.
  */
 async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal): Promise<void> {
-  const access = await driveAccess(tx, actor, driveId, true);
+  await requireCreateInDrive(tx, actor, driveId, folderId, missing, true);
+}
+
+/** The rule of lockDriveForCreateInTx, without the lock unless `lock` asks for it. */
+async function requireCreateInDrive(
+  tx: Reader & Pick<typeof db, 'execute'>, actor: DriveActor, driveId: string, folderId: string | null, missing: DocumentRefusal, lock = false,
+): Promise<void> {
+  const access = await driveAccess(tx, actor, driveId, lock);
   if (!access) throw missing;
   if (roleAtLeast(access.role, 'edit')) return;
   const viaFolder = folderId ? await folderLinkRoleFor(actor.id, actor.org_id, folderId, tx) : null;
@@ -155,6 +162,28 @@ async function lockDriveForCreateInTx(tx: Tx, actor: DriveActor, driveId: string
   }
   if (access.role === null) throw missing;
   throw forbidden('You need edit access to this drive');
+}
+
+/**
+ * Whether `userId` may create a document in this very place, by the rule of
+ * createDocumentInTx: null, or "not found", which is all it says of the place.
+ * With no drive and no parent page there is no place, so nobody may.
+ */
+export async function createPlaceRefusal(
+  reader: Reader & Pick<typeof db, 'execute'>, place: { orgId: string; userId: string; driveId?: string | null; folderId?: string | null; parentDocumentId?: string | null },
+): Promise<string | null> {
+  const { orgId, userId, parentDocumentId: parentId } = place;
+  const missing = parentId ? notFound() : notFound('Drive');
+  if (parentId && !(await documentRoleFor(userId, orgId, parentId, reader))) return missing.message;
+  const driveId = parentId ? await liveDriveOf(reader, orgId, parentId) : place.driveId;
+  if (!driveId) return missing.message;
+  try {
+    await requireCreateInDrive(reader, actorOf(orgId, userId), driveId, place.folderId ?? null, missing);
+    return null;
+  } catch (error) {
+    if (error instanceof DocumentRefusal) return missing.message;
+    throw error;
+  }
 }
 
 /** The drive of a live document of `orgId`, or null: read before the locks, checked again under them. */
