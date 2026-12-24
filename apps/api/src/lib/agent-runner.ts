@@ -595,7 +595,7 @@ export async function runAgentQuery(params: {
     systemPrompt += '\nNo tools are available in this run, including any named above. Answer from the supplied evidence and do not request a tool call.';
   } else {
     if (offersAll(...NATIVE_MENTION_AGENT_TOOL_SCHEMAS.map((tool) => tool.name))) systemPrompt += '\n\n' + NATIVE_MENTION_AGENT_GUIDANCE;
-    systemPrompt += '\nTool responses include result and sources. Use the exact local URLs in sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
+    systemPrompt += '\nTool responses include result and sources; a search result that carries its own url is not repeated in sources. Use the exact local URLs in url or sources as Markdown links; never invent a host. A failed tool call is not evidence that records are absent.';
     if (offersAll('module_schema_get', 'module_record_incoming', 'module_record_latest_related')) {
       systemPrompt += ' Inspect the module schema, use module_record_incoming for incoming relations and module_record_latest_related for declared latest summaries.';
     }
