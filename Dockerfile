@@ -86,9 +86,11 @@ RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack \
+    && rm -rf /app/apps/web/.next/cache \
     && chmod -R a+rX /app/apps /app/packages /app/scripts /app/release /app/modules /app/*.* /app/LICENSE /app/NOTICE
 # The servers run as node, so the files above must be readable whatever file
-# modes the checkout had.
+# modes the checkout had. What `next build` keeps in .next/cache is only read by
+# a later build, so it does not go into the image.
 
 # Stage 3: Production
 FROM ${NODE_IMAGE} AS runner
