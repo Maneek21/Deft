@@ -1,3 +1,4 @@
+import './lib/built-server-traces.js';
 import { setFatalErrorReporter } from './lib/content-free-process-errors.js';
 import { logNumber, logSignal } from './lib/log-metadata.js';
 import 'dotenv/config';

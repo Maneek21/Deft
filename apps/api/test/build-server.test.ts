@@ -1,14 +1,17 @@
 // The built API server (src/scripts/build-server.ts): it holds everything the
-// sources need and finds the same files.
+// sources need, finds the same files, and names the sources in stack traces.
 import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { SourceMap } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import type { Metafile } from 'esbuild';
+import { sourceFrames } from '../src/lib/built-server-traces.js';
 import { buildServer, DEFAULT_SERVER_OUT_DIR, repoRoot, SERVER_ENTRIES } from '../src/scripts/build-server.js';
 import { checkServerSource, keepSourceUrls } from '../src/scripts/build-server-paths.js';
 
@@ -52,6 +55,29 @@ test('the built files import nothing but Node and packages, each the copy its so
   }
 });
 
+test('a frame of the built server names the same file and line as its source map', async () => {
+  const builtUrl = pathToFileURL(serverFile).href;
+  const toSource = sourceFrames({ builtUrl, linesFile: `${serverFile}.lines`, namesFile: `${serverFile}.sources.json`, root: '/app/' });
+  const map = new SourceMap(JSON.parse(await readFile(`${serverFile}.map`, 'utf8')));
+  const built = (await readFile(serverFile, 'utf8')).split('\n');
+  let compared = 0;
+  for (let line = 30; line < built.length; line += 97) {
+    for (const column of new Set([built[line]!.search(/\S/), built[line]!.length >> 1, built[line]!.length - 1])) {
+      const entry = column < 0 ? {} : map.findEntry(line, column);
+      if (!('originalSource' in entry)) continue;
+      const [frame] = toSource([`run (${builtUrl}:${line + 1}:${column + 1})`]);
+      const wanted = `run (/app/${entry.originalSource.replace(/^(\.\.\/)+/, '').replace(/^(src|dist)\//, 'apps/api/$1/')}:${entry.originalLine + 1}:`;
+      assert.ok(frame!.startsWith(wanted), `${frame} is not ${wanted}`);
+      compared += 1;
+    }
+  }
+  assert.ok(compared > 3_000, `${compared} positions`);
+  const others = ['node:internal/x:1:2', 'run (file:///app/node_modules/pg/lib/client.js:3:4)', `run (${builtUrl}:99999999:1)`];
+  assert.deepEqual(toSource(others), others);
+  const broken = sourceFrames({ builtUrl, linesFile: '/no/file', namesFile: '/no/file', root: '/app/' });
+  assert.deepEqual(broken([`run (${builtUrl}:40:1)`]), [`run (${builtUrl}:40:1)`]);
+});
+
 async function freePort(): Promise<number> {
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -60,9 +86,14 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-test('the built server starts without tsx and stops cleanly', async () => {
+test('the built server starts without tsx, names its sources in a stack trace, and stops cleanly', async () => {
+  // Writes the first stack in which the API's own code asks for the time after it listens.
+  const probe = `const now = Date.now; let on = true;
+    Date.now = () => { if (on && globalThis.probe) { const { stack } = new Error('probe');
+      if (stack.includes('schema-' + 'applied')) { on = false; console.log('STACK' + JSON.stringify(stack)); } } return now(); };
+    process.on('SIGUSR2', () => { globalThis.probe = true; console.log('PROBE'); });`;
   const port = await freePort();
-  const child = spawn(process.execPath, [serverFile], {
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(probe)}`, serverFile], {
     cwd: apiRoot, env: { ...process.env, API_PORT: String(port), PORT: String(port), DEFT_PAUSED_START: 'true', NODE_OPTIONS: '' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -78,6 +109,15 @@ test('the built server starts without tsx and stops cleanly', async () => {
   const health = () => fetch(`http://127.0.0.1:${port}/health`).then((response) => response.ok, () => false);
   try {
     await until(health);
+    child.kill('SIGUSR2');
+    await until(() => output.includes('PROBE'));
+    await until(async () => { await health(); return /STACK.*\n/.test(output); });
+    const stack = JSON.parse(/STACK(.*)\n/.exec(output)![1]!) as string;
+    assert.match(stack, /^Error: probe\n/);
+    assert.doesNotMatch(stack, /dist\/server/);
+    const [, name, file, line] = /at (?:async )?(\w+) \((.*\/apps\/api\/src\/lib\/schema-applied\.ts):(\d+):\d+\)/.exec(stack) ?? assert.fail(stack);
+    assert.match((await readFile(file!, 'utf8')).split('\n')[Number(line) - 1]!, /\bnow\(\)/);
+    assert.doesNotMatch(name!, /\d$/, 'the name in the source, not the built one');
     child.kill('SIGTERM');
     assert.deepEqual(await closed, [0, null], output);
   } finally {

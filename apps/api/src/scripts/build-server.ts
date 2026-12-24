@@ -20,6 +20,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type Metafile, type Plugin } from 'esbuild';
 import { checkServerSource, keepSourceUrls } from './build-server-paths.js';
+import { writeTraceFiles } from './build-server-traces.js';
 
 const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const repoRoot = resolve(apiRoot, '..', '..');
@@ -93,12 +94,15 @@ export async function buildServer(outDir = DEFAULT_SERVER_OUT_DIR): Promise<{ me
     tsconfigRaw: { compilerOptions: { target: 'ES2022' } },
     define: { __DEFT_BUILT_SERVER__: 'true' },
     banner: { js: `const __deftSourceUrl = (path) => new URL('${toRoot}/' + path, import.meta.url).href;` },
+    // For debuggers. The server's stack traces read what writeTraceFiles makes
+    // of it, not the map (lib/built-server-traces.ts).
     sourcemap: 'external',
     sourcesContent: false,
     plugins: [sourceFiles, packagesOutside(outDir)],
     metafile: true,
     logLevel: 'warning',
   });
+  await writeTraceFiles(join(outDir, 'server.mjs'), repoRoot);
   return { metafile };
 }
 
