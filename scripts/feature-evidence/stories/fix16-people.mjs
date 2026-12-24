@@ -82,6 +82,24 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   });
   await photo(saved, 'The saved profile with the status kept');
 
+  await saved.getByRole('tab', { name: 'Availability & notifications' }).click();
+  await saved.getByLabel('Status marker').fill('');
+  await saved.getByLabel('Status text').fill('  At the printer  ');
+  await saved.getByRole('button', { name: 'Save profile & preferences' }).click();
+  await check('A new status replaces lunch: no old marker, no old end time, no spaces around it', () => until(async () => {
+    const now = await status();
+    return now.status_text === 'At the printer' && now.status_emoji === null && now.status_expires_at === null;
+  }, 'the new status is saved'));
+  await seen(saved, 'Profile saved');
+  await saved.getByRole('heading', { name: 'Profile', exact: true }).scrollIntoViewIfNeeded();
+  await photo(saved, 'A new status on the profile');
+  await check('A text alone takes nothing from Do Not Disturb', async () => {
+    await api('member', 'PATCH', '/api/users/dnd', { enabled: true });
+    await api('member', 'PATCH', '/api/users/status', { text: 'Back at two' });
+    const now = await status();
+    return now.status_text === 'Back at two' && now.status_emoji === null;
+  });
+
   for (const [person, screen] of [['owner', {}], ['owner', { theme: 'dark' }], ['owner', { phone: true }], ['admin', {}]]) {
     const page = await open(person, screen);
     await page.goto(people);
