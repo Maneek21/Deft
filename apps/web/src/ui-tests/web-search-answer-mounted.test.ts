@@ -30,7 +30,7 @@ const MESSAGES = [
   message('html', 'Defty', 'agent', 4, '<p>Html <img src="https://evil.test/4.png" alt="a dog"> <img src="//evil.test/5.png"> <img src="/api/files/ours2.png" alt="ours"></p>', null),
   message('nameless', 'Defty', 'agent', 6, 'An answer.', { is_agent_reply: true, model: '', web_search: {} }),
   message('linked', 'Defty', 'agent', 5, 'Inside [![a bird](https://evil.test/6.png)](https://pages.test/bird)', { is_agent_reply: true }),
-  message('own', 'Defty', 'agent', 5, 'Local ![a task](https://evil.test/tasks/7)', { is_agent_reply: true }),
+  message('place', 'Defty', 'agent', 5, 'Local ![a task](https://evil.test/tasks/7)', { is_agent_reply: true }),
   message('between', 'Nadia', 'human', 7, 'Thanks'),
   message('forge', 'Forge', 'agent', 8, 'Forge ![a map](https://agents.test/1.png)'),
   message('own', 'Nadia', 'human', 9, '<p>Mine <img src="https://people.test/2.png" alt="mine"></p>'),
