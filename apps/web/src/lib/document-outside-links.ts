@@ -17,7 +17,7 @@ export type DocumentCopyPreview = { page: Omit<OutsideDocumentPage, 'expires_at'
 export type DocumentLink = {
   id: string; created_by_name: string | null; created_at: string; expires_at: string; copied_at: string;
   open_count: number; last_opened_at: string | null;
-  /** False while its maker can't share the doc, or links are off for the workspace. */
+  /** False while its maker is here and can't share the doc, while a kept one's doc is in another drive, while the doc is in the trash, or while links are off for the workspace. */
   works: boolean;
 } & KeptLink;
 export type DocumentLinks = { enabled: boolean; links: DocumentLink[] };

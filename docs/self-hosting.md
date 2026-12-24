@@ -769,7 +769,8 @@ download that version. Uploading a new version does not change it.
   by then. Such a link works while its file is in the drive it was in when the
   person left; moved to another drive it stops, and moved back it works again.
   The people who edit the drive, owners and admins can turn it off. The question
-  before a removal says how many links stay. The links of a person who becomes a
+  before a removal says how many links stay, and how many of them don't work now
+  because their file is in the trash or blocked. The links of a person who becomes a
   guest are turned off for good.
 - **Links that ended.** Deft clears the stored token of a link that ended, and
   deletes a link 90 days after it ended or was turned off.
@@ -817,7 +818,8 @@ and switch in **Settings → Links outside**. What differs:
 - **When a link stops.** Also when the doc or its drive goes to the trash, and when
   the person who made it is still a member and may no longer share the doc.
 - **When someone leaves.** The links to docs the person could still share keep
-  working until their end date, while the doc is in the drive it was in then.
+  working until their end date, while the doc is in the drive it was in then. The
+  numbers in the question before a removal include them.
 - **What is kept.** The copy is deleted when its link is turned off, when its maker
   becomes a guest or leaves without the right to share the doc, and within an hour of
   its end. Copies count in the
