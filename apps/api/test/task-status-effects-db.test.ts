@@ -1,7 +1,7 @@
 /**
  * A task's status change answers first. The assignee's notice, the agent's
- * event, the workflow rules and the line in linked spaces follow from a job
- * written with the change.
+ * event and the workflow rules follow from a job written with the change. The
+ * line in linked spaces is part of the change itself.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/task-status-effects-db.test.ts
@@ -197,7 +197,7 @@ test('a worker that lost the job changes nothing', async () => {
   assert.ok(job);
   await c.query(`UPDATE job_queue SET lock_token='another' WHERE id=$1`, [job.id]);
   await assert.rejects(handleTaskStatusEffects({ ...job }), /lost its job lease/);
-  assert.deepEqual([await notices(id), await lines(id), await ruleJobs(id)], [[], [], 0]);
+  assert.deepEqual([await notices(id), await ruleJobs(id)], [[], 0]);
 });
 
 test('two quick changes are told in their order, with their own statuses', async () => {
@@ -210,7 +210,7 @@ test('two quick changes are told in their order, with their own statuses', async
   await _pollQueueBatchForTest('task-effects');
   const waiting = (await effectJobs(id)).find((job) => job.id === second.id);
   assert.equal(waiting.status, 'pending');
-  assert.deepEqual(await lines(id), []);
+  assert.deepEqual(await events(id), []);
   await c.query(`UPDATE job_queue SET run_at=now() WHERE id=$1`, [first.id]);
   await drain();
   assert.deepEqual((await lines(id)).map((line) => line.split(' status to ')[1]), ['in review', 'done']);
@@ -221,13 +221,16 @@ test('two quick changes are told in their order, with their own statuses', async
   assert.equal(await ruleJobs(id), 1);
 });
 
-test('the line in a linked space stands before what was written after the change', async () => {
+test('the line in a linked space is written and sent before the change answers', async (t) => {
+  const live = liveEvents(t);
   const id = await task();
-  await patch(id, { status: 'done' });
-  await c.query(`INSERT INTO messages(id,org_id,space_id,user_id,content)
-    SELECT $1,$2,$3,$4,'EFX-'||number||' is ready to read' FROM tasks WHERE id=$5`, [randomUUID(), org, space, owner, id]);
+  const { number } = await patch(id, { status: 'done' });
+  const line = `Olive changed EFX-${number} status to done`;
+  assert.deepEqual(await lines(id), [line]);
+  assert.deepEqual(live.filter((one) => one.event === 'message:new').map((one) => [one.room, one.data.content, one.data.user_name]),
+    [[`space:${space}`, line, 'Olive']]);
   await drain();
-  assert.deepEqual((await lines(id)).map((line) => line.replace(/^.*EFX-\d+ /, '')), ['status to done', 'is ready to read']);
+  assert.deepEqual(await lines(id), [line]);
 });
 
 test('two changes at the same moment queue one job per saved change, in the order saved', async () => {
@@ -288,7 +291,7 @@ test('a task deleted in between tells nobody', async () => {
   await c.query('UPDATE tasks SET is_deleted=true WHERE id=$1', [id]);
   await drain();
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await lines(id), await ruleJobs(id)], [[], [], 0]);
+  assert.deepEqual([await notices(id), await ruleJobs(id)], [[], 0]);
 });
 
 test('an assignee who may no longer see the task is not told', async () => {
@@ -447,16 +450,18 @@ test('a failed release still answers with the saved change and sends task:update
   assert.equal((await notices(id)).length, 1);
 });
 
-test('the change, its activity and its job are one transaction, with no statement added', async (t) => {
+test('the change, its activity, its job and its lines are one transaction', async (t) => {
   const id = await task({ assignee: member });
   await patch(id, { status: 'in_review' });
   const sent = statements(t);
   await patch(id, { status: 'in_progress', title: 'Ship it soon' });
   t.mock.restoreAll();
   const from = sent.findIndex((one) => /^begin/i.test(one.text));
-  assert.deepEqual(sent.slice(from).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
-    ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"', 'commit']);
-  assert.equal(sent.length, 8);
+  const to = sent.findIndex((one) => /^commit/i.test(one.text));
+  assert.deepEqual(sent.slice(from, to + 1).map((one) => one.text.split(' ').slice(0, 3).join(' ')),
+    ['begin', 'select "id", "org_id",', 'update "tasks" set', 'insert into "task_activity"', 'insert into "job_queue"',
+      'select "project_spaces"."space_id", "users"."name"', 'insert into "messages"', 'commit']);
+  assert.equal(from, 2);
   const { rows } = await c.query(`SELECT action FROM task_activity WHERE task_id=$1 ORDER BY action`, [id]);
   assert.deepEqual(rows.map((row) => row.action), ['status_changed', 'status_changed', 'title_changed']);
 });
@@ -676,5 +681,5 @@ test('a change in a project deleted since tells nobody', async () => {
   await c.query('UPDATE projects SET is_deleted=true WHERE id=$1', [project]);
   try { await drain(); } finally { await c.query('UPDATE projects SET is_deleted=false WHERE id=$1', [project]); }
   assert.equal((await effectJobs(id))[0].status, 'completed');
-  assert.deepEqual([await notices(id), await events(id), await lines(id), await ruleJobs(id)], [[], [], [], 0]);
+  assert.deepEqual([await notices(id), await events(id), await ruleJobs(id)], [[], [], 0]);
 });

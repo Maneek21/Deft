@@ -1,13 +1,12 @@
 // Handler: task-status-effects. What follows a task's status change, after the
 // person who made it has their answer: the assignee's notice, the agent's
-// event, the workflow rules and the line in linked spaces.
+// event and the workflow rules.
 //
-// Delivery is at least once. The notice, the agent's event, the rule jobs and
-// the messages commit together with the job's `applied` mark, so a repeated run
-// does not make them again; the Inbox copy of a notice is made once per notice.
+// Delivery is at least once. The notice, the agent's event and the rule jobs
+// commit together with the job's `applied` mark, so a repeated run does not
+// make them again; the Inbox copy of a notice is made once per notice.
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { attentionItems, jobQueue, messages, notifications, projects, projectSpaces, taskActivity, tasks, users, workflowRules } from '@deft/db/schema';
-import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
+import { attentionItems, notifications, projects, taskActivity, tasks, users, workflowRules } from '@deft/db/schema';
 import { programPolls } from '../../lib/agent-personal-program.js';
 import { syncNotificationToAttention, transitionAttentionItem } from '../../lib/attention.js';
 import { db } from '../../lib/db.js';
@@ -20,7 +19,6 @@ import { enqueue, QUEUE_NAMES, RetryLaterJobError } from '../../lib/queues.js';
 import { activeInOrgSql } from '../../lib/resolve-assignee.js';
 import type { TaskStatusEffects } from '../../lib/task-status-effects.js';
 import { visibleTaskSql } from '../../lib/task-visibility.js';
-import { getIO } from '../../socket.js';
 import { jobOrgId } from '../job-org.js';
 import type { JobData } from '../types.js';
 
@@ -123,40 +121,16 @@ async function apply(job: JobData, change: TaskStatusEffects, orgId: string): Pr
       }, { executor: tx });
     }
 
-    const linkedSpaces = await tx.select({ space_id: projectSpaces.space_id })
-      .from(projectSpaces)
-      .where(eq(projectSpaces.project_id, task.project_id));
-    const posted = linkedSpaces.length > 0 ? await tx.insert(messages).values(linkedSpaces.map(({ space_id }) => ({
-      org_id: orgId,
-      space_id,
-      user_id: change.actor_user_id,
-      // The time of the change, so the line stands before anything written after it.
-      created_at: sql`(SELECT created_at FROM ${jobQueue} WHERE id = ${job.id})`,
-      content: `${actor?.name ?? 'Someone'} changed ${taskKey} status to ${change.new_status.replace(/_/g, ' ')}`,
-    }))).returning() : [];
-
-    return { employeeId, notice, posted, actorName: actor?.name ?? null };
+    return { employeeId, notice };
   });
   if (!told) return;
 
   // Live updates only: what they show is already stored.
-  const { employeeId, notice, posted, actorName } = told;
+  const { employeeId, notice } = told;
   if (employeeId) programPolls.notify(orgId, employeeId);
   if (notice) {
     await emitVisibleNotification({ id: notice.id, org_id: notice.org_id, user_id: notice.user_id })
       .catch(() => console.warn('[task-status-effects] live notice not sent'));
-  }
-  const io = getIO();
-  if (!io) return;
-  for (const message of posted) {
-    await emitCurrentMessageToSpaceViewers(io, message.space_id, 'message:new', {
-      ...message,
-      user_name: actorName,
-      user_avatar: null,
-      reactions: [],
-      reply_count: 0,
-      latest_reply_at: null,
-    }).catch(() => console.warn('[task-status-effects] live message not sent'));
   }
 }
 

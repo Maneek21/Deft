@@ -255,7 +255,7 @@ test('notices during a queue check lead to one more check and do not end the hol
   }
 });
 
-for (const ending of ['deadline', 'abort', 'found']) {
+for (const ending of ['abort', 'found']) {
   test(`a wait that is ending (${ending}) starts no new check`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const controller = new AbortController();
@@ -267,8 +267,7 @@ for (const ending of ['deadline', 'abort', 'found']) {
       controller.abort();
     } else {
       programPolls.notify(orgId, employeeId);
-      if (ending === 'deadline') t.mock.timers.tick(5000);
-      looks[0]!.answer(ending === 'found');
+      looks[0]!.answer(true);
     }
     // Ask at every step while the wait winds down.
     for (let i = 0; i < 10; i++) {
@@ -299,7 +298,26 @@ for (const last of ['nothing', 'a change', 'an error']) {
     assert.equal(looks.length, 6);
     if (last === 'an error') looks[5]!.fail(); else looks[5]!.answer(last === 'a change');
     await ended;
+    earlier.looks.at(-1)!.answer(false);
     assert.equal(await earlier.done, false);
+    assert.equal(programPolls.size, 0);
+  });
+}
+
+for (const first of ['finds nothing', 'fails']) {
+  test(`a look under way at the end of a wait that ${first} is followed by the last one`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { looks, done } = waitByHand(new AbortController().signal);
+    programPolls.notify(orgId, employeeId);
+    t.mock.timers.tick(5000);
+    assert.equal(looks.length, 1);
+    if (first === 'fails') looks[0]!.fail(); else looks[0]!.answer(false);
+    await settle();
+    assert.equal(looks.length, 2);
+    programPolls.notify(orgId, employeeId);
+    looks[1]!.answer(true);
+    assert.equal(await done, true);
+    assert.equal(looks.length, 2);
     assert.equal(programPolls.size, 0);
   });
 }

@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { jobQueue } from '@deft/db/schema';
+import { jobQueue, messages, projectSpaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { queueWakeReturning } from './queue-wake-sql.js';
 import { QUEUE_NAMES } from './queues.js';
@@ -57,6 +57,33 @@ export async function enqueueTaskStatusEffects(
     ...(options.hold ? { run_at: sql`now() + (${TASK_STATUS_EFFECTS_HOLD_MS} * interval '1 millisecond')` } : {}),
   }).returning({ woke: queueWakeReturning() });
   return id;
+}
+
+/**
+ * Write the line about a status change in every space linked to the project,
+ * in the transaction that makes the change: it is there when the change has
+ * answered, before anything the same person posts next. Returned as they are
+ * sent live.
+ */
+export async function writeTaskStatusLines(
+  tx: Transaction,
+  change: { org_id: string; project_id: string; task_key: string; actor_user_id: string; new_status: string },
+) {
+  const linked = await tx.select({ space_id: projectSpaces.space_id, actor_name: users.name })
+    .from(projectSpaces)
+    .leftJoin(users, eq(users.id, change.actor_user_id))
+    .where(eq(projectSpaces.project_id, change.project_id));
+  if (linked.length === 0) return [];
+  const actorName = linked[0]!.actor_name;
+  const lines = await tx.insert(messages).values(linked.map(({ space_id }) => ({
+    org_id: change.org_id,
+    space_id,
+    user_id: change.actor_user_id,
+    content: `${actorName ?? 'Someone'} changed ${change.task_key} status to ${change.new_status.replace(/_/g, ' ')}`,
+    // Under the task's row lock, so the lines of one task are in the order of its changes.
+    created_at: sql`statement_timestamp()`,
+  }))).returning();
+  return lines.map((line) => ({ ...line, user_name: actorName, user_avatar: null, reactions: [], reply_count: 0, latest_reply_at: null }));
 }
 
 /** Let a held job run now. `handedOver`: an agent was handed the task and needs no second event. */
