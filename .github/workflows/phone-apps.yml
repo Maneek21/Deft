@@ -117,11 +117,13 @@ jobs:
           if-no-files-found: error
 
   android-ui:
-    name: Android UI tests
+    name: Android UI tests, round ${{ matrix.round }}
     if: ${{ !endsWith(github.ref_name, '-ios') }}
     needs: [deft, android-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Twice, each on a phone of its own: a step that only sometimes passes shows itself on the commit that brought it.
+    strategy: { fail-fast: false, matrix: { round: [1, 2] } }
     services:
       postgres:
         image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
@@ -171,7 +173,7 @@ jobs:
         run: mobile/testing/android-ui.sh apks/app/build/outputs/apk/debug/app-debug.apk apks/uitest/build/outputs/apk/debug/uitest-debug.apk "$RUNNER_TEMP/android-results"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: { name: android-ui-results, path: '${{ runner.temp }}/android-results', retention-days: 14, if-no-files-found: warn }
+        with: { name: 'android-ui-results-${{ matrix.round }}', path: '${{ runner.temp }}/android-results', retention-days: 14, if-no-files-found: warn }
 
   ios-build:
     name: iPhone build and unit tests
