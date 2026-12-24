@@ -8,7 +8,7 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
-import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
+import { refusedWritesNote, surelyOther, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
@@ -2487,18 +2487,18 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
     // A write that was turned down is named. Without any card the reply already asks for what is missing.
-    const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
+    const writesInRun = result.executedActions.filter((action: any) => !action.readOnly || action.action === 'create_plan');
+    const doneAtOnce = writesInRun.filter((action: any) => action.success);
     const turnedDown = rawPendingActions.filter((_, index) => !pendingActions.some((action: any) => action[PREPARED] === index));
     // One that asked for approval waits on its card.
     const waiting = new Set(pendingActions.map((action: any) => action.existing_action_id).filter(Boolean));
     // The refusal of a shared conversation speaks of its edit, unless warnings take the place of the text (reconcilePersistedProposalContent).
     const saysEditRefusal = pendingActionTargetWarnings.length === 0 && answeredContent.includes(SHARED_CONVERSATION_EDIT_REFUSAL);
-    const refusedInRun = [...(result.refusedWrites ?? []), ...result.executedActions.filter((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId)
+    const refusedInRun = [...(result.refusedWrites ?? []), ...writesInRun.filter((action: any) => !action.success && !waiting.has(action.actionId)
       && !(saysEditRefusal && action.action === DOCUMENT_EDIT_ACTION && action.result?.code === SHARED_CONVERSATION_READ_UNAVAILABLE))];
-    // What the run does not hold was prepared after it.
-    const at = (write: object) => { const index = result.writeOrder?.indexOf(write) ?? -1; return index < 0 ? Infinity : index; };
-    // Tried again, it is the later write that counts.
-    const notProposed = [...refusedInRun.filter((write) => ![...rawPendingActions, ...doneAtOnce].some((other) => at(other) > at(write) && sameTarget(write, other))), ...turnedDown];
+    // Named only when every write that was prepared or done is surely about another target. A prepared one counts as the model wrote it and with its target resolved.
+    const prepared = [...rawPendingActions, ...pendingActions, ...doneAtOnce];
+    const notProposed = [...refusedInRun.filter((write) => prepared.every((other) => surelyOther(write, other, askerApprovalTasks))), ...turnedDown];
     const agentReplyContent = readOnlyRequest || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
       : withStepsNote(answeredContent, refusedWritesNote(notProposed, pendingDraft?.request_text ?? content, askerApprovalTasks));
 

@@ -185,7 +185,7 @@ test('more writes than fit in one reply, after one that is done: each is named o
   assert.ok(reply.endsWith(`These steps are not on a card yet:\n${comments.map((call) => `- comment on task (${call.input.task_identifier})`).join('\n')}\n\nAsk me for them again, one at a time.`), reply);
 });
 
-test('a write that the runner turned down is named unless the same target is proposed after it', skip, async (t) => {
+test('a write that the runner turned down is named unless the same target is proposed before or after it', skip, async (t) => {
   const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
   t.after(() => { if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before; });
   process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
@@ -193,7 +193,8 @@ test('a write that the runner turned down is named unless the same target is pro
   const bad = `[[deft:person:${randomUUID()}]] it is next`;
   const cases: Array<[Call, Call, string | null]> = [
     [comment('BCN-17', bad), comment('BCN-17', 'It is next.'), null],
-    [comment('BCN-17', 'It is next.'), comment('BCN-17', bad), 'comment on task (BCN-17)'],
+    [comment('BCN-17', 'It is next.'), comment('BCN-17', bad), null],
+    [comment('BCN-17', bad), comment(taskId, 'It is next.'), null],
     [comment('BCN-17', 'It is next.'), comment('BCN-18', bad), 'comment on task (BCN-18)'],
   ];
   for (const [first, second, name] of cases) for (const script of [[{ calls: [first, second] }, { text }], [{ calls: [first] }, { calls: [second] }, { text }]]) {
@@ -206,9 +207,44 @@ test('a write that the runner turned down is named unless the same target is pro
 
 test('a write that the model repeats while it checks its answer keeps its card and is not named, another one is', skip, async () => {
   const unchecked = { text: `It is on [the task](/tasks?task=${randomUUID()}).` };
-  for (const [repeated, name] of [[priority, null], [{ name: 'set_priority', input: { task_identifier: 'BCN-18', priority: 'p1' } }, 'set priority (BCN-18)']] as const) {
+  const turned = { name: 'set_priority', input: { priority: 'p1', task_identifier: 'BCN-17' } };
+  for (const [repeated, name] of [[priority, null], [turned, null], [{ name: 'set_priority', input: { task_identifier: 'BCN-18', priority: 'p1' } }, 'set priority (BCN-18)']] as const) {
     const { text: reply, cards } = await ask('Set BCN-17 and BCN-18 to p1', [{ calls: [priority] }, unchecked, { calls: [repeated] }, { text }]);
     assert.deepEqual([asked, cards.map((card) => card.action)], [4, ['set_priority']]);
+    if (name) assert.ok(reply.endsWith(named(name)), reply);
+    else assert.doesNotMatch(reply, NOTE);
+  }
+});
+
+test('a room by name and then by id, or a page by slug and then by title, is one target', skip, async (t) => {
+  const before = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  t.after(() => { if (before === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED; else process.env.DEFT_NATIVE_MENTIONS_ENABLED = before; });
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  const bad = `[[deft:person:${randomUUID()}]] it is next`;
+  const slug = `opening-day-${s}`;
+  await client.query("INSERT INTO wiki_pages (id,org_id,slug,title,content,type,scope,user_id) VALUES ($1,$2,$3,'Opening day','Old words.','concept','user',$4)", [randomUUID(), orgId, slug, ownerId]);
+  const write = (name: string, input: Record<string, unknown>) => ({ name, input });
+  const byId = write('post_message', { space_id: roomId, content: 'It is next.' });
+  const cases: Array<[lost: Call, valid: Call, name: string | null]> = [
+    [write('post_message', { space_name: 'random', content: bad }), byId, null],
+    [write('wiki_write', { slug, content: bad }), write('wiki_write', { title: 'Opening day', content: 'It is next.' }), null],
+    [write('post_message', { space_name: 'nowhere', content: bad }), post, 'post message (#nowhere)'],
+  ];
+  for (const [lost, valid, name] of cases) for (const calls of [[lost, valid], [valid, lost]]) {
+    const { text: reply, cards } = await ask('Say in #random and #nowhere and on the page that it is next', [{ calls: [calls[0]!] }, { calls: [calls[1]!] }, { text }]);
+    assert.deepEqual(cards.map((card) => card.action), [valid.name]);
+    if (name) assert.ok(reply.endsWith(named(name)), reply);
+    else assert.doesNotMatch(reply, NOTE);
+  }
+});
+
+test('a plan that failed is named like any other write, unless one is made', skip, async () => {
+  const plan = (success: boolean) => ({ actionId: null, action: 'create_plan', params: { title: 'Fair week', steps: [] }, success, readOnly: true });
+  for (const [executedActions, name] of [[[plan(false)], 'create plan'], [[plan(false), plan(true)], null], [[{ ...plan(false), action: 'search_tasks' }], null]] as const) {
+    const { text: reply } = await ask('Set BCN-17 to p1 and plan the fair week', [], async () => ({
+      text, assistantBlocks: [], model: 'made-up', tokensIn: 0, tokensOut: 0, citations: [], metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
+      pendingActions: [{ action: priority.name, params: priority.input, approval_tier: 'quick' }], executedActions: [...executedActions],
+    }));
     if (name) assert.ok(reply.endsWith(named(name)), reply);
     else assert.doesNotMatch(reply, NOTE);
   }
