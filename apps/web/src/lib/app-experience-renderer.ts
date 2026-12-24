@@ -557,7 +557,7 @@ function renderNode(node: ExperienceNode, emit: ExperienceEventDelivery, deliver
     else searchActivations.delete(input);
     if (!node.multiline) input.addEventListener('keydown', (event) => {
       const keyboard = event as KeyboardEvent;
-      if (keyboard.key !== 'Enter' || keyboard.isComposing || keyboard.defaultPrevented) return;
+      if (keyboard.key !== 'Enter' || keyboard.isComposing || keyboard.keyCode === 229 || keyboard.defaultPrevented) return;
       keyboard.preventDefault?.();
       // Submit the text that is on screen, even when the debounce has not fired.
       if (delivery.values.get(node.id) !== input.value) changed();

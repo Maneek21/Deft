@@ -285,7 +285,8 @@ function LabelNames({ names, typed, known, listId, what, onChange, onType, onAdd
   const input = useRef<HTMLInputElement>(null);
   const add = () => { if (typed) onAdd(); };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    // Safari ends the word first: the Enter that accepts it then has only this key code.
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     add();
   };
