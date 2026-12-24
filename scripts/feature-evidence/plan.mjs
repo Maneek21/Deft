@@ -29,10 +29,10 @@ export function groups(names, size = GROUP_SIZE) {
 
 if (process.argv[2] === 'commit') console.log(commitUnderTest());
 else {
-  // The two that need a screen and a sound output; the others passed without.
-  const names = storyNames().filter((name) => ['media', 'screen-share'].includes(name));
+  // The call only, twice: with and without bringing a window to the front.
+  const names = storyNames().filter((name) => name === 'screen-share');
   if (!names.length) throw new Error('There are no stories');
   console.log(`commit=${commitUnderTest()}`);
   console.log(`zone=${execFileSync('bash', [path.join(HERE, 'zone.sh')], { encoding: 'utf8' }).trim()}`);
-  console.log(`groups=${JSON.stringify(groups(names).map((group, n) => ({ number: n + 1, stories: group.join(' ') })))}`);
+  console.log(`groups=${JSON.stringify([names, names].map((group, n) => ({ number: n + 1, stories: group.join(' ') })))}`);
 }

@@ -218,34 +218,52 @@ export async function run({ open, photo, video, step, check, seen, company, unti
   await still(watchers[1]);
   await photo(watchers[1], 'A shared screen and a camera');
   const [leo] = watchers;
+  // How often a page draws and ticks in two seconds, and whether it answers at all.
+  const beat = (page) => Promise.race([page.evaluate(() => new Promise((done) => {
+    let drawn = 0; let ticks = 0; const start = performance.now();
+    const draw = () => { drawn += 1; requestAnimationFrame(draw); }; requestAnimationFrame(draw);
+    const timer = setInterval(() => { ticks += 1; }, 50);
+    setTimeout(() => { clearInterval(timer); done(JSON.stringify({ drawn, ticks, ms: Math.round(performance.now() - start), hidden: document.hidden, focus: document.hasFocus() })); }, 2000);
+  })), new Promise((done) => { setTimeout(() => done('no answer in 10 seconds'), 10_000); })]);
+  const front = async (page) => { if (process.env.EVIDENCE_FRONT) await page.bringToFront(); };
+  for (const [name, page] of [['priya', priya], ['leo', leo], ['tomas', watchers[1]], ['nadia', watchers[2]]]) console.log(`beat ${name} ${await beat(page)}`);
+  await front(priya);
+  console.log(`beat priya, ${process.env.EVIDENCE_FRONT ? 'in front' : 'as before'} ${await beat(priya)}`);
   await button(priya, 'Stop sharing your screen').click();
+  await front(leo);
   await until(() => button(leo, 'Share screen').isEnabled(), 'the button is on');
   await leo.evaluate(() => { window.holdChoice = true; });
   await button(leo, 'Share screen').click();
   await leo.waitForFunction(() => window.choose);
+  await front(priya);
   await button(priya, 'Share screen').click();
+  await front(leo);
   await seesPlan(leo, 600);
   await leo.evaluate(() => window.choose());
   await check('Of two who share at once, the second reads who was first', () => seen(leo, 'Priya is sharing already'));
   await still(leo);
   await photo(leo, 'The second person reads who shares');
-  for (const page of [...watchers, priya]) await button(page, 'Leave huddle').click();
+  for (const page of [...watchers, priya]) { await front(page); await button(page, 'Leave huddle').click(); }
 
   await step(priya, 'A call with five people');
   const five = [priya, watchers[0], watchers[1], watchers[2], await open('guest')];
   for (const [n, page] of five.entries()) {
+    await front(page);
     await ready(page, launch, 'I can take photos from ten.', n === 3);
     if (n) await join(page, n + 1); else await start(page);
     if (n === 1) {
+      await front(priya);
       await expand(priya);
       await button(priya, 'Share screen').click();
       await seen(priya, "You're sharing your screen");
     }
   }
+  await front(priya);
   await check('Sharing stops when the fifth person comes, and Priya reads why', () => seen(priya, 'Your screen is no longer shared because sharing works in calls of up to 4 people.'));
   await photo(priya, 'The fifth person ends the sharing');
   await button(priya, 'Dismiss huddle error').click();
   for (const [n, page] of [priya, watchers[1], watchers[2]].entries()) {
+    await front(page);
     await expand(page);
     await check('The call says why nobody can share', () => seen(page, n === 2 ? /This call has 5\./ : /This call has 5\. The same goes for sharing your screen\./));
     if (n < 2) await check('The button is off', () => button(page, 'Share screen').isDisabled());

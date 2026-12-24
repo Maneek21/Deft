@@ -84,6 +84,8 @@ jobs:
       COMMIT: ${{ needs.build.outputs.commit }}
       FEATURE_EVIDENCE_ZONE: ${{ needs.build.outputs.zone }}
       STORIES: ${{ matrix.group.stories }}
+      # Group 1 brings a window to the front before it is used; group 2 leaves it behind the others.
+      EVIDENCE_FRONT: ${{ matrix.group.number == 1 && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
