@@ -271,9 +271,13 @@ final class JourneyTests: XCTestCase {
     func test19ANewAddressClearsAll() {
         // The way a person finds it: hold the app's icon.
         XCUIDevice.shared.press(.home)
-        let icon = phone.icons["Deft"].firstMatch
-        find(icon).press(forDuration: 1.5)
-        find(phone.buttons["Change address"]).tap()
+        let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
+        for _ in 1...3 where !item.exists {
+            find(icon).press(forDuration: 1)
+            // Held a little too long on a slow machine, the icons can be moved instead of a menu opening.
+            if !item.waitForExistence(timeout: 5) { XCUIDevice.shared.press(.home) }
+        }
+        find(item).tap()
         find(app.staticTexts["Change workspace address?"])
         picture("24-change-address")
         app.alerts.buttons["Change"].tap()
