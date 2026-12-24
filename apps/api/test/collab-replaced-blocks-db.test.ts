@@ -188,6 +188,19 @@ test('when moving the text fails, the change itself is applied and the connectio
   assert.ok(logged.mock.calls.every((call) => !JSON.stringify(call.arguments).includes('Alpha')), 'no text in the log');
 });
 
+test('with DEFT_KEEP_REPLACED_TEXT=false a document changes as it did before', { skip }, async (t) => {
+  process.env.DEFT_KEEP_REPLACED_TEXT = 'false';
+  t.after(() => { delete process.env.DEFT_KEEP_REPLACED_TEXT; });
+  const documentId = await newDocument('Turned off', p('a', 'Alpha'), p('b', 'Bravo'));
+  const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
+  const offline = await away(b);
+  type(b, 'a', 5, ' typed offline');
+  changeKind(a, 'a', 'heading');
+  await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
+  await offline.back(true);
+  await settled([a, b], ['heading#a Alpha', 'paragraph#b Bravo']);
+});
+
 test('moved text counts in the size, and stays out when the document has no room for it', { skip }, async (t) => {
   const documentId = await newDocument('Limits', p('a', 'Alpha'), p('b', 'Bravo '.repeat(400)));
   const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];

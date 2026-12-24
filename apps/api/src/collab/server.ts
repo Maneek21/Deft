@@ -1658,7 +1658,8 @@ function createCollabServer(): CollabServer {
           kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
-          replaced: row.kind === 'spreadsheet' ? null : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT)),
+          // DEFT_KEEP_REPLACED_TEXT=false turns this off without a new version.
+          replaced: row.kind === 'spreadsheet' || process.env.DEFT_KEEP_REPLACED_TEXT === 'false' ? null : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT)),
         });
         document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction, update));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
