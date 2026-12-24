@@ -185,6 +185,7 @@ export default function ProfileSettingsPage() {
   };
 
   const handlePasswordChange = async () => {
+    if (passwordSaving || !currentPassword || newPassword.length < 8) return;
     setPasswordSaving(true);
     setPasswordMessage('');
     setPasswordError('');
@@ -441,6 +442,8 @@ export default function ProfileSettingsPage() {
                 Password
               </h2>
               <form onSubmit={(event) => { event.preventDefault(); void handlePasswordChange(); }} className="space-y-3">
+                {/* Tells a password manager whose password this is. */}
+                <input type="text" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
                 <input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
                 <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
                 {passwordError && <div className="text-[12px]" style={{ color: 'var(--status-red)' }}>{passwordError}</div>}

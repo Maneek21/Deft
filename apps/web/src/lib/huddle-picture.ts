@@ -52,7 +52,7 @@ export function outgoingMedia(microphone: MediaStream): OutgoingMedia {
         setTimeout(() => {
           if (place.readyState === 'ended') return;
           paint?.fillRect(0, 0, canvas.width, canvas.height);
-          sender.requestFrame();
+          sender.requestFrame?.();
         }, wait);
       }
     },
