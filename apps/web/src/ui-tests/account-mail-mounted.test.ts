@@ -250,6 +250,16 @@ test('Forgot password and Set new password: a server that does not answer, or ca
   }
 });
 
+test('Set new password: afterwards it says that connected programs stay connected, for every link', async (t) => {
+  for (const address of [`/reset-password#mail=${MAILED}`, `/reset-password#token=${TOKEN}`]) {
+    const { tab } = await open(t, address, { signedIn: false });
+    await tab.getByRole('button', { name: 'Reset password' }).waitFor();
+    assert.equal(await tab.getByText('stay connected', { exact: false }).count(), 0);
+    await setPassword(tab);
+    await tab.getByText('Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.').waitFor();
+  }
+});
+
 test('Profile: confirm your email, then Confirmed once the link was opened in another tab', async (t) => {
   let confirmed = false;
   const { tab, seen } = await open(t, '/profile', { mail: () => ({ confirmed, missed_messages: true }), answer: () => ({ status: 202, body: { status: 'queued' } }) });

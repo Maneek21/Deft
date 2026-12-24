@@ -74,6 +74,9 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
         {success ? (
           <div className="flex flex-col gap-4">
             <AuthAlert tone="done" role="status">Password has been reset successfully.</AuthAlert>
+            <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
+              Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.
+            </p>
             <Link href="/login" className={`self-start text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
               Sign in with your new password
             </Link>
