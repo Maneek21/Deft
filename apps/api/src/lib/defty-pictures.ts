@@ -10,7 +10,7 @@ import { gfm } from 'micromark-extension-gfm';
 import { answersAsDefty } from './defty-audience.js';
 import { env } from './env.js';
 
-/** A longer text is not read: some take the reader a time that grows with the square of their length. */
+/** A longer text is not read: some take the reader a time that grows with the square of their length. See `plainIn`. */
 export const MAX_READ_LENGTH = 4_000;
 
 type Root = ReturnType<typeof fromMarkdown>;
@@ -40,9 +40,20 @@ function picturesIn(text: string): Picture[] {
   return found.map(({ name, address = addresses.get(name) ?? '', ...picture }) => ({ ...picture, address })).sort((a, b) => a.start - b.start);
 }
 
+/** The plain way to write a picture: no sign in it can end it sooner or later. */
+const PLAIN = /!\[([^[\]\\`<>\r\n]*)\]\(((?:[^\s()\\`<>&]|&(?![#\w]+;))+)(?:[ \t]+"[^"\\`<>\r\n]*")?\)/g;
+/** The pictures written the plain way, in a time that grows with the length. Each is that picture, or text of code. */
+function plainIn(text: string): Picture[] {
+  return Array.from(text.matchAll(PLAIN), ({ 0: all, 1: alt, 2: address, index }) => (
+    { start: index, end: index + all.length, address: address!, alt: alt!, linked: false }));
+}
+const isRead = (text: string) => text.length <= MAX_READ_LENGTH;
+const pictures = (text: string) => (!text.includes('![') ? [] : isRead(text) ? picturesIn(text) : plainIn(text));
+
+const ownOrigins = () => [env.NEXT_PUBLIC_APP_URL, env.DEFT_PUBLIC_URL, env.NEXT_PUBLIC_API_URL].filter((url) => URL.canParse(url)).map((url) => new URL(url).origin);
+
 /** The address as a browser on this Deft asks for it, when that is one of another site. */
-function elsewhere(address: string): string | null {
-  const own = [env.NEXT_PUBLIC_APP_URL, env.DEFT_PUBLIC_URL, env.NEXT_PUBLIC_API_URL].filter((url) => URL.canParse(url)).map((url) => new URL(url).origin);
+function elsewhere(address: string, own: string[]): string | null {
   for (const page of own) {
     if (!URL.canParse(address, page)) continue;
     const { protocol, origin, href } = new URL(address, page);
@@ -71,31 +82,26 @@ const withoutPictures = (text: string) => text.replaceAll('![', '!\\[');
 /**
  * `text` as Defty may store it on a Knowledge page: each picture from another site is a link with the words
  * "[Image] description", or the name of the site when it has none. `before` is the page's text until now: a picture
- * whose address was one there stays a picture. In a text too long to be read no picture is left, only its signs.
+ * whose address was one there stays a picture. In a text too long to be read that is done for the pictures written the
+ * plain way, also in code, and of every other one only the signs are left.
  */
 export function picturesAsLinks(text: string, before = ''): string {
   if (!text.includes('![')) return text;
-  if (text.length > MAX_READ_LENGTH) return withoutPictures(text);
+  const rest = isRead(text) ? (piece: string) => piece : withoutPictures;
   try {
-    const away = (from: string) => picturesIn(from).flatMap((picture) => {
-      const href = elsewhere(picture.address);
-      return href ? [{ picture, href }] : [];
-    });
-    const pictures = away(text);
-    if (pictures.length === 0) return text;
-    const kept = new Set(before.includes('![') && before.length <= MAX_READ_LENGTH ? away(before).map(({ href }) => href) : []);
-    let out = '';
+    const own = ownOrigins();
+    const kept = new Set(pictures(before).map(({ address }) => elsewhere(address, own)));
+    const out: string[] = [];
     let done = 0;
-    for (const { picture, href } of pictures) {
-      if (kept.has(href)) continue;
-      out += text.slice(done, picture.start);
-      const link = linkFor(picture, href);
+    for (const picture of pictures(text)) {
+      const href = elsewhere(picture.address, own);
+      const drawn = href === null || kept.has(href) ? text.slice(picture.start, picture.end) : linkFor(picture, href);
+      const piece = rest(text.slice(done, picture.start));
       // A sign before the link would make it a picture again.
-      if (link.startsWith('[') && /(?<!\\)(?:\\\\)*!$/.test(out)) out = `${out.slice(0, -1)}\\!`;
-      out += link;
+      out.push(drawn.startsWith('[') && /(?<!\\)(?:\\\\)*!$/.test(piece) ? `${piece.slice(0, -1)}\\!` : piece, drawn);
       done = picture.end;
     }
-    return out + text.slice(done);
+    return out.join('') + rest(text.slice(done));
   } catch {
     // The reader gives up on some texts, such as one with thousands of quotes in each other.
     return withoutPictures(text);

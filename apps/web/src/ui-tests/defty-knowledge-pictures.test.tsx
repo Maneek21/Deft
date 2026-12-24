@@ -9,6 +9,8 @@ const markup = (content: string) => renderToStaticMarkup(<NativeMentionMarkdown 
 const pictures = (content: string) => [...markup(content).matchAll(/<img\b[^>]*?\ssrc="([^"]*)"/g)].map(([, address]) => address!);
 const P = '![a cat](https://pics.test/1.png)', R = '\n\n[r]: https://pics.test/1.png';
 
+const outside = (content: string) => pictures(content).filter((address) => /^(https?:)?\/\//i.test(address));
+
 /** Each draws a picture of another site as it is written. */
 const WAYS = [
   P, '![](https://pics.test/1.png)', '![a](<https://pics.test/1.png>)', '![a](https://pics.test/1.png "Title")', "![a](https://pics.test/1.png 'Title')", '![a](\n  https://pics.test/1.png\n  (Title))',
@@ -24,9 +26,9 @@ const WAYS = [
 test('no way to write a picture of another site leaves one, also in a text too long to be read', () => {
   assert.ok(WAYS.length >= 30);
   for (const text of WAYS) {
-    assert.ok(pictures(text).some((address) => /^(https?:)?\/\//i.test(address)), `drawn as written: ${text}`);
+    assert.ok(outside(text).length > 0, `drawn as written: ${text}`);
     assert.deepEqual(pictures(picturesAsLinks(text)), [], text);
-    assert.deepEqual(pictures(picturesAsLinks(`${text}\n\n${'word '.repeat(MAX_READ_LENGTH / 5)}`)), [], `long: ${text}`);
+    assert.deepEqual(outside(picturesAsLinks(`${text}\n\n${'word '.repeat(MAX_READ_LENGTH / 5)}`)), [], `long: ${text}`);
   }
 });
 
