@@ -1,4 +1,5 @@
 import createDOMPurify from 'dompurify';
+import { isOwnPicture, pictureLink, pictureWords } from './own-pictures';
 
 const ALLOWED_TAGS = [
   'p', 'br', 'strong', 'em', 'del', 'code', 'pre', 'blockquote',
@@ -289,6 +290,21 @@ const TASK_CLASSES: Record<string, string[]> = {
   code: ['deft-inline-code'],
 };
 
+/** Puts a picture's description in its place. */
+function describePicture(image: Element) {
+  image.parentNode?.replaceChild(image.ownerDocument.createTextNode(pictureWords(image.getAttribute('alt'))), image);
+}
+
+/** Puts a link to a picture in its place, or its description where there can be no link. */
+function linkPicture(image: Element) {
+  const link = image.closest('a') ? null : pictureLink(image.getAttribute('src'), image.getAttribute('alt'));
+  if (!link) return describePicture(image);
+  const anchor = image.ownerDocument.createElement('a');
+  anchor.setAttribute('href', link.href);
+  anchor.textContent = link.words;
+  image.parentNode?.replaceChild(anchor, image);
+}
+
 function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null) {
   for (const element of fragment.querySelectorAll('[class]')) {
     const allowed = TASK_CLASSES[element.localName];
@@ -304,8 +320,7 @@ function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null)
         if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin) continue;
       } catch { /* Show the description of the image instead. */ }
     }
-    const alt = image.getAttribute('alt')?.trim();
-    image.parentNode?.replaceChild(fragment.ownerDocument.createTextNode(alt ? '[Image] ' + alt : '[Image]'), image);
+    describePicture(image);
   }
 
   // An imported callout may omit the wrappers the editor normally writes.
@@ -325,12 +340,15 @@ function normalizeTaskPreview(fragment: DocumentFragment, origin: string | null)
 
 // ── Entry point ──────────────────────────────────────────────────────────
 
+/** `own-pictures`: a picture from another site is shown as a link to it, or as its description where there can be no link. */
+export type SanitizeMode = 'task-description' | 'own-pictures';
+
 /**
  * Sanitize rich text for `dangerouslySetInnerHTML`. Returns '' when no DOM
  * is available (for example during a server render). `domWindow` lets
  * tests supply a window.
  */
-export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode?: 'task-description'): string {
+export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode?: SanitizeMode): string {
   if (typeof dirty !== 'string') return '';
   const win: SanitizeWindowLike | undefined = domWindow ?? (typeof window !== 'undefined' ? window : undefined);
   if (!win) return '';
@@ -354,6 +372,9 @@ export function sanitizeHtml(dirty: string, domWindow?: SanitizeWindowLike, mode
   fragment.querySelectorAll('[colwidth]').forEach(normalizeColwidth);
   const currentOrigin = httpOrigin(win.location?.origin);
   if (task) normalizeTaskPreview(fragment, currentOrigin);
+  if (mode === 'own-pictures') {
+    for (const image of fragment.querySelectorAll('img')) if (!isOwnPicture(image.getAttribute('src'), currentOrigin ?? undefined)) linkPicture(image);
+  }
   fragment.querySelectorAll('a').forEach(anchor => normalizeLink(anchor, currentOrigin));
 
   const container = win.document.createElement('div');

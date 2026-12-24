@@ -15,6 +15,8 @@ import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
+import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
@@ -41,7 +43,7 @@ import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failu
 import { roomActions, useRoomPendingApprovals, useRoomReceipts } from '@/hooks/use-room-receipts';
 import { markRoomApprovalsStale } from '@/lib/room-approvals-read';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
-import { resolveAgentCitationLink } from '@/lib/agent-citations';
+import { resolveAgentCitationLink, type AgentCitation } from '@/lib/agent-citations';
 import { mutate as swrMutate } from 'swr';
 import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
@@ -233,13 +235,19 @@ function renderSimpleMarkdown(text: string, resolveHref?: (href: string) => stri
   return htmlParts.join('');
 }
 
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata?: Message['metadata']) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, metadata: Message['metadata'] | undefined, ownPicturesOnly: boolean, resolveHref?: (href: string) => string | null) {
   if (!content) return null;
 
   // Detect HTML content (from TipTap)
   const isHtml = content.startsWith('<') && /<\/?[a-z][\s>]/i.test(content);
+  const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(content) : null;
+  if (forwarded) {
+    return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, metadata, true)}>
+      {renderContent(forwarded.answer, broadcasts, false, metadata, true)}
+    </ForwardedAnswer>;
+  }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -249,12 +257,12 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped}
+  return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
     linkifyTasks={shouldLinkifyTaskReferences(metadata)}
-    resolveHref={metadata?.is_agent_reply ? href => resolveAgentCitationLink(href, metadata.citations) : undefined} />
+    resolveHref={resolveHref} />
   </div>;
 }
 
@@ -262,9 +270,17 @@ export function shouldLinkifyTaskReferences(metadata?: Message['metadata']): boo
   return metadata?.is_agent_reply !== true;
 }
 
-export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean }) {
+export function ThreadMessageContent({ content, metadata, broadcasts = true, asTyped = false, fromDefty = false }: Pick<Message, 'content' | 'metadata'> & { broadcasts?: boolean; asTyped?: boolean; fromDefty?: boolean }) {
+  // The same function while the sources say the same, also when the thread was read again: with a new one every link
+  // would be drawn anew and lose the focus.
+  const sources = metadata?.is_agent_reply ? JSON.stringify(metadata.citations ?? []) : null;
+  const resolveHref = useMemo(() => {
+    if (sources === null) return undefined;
+    const citations = JSON.parse(sources) as AgentCitation[];
+    return (href: string) => resolveAgentCitationLink(href, citations);
+  }, [sources]);
   return <>
-    {renderContent(content, broadcasts, asTyped, metadata)}
+    {renderContent(content, broadcasts, asTyped, metadata, fromDefty || metadata?.is_agent_reply === true || isForwardedAnswer(metadata), resolveHref)}
     <AgentMessageBlocks
       blocks={metadata?.agent_blocks}
       citations={metadata?.citations}
@@ -895,7 +911,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                 {settledNote
                   // Settled: the agent answered. Its words, muted, in the note's own row.
                   ? <span data-agent-note="settled" style={{ color: 'var(--outline)' }}>{settledNote}</span>
-                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} />}
+                  : <ThreadMessageContent content={displayContent} metadata={msg.metadata} broadcasts={isParent && broadcasts} asTyped={sender.kind === 'human'} fromDefty={sender.isDefty} />}
                 {msg.edited_at && (
                   <span className="text-[12px] ml-1.5" style={{ color: 'var(--outline)' }}>
                     (edited)

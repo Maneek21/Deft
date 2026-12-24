@@ -17,6 +17,8 @@ import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
+import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
@@ -456,23 +458,29 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
 
   // Detect if content is HTML (from TipTap editor)
   const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+  const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(text) : null;
+  if (forwarded) {
+    return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, true)}>
+      {renderContent(forwarded.answer, broadcasts, false, true)}
+    </ForwardedAnswer>;
+  }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
     const processed = decorateSpaceChatHtml(text, broadcasts);
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -1829,6 +1837,7 @@ export function SpaceChat({
 
             // Detect system messages (task status changes, BYOA mention notices, etc.)
             const msgMeta = ((msg as any).metadata ?? {}) as Record<string, unknown>;
+            const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
             const isSystemMessage = isTrustedSystemMessage(msgMeta);
             const settledNote = isSystemMessage ? settledNotes.get(msg.id) : undefined;
             const continuationGate = approvalContinuationGate({
@@ -1886,7 +1895,7 @@ export function SpaceChat({
                     >
                       {settledNote
                         ? <span className="message-content">{settledNote}</span>
-                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false)}
+                        : renderContent(localDeliveryTime(displayContentForMessage(msg), msgMeta), broadcasts, false, writtenByDefty)}
                     </span>
                   </div>
                 )}
@@ -2157,7 +2166,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human', writtenByDefty)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
@@ -2327,7 +2336,7 @@ export function SpaceChat({
                               return (
                                 <>
                                   <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human')}
+                                    {renderContent(displayContentForMessage(msg), broadcasts, sender.kind === 'human', writtenByDefty)}
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
