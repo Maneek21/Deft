@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeApprovalSurfaceCopy, reconcileApprovalReplyText } from '../src/lib/agent-approval-copy.js';
 import { reconcilePersistedProposalContent } from '../src/lib/agent-action-proposals.js';
-import { refusedWritesNote, splitStepsNote, surelyOther, withStepsNote, type Write } from '../src/lib/agent-refused-writes.js';
+import { refusedWritesNote, sameTarget, splitStepsNote, withStepsNote, type Write } from '../src/lib/agent-refused-writes.js';
 
 const act = (action: string, params: Record<string, unknown> = {}): Write => ({ action, params });
 const room = (space_name: string) => act('post_message', { space_name, content: 'x' });
@@ -10,7 +10,7 @@ const comment = (task_identifier: string, content = 'x') => act('comment_on_task
 const link = (source_task_identifier: string, target_task_identifier: string) => act('add_dependency', { source_task_identifier, target_task_identifier, type: 'blocks' });
 const ONE = (step: string) => `This step is not on a card yet:\n- ${step}\n\nAsk me for it again on its own.`;
 
-test('a refused write is named by its action, with the task or the room that the request holds', () => {
+test('a write without a card is named by its action, with the task or the room that the request holds', () => {
   const cases: Array<[request: string, write: Write, named: string]> = [
     ['Post a summary in #random and #nowhere', room('nowhere'), 'post message (#nowhere)'],
     ['Post a summary in #random and #nowhere', room('#Nowhere'), 'post message (#nowhere)'],
@@ -30,49 +30,37 @@ const UNKNOWN = '3f0c2f52-6a0e-4c0c-8b56-5f0d2b0f7c11';
 const PERSON = '[[deft:person:0b7c6f0e-8a57-4c1f-9a44-1f6f0f8b2a10]]';
 const edit = (params: Record<string, unknown>) => act('edit_document', params);
 
-test('a write that could be about the same target is not another one, whichever way round', () => {
-  const could: Array<[what: string, write: Write, other: Write]> = [
-    ['a room by name, then by id', room('random'), act('post_message', { space_id: 's-1', content: 'y' })],
-    ['a room by name, then by id and name', room('random'), act('post_message', { space_id: 's-1', space_name: 'random', content: 'y' })],
-    ['a room in other letters', room('Launch Team'), act('post_message', { space_name: '#launch-team', content: 'y', source_message_id: 'm' })],
-    ['a room with the id where the name goes', room('s-1'), act('post_message', { space_id: 's-1', space_name: 'random', content: 'y' })],
-    ['a room with one field that agrees', act('post_message', { space_id: 's-1', space_name: 'rand' }), act('post_message', { space_id: 's-1', space_name: 'random' })],
-    ['a page by slug, then by title', act('wiki_write', { slug: 'plan', content: 'a' }), act('wiki_write', { title: 'Launch plan', content: 'b' })],
+test('one target: the same task, place, title or text, whichever way round', () => {
+  const same: Array<[what: string, write: Write, other: Write]> = [
+    ['a status with another value', act('update_task_status', { task_identifier: 'BCN-17', new_status: 'next' }), act('update_task_status', { task_identifier: 'BCN-17', new_status: 'todo' })],
     ['a task by key, then by id', comment('BCN-17'), comment('t-17', 'b')],
-    ['a task by key, then by an id that is not known', comment('BCN-17'), comment(UNKNOWN, 'b')],
-    ['a task by an id that is not known, then by key', comment(UNKNOWN), comment('BCN-17', 'b')],
-    ['a task in other letters', comment('BCN-17'), comment('bcn-17', 'b')],
-    ['a dependency to a task that is not known', link('BCN-17', 'BCN-19'), link('BCN-17', UNKNOWN)],
-    ['a title without its mention', act('create_task', { title: `Book the crane ${PERSON}` }), act('create_task', { title: 'Book the crane', project_name: 'Fairs' })],
-    ['a title that says more', act('create_task', { title: 'Book the crane' }), act('create_task', { title: 'Book the  Crane for Saturday' })],
+    ['a task in other letters', comment('BCN-17'), comment('#bcn-17', 'b')],
+    ['a task by an id that is not known', comment(UNKNOWN), comment(UNKNOWN, 'b')],
+    ['one task of several', act('bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18'] }), act('bulk_update_tasks', { task_identifiers: ['BCN-17'] })],
+    ['a room in other letters', room('Launch Team'), act('post_message', { space_name: '#launch-team', content: 'y' })],
+    ['a room with the id where the name goes', room('s-1'), act('post_message', { space_id: 's-1', space_name: 'random', content: 'y' })],
+    ['a room by a name that is not known, then by id, with one text', room('nowhere'), act('post_message', { space_id: 's-1', space_name: 'random', content: 'X' })],
+    ['a page by slug, then by title, with one text', act('wiki_write', { slug: 'plan', content: 'New words.' }), act('wiki_write', { title: 'Launch plan', content: 'New words' })],
+    ['a title without its mention', act('create_task', { title: `Book the crane ${PERSON}` }), act('create_task', { title: 'Book the  Crane!', project_name: 'Fairs' })],
     ['a text without its mention', act('create_reminder', { content: `${PERSON} call` }), act('create_reminder', { content: 'Call', remind_at: 'x' })],
-    ['a title on one side only', act('create_note', { title: 'Plan' }), act('create_note', { content: 'Words' })],
-    ['a room on one side only', room('random'), act('post_message', { content: 'Quite another text' })],
-    ['a write that says no target', act('module_record_create', { data: { a: 1 } }), act('module_record_create', { data: { a: 2 } })],
-    ['the same write with its fields in another order', act('set_priority', { task_identifier: 'BCN-17', priority: 'p1' }), act('set_priority', { priority: 'p1', task_identifier: 'BCN-17' })],
-    ['the same new record with its fields in another order', act('module_record_create', { module: 'm', data: 1 }), act('module_record_create', { data: 1, module: 'm' })],
-    ['a direct document edit', edit({ document_id: 'd', ops: [{ op: 'insert' }] }), edit({ document_id: 'd', ops: '1 operation' })],
     ['cells of a sheet', act('write_sheet_cells', { document_id: 'd', cells: [] }), edit({ document_id: 'd', summary: 'Cells' })],
-    ["a document edit with mode 'suggest'", edit({ document_id: 'd', mode: 'suggest', ops: [] }), edit({ document_id: 'd', summary: 'Words' })],
   ];
-  for (const [what, write, other] of could) for (const [one, two] of [[write, other], [other, write]] as const) assert.equal(surelyOther(one, two, TASKS), false, what);
+  for (const [what, write, other] of same) for (const [one, two] of [[write, other], [other, write]] as const) assert.equal(sameTarget(one, two, TASKS), true, what);
 });
 
-test('another action, task, room, document or title is surely another target', () => {
+test('another action, or nothing that agrees, is not one target', () => {
   const others: Array<[what: string, write: Write, other: Write]> = [
-    ['another action', comment('BCN-17'), act('set_priority', { task_identifier: 'BCN-17' })],
-    ['another task', comment('BCN-18'), comment('BCN-17')],
-    ['another task by id', comment('BCN-18'), comment('t-17')],
-    ['a dependency to another task', link('BCN-17', 'BCN-19'), link('BCN-17', 'BCN-18')],
-    ['one task more', act('bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18'] }), act('bulk_update_tasks', { task_identifiers: ['BCN-17'] })],
-    ['another room', room('a-team'), act('post_message', { space_id: 's-1', space_name: 'b-team' })],
+    ['another action', comment('BCN-17'), act('set_priority', { task_identifier: 'BCN-17', content: 'x' })],
+    ['another task', act('update_task_status', { task_identifier: 'BCN-99', new_status: 'todo' }), act('update_task_status', { task_identifier: 'BCN-17', new_status: 'todo' })],
+    ['another task by id', comment('BCN-18'), comment('t-17', 'b')],
+    ['another room with another text', room('nowhere'), act('post_message', { space_id: 's-1', space_name: 'random', content: 'y' })],
     ['another document', edit({ document_id: 'd' }), edit({ document_id: 'e' })],
-    ['cells of another document', act('write_sheet_cells', { document_id: 'd' }), edit({ document_id: 'e' })],
-    ['quite another title', act('create_task', { title: 'Call the printer' }), act('create_task', { title: 'Book the crane' })],
-    ['quite another text', act('create_reminder', { content: 'Call' }), act('create_reminder', { content: 'Pack' })],
+    ['a title that says more', act('create_task', { title: 'Book the crane' }), act('create_task', { title: 'Book the crane for Saturday' })],
+    ['a title on one side, a text on the other', act('create_note', { title: 'Plan' }), act('create_note', { content: 'Plan' })],
+    ['a write that says no target', act('module_record_create', { data: { a: 1 } }), act('module_record_create', { data: { a: 1 } })],
+    ['no fields at all', act('create_note'), { action: 'create_note', params: null }],
   ];
-  for (const [what, write, other] of others) assert.equal(surelyOther(write, other, TASKS), true, what);
-  assert.equal(surelyOther(act('bulk_update_tasks', { task_identifiers: ['BCN-17'] }), act('bulk_update_tasks', { task_identifiers: ['BCN-17', 'BCN-18'] }), TASKS), false, 'all of its tasks are in the other one');
+  for (const [what, write, other] of others) for (const [one, two] of [[write, other], [other, write]] as const) assert.equal(sameTarget(one, two, TASKS), false, what);
 });
 
 test('the note says how to go on, and stays when the words around it are rewritten or the card is settled', () => {

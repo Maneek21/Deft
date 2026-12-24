@@ -1,4 +1,4 @@
-// The writes that Defty tried to propose and that were turned down. A note at the end of its answer names them, and says how to go on.
+// The writes that Defty proposed and that were dropped before they got a card. A note at the end of its answer names them, and says how to go on.
 export type Write = { action: string; params?: unknown };
 
 const paramsOf = ({ params }: Write): Record<string, unknown> => params !== null && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {};
@@ -15,22 +15,14 @@ type TaskKey = { id: string; identifier: string };
 const actionOf = ({ action }: Write) => action === 'write_sheet_cells' ? 'edit_document' : action;
 const tasksOf = (write: Write, tasks: TaskKey[]) => texts(...TASKS.map((name) => paramsOf(write)[name])).map((value) => tasks.find((task) => task.id === value)?.identifier ?? value.replace(/^#/, '').toUpperCase());
 /** Letters and digits only: a room or a page can be written with or without its marks. */
-const placesOf = (write: Write) => PLACES.flatMap((name) => texts(paramsOf(write)[name]).map((value) => ({ name, value: value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '') })));
-const wordsOf = (write: Write, name: string) => texts(paramsOf(write)[name]).join('').replace(MENTIONS, '').replace(/\s+/g, '').toLowerCase();
+const placesOf = (write: Write) => texts(...PLACES.map((name) => paramsOf(write)[name])).map((value) => value.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ''));
+const wordsOf = (write: Write, name: string) => texts(paramsOf(write)[name]).map((value) => value.replace(MENTIONS, '').replace(/[\s\p{P}]+/gu, '').toLowerCase());
 
-/** Whether `other` is surely about another target than `write`. When it could be the same one, it is not. */
-export function surelyOther(write: Write, other: Write, tasks: TaskKey[] = []): boolean {
-  if (actionOf(write) !== actionOf(other)) return true;
-  const mine = tasksOf(write, tasks), theirs = tasksOf(other, tasks);
-  // A task id that has no key here could be any task.
-  if (theirs.length && theirs.every((key) => TASK_KEY.test(key)) && mine.some((key) => TASK_KEY.test(key) && !theirs.includes(key))) return true;
-  const from = placesOf(write), to = placesOf(other);
-  if (from.some(({ name }) => to.some((place) => place.name === name))) return !from.some(({ value }) => to.some((place) => place.value === value));
-  if (mine.length || theirs.length || from.length || to.length) return false;
-  const name = ['title', 'content'].find((field) => [write, other].every((one) => texts(paramsOf(one)[field]).length));
-  if (!name) return false;
-  const words = wordsOf(write, name), others = wordsOf(other, name);
-  return !words.includes(others) && !others.includes(words);
+/** Whether two writes of one kind are about the same task or place, or have the same title or text. */
+export function sameTarget(write: Write, other: Write, tasks: TaskKey[] = []): boolean {
+  const share = (valuesOf: (one: Write) => string[]) => { const theirs = valuesOf(other); return valuesOf(write).some((value) => theirs.includes(value)); };
+  return actionOf(write) === actionOf(other)
+    && (share((one) => tasksOf(one, tasks)) || share(placesOf) || ['title', 'content'].some((name) => share((one) => wordsOf(one, name))));
 }
 
 /** The action in words, with the task or the room only when the request itself holds that word. */
@@ -45,8 +37,8 @@ function nameOf(write: Write, request: string, tasks: TaskKey[]): string {
 const NOTE = /(?:^|\n\n)(?=(?:This step is|These steps are) not on a card yet:\n- )/;
 
 /** The end of a reply that names the writes without a card, and how to go on. Empty when there are none. */
-export function refusedWritesNote(refused: Write[], request: string, tasks: TaskKey[] = []): string {
-  const steps = [...new Set(refused.map((write) => nameOf(write, request, tasks)))];
+export function refusedWritesNote(dropped: Write[], request: string, tasks: TaskKey[] = []): string {
+  const steps = [...new Set(dropped.map((write) => nameOf(write, request, tasks)))];
   if (!steps.length) return '';
   const lines = steps.slice(0, 10).map((step) => `- ${(step.length > 160 ? `${step.slice(0, 159).trimEnd()}…` : step).replace(/[\\`*_~[\]<>]/g, '\\$&')}`);
   if (steps.length > 10) lines.push(`- and ${steps.length - 10} more`);
