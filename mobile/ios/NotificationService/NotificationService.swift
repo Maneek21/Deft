@@ -1,4 +1,7 @@
 import UserNotifications
+#if DEFT_TESTS
+@testable import Deft // Only in the unit tests, which run this class inside the app.
+#endif
 
 /// Replaces Apple's general text with the decrypted message. If anything is wrong, the general text stays.
 final class NotificationService: UNNotificationServiceExtension {

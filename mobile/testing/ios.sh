@@ -80,6 +80,8 @@ case "$STEP" in
     xcrun xcresulttool export attachments --path "$OUT/ui.xcresult" --output-path "$OUT/attachments" > /dev/null || true
     report "$OUT/ui.xcresult" "iPhone UI tests" || status=1
     python3 mobile/testing/ios-results.py --pictures "$OUT/attachments" "$OUT/results/screens" || true
+    echo "Lines the notification extension wrote to the simulator's log (0: the system never started it):" \
+      "$(xcrun simctl spawn "$id" log show --last 25m --style compact --predicate 'process == "NotificationService"' 2>/dev/null | grep -c NotificationService || true)"
     cp -R "$LOGS" "$OUT/results/server-logs" || true
     exit $status
     ;;

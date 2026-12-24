@@ -22,8 +22,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        #if DEBUG
+        if await readInSimulator(notification.request) { return [] }
+        #endif
+        return [.banner, .list, .sound]
     }
+
+    #if DEBUG
+    /// The simulator shows a pushed notification without starting the notification extension. In the UI tests' build
+    /// the app does the extension's work instead, with the same function, and shows the result a moment later.
+    private func readInSimulator(_ request: UNNotificationRequest) async -> Bool {
+        guard !BuildSetting.testToken.isEmpty, request.trigger is UNPushNotificationTrigger else { return false }
+        let content = PushStore.load().flatMap { readContent(request.content, record: $0) } ?? request.content
+        let later = UNTimeIntervalNotificationTrigger(timeInterval: 6, repeats: false)
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: later))
+        return true
+    }
+    #endif
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo

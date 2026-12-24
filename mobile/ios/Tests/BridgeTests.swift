@@ -1,3 +1,4 @@
+import CryptoKit
 import UserNotifications
 import WebKit
 import XCTest
@@ -134,5 +135,50 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         XCTAssertNil(readContent(received, record: record))
         received.userInfo = [:]
         XCTAssertNil(readContent(received, record: record))
+    }
+
+    /// The sender's side of RFC 8291, to have a message for these keys.
+    private func encrypt(_ text: String, for keys: PushKeys) throws -> String {
+        let sender = P256.KeyAgreement.PrivateKey(), salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let own = sender.publicKey.x963Representation
+        let secret = try sender.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: keys.publicKey))
+        let input = secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: keys.auth,
+                                                   sharedInfo: Data("WebPush: info\0".utf8) + keys.publicKey + own, outputByteCount: 32)
+        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: input, salt: salt, info: Data("Content-Encoding: aes128gcm\0".utf8), outputByteCount: 16)
+        let nonce = HKDF<SHA256>.deriveKey(inputKeyMaterial: input, salt: salt, info: Data("Content-Encoding: nonce\0".utf8), outputByteCount: 12)
+        let box = try AES.GCM.seal(Data(text.utf8) + [2], using: key, nonce: AES.GCM.Nonce(data: nonce.withUnsafeBytes { Data($0) }))
+        return (salt + [0, 0, 16, 0, 65] + own + box.ciphertext + box.tag).base64URL()
+    }
+
+    private func throughTheExtension(_ d: String) async -> UNNotificationContent {
+        let received = UNMutableNotificationContent()
+        received.title = "Deft"
+        received.body = "Open Deft to review."
+        received.userInfo = ["d": d, NotificationKey.url: "/put-there-by-someone-else"]
+        let service = NotificationService()
+        let done = expectation(description: "content")
+        nonisolated(unsafe) var content: UNNotificationContent?
+        service.didReceive(UNNotificationRequest(identifier: "1", content: received, trigger: nil)) { content = $0; done.fulfill() }
+        await fulfillment(of: [done], timeout: 10)
+        return content!
+    }
+
+    func testTheExtensionReplacesTheGeneralText() async throws {
+        let record = record
+        try PushStore.save(record)
+        let content = await throughTheExtension(try encrypt(#"{"title":"Robin Example","body":"Bread is ready","tag":"t1","url":"/chat/1"}"#, for: record.keys))
+        XCTAssertEqual(content.title, "Robin Example")
+        XCTAssertEqual(content.body, "Bread is ready")
+        XCTAssertEqual(content.userInfo[NotificationKey.url] as? String, "/chat/1")
+        XCTAssertEqual(content.userInfo[NotificationKey.origin] as? String, saved.description)
+    }
+
+    func testTheExtensionKeepsTheGeneralTextForOtherKeysAndWithoutKeys() async throws {
+        let message = try encrypt(#"{"title":"Robin Example","body":"Bread is ready"}"#, for: PushKeys())
+        let without = await throughTheExtension(message)
+        XCTAssertEqual(without.body, "Open Deft to review.")
+        try PushStore.save(record)
+        let other = await throughTheExtension(message)
+        XCTAssertEqual(other.body, "Open Deft to review.")
     }
 }

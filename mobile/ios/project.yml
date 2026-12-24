@@ -94,9 +94,10 @@ targets:
     platform: iOS
     sources:
       - Tests
+      - NotificationService/NotificationService.swift
       - path: ../testing/vectors.json
         buildPhase: resources
-    settings: { base: { GENERATE_INFOPLIST_FILE: true } }
+    settings: { base: { GENERATE_INFOPLIST_FILE: true, SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEFT_TESTS" } }
     dependencies:
       - target: Deft
 

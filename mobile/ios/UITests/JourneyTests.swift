@@ -89,8 +89,9 @@ final class JourneyTests: XCTestCase {
     }
 
     func test06TapANotification() {
-        XCUIDevice.shared.press(.home)
+        app.activate()
         push("The oven is ready", url: "/inbox?lane=needs_you", tag: "tap")
+        XCUIDevice.shared.press(.home)
         let shown = find(notification("The oven is ready"), 20)
         picture("08-notification")
         shown.tap()
@@ -99,8 +100,10 @@ final class JourneyTests: XCTestCase {
     }
 
     func test07TapANotificationFromAColdStart() {
-        app.terminate()
+        app.activate()
         push("Order for Saturday", url: "/settings/profile", tag: "cold")
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
         find(notification("Order for Saturday"), 20).tap()
         waitForPage("the profile page") { self.path($0).hasPrefix("/settings/profile") }
         picture("10-after-a-cold-start")
@@ -108,16 +111,18 @@ final class JourneyTests: XCTestCase {
     }
 
     func test08ANotificationCannotLeaveTheServer() {
-        XCUIDevice.shared.press(.home)
+        app.activate()
         push("Elsewhere", url: "\(otherSite)/elsewhere", tag: "away")
+        XCUIDevice.shared.press(.home)
         find(notification("Elsewhere"), 20).tap()
         waitForPage("the inbox instead") { self.path($0).hasPrefix("/inbox") }
         XCTAssertEqual(app.state, .runningForeground)
     }
 
     func test09ADamagedMessageShowsTheGeneralText() {
-        XCUIDevice.shared.press(.home)
+        app.activate()
         push("Not to be seen", url: "/", tag: "damaged", damaged: true)
+        XCUIDevice.shared.press(.home)
         find(notification("Open Deft to review."), 20)
         XCTAssertFalse(notification("Not to be seen").exists)
         picture("11-general-text")
@@ -129,6 +134,7 @@ final class JourneyTests: XCTestCase {
         find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
+        Thread.sleep(forTimeInterval: 3)
         picture("12-another-site")
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
@@ -137,11 +143,11 @@ final class JourneyTests: XCTestCase {
     func test11DarkAndLight() {
         app.activate()
         let dark = page()["dark"] as? Bool ?? false
-        XCUIDevice.shared.appearance = dark ? .light : .dark
+        helper("/__test/dark", ["dark": !dark])
         waitForPage("the other mode") { $0["dark"] as? Bool == !dark }
         Thread.sleep(forTimeInterval: 1.5)
         picture(dark ? "13-light" : "13-dark")
-        XCUIDevice.shared.appearance = dark ? .dark : .light
+        helper("/__test/dark", ["dark": dark])
         waitForPage("the first mode again") { $0["dark"] as? Bool == dark }
     }
 
@@ -161,8 +167,9 @@ final class JourneyTests: XCTestCase {
     }
 
     func test13SignOut() {
-        XCUIDevice.shared.press(.home)
+        app.activate()
         push("Shown before signing out", url: "/", tag: "last")
+        XCUIDevice.shared.press(.home)
         find(notification("Shown before signing out"), 20)
         app.activate()
         find(app.webViews.buttons["Open navigation"], 30).tap()
@@ -174,10 +181,11 @@ final class JourneyTests: XCTestCase {
         picture("15-signed-out")
         openNotificationCentre()
         XCTAssertFalse(notification("Shown before signing out").waitForExistence(timeout: 3), "shown notifications are gone")
-        XCUIDevice.shared.press(.home)
         // The server may not know yet. iOS shows what Apple still delivers, but without keys nobody can read it.
+        app.activate()
         push("Sent after signing out", url: "/", tag: "after")
-        XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        XCTAssertFalse(notification("Sent after signing out").waitForExistence(timeout: 12))
     }
 
     func test14NewKeysAfterSigningInAgainAndANewAddressClearsAll() {
@@ -284,10 +292,12 @@ final class JourneyTests: XCTestCase {
         waitForPage(path) { self.path($0).hasPrefix(path) }
     }
 
+    /// Sends it while the app is in front: it is read there and shown 6 seconds later (`readInSimulator`).
     private func push(_ body: String, url: String, tag: String, damaged: Bool = false) {
         let payload = ["title": "Robin Example", "body": body, "url": url, "tag": tag]
         let answer = helper("/__test/push", ["payload": payload, "damaged": damaged])
         XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
+        Thread.sleep(forTimeInterval: 1.5)
     }
 
     @discardableResult
