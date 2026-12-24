@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- An approval card names each task by its key and title, for example `BCN-17 "Test C"`, in chat and in Notifications.
+- When Deft turns down one of several steps, such as a post to a room that does not exist, Defty's answer names it.
 - You stay signed in, in every window, when the connection drops while Deft renews your sign-in.
 - When the server cannot renew your sign-in just then, Deft keeps it and tries again.
 - If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
