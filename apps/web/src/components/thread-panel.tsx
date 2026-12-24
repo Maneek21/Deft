@@ -411,7 +411,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const threadMessages = useMemo(() => [shownParent, ...replies], [shownParent, replies]);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, threadMessages, !loading);
   // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
   // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
   const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;

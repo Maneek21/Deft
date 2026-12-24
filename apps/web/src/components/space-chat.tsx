@@ -575,6 +575,7 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   // The person's messages on their way to this room, and what is in its message box beside the text (lib/room-outbox.ts).
   const outbox = useRoomOutbox<Message>(sessionCacheScope, spaceId);
   const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments } = outbox.read();
@@ -701,7 +702,7 @@ export function SpaceChat({
   // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
   // What waits under a message, then the receipts of what is finished.
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, messages, historyStatus !== 'loading');
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
   // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
@@ -999,7 +1000,6 @@ export function SpaceChat({
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [historyRetrying, setHistoryRetrying] = useState(false);
   const historyStatusRef = useRef(historyStatus);
   useEffect(() => { historyStatusRef.current = historyStatus; }, [historyStatus]);
