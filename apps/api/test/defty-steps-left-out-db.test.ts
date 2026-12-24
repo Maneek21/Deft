@@ -18,6 +18,11 @@ mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExp
       : { content: [{ type: 'text', text: turn.text ?? '' }], stop_reason: 'end_turn' };
   },
 } });
+const actualWrites = await import('../src/lib/agent-refused-writes.js');
+let compared: unknown[] = [];
+mock.module(new URL('../src/lib/agent-refused-writes.ts', import.meta.url).href, { namedExports: { ...actualWrites,
+  sameTarget: (...args: Parameters<typeof actualWrites.sameTarget>) => { compared.push(args[1].action); return actualWrites.sameTarget(...args); },
+} });
 const { closeDb } = await import('../src/lib/db.js');
 const { ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
@@ -158,13 +163,28 @@ test('a dropped write that is a step of a plan is not named, another one is', sk
   }
 });
 
+test('a step of a plan without a tool is not compared', skip, async () => {
+  const steps = [{ description: 'Call them' }, { tool: '' }, { tool: 7 }, null, { tool: 'set_priority', params: priority.input }];
+  compared = [];
+  const { text: reply } = await ask('Move BCN-17 on and plan the fair week', [], async () => ({
+    text, assistantBlocks: [], model: 'made-up', tokensIn: 0, tokensOut: 0, citations: [], metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 },
+    pendingActions: [{ action: 'update_task_status', params: { task_identifier: 'BCN-17', new_status: 'next' }, approval_tier: 'quick' }],
+    executedActions: [{ actionId: null, action: 'create_plan', params: { title: 'Fair week', steps }, success: true, readOnly: false }],
+  }));
+  assert.deepEqual(compared, ['create_plan', 'set_priority']);
+  assert.ok(reply.endsWith(named('update task status (BCN-17)')), reply);
+});
+
+// A stray key on the write that has its card would show in the note if that one were named.
+const stray = { task_identifier: 'BCN-17' };
 const page = randomUUID(), oldTask = randomUUID();
+const launchPlan = () => client.query("INSERT INTO wiki_pages (id,org_id,slug,title,content,type,scope,user_id) VALUES ($1,$2,$3,'Launch plan','Old words.','concept','user',$4) ON CONFLICT (id) DO NOTHING", [page, orgId, `launch-plan-${s}`, ownerId]);
 const TWO: Array<[what: string, request: string, valid: Call, lost: Call, name: string | null, before?: () => Promise<unknown>]> = [
   ['tasks by id', 'Move BCN-17 and BCN-99', { name: 'update_task_status', input: { task_identifier: taskId, new_status: 'todo' } }, { name: 'update_task_status', input: { task_identifier: 'BCN-99', new_status: 'todo' } }, 'update task status (BCN-99)'],
-  ['a page by a title in other letters', 'Write up BCN-17', { name: 'wiki_write', input: { title: 'LAUNCH plan', content: 'New words.' } }, { name: 'wiki_write', input: { slug: 'no-such-page', content: 'New words.' } }, null,
-    () => client.query("INSERT INTO wiki_pages (id,org_id,slug,title,content,type,scope,user_id) VALUES ($1,$2,$3,'Launch plan','Old words.','concept','user',$4)", [page, orgId, `launch-plan-${s}`, ownerId])],
+  ['a page by a title in other letters', 'Write up BCN-17', { name: 'wiki_write', input: { title: 'LAUNCH plan', content: 'New words.' } }, { name: 'wiki_write', input: { slug: 'no-such-page', content: 'New words.' } }, null, launchPlan],
+  ['a page by a title in other letters, with another text', 'Write up BCN-17', { name: 'wiki_write', input: { title: 'LAUNCH plan', content: 'New words.', ...stray } }, { name: 'wiki_write', input: { slug: 'no-such-page', content: 'The fair is open.' } }, 'wiki write', launchPlan],
   ['a room by id with the same text', 'Post about BCN-17', { name: 'post_message', input: { space_id: roomId, content: 'It is next.' } }, { name: 'post_message', input: { space_name: 'nowhere', content: 'It is next.' } }, null],
-  ['a room by id with another text', 'Post about BCN-17', { name: 'post_message', input: { space_id: roomId, content: 'It is next.' } }, { name: 'post_message', input: { space_name: 'nowhere', content: 'The fair is open.' } }, 'post message'],
+  ['a room by id with another text', 'Post about BCN-17', { name: 'post_message', input: { space_id: roomId, content: 'It is next.', ...stray } }, { name: 'post_message', input: { space_name: 'nowhere', content: 'The fair is open.' } }, 'post message'],
   ['one task with a status that is not allowed', 'Move BCN-17 on', status, { name: 'update_task_status', input: { task_identifier: 'BCN-17', new_status: 'next' } }, null],
   ['a task by id in an archived project', 'Move BCN-99 and the old one', { name: 'update_task_status', input: { task_identifier: oldTask, new_status: 'todo' } }, { name: 'update_task_status', input: { task_identifier: 'BCN-99', new_status: 'todo' } }, 'update task status (BCN-99)', async () => {
     const old = randomUUID();
