@@ -88,10 +88,12 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
             {unanswered && (
-              <AuthAlert tone="info" role="status">
-                <p>Your new password may already be saved. Try to sign in with it first.</p>
-                <Link href="/login" className={`text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>Go to sign in</Link>
-              </AuthAlert>
+              <div role="status">
+                <AuthAlert tone="info">
+                  <p>Your new password may already be saved. Try to sign in with it first.</p>
+                  <Link href="/login" className={`text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>Go to sign in</Link>
+                </AuthAlert>
+              </div>
             )}
 
             <div className="flex flex-col gap-1.5">
