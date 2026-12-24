@@ -180,9 +180,10 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    /// Red, green and blue of the first thing under the top edge that is not see-through, or null.
+    /// Red, green and blue of the first thing in the top left corner that is not see-through, or null. In the corner,
+    /// because in the middle a card of the page can be, when the page is scrolled.
     private static let colourAtTheTop = """
-        for (const element of document.elementsFromPoint(innerWidth / 2, 1)) {
+        for (const element of document.elementsFromPoint(1, 1)) {
           const parts = getComputedStyle(element).backgroundColor.match(/^rgb\\((\\d+), (\\d+), (\\d+)\\)$/);
           if (parts) return parts.slice(1).map(Number);
         }

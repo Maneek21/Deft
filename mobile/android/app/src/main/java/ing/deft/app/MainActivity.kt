@@ -819,8 +819,8 @@ class MainActivity : ComponentActivity() {
     private fun deleteReceived(file: File) = deft.fileWork.execute { file.parentFile?.deleteRecursively() }
 
     private companion object {
-        /** Everything under the middle of the page's top edge, the uppermost first, then the page itself. */
-        const val COLOURS_AT_THE_TOP = "[...document.elementsFromPoint(innerWidth / 2, 1), document.body, document.documentElement]" +
+        /** Everything in the page's top left corner, the uppermost first, then the page itself. In the middle a scrolled card can be. */
+        const val COLOURS_AT_THE_TOP = "[...document.elementsFromPoint(1, 1), document.body, document.documentElement]" +
             ".map((element) => element ? getComputedStyle(element).backgroundColor : '').join('|')"
 
         const val CHANGE_ADDRESS = "ing.deft.app.CHANGE_ADDRESS"
