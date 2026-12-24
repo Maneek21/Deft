@@ -54,12 +54,12 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
   };
   type Workspace = Awaited<ReturnType<typeof workspace>>;
 
-  const ask = async (org: { orgId: string }, userId: string, method: string, path: string, body?: unknown) => {
+  const ask = async (org: { orgId: string }, userId: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const app = new Hono();
     app.use('*', async (c, next) => { c.set('user', { id: userId, org_id: org.orgId, sid: userId, email: 'x@test.local' } as never); await next(); });
     app.route('/api/members', memberRoutes);
     app.route('/api/spaces', spaceRoutes);
-    const res = await app.request(path, { method, headers: { 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await app.request(path, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: res.status, json: await res.json() as Record<string, any> };
   };
   const read = (org: Workspace, userId: string) => ask(org, userId, 'GET', '/api/members/general-guests');
@@ -89,6 +89,16 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
       assert.equal((await keep(org, id, [ben, ana])).status, 403);
     }
     assert.equal((await names(org)).length, 2, 'a refused choice changes nothing');
+  });
+
+  await t.test('a photo comes as its short address to a client that asks for addresses, as in every list of people', async () => {
+    const org = await workspace();
+    const ana = await org.guest('Ana Guest');
+    const photo = 'data:image/png;base64,iVBORw0KGgo=';
+    await db.update(users).set({ avatar_url: photo }).where(eq(users.id, ana));
+    assert.equal((await read(org, org.ownerId)).json.guests[0].avatar_url, photo);
+    const short = await ask(org, org.ownerId, 'GET', '/api/members/general-guests', undefined, { Accept: 'application/json;avatars=address, */*' });
+    assert.match(short.json.guests[0].avatar_url, new RegExp(`^/api/avatars/${ana}/[0-9a-f]{64}$`));
   });
 
   await t.test('keeping them ends it for everybody, and a guest not decided on brings it back', async () => {

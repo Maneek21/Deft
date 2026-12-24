@@ -7,7 +7,7 @@ import { eq, and, desc, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
-import { avatarColumn } from '../lib/avatar-address.js';
+import { avatarColumn, avatarFor } from '../lib/avatar-address.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import {
   users,
@@ -1270,7 +1270,8 @@ memberRoutes.get('/general-guests', async (c) => {
     } catch (err) {
       return adminForbidden(c, err);
     }
-    return c.json(await generalGuestsFor(user.org_id, user.id));
+    const { guests, ...answer } = await generalGuestsFor(user.org_id, user.id);
+    return c.json({ ...answer, guests: guests.map((guest) => ({ ...guest, avatar_url: avatarFor(c, guest.id, guest.avatar_url) })) });
   } catch (err) {
     console.error('Failed to fetch guests in the general room:');
     return c.json({ error: 'Failed to fetch guests', code: 'INTERNAL_ERROR' }, 500);
