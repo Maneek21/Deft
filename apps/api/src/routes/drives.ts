@@ -589,7 +589,9 @@ driveRoutes.get('/:id', async (c) => {
     const access = await driveAccess(db, user, c.req.param('id'));
     const refused = refuse(access, 'view');
     if (refused) return answer(c, refused);
-    return c.json({ drive: driveShape(access!.drive, access!.role, await isPinned(user.id, user.org_id, access!.drive.id)) });
+    const { drive, role } = access!;
+    // is_mine: the caller's own personal drive, as in the list.
+    return c.json({ drive: { ...driveShape(drive, role, await isPinned(user.id, user.org_id, drive.id)), is_mine: drive.kind === 'personal' && drive.owner_user_id === user.id } });
   } catch {
     return failed(c, 'load the drive');
   }

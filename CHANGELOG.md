@@ -12,6 +12,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
 - **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
+- **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you close the window or leave the page, and a notice says how it ended.
+- **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
+- **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
 
 ## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
 

@@ -24,6 +24,7 @@ import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
+import { onProjectChange } from '@/lib/project-changes';
 import { formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -60,6 +61,7 @@ import {
   Compass,
   FolderOpen,
   LifeBuoy,
+  Archive,
   type LucideIcon,
 } from 'lucide-react';
 import { GetHelpDialog, ReportProblemDialog, useSupportConfig } from './report-problem-dialog';
@@ -69,6 +71,8 @@ import { BrowseSpacesModal } from './browse-spaces-modal';
 import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
+import { ProjectSettingsModal } from './project-settings-modal';
+import { OverflowMenu } from './overflow-menu';
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -113,6 +117,8 @@ type Project = {
   name: string;
   prefix: string;
   color: string | null;
+  description: string | null;
+  lead_id: string | null;
   task_counter: number;
   total_tasks: number;
   done_tasks: number;
@@ -482,6 +488,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const searchParams = useSearchParams();
   const [projects, setProjects] = useState<Project[]>([]);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
   const currentView = searchParams.get('view');
   const currentProjectId = searchParams.get('project');
@@ -493,6 +500,10 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
       if (res.ok) setProjects(await res.json());
     }
     load();
+    return onProjectChange(({ id, action }) => {
+      if (action !== 'updated') setProjects((now) => now.filter((project) => project.id !== id));
+      load().catch(() => {});
+    });
   }, [user]);
 
   const isMyTasksActive = currentView === 'my';
@@ -522,27 +533,40 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
           </button>
         )}>Projects</GroupLabel>
         {projects.map((project) => (
-          <button
-            key={project.id}
-            onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
-            aria-current={activeProjectId === project.id ? 'page' : undefined}
-            className="deft-nav-row"
-          >
-            <span
-              aria-hidden="true"
-              className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[11px] font-semibold text-white"
-              style={{ background: project.color || 'var(--outline)' }}
+          <div key={project.id} className="flex items-center gap-px">
+            <button
+              onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
+              aria-current={activeProjectId === project.id ? 'page' : undefined}
+              className="deft-nav-row"
             >
-              {project.prefix.charAt(0)}
-            </span>
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
-              {project.total_tasks}
-            </span>
-          </button>
+              <span
+                aria-hidden="true"
+                className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[11px] font-semibold text-white"
+                style={{ background: project.color || 'var(--outline)' }}
+              >
+                {project.prefix.charAt(0)}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
+                {project.total_tasks}
+              </span>
+            </button>
+            {/* A guest changes nothing about a project (the API refuses them). */}
+            {user?.role !== 'guest' && (
+              <OverflowMenu
+                className="flex-shrink-0"
+                label={`More for ${project.name}`}
+                items={[
+                  { label: 'Project settings', icon: <Settings size={14} />, onClick: () => setSettingsProject(project) },
+                  { label: 'Archived and deleted projects', icon: <Archive size={14} />, onClick: () => { router.push('/settings/projects'); onNav?.(); } },
+                ]}
+              />
+            )}
+          </div>
         ))}
       </div>
 
+      {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} onRemoved={onNav} />}
       {createProjectOpen && typeof document !== 'undefined' && createPortal(
         <CreateProjectModal
           onClose={() => setCreateProjectOpen(false)}
