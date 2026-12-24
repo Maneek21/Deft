@@ -4,6 +4,7 @@ import { writableTaskCondition } from './deleted-project.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import { createHash } from 'node:crypto';
 import { isKnowledgePageTooLong, isTaskCommentTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { z } from 'zod';
 import { db, withDbAdvisoryLock } from './db.js';
 import {
@@ -2658,7 +2659,10 @@ export async function executeAction(
       }
 
       case 'add_knowledge': {
-        if (isKnowledgePageTooLong(params.content || params.title)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
+        const [proposal] = await db.select({ source: agentActions.source }).from(agentActions)
+          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId))).limit(1);
+        const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId, source: proposal?.source }, (params.content as string) || (params.title as string) || '');
+        if (isKnowledgePageTooLong(text)) return { success: false, result: null, error: KNOWLEDGE_PAGE_TOO_LONG_ERROR };
         const [space] = await db
           .select()
           .from(spaces)
@@ -2700,7 +2704,7 @@ export async function executeAction(
             type: wikiType,
             title,
             slug,
-            content: (params.content as string) || title,
+            content: text,
             confidence: 1.0,
           })
           .returning();

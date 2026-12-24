@@ -1,3 +1,4 @@
+import { isAnswer, withForwardedAnswers } from '../lib/forwarded-answer.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { directReply, isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
@@ -190,12 +191,6 @@ function withoutForwardLabels(original: { content: string; metadata: unknown }):
   return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
 }
 
-/** Whether a message's text is an answer of Defty, also one that was forwarded before. A forward of it is drawn as one. */
-function isAnswer(original: { by_defty: unknown; metadata: unknown }): boolean {
-  const metadata = original.metadata as { is_agent_reply?: unknown; forwarded_answer?: unknown } | null;
-  return original.by_defty === true || metadata?.is_agent_reply === true || metadata?.forwarded_answer === true;
-}
-
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -206,7 +201,7 @@ messageRoutes.post('/forward', async (c) => {
       return c.json({ error: 'message_id and target_space_id required', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const [original] = await db.select({
+    const [found] = await db.select({
       content: messages.content,
       user_id: messages.user_id,
       space_id: messages.space_id,
@@ -219,16 +214,17 @@ messageRoutes.post('/forward', async (c) => {
 
     // A source the caller cannot read answers exactly like a missing one, so
     // the response never confirms that a foreign or private message id exists.
-    if (!original || !await requireSpaceMembership(original.space_id, user.id, user.org_id)) {
+    if (!found || !await requireSpaceMembership(found.space_id, user.id, user.org_id)) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
 
     const isTargetMember = await requireSpaceMembership(target_space_id, user.id, user.org_id);
     if (!isTargetMember) return c.json({ error: 'No access to target space', code: 'FORBIDDEN' }, 403);
-    if (await isPrivateDeftySpace(user.org_id, original.space_id) || await isPrivateDeftySpace(user.org_id, target_space_id)) {
+    if (await isPrivateDeftySpace(user.org_id, found.space_id) || await isPrivateDeftySpace(user.org_id, target_space_id)) {
       return c.json({ error: 'Private context messages cannot be forwarded', code: 'PRIVATE_CONTEXT_REQUIRED' }, 409);
     }
 
+    const [original] = await withForwardedAnswers(user.org_id, [found]) as [typeof found];
     const forwardedContent = `<blockquote>${withoutForwardLabels(original)}</blockquote>${await forwardLabel(user, original, target_space_id)}`;
 
     const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {

@@ -158,10 +158,15 @@ test('the access page: a long app name wraps in the notice, and "Cannot" is said
 
 test('a new message is announced, and words that are always there are not', () => {
   for (const file of FILES) {
-    for (const [, attributes, body] of source(file).matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
+    const text = source(file);
+    for (const { index, 1: attributes, 2: body } of text.matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
       const where = `${file}: ${body!.trim()}`;
       if (/\{(?:error|err|postError|passwordError|sessionChanged)\}/.test(body!)) assert.match(attributes!, /role="alert"/, where);
-      else if (/tone="done"/.test(attributes!)) assert.match(attributes!, /role="status"/, where);
+      else if (/tone="done"/.test(attributes!)) {
+        // Its region is on the page before it.
+        assert.match(text.slice(0, index), /<AuthStatus>\s*\{[^{}]*$/, where);
+        assert.doesNotMatch(attributes!, /role=/, where);
+      }
       else assert.doesNotMatch(attributes!, /role=/, where);
     }
   }

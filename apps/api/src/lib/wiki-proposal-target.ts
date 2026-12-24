@@ -26,6 +26,7 @@ import {
   wikiPageVersions,
 } from '@deft/db/schema';
 import { db } from './db.js';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { saveAgentMentions, type AgentMentionResult } from './native-mentions.js';
 import { logAuditEvent } from './audit.js';
 import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
@@ -232,12 +233,14 @@ export async function executeWikiWriteAction(input: {
   const { actionId, params, orgId, userId } = input;
   if (!params || typeof params !== 'object' || Array.isArray(params) || ![params.slug, params.title, params.content, params.type, params.summary].every((v) => v == null || typeof v === 'string')
     || (params.related_slugs != null && !(Array.isArray(params.related_slugs) && params.related_slugs.every((slug) => typeof slug === 'string')))) return refused('Invalid action target');
-  const { title, content, type: pageType, summary } = params;
+  const { title, type: pageType, summary } = params;
+  let content = params.content;
   const [row] = await db
-    .select({ before_state: agentActions.before_state })
+    .select({ before_state: agentActions.before_state, source: agentActions.source })
     .from(agentActions)
     .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)))
     .limit(1);
+  const writer = { orgId, employeeId: input.employeeId, source: row?.source };
   const target = readFrozenTarget(row?.before_state);
   if (!target) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
   const existingSlug = existingSlugOf(params);
@@ -291,6 +294,7 @@ export async function executeWikiWriteAction(input: {
         }
         if (revisionCheckedHook) await revisionCheckedHook(tx);
 
+        if (content) content = await knowledgeTextBy(writer, content, locked.content);
         if (isKnowledgePageTooLong(content, locked.content)) throw new WikiLinkRefusal(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
         const updates: Record<string, any> = {};
@@ -372,6 +376,7 @@ export async function executeWikiWriteAction(input: {
   if (!title || !content || !pageType) {
     return { success: false, result: null, error: 'title, content, and type are required for new wiki pages' };
   }
+  content = await knowledgeTextBy(writer, content);
   if (isKnowledgePageTooLong(content)) return refused(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
 
   const slug = slugFromTitle(title);

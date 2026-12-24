@@ -1,3 +1,4 @@
+import { withForwardedAnswers } from './forwarded-answer.js';
 import { isPersonalAgentSql } from './personal-agent-rule.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages, orgMembers, users } from '@deft/db/schema';
@@ -377,6 +378,7 @@ function withViewerDocumentCitations<T>(metadata: T, titles: ReadonlyMap<string,
 
 /** Project a batch of message rows for one viewer. */
 export async function projectMessagesForViewer<T extends DetailMessage>(viewer: MessageDetailViewer, rows: readonly T[]): Promise<T[]> {
+  rows = await withForwardedAnswers(viewer.org_id, rows);
   const audience = await agentRunDetailAudience(viewer, rows);
   const titles = await openableDocumentTitles(viewer, rows.filter((row) => audience.has(row.id)).flatMap((row) => documentCitationIds(row.metadata)));
   return rows.map((row) => {
@@ -460,6 +462,7 @@ export async function emitMessageToSpaceViewers(io: SpaceEmitter, input: {
     return current && current.content === source.content && JSON.stringify(current.metadata) === JSON.stringify(source.metadata);
   };
   const room = `space:${input.spaceId}`;
+  [input.message] = await withForwardedAnswers(input.orgId, [input.message]) as [typeof input.message];
   const full = { ...input.message, metadata: projectAgentMessageMetadata(input.message.metadata, true) };
   if (!hasAgentRunDetails(full.metadata)) {
     emitToRoom(io, input.orgId, room, input.event, full);

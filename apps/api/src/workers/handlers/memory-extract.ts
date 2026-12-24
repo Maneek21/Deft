@@ -6,6 +6,7 @@ import { db } from '../../lib/db.js';
 import { lockWikiPageForLinkWrite } from '../../lib/wiki-page-link-lock.js';
 import { messages, wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions } from '@deft/db/schema';
 import { eq, and, desc, sql, inArray } from 'drizzle-orm';
+import { picturesAsLinks } from '../../lib/defty-pictures.js';
 import { llm } from '../../lib/llm.js';
 import { getOrgAIConfig, type OrgAIConfigRuntime } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
@@ -298,7 +299,7 @@ async function executeWikiIngest(
       // Fall through to create logic below
     } else {
       // Append new content to existing page
-      const updatedContent = existing.content + '\n\n' + result.content;
+      const updatedContent = picturesAsLinks(existing.content + '\n\n' + result.content, existing.content);
       const updateValues = {
         content: updatedContent,
         previous_content: existing.content,
@@ -382,7 +383,7 @@ async function executeWikiIngest(
       title: result.title || slug.replace(/-/g, ' '),
       slug,
       summary: result.summary || null,
-      content: result.content || '',
+      content: picturesAsLinks(result.content || ''),
       confidence: 0.9, // auto-extracted, slightly below human-created (1.0)
       tags: extraTags.length > 0 ? extraTags : [],
       referenced_user_ids: referencedUserIds.length > 0 ? referencedUserIds : [],
@@ -564,7 +565,7 @@ Return [] if no updates needed.`;
 
       // Append content
       await db.update(wikiPages).set({
-        content: page.content + '\n\n' + update.append_text,
+        content: picturesAsLinks(page.content + '\n\n' + update.append_text, page.content),
         previous_content: page.content,
         version: page.version + 1,
       }).where(eq(wikiPages.id, page.id));

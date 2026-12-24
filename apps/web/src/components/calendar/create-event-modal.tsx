@@ -9,6 +9,7 @@ import { eventFormDefaults, eventSaveTarget } from '@/lib/calendar-event-form';
 import { channelIdOf, CLOSED_CHANNEL, meetingLinkChange, webAddress } from '@/lib/meeting-link';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { dateKeyInUserTimezone, getUserTimezone, userWallTimeToIso } from '@/lib/time';
+import { sameZone } from '@/lib/time-zones';
 import { canRepeat, dayInZone, isLateMonthDay, MAX_REPEAT_COUNT, REPEAT_LABEL, repeatForm, repeatOf, repeatToSave, wholeEvent } from '@/lib/event-repeat';
 import { X, Users } from 'lucide-react';
 import { PersonAvatar } from '../person-avatar';
@@ -210,7 +211,7 @@ export function CreateEventModal({
       <form id={`${fieldId}-form`} onSubmit={handleSubmit} className="space-y-3">
         {savedRepeat && <Callout tone="info">This event repeats. What you change here changes on all its dates.</Callout>}
         <p className="deft-label">Times in {getUserTimezone()}</p>
-        {repeats && zone !== getUserTimezone() && (
+        {repeats && !sameZone(zone, getUserTimezone()) && (
           <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The dates it repeats on are in {zone} time.</p>
         )}
         <div>

@@ -276,6 +276,30 @@ test('Forgot password and Set new password: an answer that stops half way is no 
   })));
 });
 
+/** Its status regions are on the page, and empty. */
+const saysNothing = async (tab: any) => {
+  const said: string[] = await tab.getByRole('status').allTextContents();
+  return said.length > 0 && said.every((text) => text === '');
+};
+
+test('what a page says after a press goes into a region that was there before, empty', async (t) => {
+  for (const [address, press, said] of [
+    ['/forgot-password', askForLink, 'an email is on its way'],
+    [`/reset-password#mail=${MAILED}`, setPassword, 'Password has been reset successfully.'],
+    [`/confirm-email#token=${TOKEN}`, (tab: any) => tab.getByRole('button', { name: 'Confirm my email' }).click(), 'Your email address is confirmed.'],
+    [`/stop-emails#token=${TOKEN}`, (tab: any) => tab.getByRole('button', { name: 'Stop these emails' }).click(), 'You will get no more emails'],
+  ] as const) {
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => ({})) });
+    await tab.getByRole('button').first().waitFor();
+    assert.equal(await saysNothing(tab), true, address);
+    await tab.getByRole('status').first().evaluate((region: any) => { region.markedBefore = true; });
+    await press(tab);
+    const region = tab.getByRole('status').filter({ hasText: said });
+    await region.waitFor();
+    assert.equal(await region.evaluate((element: any) => element.markedBefore), true, address);
+  }
+});
+
 test('Set new password: after no answer it advises to sign in with the new password first, also beside a later refusal', async (t) => {
   const refusal: Reply = { status: 400, body: { error: 'Invalid or expired reset token', code: 'INVALID_TOKEN' } };
   let reply: Reply = refusal;
@@ -284,7 +308,7 @@ test('Set new password: after no answer it advises to sign in with the new passw
   const press = () => tab.getByRole('button', { name: 'Reset password' }).click();
   await setPassword(tab);
   await tab.getByRole('alert').filter({ hasText: 'Invalid or expired reset token' }).waitFor();
-  assert.equal(await tab.getByRole('status').count(), 0, 'a plain refusal says only that');
+  assert.equal(await saysNothing(tab), true, 'a plain refusal says only that');
 
   reply = 'refuse';
   await press();
@@ -312,7 +336,7 @@ test('Set new password: after no answer it advises to sign in with the new passw
   const forgot = await open(t, '/forgot-password', { signedIn: false, answer: knows(() => 'refuse') });
   await askForLink(forgot.tab);
   await forgot.tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
-  assert.equal(await forgot.tab.getByRole('status').count(), 0, 'Forgot password keeps its words');
+  assert.equal(await saysNothing(forgot.tab), true, 'Forgot password keeps its words');
 });
 
 test('Set new password: afterwards it says that connected programs stay connected, for every link', async (t) => {

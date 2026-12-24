@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, AuthStatus } from '@/components/auth-screen';
 import { useAuth } from '@/lib/auth-context';
 import { useLinkToken } from '@/lib/use-link-token';
 
@@ -59,7 +59,7 @@ function MailLinkCard({ token, endpoint, words }: { token: string | null | undef
       <AuthCard>
         <h1 className="deft-page-title text-[var(--on-surface)]">{done ? words.doneTitle : words.title}</h1>
         {!done && !dead && <p className="text-[14px] leading-relaxed text-[var(--on-surface-variant)]">{words.body}</p>}
-        {done && <AuthAlert tone="done" role="status">{words.done}</AuthAlert>}
+        <AuthStatus>{done && <AuthAlert tone="done">{words.done}</AuthAlert>}</AuthStatus>
         {!token && <AuthAlert>{words.dead}</AuthAlert>}
         {error && <AuthAlert role="alert">{error}</AuthAlert>}
         {done || dead ? (

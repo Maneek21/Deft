@@ -13,6 +13,7 @@
     "./ai-config": "./src/ai-config.ts",
     "./appearance": "./src/appearance.ts",
     "./capabilities": "./src/capabilities.ts",
+    "./link-site": "./src/link-site.ts",
     "./memory-scope": "./src/memory-scope.ts",
     "./modules": "./src/modules.ts",
     "./module-issues": "./src/module-issues.ts",
