@@ -23,6 +23,7 @@ import { messageRoutes } from '../src/routes/messages.js';
 import { orgRoutes } from '../src/routes/org.js';
 import { personalAgentRoutes } from '../src/routes/personal-agents.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
+import { taskRoutes } from '../src/routes/tasks.js';
 
 const options = { skip: !safeTestDatabaseUrl() };
 type Workspace = Awaited<ReturnType<typeof createAgentAccessWorkspace>>;
@@ -48,6 +49,7 @@ app.route('/web/spaces', spaceRoutes);
 app.route('/web/messages', messageRoutes);
 app.route('/web/members', memberRoutes);
 app.route('/web/org', orgRoutes);
+app.route('/web/tasks', taskRoutes);
 
 async function web(user: string, method: string, path: string, body?: unknown, orgId = ws.orgId): Promise<Reply> {
   const response = await app.request(`/web${path}`, {
@@ -946,6 +948,27 @@ test('@claude means your own, then the shared one you may use, else nobody and a
   const ambiguous = await post(mei, '@claude hi');
   assert.deepEqual([ambiguous.content, ambiguous.agent_access_notice], ['@claude hi', undefined]);
 });
+
+for (const program of ['claude', 'codex'] as const) {
+  test(`@${program} means your own also while it is paused, beside a shared agent you own: chat, task comment and hint`, options, async () => {
+    const { connectOwnNotice } = await import('../src/lib/agent-access-hint.js');
+    const { extractMentionedAgentUserIds } = await import('../src/lib/dispatch-agent-task.js');
+    const label = program === 'claude' ? 'Claude' : 'Codex', content = `@${program} hi`;
+    const agent = await connect(mei, program), shared = await ws.agent(label, mei, { preset: 'workspace' }), task = await ws.task(mei);
+    for (const each of [agent, shared]) await ws.join(general, each.userId);
+    assert.equal((await web(mei, 'POST', `/agents/${agent.id}/pause`)).status, 200);
+    const written = async (person: string) => {
+      const chat = await web(person, 'POST', `/messages/${general}`, { content }), comment = await web(person, 'POST', `/tasks/${task}/comments`, { content });
+      assert.deepEqual([chat.status, comment.status], [201, 201], JSON.stringify([chat.body, comment.body]));
+      return {
+        chat: chat.body.content, task: await extractMentionedAgentUserIds({ orgId: ws.orgId, actorUserId: person, content }),
+        notices: [chat.body.agent_access_notice, comment.body.agent_access_notice, await connectOwnNotice(ws.orgId, person, content)],
+      };
+    };
+    assert.deepEqual(await written(mei), { chat: `<@${agent.userId}|${label} (Mei)> hi`, task: [agent.userId], notices: [undefined, `${label} (Mei) is paused.`, null] });
+    assert.deepEqual(await written(bob), { chat: `<@${shared.userId}|${label}> hi`, task: [shared.userId], notices: [undefined, undefined, null] });
+  });
+}
 
 test('its name follows its owner, and the handle stays free for a shared agent', options, async () => {
   const agent = await connect(mei, 'codex');

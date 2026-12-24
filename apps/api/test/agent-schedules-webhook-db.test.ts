@@ -251,6 +251,26 @@ forBoth('a call waits for the room it was accepted for: another room drops it, o
   assert.match((await localFileStore.get(message.storage_key)).toString('utf8'), /"n": 2/);
 });
 
+forBoth('a call that was dropped for its room stays dropped when its job runs again', async (runtime) => {
+  const { agent, room, hook, id } = await setup(runtime);
+  const other = await ws.room('private', [owner, agent.userId]);
+  await call(hook, '{"for":"first room"}');
+  assert.equal((await request(owner, 'PATCH', `/schedules/${id}`, { space_id: other })).status, 200);
+  const state = async () => (await ws.run(sql`SELECT s.status, s.next_run_at, s.last_run_at, s.last_skipped_at, s.last_message_id,
+      (SELECT count(*)::int FROM files WHERE org_id = ${ws.orgId}) AS files, (SELECT count(*)::int FROM notifications WHERE org_id = ${ws.orgId}) AS notices,
+      (SELECT count(*)::int FROM job_queue WHERE org_id = ${ws.orgId}) AS jobs
+    FROM agent_schedules s WHERE s.id = ${id}`)).rows[0];
+  const before = await state();
+  const [job, ...more] = await jobs('agent-schedule-run');
+  assert.equal(more.length, 0);
+  for (const attempts of [0, 1]) {
+    await handleAgentScheduleRun({ ...job!, attempts });
+    assert.deepEqual([(await posted(room)).length, (await posted(other)).length], [0, 0], `run ${attempts + 1}`);
+    assert.deepEqual(await state(), before, `run ${attempts + 1}`);
+  }
+  await ws.run(sql`UPDATE job_queue SET status = 'completed' WHERE id = ${job!.id}`);
+});
+
 forBoth('a call queued without a room runs in the room the schedule has', async (runtime) => {
   const { agent, room, hook, id } = await setup(runtime);
   const other = await ws.room('private', [owner, agent.userId]);
