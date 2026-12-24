@@ -7,7 +7,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { HuddleOverlayView } from '../components/huddle-overlay';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-const NAME = 'Wolfeschlegelsteinhausenbergerdorff'.repeat(3);
+// Wider than the open panel in any font.
+const NAME = 'Wolfeschlegelsteinhausenbergerdorff'.repeat(5);
 const noop = () => {};
 
 let browser: any;
