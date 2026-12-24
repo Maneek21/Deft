@@ -1244,8 +1244,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const told = useRef<{ at: number; read: Promise<boolean> } | null>(null);
   const waiting = useRef(new Set<(read: Promise<boolean>) => void>());
   const readNow = useCallback(() => {
+    const began = Date.now();
     const read = loadTask(true).catch(() => false).then((ok) => {
-      if (!ok) setTogether((last) => (last?.taskId === taskId ? { ...last, failed: true } : last));
+      // Not when a read that began later has already brought them.
+      if (!ok) setTogether((last) => (last?.taskId === taskId && last.began <= began ? { ...last, failed: true } : last));
       return ok;
     });
     for (const settle of [...waiting.current]) settle(read);

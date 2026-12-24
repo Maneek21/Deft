@@ -9,7 +9,8 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import type { ProjectHealth } from '@deft/shared/project-health';
 import { api } from '@/lib/api';
 import { onProjectChange } from './project-changes';
-import { sessionSWRKey, sessionSWRPath } from './session-cache';
+import { getActiveSessionCacheScope, sessionSWRKey, sessionSWRPath } from './session-cache';
+import { onSessionEnd } from './session-local-data';
 import { onBoardsForgotten } from './task-board-memory';
 
 type SessionScope = string | null | undefined;
@@ -35,6 +36,7 @@ let showing = 0;
 // A read that began before a change can lack it: nobody joins it afterwards.
 onProjectChange(() => { last = null; });
 onBoardsForgotten(() => { last = null; });
+onSessionEnd(() => { last = null; });
 
 async function askRows(path: string): Promise<ListedProject[]> {
   const res = await api.get(path);
@@ -79,9 +81,9 @@ async function lookAgain(scope: SessionScope, key: string, rows: readonly Listed
   looked = Date.now();
   const res = await api.get('/api/project-health');
   const marks = res.ok ? (await res.json() as { projects?: HealthMark[] } | null)?.projects : null;
-  if (!Array.isArray(marks)) return;
+  if (!Array.isArray(marks) || scope !== getActiveSessionCacheScope()) return;
   const said = (mark: HealthMark) => [mark.project_id, mark.health, mark.created_at, mark.edited_at ?? ''].join(' ');
-  if (marks.map(said).sort().join('\n') !== marksOf(rows).map(said).sort().join('\n')) await readProjectList(scope);
+  if (marks.map(said).sort().join('\n') !== marksOf(rows).map(said).sort().join('\n')) await readProjectListAgain(scope);
 }
 
 /** The marks of a list that brings them. */

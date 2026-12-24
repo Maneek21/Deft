@@ -878,7 +878,8 @@ export async function runAgentQuery(params: {
         console.log(`[agent-runner] cache: read=${logNumber(cacheRead)} write=${logNumber(cacheWrite)} fresh=${logNumber(response.usage.input_tokens)}`
         );
       }
-      totalTokensIn += response.usage.input_tokens ?? 0;
+      // What this request saved to the prompt cache was sent for the first time too; only what was read from it is not new.
+      totalTokensIn += (response.usage.input_tokens ?? 0) + cacheWrite;
       totalTokensOut += response.usage.output_tokens ?? 0;
     }
     lastResponseContent = response.content;

@@ -1126,7 +1126,7 @@ Members and guests cannot open **Usage**.
 For Defty, the page shows answers in chat and their tokens for each of the last 30 days, in the
 workspace's time zone, and by model. Other AI work, such as summaries, writing help and sorting
 messages, is not recorded and not shown. With Claude models, the tokens in leave out what was read
-from or saved to the prompt cache.
+from the prompt cache.
 
 The page shows no cost. Connected agents run on their owner's plan and report nothing about it.
 
