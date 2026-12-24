@@ -200,6 +200,7 @@ test('Share outside shows the copy and what was left out, then makes the link to
   await tab.getByRole('button', { name: 'Share outside' }).click();
   await tab.locator('[data-outside-preview] article img').waitFor();
   assert.deepEqual(await tab.locator('[data-left-out-list] li').allInnerTexts(), ['2 tasks', '1 live task view']);
+  await tab.getByRole('button', { name: 'Cancel' }).and(tab.locator(':focus')).waitFor();
   assert.equal(seen.filter((r) => r.path === LINKS && r.method === 'POST').length, 0, 'looking makes nothing');
   await tab.getByRole('button', { name: 'Ends after' }).click();
   await tab.getByText('30 days').click();
