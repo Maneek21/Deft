@@ -2934,7 +2934,7 @@ test('a slow task read cannot replace a newer description in the conflict box', 
   await hold(page, 'GET /api/tasks/t4');
   const reads = await sent(page, 'GET', '/api/tasks/t4');
   await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
-  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4').length > before, reads);
+  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === '/api/tasks/t4').length > before, reads);
   await typeAtEnd(page, ' Mine.');
   await elsewhere(page, { description: '<p>New version from a teammate.</p>' }, '');
   const conflict = otherVersion(page);
@@ -3261,6 +3261,121 @@ test('after a change here the open task and its card say Changed since, without 
     await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
     assert.deepEqual(errors, []);
   }
+});
+
+// A task as a server gives it that puts the sign-offs and hours in its answer.
+const HOURS = { can_log: true, my_minutes: 60, entries: [{ id: 'e1', day: '2026-12-01', minutes: 60, note: null }], older: 0 };
+const TOGETHER = { ...TASKS[0], sign_off: { state: 'signed_off', person_name: 'Priya Shah' }, sign_offs: { requests: [{ ...SIGNED, file: null }], can_ask: true }, time: HOURS };
+const patchTask = (page: any, change: Record<string, unknown>) => page.evaluate((fields: any) => {
+  Object.assign((window as any).__deftTestData.tasks.find((row: any) => row.id === 't4'), fields);
+}, change);
+const panelReads = async (page: any) => [await sent(page, 'GET', '/api/tasks/t4'), await sent(page, 'GET', '/api/tasks/t4/sign-offs'), await sent(page, 'GET', '/api/time/tasks/t4')];
+
+test('an open task is one read with its sign-offs and hours, and one more after a change made here', async (t) => {
+  for (const connected of [true, false]) {
+    const { page, errors } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+    const panel = panelOf(page);
+    await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    await panel.getByRole('button', { name: /1h/ }).waitFor();
+    await page.waitForTimeout(200);
+    const [opened, ...others] = await panelReads(page);
+    assert.deepEqual(others, [0, 0]);
+    await page.evaluate((on: boolean) => { (window as any).__deftSocket.connected = on; }, connected);
+    await hold(page, 'PATCH /api/tasks/t4');
+    await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+    await panel.getByLabel('Task title').fill('Fold and trim');
+    await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH'));
+    const after = { title: 'Fold and trim', sign_off: { state: 'changed', person_name: 'Priya Shah' }, sign_offs: { requests: [{ ...SIGNED, file: null, changed: 'text' }], can_ask: true } };
+    await patchTask(page, after);
+    // The message goes out before the answer.
+    if (connected) await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['title'] }));
+    await letGo(page);
+    await panel.getByText(/Changed since/).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
+    await page.waitForTimeout(1800);
+    assert.deepEqual(await panelReads(page), [opened + 1, 0, 0], connected ? 'connected' : 'not connected');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a change that no message tells of is read on its own, and a lost connection reads the task once', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+  await page.waitForTimeout(200);
+  const [opened] = await panelReads(page);
+  await hold(page, 'PATCH /api/tasks/t4');
+  await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+  await panel.getByLabel('Task title').fill('Fold and trim');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH'));
+  await patchTask(page, { title: 'Fold and trim', sign_offs: { requests: [{ ...SIGNED, file: null, changed: 'text' }], can_ask: true } });
+  await letGo(page);
+  await panel.getByText(/Changed since/).waitFor();
+  assert.deepEqual(await panelReads(page), [opened + 1, 0, 0]);
+  await patchTask(page, { sign_offs: { requests: [SIGNED], can_ask: true } });
+  await page.evaluate(() => (window as any).__deftDeliver('presence:init', []));
+  await panel.getByText(/For this file/).waitFor();
+  assert.deepEqual(await panelReads(page), [opened + 2, 0, 0]);
+  // A read that fails says so, and can be tried again.
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4']; });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await panel.getByText('This may be out of date.').waitFor();
+  await works(page);
+  await panel.getByRole('button', { name: 'Try again' }).click();
+  await panel.getByText('This may be out of date.').waitFor({ state: 'detached' });
+});
+
+test('an answer to a sign-off shows with one read of the task', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [{ ...TOGETHER, sign_offs: { requests: [REQUEST], can_ask: false } }, ...TASKS.slice(1)] });
+  const part = panelOf(page).getByRole('region', { name: 'Sign-off' });
+  await part.getByText('Waiting for Priya Shah to sign off.').waitFor();
+  await page.waitForTimeout(200);
+  const [opened] = await panelReads(page);
+  await hold(page, 'POST /api/tasks/t4/sign-offs/r1/answer');
+  await part.getByRole('button', { name: 'Sign off', exact: true }).click();
+  await patchTask(page, { sign_offs: { requests: [SIGNED], can_ask: false } });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['sign_off'] }));
+  await letGo(page);
+  await part.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+  await page.waitForTimeout(1800);
+  assert.deepEqual(await panelReads(page), [opened + 1, 0, 0]);
+});
+
+test('hours logged on an open task show at once, and an older read of the task does not take them back', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await panel.getByRole('button', { name: /1h/ }).waitFor();
+  // A read of the task begins before the hours are saved and ends after.
+  await page.evaluate(() => {
+    const w = window as any, before = { ...w.__deftTestData.tasks.find((row: any) => row.id === 't4') };
+    w.__late = new Promise((resolve) => { w.__letLate = () => resolve({ body: before }); });
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => { if (method === 'GET' && bare === '/api/tasks/t4' && !w.__held) { w.__held = true; return w.__late; } return answer(method, bare, full); };
+    w.__deftDeliver('task:updated', { id: 't4', project_id: 'p1' });
+  });
+  await page.waitForFunction(() => (window as any).__held);
+  await answers(page, { 'POST /api/time/tasks/t4': { entry: { id: 'e2', day: '2026-12-02', minutes: 30, note: null } }, 'GET /api/time/tasks/t4': { ...HOURS, my_minutes: 90, entries: [{ id: 'e2', day: '2026-12-02', minutes: 30, note: null }, ...HOURS.entries] } });
+  await panel.getByRole('button', { name: 'Log time' }).click();
+  await page.getByRole('dialog').getByLabel('Length').fill('30m');
+  await page.getByRole('dialog').getByRole('button', { name: 'Log time' }).click();
+  await panel.getByRole('button', { name: /1h 30m/ }).waitFor();
+  await page.evaluate(() => (window as any).__letLate());
+  await page.waitForTimeout(300);
+  assert.equal(await panel.getByRole('button', { name: /1h 30m/ }).count(), 1);
+  // A read that begins afterwards counts.
+  await patchTask(page, { time: { ...HOURS, my_minutes: 120 } });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await panel.getByRole('button', { name: /2h/ }).waitFor();
+});
+
+test('hours and sign-offs that are not for this person are not drawn', async (t) => {
+  const { page, errors } = await open(t, { at: OPEN_TASK, tasks: [{ ...TOGETHER, sign_off: null, sign_offs: null, time: null }, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual([await panel.getByRole('button', { name: 'Log time' }).count(), await panel.getByText('Ask for sign-off').count()], [0, 0]);
+  assert.deepEqual((await panelReads(page)).slice(1), [0, 0]);
+  assert.deepEqual(errors, []);
 });
 
 test('a guest who is asked finds the file and the two buttons on the task, and signs off', async (t) => {

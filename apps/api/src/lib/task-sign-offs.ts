@@ -105,14 +105,22 @@ async function openTaskToChange(tx: Tx, actor: SignOffActor, taskId: string): Pr
 }
 
 /** Every request on the task, oldest first. */
-export async function listSignOffs(actor: SignOffActor, taskId: string) {
-  const task = await openTask(db, actor, taskId);
-  const rows = await signOffs(db, actor.org_id, eq(taskSignOffs.task_id, taskId)).orderBy(asc(taskSignOffs.created_at), asc(taskSignOffs.id));
+export async function listSignOffs(actor: SignOffActor, taskId: string, reader: Reader = db) {
+  const task = await openTask(reader, actor, taskId);
+  const rows = await signOffs(reader, actor.org_id, eq(taskSignOffs.task_id, taskId)).orderBy(asc(taskSignOffs.created_at), asc(taskSignOffs.id));
   const waiting = rows.find((row) => row.status === 'waiting');
   return {
     requests: rows.map((row) => viewOf(row, actor.id)),
     can_ask: !task.project_deleted && (!waiting || isStale(waiting)),
   };
+}
+
+/** The same for the task's own answer: null for whoever the list is not for. */
+export async function signOffsIfOpen(actor: SignOffActor, taskId: string, reader: Reader) {
+  return listSignOffs(actor, taskId, reader).catch((error: unknown) => {
+    if (error instanceof SignOffError && error.status === 404) return null;
+    throw error;
+  });
 }
 
 /** Who can be asked: people who can open the task. A guest is offered only the people they can see. */

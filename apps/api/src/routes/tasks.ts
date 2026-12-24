@@ -73,6 +73,8 @@ import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange }
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
+import { signOffsIfOpen } from '../lib/task-sign-offs.js';
+import { taskTimeIfOpen } from '../lib/task-time.js';
 
 export const taskRoutes = new Hono();
 
@@ -1151,12 +1153,17 @@ taskRoutes.post('/:id/agent-handoff', async (c) => {
 });
 
 // GET /api/tasks/:id — single task detail
+//   ?include=sign_offs,time  — add what GET /:id/sign-offs and GET /api/time/tasks/:id answer this reader, of the
+//                              same moment as the task; null where they would answer 404
 taskRoutes.get('/:id', async (c) => {
   try {
     const user = c.get('user');
     const taskId = c.req.param('id');
+    const included = new Set(c.req.query('include')?.split(','));
+    const withSignOffs = included.has('sign_offs');
+    const withTime = included.has('time');
 
-    const [task] = await db.select({
+    const readTask = (reader: Pick<typeof db, 'select'>) => reader.select({
       id: tasks.id,
       number: tasks.number,
       title: tasks.title,
@@ -1197,13 +1204,10 @@ taskRoutes.get('/:id', async (c) => {
         )
       )
       .limit(1);
-
-    if (!task) {
-      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
-    }
+    type TaskRow = Awaited<ReturnType<typeof readTask>>[number];
 
     /** What an agent did for the task, and the names of its people and labels. */
-    const readAgentAndNames = async () => {
+    const readAgentAndNames = async (task: TaskRow) => {
       // Without an assignee there is no agent whose work this is.
       const [latestAgentEvent] = !task.assignee_id ? [] : await db.select().from(agentChannelEvents)
         .where(and(
@@ -1298,7 +1302,7 @@ taskRoutes.get('/:id', async (c) => {
     };
 
     /** The tasks and the message around it. */
-    const readAround = async () => {
+    const readAround = async (task: TaskRow) => {
       // Fetch subtasks
       const subtasks = await db.select({
         id: tasks.id,
@@ -1373,9 +1377,28 @@ taskRoutes.get('/:id', async (c) => {
 
       return { subtasks, sourceMessage, parentTask, parentTaskId };
     };
-    // Two at a time: the pool has four connections.
+    // Two at a time, beside the transaction three: the pool has four connections.
+    const readRest = (task: TaskRow) => Promise.all([readAgentAndNames(task), readAround(task)]);
+
+    const read = !withSignOffs && !withTime
+      ? await readTask(db).then(async ([task]) => task && { task, rest: readRest(task), sections: {} })
+      : await db.transaction(async (tx) => {
+        const [task] = await readTask(tx);
+        if (!task) return undefined;
+        const rest = readRest(task);
+        // Awaited below; a failure before that is no unhandled one.
+        rest.catch(() => undefined);
+        return { task, rest, sections: {
+          ...(withSignOffs ? { sign_offs: await signOffsIfOpen(user, taskId, tx) } : {}),
+          ...(withTime ? { time: await taskTimeIfOpen(user, taskId, tx) } : {}),
+        } };
+      }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    if (!read) {
+      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+    }
+    const { task } = read;
     const [{ latestAgentEvent, latestMilestone, milestoneText, milestoneStatus, pendingApproval, latestReconciliation, assignee, creator, labelsMap },
-      { subtasks, sourceMessage, parentTask, parentTaskId }] = await Promise.all([readAgentAndNames(), readAround()]);
+      { subtasks, sourceMessage, parentTask, parentTaskId }] = await read.rest;
 
     return c.json({
       ...withoutTaskAssignmentMetadata(task),
@@ -1424,6 +1447,7 @@ taskRoutes.get('/:id', async (c) => {
         has_durable_effects: latestReconciliation?.has_durable_effects ?? false,
         effects: latestReconciliation?.effects ?? null,
       } : null,
+      ...read.sections,
     });
   } catch (err) {
     console.error('Failed to fetch task:');

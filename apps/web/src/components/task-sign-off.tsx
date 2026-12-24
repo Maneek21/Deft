@@ -13,7 +13,7 @@ import { ProtectedDownload } from './protected-file';
 import { SignOffIcon, signOffTone } from './sign-off-mark';
 
 type TaskFile = { id: string; filename: string; created_at: string; refused?: boolean };
-type Answer = { requests: SignOff[]; can_ask: boolean };
+export type SignOffAnswer = { requests: SignOff[]; can_ask: boolean };
 
 const MAX_TEXT = 2000;
 const time = (at: string) => `${formatFullDate(at)}, ${formatMessageTime(at)}`;
@@ -22,12 +22,15 @@ const time = (at: string) => `${formatFullDate(at)}, ${formatMessageTime(at)}`;
  * One person signs off the task, or one file on it. The server decides who may
  * do what and whether something changed since; this shows it. `textVersion` is
  * the version of the title and description on this screen: an answer about them
- * names it, so nobody signs a text they were not shown.
+ * names it, so nobody signs a text they were not shown. With `shared` the
+ * task was read together with its requests: then nothing is read here.
  */
-export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOutdated, onFilesOutdated, onMark, onActed }: {
+export function TaskSignOff({ taskId, files, textVersion, shared, changes = 0, onTextOutdated, onFilesOutdated, onMark, onActed }: {
   taskId: string;
   files: readonly TaskFile[];
   textVersion: string | undefined;
+  /** The requests as the task brought them (null: not for this person), whether the last read of it failed, and how to read both again. */
+  shared?: { answer: SignOffAnswer | null; failed: boolean; reload: (afterChange: boolean) => Promise<unknown> };
   /** The text on this screen is not the one that was asked about: read the task again. */
   onTextOutdated: () => void;
   /** Goes up with every change this person made to the task here: what is said of it is read again, also without the live connection. */
@@ -39,7 +42,7 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
   /** Somebody asked, answered or took a request back here. */
   onActed?: () => void;
 }) {
-  const [shown, setShown] = useState<{ taskId: string; answer: Answer } | null>(null);
+  const [shown, setShown] = useState<{ taskId: string; answer: SignOffAnswer } | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState(false);
   const [declining, setDeclining] = useState(false);
@@ -53,9 +56,10 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
   const markRef = useRef(onMark);
   markRef.current = onMark;
 
-  const load = useCallback(async () => {
+  const apart = shared === undefined;
+  const readApart = useCallback(async () => {
     const mine = ++reads.current;
-    const answer = await read<Answer>(api.get(`/api/tasks/${taskId}/sign-offs`));
+    const answer = await read<SignOffAnswer>(api.get(`/api/tasks/${taskId}/sign-offs`));
     if (mine !== reads.current) return;
     const good = answer.ok && Array.isArray(answer.data.requests);
     setFailed(!good);
@@ -63,42 +67,45 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
     setShown({ taskId, answer: answer.data });
     markRef.current?.(signOffMarkOf(answer.data.requests));
   }, [taskId]);
+  const load = async (afterChange = false) => { await (shared ? shared.reload(afterChange) : readApart()); };
 
   useEffect(() => {
     setAsking(false); setDeclining(false); setComment(''); setProblem(null); setHistoryOpen(false); setBusy(null);
-    void load();
+    if (apart) void readApart();
     return () => { reads.current++; };
-  }, [load]);
+  }, [apart, readApart]);
 
   const changesRead = useRef(changes);
   useEffect(() => {
     if (changesRead.current === changes) return;
     changesRead.current = changes;
-    void load();
-  }, [changes, load]);
+    if (apart) void readApart();
+  }, [changes, apart, readApart]);
 
   useEffect(() => {
-    const token = localStorage.getItem('deft-access-token');
+    const token = apart ? localStorage.getItem('deft-access-token') : null;
     if (!token) return;
     const socket = getSocket(token);
-    const onTask = (payload: { id?: string }) => { if (payload.id === taskId) void load(); };
+    const onTask = (payload: { id?: string }) => { if (payload.id === taskId) void readApart(); };
     const events = ['task:updated', 'task:description_changed'];
     for (const event of events) socket.on(event, onTask);
     // What changed while the connection was lost was told to nobody here.
-    socket.on('presence:init', load);
+    socket.on('presence:init', readApart);
     return () => {
       for (const event of events) socket.off(event, onTask);
-      socket.off('presence:init', load);
+      socket.off('presence:init', readApart);
     };
-  }, [taskId, load]);
+  }, [taskId, apart, readApart]);
 
-  const state = shown?.taskId === taskId ? shown.answer : null;
+  const state = shared ? shared.answer : shown?.taskId === taskId ? shown.answer : null;
   const current = state ? currentSignOff(state.requests) : null;
   const outdated = Boolean(current?.can_answer && !current.file && textVersion !== current.version);
   const outdatedRef = useRef(onTextOutdated);
   outdatedRef.current = onTextOutdated;
-  useEffect(() => { if (outdated) outdatedRef.current(); }, [outdated, current?.version]);
+  // Read together they differ only after a change made here, which is read again anyway.
+  useEffect(() => { if (outdated && apart) outdatedRef.current(); }, [outdated, apart, current?.version]);
 
+  if (shared && !state) return null;
   if (!state) {
     return failed
       ? <LoadFailed what="the sign-off" onRetry={() => void load()} className="mx-5 mb-3" />
@@ -106,7 +113,7 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
   }
 
   const askDialog = asking && (
-    <AskDialog taskId={taskId} files={files} previous={current} onClose={() => setAsking(false)} onFilesOutdated={onFilesOutdated} onAsked={() => { setAsking(false); void load(); onActed?.(); }} />
+    <AskDialog taskId={taskId} files={files} previous={current} onClose={() => setAsking(false)} onFilesOutdated={onFilesOutdated} onAsked={() => { setAsking(false); void load(true); onActed?.(); }} />
   );
   if (state.requests.length === 0) {
     return !state.can_ask ? null : (
@@ -129,7 +136,7 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
       : api.post(`${path}/answer`, { answer: what, version, ...(what === 'changes_wanted' ? { comment: comment.trim() } : {}) }));
     setBusy(null);
     if (answer.ok) { setDeclining(false); setComment(''); onActed?.(); } else setProblem(answer.reason);
-    await load();
+    await load(answer.ok);
     // The button that was pressed is gone.
     if (answer.ok) stateRef.current?.focus();
   }
@@ -182,7 +189,7 @@ export function TaskSignOff({ taskId, files, textVersion, changes = 0, onTextOut
         </div>
       )}
       {problem && <p role="alert" className="mt-2 text-[var(--danger)]">{problem}</p>}
-      {failed && <p role="alert" className="mt-2 text-[var(--danger)]">This may be out of date. <button type="button" onClick={() => void load()} className="font-medium underline">Try again</button></p>}
+      {(shared ? shared.failed : failed) && <p role="alert" className="mt-2 text-[var(--danger)]">This may be out of date. <button type="button" onClick={() => void load()} className="font-medium underline">Try again</button></p>}
 
       <button type="button" aria-expanded={historyOpen} aria-controls={historyOpen ? historyId : undefined} onClick={() => setHistoryOpen(!historyOpen)} className="deft-btn deft-btn-ghost deft-btn-sm -ml-2 mt-2 px-2">
         {historyOpen ? 'Hide history' : 'Show history'}

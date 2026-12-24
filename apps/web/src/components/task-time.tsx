@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useLayoutEffect, useState } from 'react';
 import useSWR from 'swr';
 import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { fetchScopedJson } from '@/components/documents/document-keys';
@@ -11,15 +11,25 @@ import { sessionSWRKey } from '@/lib/session-cache';
 import { formatDueDate } from '@/lib/due-date';
 import { DeleteTimeDialog, TimeEntryDialog } from './time-entry-dialog';
 
+/** When the last change of hours made in this page was saved, by task: a task read before that has older hours. */
+const savedAt = new Map<string, number>();
+
 /**
  * The hours on a task: one's own with "Log time", and what each person has for those who may see it. The server
  * decides; for a guest it is not even asked. `label` is the field's name, drawn only when there is something beside it.
+ * `shared` is what a read of the task brought (null: hours are not for this person or task), and when that read began;
+ * then they are read here only after a change made here.
  */
-export function TaskTime({ taskId, taskName, label }: { taskId: string; taskName: string; label: React.ReactNode }) {
+export function TaskTime({ taskId, taskName, label, shared }: { taskId: string; taskName: string; label: React.ReactNode; shared?: { hours: TaskHours | null; began: number } }) {
   const { user, sessionCacheScope } = useAuth();
   const listId = useId();
-  const mayHave = Boolean(user) && user?.role !== 'guest';
-  const { data, error, mutate } = useSWR<TaskHours>(mayHave ? sessionSWRKey(sessionCacheScope, taskHoursPath(taskId)) : null, fetchScopedJson);
+  const mayHave = Boolean(user) && user?.role !== 'guest' && shared?.hours !== null;
+  const { data, error, mutate } = useSWR<TaskHours>(mayHave ? sessionSWRKey(sessionCacheScope, taskHoursPath(taskId)) : null, fetchScopedJson,
+    { revalidateOnMount: !shared, revalidateIfStale: !shared });
+  const changed = () => { savedAt.set(taskId, Date.now()); void mutate(); };
+  useLayoutEffect(() => {
+    if (shared?.hours && shared.began > (savedAt.get(taskId) ?? 0)) void mutate(shared.hours, { revalidate: false });
+  }, [shared, taskId, mutate]);
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<{ kind: 'log' } | { kind: 'edit' | 'delete'; entry: TimeEntry } | null>(null);
 
@@ -93,9 +103,9 @@ export function TaskTime({ taskId, taskName, label }: { taskId: string; taskName
             )}
           </div>
         )}
-        {dialog?.kind === 'log' && <TimeEntryDialog taskId={taskId} taskName={taskName} onClose={() => setDialog(null)} onSaved={() => void mutate()} />}
-        {dialog?.kind === 'edit' && <TimeEntryDialog entry={dialog.entry} taskName={taskName} onClose={() => setDialog(null)} onSaved={() => void mutate()} />}
-        {dialog?.kind === 'delete' && <DeleteTimeDialog entry={dialog.entry} onClose={() => setDialog(null)} onDeleted={() => void mutate()} />}
+        {dialog?.kind === 'log' && <TimeEntryDialog taskId={taskId} taskName={taskName} onClose={() => setDialog(null)} onSaved={changed} />}
+        {dialog?.kind === 'edit' && <TimeEntryDialog entry={dialog.entry} taskName={taskName} onClose={() => setDialog(null)} onSaved={changed} />}
+        {dialog?.kind === 'delete' && <DeleteTimeDialog entry={dialog.entry} onClose={() => setDialog(null)} onDeleted={changed} />}
       </div>
     </>
   );
