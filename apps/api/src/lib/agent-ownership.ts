@@ -333,7 +333,7 @@ async function takeOverAccount(
     await tx.update(agentMemory).set({ scope: 'archived' }).where(and(
       eq(agentMemory.org_id, orgId), eq(agentMemory.user_id, oldId), inArray(agentMemory.scope, ['user', 'conversation']),
     ));
-    documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId));
+    documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId, []));
     await tx.delete(documentShares).where(and(eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, oldId)));
     await tx.delete(driveMembers).where(and(eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, oldId)));
   }

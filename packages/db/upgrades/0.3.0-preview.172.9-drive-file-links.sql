@@ -6,9 +6,12 @@
 -- token_hash is the hex sha256 of the token and is what a download looks up.
 -- token_encrypted is the token encrypted with the server's ENCRYPTION_KEY, so
 -- an editor can copy a live link again; it is cleared when the link is turned
--- off or has ended. A link turned off with no person is one whose maker left
--- or became a guest. Deleting the file, or its version, for good removes its
--- links.
+-- off or has ended. A link turned off with no person is one whose maker
+-- became a guest, or left when they could no longer share the file.
+-- kept_in_drive_id is set when the maker leaves and the link keeps working
+-- without them: the drive the file was in then. It is no foreign key, so it
+-- never stands in the way of deleting a drive. Deleting the file, or its
+-- version, for good removes its links.
 CREATE TABLE drive_file_links (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -22,6 +25,7 @@ CREATE TABLE drive_file_links (
   last_downloaded_at timestamp,
   turned_off_at timestamp,
   turned_off_by text REFERENCES users(id),
+  kept_in_drive_id text,
   created_at timestamp NOT NULL DEFAULT now(),
   updated_at timestamp NOT NULL DEFAULT now(),
   CONSTRAINT drive_file_links_file_fk FOREIGN KEY (org_id, drive_file_id) REFERENCES drive_files (org_id, id) ON DELETE CASCADE,
