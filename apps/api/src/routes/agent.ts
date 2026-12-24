@@ -1059,23 +1059,29 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
   return c.json(await withApprovalReviewFacts(user, await withReviewAuthority(user, normalizedRows as Array<{ id: string }>)));
 });
 
+/** The most messages one read of a room's receipts names (apps/web/src/lib/room-receipt-messages.ts). */
+const SETTLED_MESSAGES_PER_READ = 150;
 const settledBySpaceSchema = z.object({
   space_id: z.string().min(1),
   since: z.string().datetime({ offset: true }).optional(),
+  message_ids: z.string().transform((ids) => [...new Set(ids.split(',').filter(Boolean))])
+    .pipe(z.array(z.string().max(100)).max(SETTLED_MESSAGES_PER_READ)).optional(),
 });
 
 // The finished actions of a room, each with its receipt, so a receipt stays
 // with its message. For every reader of the room who may see the action at
 // all (`visibleActionSql`), not only for the person who reviewed it. A capture
 // is never listed in a room, as in pending-by-space. A proposal that somebody
-// dismissed is listed too, so a line of it stays where its card was.
+// dismissed is listed too, so a line of it stays where its card was. With
+// `message_ids`, separated by commas, only those placed at these messages of
+// the room; a page names the ones it shows.
 agentRoutes.get('/actions/settled-by-space', async (c) => {
   const user = c.get('user');
-  const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since') });
+  const query = settledBySpaceSchema.safeParse({ space_id: c.req.query('space_id'), since: c.req.query('since'), message_ids: c.req.query('message_ids') });
   if (!query.success) {
-    return c.json({ error: 'space_id is required, and since must be a date and time', code: 'VALIDATION_ERROR' }, 400);
+    return c.json({ error: 'space_id is required, since must be a date and time, and message_ids at most 150 ids', code: 'VALIDATION_ERROR' }, 400);
   }
-  const { space_id: spaceId, since } = query.data;
+  const { space_id: spaceId, since, message_ids: messageIds } = query.data;
   // An empty list rather than a 403, as in pending-by-space.
   if (!(await canReadSpace(spaceId, user.id, user.org_id))) return c.json([]);
 
@@ -1085,7 +1091,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
   const settledInRoom = sql`(
     SELECT a.id, msg.id AS message_id, dismissal.user_id AS dismissed_by,
       CASE a.approval_status WHEN 'rejected' THEN dismissal.at ELSE a.executed_at END AS settled_at
-    FROM ${actionsInRoomSql(user.org_id, spaceId)}
+    FROM ${actionsInRoomSql(user.org_id, spaceId, messageIds)}
     LEFT JOIN LATERAL ${dismissalSql('a')} dismissal ON a.approval_status = 'rejected'
     WHERE (a.approval_status = 'rejected' OR (a.approval_status = 'approved' AND a.error IS NULL
         AND (a.message_id IS NOT NULL OR a.approved_by_user_id IS NOT NULL)))
