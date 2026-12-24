@@ -84,6 +84,10 @@ jobs:
             if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
           done
           echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
+      - name: Lock files
+        run: |
+          ./gradlew -q :app:testDebugUnitTest :app:lintRelease :app:assemble :uitest:assembleDebug --write-locks > /dev/null
+          for file in app/gradle.lockfile uitest/gradle.lockfile; do echo "=== $file"; cat "$file"; done
       - name: Count
         if: always()
         run: |

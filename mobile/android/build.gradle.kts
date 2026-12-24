@@ -5,6 +5,9 @@ plugins {
 }
 
 subprojects {
-    // gradle.lockfile in each module. After changing a version: ./gradlew :app:dependencies :uitest:dependencies --write-locks
-    dependencyLocking { lockAllConfigurations() }
+    // What the app and its tests are built from is written down in each module's gradle.lockfile. After changing a version:
+    // ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assemble :uitest:assembleDebug --write-locks
+    configurations.matching { it.name.endsWith("CompileClasspath") || it.name.endsWith("RuntimeClasspath") }.configureEach {
+        resolutionStrategy.activateDependencyLocking()
+    }
 }
