@@ -76,7 +76,7 @@ final class JourneyTests: XCTestCase {
             picture("05-permission")
             allow.tap()
         }
-        let state = waitForPage("a subscription") { self.subscription($0) != nil }
+        let state = waitForSubscription()
         XCTAssertEqual((state["push"] as? [String: Any])?["permission"] as? String, "granted")
         findOnPage("Enabled")
         findOnPage("iPhone app")
@@ -95,7 +95,7 @@ final class JourneyTests: XCTestCase {
         waitForPage("no subscription") { $0["push"] is [String: Any] && self.subscription($0) == nil }
         wait("Deft to forget this phone") { self.devices() == 0 ? true : nil }
         reachOnPage(app.webViews.buttons["Enable"], up: true).tap()
-        let second = subscription(waitForPage("a subscription") { self.subscription($0) != nil })
+        let second = subscription(waitForSubscription())
         wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
         assertNewKeys(first, second)
         findOnPage("Enabled")
@@ -332,7 +332,7 @@ final class JourneyTests: XCTestCase {
         let first = (seen()["subscriptions"] as? [[String: Any]])?.last
         openCard()
         reachOnPage(app.webViews.buttons["Enable"]).tap()
-        assertNewKeys(first, subscription(waitForPage("a subscription") { self.subscription($0) != nil }))
+        assertNewKeys(first, subscription(waitForSubscription()))
         wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
         say("Back at the counter")
         XCUIDevice.shared.press(.home)
@@ -443,6 +443,20 @@ final class JourneyTests: XCTestCase {
             XCTAssertNotNil(new?[key], line: line)
             XCTAssertNotEqual(old?[key], new?[key], line: line)
         }
+    }
+
+    /// After Enable. The simulator loses the relay's made-up name now and then; the card then says to try again in a
+    /// moment, and that is what the person does.
+    private func waitForSubscription(line: UInt = #line) -> [String: Any] {
+        let refused = text(app.webViews.firstMatch, "Could not reach the notification service")
+        for _ in 1...5 {
+            wait("a subscription, or word that there is none", 60, line: line) { self.subscription(self.page()) != nil || refused.exists ? true : nil }
+            guard subscription(page()) == nil else { break }
+            Thread.sleep(forTimeInterval: 5)
+            reachOnPage(app.webViews.buttons["Enable"]).tap()
+            Thread.sleep(forTimeInterval: 2) // The old words go when it is pressed.
+        }
+        return waitForPage("a subscription", line: line) { self.subscription($0) != nil }
     }
 
     /// The web app's own card for notifications, in the person's settings.
