@@ -217,7 +217,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
     FROM projects p
     LEFT JOIN users lead ON lead.id = p.lead_id
     LEFT JOIN tasks t ON t.project_id = p.id AND t.org_id = p.org_id
-      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
@@ -861,7 +861,7 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
     LEFT JOIN tasks t ON t.project_id = p.id
       AND t.org_id = p.org_id
       AND t.is_deleted = false
-      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
+      AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}

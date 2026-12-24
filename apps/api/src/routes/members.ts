@@ -882,7 +882,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       total: sql<number>`count(*) filter (where ${tasks.is_deleted} = false)::int`,
     })
       .from(tasks)
-      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId)))
+      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId, undefined, orgId)))
       .groupBy(tasks.assignee_id),
     db.select({
       user_id: projects.lead_id,

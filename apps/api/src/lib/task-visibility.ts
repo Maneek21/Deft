@@ -112,9 +112,14 @@ export function memberProjectOrNamedTaskSql(userId: string | SQLWrapper, task: T
  * the restricted rule to a guest). Always true for an owner, admin or member;
  * for them combine it with the restricted rule (`visibleTaskCondition` does
  * both). Never NULL.
+ *
+ * `knownOrgId` is for a query that itself says the task's org_id is that
+ * workspace: with a `userId` that is a value too, the role is then read once
+ * in the statement, not again for every task. The answer is the same. Leave
+ * it out wherever the query does not say so.
  */
-export function guestTaskScopeSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
-  return sql`(${fullWorkspaceViewSql(userId, task.orgId)}
+export function guestTaskScopeSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS, knownOrgId?: string): SQL {
+  return sql`(${fullWorkspaceViewSql(userId, knownOrgId === undefined ? task.orgId : sql`${knownOrgId}`)}
     OR ${memberProjectOrNamedTaskSql(userId, task)})`;
 }
 
@@ -146,20 +151,20 @@ export function restrictedTaskRuleSql(userId: string | SQLWrapper, task: TaskVis
  * read by a subquery): on `tasks` itself by default, or on `tasks` under an
  * alias (`taskAliasColumns`). Every surface that returns task rows, titles
  * or counts uses this or `visibleTaskCondition`, never `guestTaskScopeSql`
- * alone (that is the guest rule only).
+ * alone (that is the guest rule only). `knownOrgId`: see `guestTaskScopeSql`.
  */
-export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS): SQL {
+export function visibleTaskSql(userId: string | SQLWrapper, task: TaskVisibilityColumns = TABLE_COLUMNS, knownOrgId?: string): SQL {
   return sql`COALESCE((${restrictedTaskRuleSql(userId, task)}
-    AND ${guestTaskScopeSql(userId, task)}), false)`;
+    AND ${guestTaskScopeSql(userId, task, knownOrgId)}), false)`;
 }
 
 /**
  * Restricted tasks are hidden from org-wide surfaces unless the caller has a
  * direct relationship to the task, and a guest sees only the tasks of their
  * projects and the tasks that name them. The check expects queries to join
- * projects.
+ * projects. `knownOrgId`: see `guestTaskScopeSql`.
  */
-export function visibleTaskCondition(userId: string): SQL {
+export function visibleTaskCondition(userId: string, knownOrgId?: string): SQL {
   const restrictedRule = or(
     unrestrictedTaskCondition(),
     eq(tasks.assignee_id, userId),
@@ -178,7 +183,7 @@ export function visibleTaskCondition(userId: string): SQL {
     )`,
   );
   // Total: a NULL (an unassigned task, a project with no lead) reads as false.
-  return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId)}), false)`;
+  return sql`COALESCE((${restrictedRule} AND ${guestTaskScopeSql(userId, TABLE_COLUMNS, knownOrgId)}), false)`;
 }
 
 /**
