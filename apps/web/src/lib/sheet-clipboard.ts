@@ -164,16 +164,17 @@ export function countRowsAndCols(rows: number, cols: number): string {
 }
 
 function noRoomMessage(rows: number, cols: number, filteredOrSorted: boolean): string {
-  const start = `Nothing was pasted: ${countRowsAndCols(rows, cols)} ${rows + cols === 1 ? 'does' : 'do'} not fit`;
-  const overRows = rows > 0 && !filteredOrSorted;
-  const limits = countRowsAndCols(overRows ? SHEET_LIMITS.maxRows : 0, cols > 0 ? SHEET_LIMITS.maxCols : 0);
-  const where = [...(overRows ? ['higher up'] : []), ...(cols > 0 ? ['further left'] : [])].join(' or ');
-  return [
-    rows > 0 && filteredOrSorted
-      ? `${start} below the rows shown. Reset the view to see every row in its own order, then paste again.`
-      : `${start}.`,
-    ...(limits ? [`A sheet has at most ${limits}. Copy fewer cells, or paste ${where}.`] : []),
-  ].join(' ');
+  const doNotFit = (r: number, c: number) => `${countRowsAndCols(r, c)} ${r + c === 1 ? 'does' : 'do'} not fit`;
+  if (rows > 0 && filteredOrSorted) {
+    return [
+      `Nothing was pasted: ${doNotFit(rows, 0)} below the rows shown${cols > 0 ? `, and ${doNotFit(0, cols)}` : ''}.`,
+      'Reset the view to see every row in its own order, then paste again.',
+      ...(cols > 0 ? [`A sheet has at most ${SHEET_LIMITS.maxCols} columns. Copy fewer cells, or paste further left.`] : []),
+    ].join(' ');
+  }
+  const limits = countRowsAndCols(rows > 0 ? SHEET_LIMITS.maxRows : 0, cols > 0 ? SHEET_LIMITS.maxCols : 0);
+  const where = [...(rows > 0 ? ['higher up'] : []), ...(cols > 0 ? ['further left'] : [])].join(' or ');
+  return `Nothing was pasted: ${doNotFit(rows, cols)}. A sheet has at most ${limits}. Copy fewer cells, or paste ${where}.`;
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   canonicalToA1,
   cellKey,
   columnIndexToLetter,
+  countPopulatedCellsInYDoc,
   createEmptySnapshot,
   CURRENCY_CODES,
   DATE_FORMATS,
@@ -103,41 +104,70 @@ export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<Col
 /** New rows and columns for the end of the sheet, and the last row and column they were planned to follow. */
 export type SheetGrowth = { rows: string[]; cols: string[]; afterRow: string; afterCol: string };
 
-/** Validates a batch of cell updates against v1 cell/formula length & populated-cell caps without mutating Yjs. */
+/** `changed`: somebody changed the sheet meanwhile. Otherwise the sheet refused, and `message` says why. */
+export type CellBatchResult = { ok: true } | { ok: false; changed: true } | { ok: false; changed: false; message: string };
+
+/** The rows and columns that are in the sheet: a deleted one can still be listed. */
+function livingRowsAndCols(ydoc: Y.Doc): { rows: Set<string>; cols: Set<string> } {
+  const deletedRows = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
+  const deletedCols = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
+  return {
+    rows: new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray().filter((id) => deletedRows.get(id) !== true)),
+    cols: new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray().filter((id) => deletedCols.get(id) !== true)),
+  };
+}
+
+/** Why the sheet does not take these values: one is too long, or too many cells would be filled. */
+function cellBatchRefusal(ydoc: Y.Doc, updates: Record<string, CellRawValue | null>, grow?: SheetGrowth): string | null {
+  const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  for (const val of Object.values(updates)) {
+    if (typeof val === 'string') {
+      if (val.startsWith('=') && val.length > SHEET_LIMITS.maxFormulaChars) {
+        return `Formulas may be at most ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} characters.`;
+      }
+      if (!val.startsWith('=') && val.length > SHEET_LIMITS.maxCellChars) {
+        return `Cell text may be at most ${SHEET_LIMITS.maxCellChars.toLocaleString()} characters.`;
+      }
+    }
+  }
+  const { rows, cols } = livingRowsAndCols(ydoc);
+  grow?.rows.forEach((id) => rows.add(id));
+  grow?.cols.forEach((id) => cols.add(id));
+  const count = countPopulatedCellsInYDoc(ydoc);
+  let nextCount = count;
+  for (const [key, val] of Object.entries(updates)) {
+    const [rowId, colId] = key.split(':') as [string, string];
+    if (!rows.has(rowId) || !cols.has(colId)) continue;
+    const was = cellsMap.get(key);
+    const had = was !== undefined && was !== null && was !== '';
+    const willHave = val !== null && val !== undefined && val !== '';
+    if (!had && willHave) nextCount += 1;
+    else if (had && !willHave) nextCount -= 1;
+  }
+  if (nextCount > SHEET_LIMITS.maxPopulatedCells && nextCount > count) {
+    return `Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.`;
+  }
+  return null;
+}
+
+/** Validates a batch of cell updates against v1 cell/formula length & populated-cell caps before it touches Yjs. */
 export function applyCellBatchToYDoc(
   ydoc: Y.Doc,
   updates: Record<string, CellRawValue | null>,
   origin: unknown = LOCAL_UNDO_ORIGIN,
   grow?: SheetGrowth,
 ): { ok: true } | { ok: false; message: string } {
+  const refusal = cellBatchRefusal(ydoc, updates, grow);
+  if (refusal !== null) return { ok: false, message: refusal };
   const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-  for (const val of Object.values(updates)) {
-    if (typeof val === 'string') {
-      if (val.startsWith('=') && val.length > SHEET_LIMITS.maxFormulaChars) {
-        return { ok: false, message: `Formulas may be at most ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} characters.` };
-      }
-      if (!val.startsWith('=') && val.length > SHEET_LIMITS.maxCellChars) {
-        return { ok: false, message: `Cell text may be at most ${SHEET_LIMITS.maxCellChars.toLocaleString()} characters.` };
-      }
-    }
-  }
-  let nextCount = cellsMap.size;
-  for (const [key, val] of Object.entries(updates)) {
-    const had = cellsMap.has(key);
-    const willHave = val !== null && val !== undefined && val !== '';
-    if (!had && willHave) nextCount += 1;
-    else if (had && !willHave) nextCount -= 1;
-  }
-  if (nextCount > SHEET_LIMITS.maxPopulatedCells && nextCount > cellsMap.size) {
-    return { ok: false, message: `Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.` };
-  }
   ydoc.transact(() => {
     if (grow && grow.rows.length > 0) ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).push(grow.rows);
     if (grow && grow.cols.length > 0) {
       const cols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
       const colMeta = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
+      const before = livingRowsAndCols(ydoc).cols.size;
       grow.cols.forEach((id, i) => {
-        colMeta.set(id, { name: columnIndexToLetter(cols.length + i), type: 'auto', width: SHEET_LIMITS.defaultColWidth });
+        colMeta.set(id, { name: columnIndexToLetter(before + i), type: 'auto', width: SHEET_LIMITS.defaultColWidth });
       });
       cols.push(grow.cols);
     }
@@ -152,6 +182,25 @@ export function applyCellBatchToYDoc(
   return { ok: true };
 }
 
+/** Whether a cell in `expected` is gone or holds something else, or the sheet no longer has the end or the room `grow` needs. */
+function sheetChanged(ydoc: Y.Doc, expected: Record<string, CellRawValue | null>, grow?: SheetGrowth): boolean {
+  // Only the named cells are read: reading the whole sheet refuses one that has grown past its limits.
+  const { rows, cols } = livingRowsAndCols(ydoc);
+  const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  if (grow) {
+    if (grow.rows.length > 0 && ([...rows].at(-1) !== grow.afterRow || rows.size + grow.rows.length > SHEET_LIMITS.maxRows)) return true;
+    if (grow.cols.length > 0 && ([...cols].at(-1) !== grow.afterCol || cols.size + grow.cols.length > SHEET_LIMITS.maxCols)) return true;
+    for (const id of grow.rows) rows.add(id);
+    for (const id of grow.cols) cols.add(id);
+  }
+  return Object.entries(expected).some(([key, was]) => {
+    const [rowId, colId] = key.split(':') as [string, string];
+    if (!rows.has(rowId) || !cols.has(colId)) return true;
+    const now = cells.get(key);
+    return (now === undefined || now === '' ? null : now) !== was;
+  });
+}
+
 /**
  * Writes only if every cell in `expected` is still there and still holds what it held. The check and the write run
  * in one go, against the shared sheet itself, so nobody else's change can come between them. With `grow`, the new rows
@@ -163,28 +212,49 @@ export function applyCellBatchToYDocIfUnchanged(
   expected: Record<string, CellRawValue | null>,
   origin: unknown = LOCAL_UNDO_ORIGIN,
   grow?: SheetGrowth,
-): { ok: true } | { ok: false; changed: true } | { ok: false; changed: false; message: string } {
-  // Only the named cells are read: reading the whole sheet refuses one that has grown past its limits.
-  const deletedRows = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
-  const deletedCols = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
-  const rows = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray().filter((id) => deletedRows.get(id) !== true));
-  const cols = new Set(ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray().filter((id) => deletedCols.get(id) !== true));
-  const cells = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-  if (grow) {
-    if (grow.rows.length > 0 && ([...rows].at(-1) !== grow.afterRow || rows.size + grow.rows.length > SHEET_LIMITS.maxRows)) return { ok: false, changed: true };
-    if (grow.cols.length > 0 && ([...cols].at(-1) !== grow.afterCol || cols.size + grow.cols.length > SHEET_LIMITS.maxCols)) return { ok: false, changed: true };
-    for (const id of grow.rows) rows.add(id);
-    for (const id of grow.cols) cols.add(id);
-  }
-  const moved = Object.entries(expected).some(([key, was]) => {
-    const [rowId, colId] = key.split(':') as [string, string];
-    if (!rows.has(rowId) || !cols.has(colId)) return true;
-    const now = cells.get(key);
-    return (now === undefined || now === '' ? null : now) !== was;
-  });
-  if (moved) return { ok: false, changed: true };
+): CellBatchResult {
+  if (sheetChanged(ydoc, expected, grow)) return { ok: false, changed: true };
   const res = applyCellBatchToYDoc(ydoc, updates, origin, grow);
   return res.ok ? res : { ...res, changed: false };
+}
+
+/** What a cut leaves behind so that it can be taken back: its own undo step, and what could be redone before it. */
+type CutStep = { step: Y.UndoManager['undoStack'][number]; redo: Y.UndoManager['redoStack'] };
+
+/** Empties the cut cells while they still hold what was copied. The cut is an undo step of its own. */
+export function cutCellsInYDoc(ydoc: Y.Doc, um: Y.UndoManager, held: Record<string, CellRawValue | null>): { res: CellBatchResult; cut: CutStep | null } {
+  const last = um.undoStack.at(-1);
+  const redo = um.redoStack;
+  um.stopCapturing();
+  um.redoStack = [];
+  const res = applyCellBatchToYDocIfUnchanged(ydoc, Object.fromEntries(Object.keys(held).map((key) => [key, null])), held);
+  um.stopCapturing();
+  const step = um.undoStack.at(-1);
+  if (step && step !== last) return { res, cut: { step, redo } };
+  um.redoStack = redo;
+  return { res, cut: null };
+}
+
+/**
+ * Writes cut cells back while they are all still blank, and takes the cut out of the undo steps. It goes through the undo
+ * manager, so that the steps before the cut still know these cells.
+ */
+export function putBackCutInYDoc(ydoc: Y.Doc, um: Y.UndoManager, cells: Record<string, CellRawValue | null>, cut: CutStep | null): boolean {
+  if (sheetChanged(ydoc, Object.fromEntries(Object.keys(cells).map((key) => [key, null])))) return false;
+  if (cellBatchRefusal(ydoc, cells) !== null) return false;
+  if (cut && um.undoStack.includes(cut.step)) {
+    const { undoStack, redoStack } = um;
+    // Alone on its stack: an undo that finds nothing to do goes on to the step before.
+    um.undoStack = [cut.step];
+    um.redoStack = [];
+    um.undo();
+    // With nothing done since the cut, what could be redone before it can be redone again.
+    um.redoStack = undoStack.at(-1) === cut.step && redoStack.length === 0 ? cut.redo : redoStack;
+    um.undoStack = undoStack.filter((step) => step !== cut.step);
+  }
+  const now = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  const missing = Object.entries(cells).filter(([key, value]) => now.get(key) !== value);
+  return missing.length === 0 || applyCellBatchToYDoc(ydoc, Object.fromEntries(missing), CUT_BACK_ORIGIN).ok;
 }
 
 /** Atomically deletes rows from `sheet_rows` and writes `sheet_deleted_rows` tombstones (spec §1.3). */
@@ -270,7 +340,8 @@ export type SheetModel = {
   populatedCount: number;
   sizeWarning: boolean;
   selection: SheetSelection;
-  setSelection: (next: SheetSelection | ((prev: SheetSelection) => SheetSelection)) => void;
+  /** `from` is the sheet the positions in `next` belong to, when that is not the one on screen. */
+  setSelection: (next: SheetSelection | ((prev: SheetSelection) => SheetSelection), from?: Pick<SheetModel, 'snapshot' | 'visibleRowIndices'>) => void;
   sort: SheetSortSpec | null;
   setSort: (next: SheetSortSpec | null) => void;
   filters: ColumnFilter[];
@@ -291,8 +362,10 @@ export type SheetModel = {
     updates: Record<string, CellRawValue | null>,
     expected: Record<string, CellRawValue | null>,
     grow?: SheetGrowth,
-  ) => boolean;
-  /** Writes cut cells back where they were, while those are still blank. The cut then no longer counts for undo. */
+  ) => CellBatchResult;
+  /** Empties the cells of a cut while they hold what was copied. */
+  cutCells: (held: Record<string, CellRawValue | null>) => CellBatchResult;
+  /** Writes the cells of the last cut back where they were, while those are still blank. The cut then no longer counts for undo. */
   putBackCells: (cells: Record<string, CellRawValue | null>) => boolean;
   setCellRaw: (rowId: string, colId: string, raw: CellRawValue | null) => void;
   clearSelectionCells: () => void;
@@ -309,6 +382,7 @@ export type SheetModel = {
 
 export const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
 const CUT_BACK_ORIGIN = 'sheet-cut-back';
+const CANNOT_EDIT: CellBatchResult = { ok: false, changed: false, message: 'You cannot edit this sheet.' };
 
 type SheetView = Pick<SheetModel, 'snapshot' | 'computed' | 'selection' | 'visibleRowIndices' | 'filters' | 'sort'> & {
   remoteMoves: number;
@@ -353,6 +427,8 @@ export function useSheetModel(args: {
 
   const evaluatorRef = useRef<SheetEvaluator | null>(null);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
+  const syncUndoFlagsRef = useRef(() => {});
+  const lastCutRef = useRef<CutStep | null>(null);
 
   const [view, setView] = useState<SheetView>(() => {
     let snapshot = initialSnapshot;
@@ -372,12 +448,12 @@ export function useSheetModel(args: {
     };
   });
   const { snapshot, computed, selection, sort, filters, visibleRowIndices } = view;
-  const setSelection = useCallback<SheetModel['setSelection']>((next) => {
+  const setSelection = useCallback<SheetModel['setSelection']>((next, from = view) => {
     setView((prev) => {
       // Absolute positions come from the view that handled the event. A remote update
       // can already be queued even if React hasn't drawn it yet (or the clipboard waited).
       const selection = typeof next === 'function' ? next(prev.selection)
-        : prev.remoteMoves === view.remoteMoves ? next : followSelection(next, view, prev);
+        : prev.remoteMoves === view.remoteMoves ? next : followSelection(next, from, prev);
       return { ...prev, selection };
     });
   }, [view]);
@@ -435,6 +511,8 @@ export function useSheetModel(args: {
       setCanUndo(um.undoStack.length > 0);
       setCanRedo(um.redoStack.length > 0);
     };
+    syncUndoFlagsRef.current = syncUndoFlags;
+    lastCutRef.current = null;
     um.on('stack-item-added', syncUndoFlags);
     um.on('stack-item-popped', syncUndoFlags);
     syncUndoFlags();
@@ -526,22 +604,33 @@ export function useSheetModel(args: {
   );
 
   const applyCellBatchIfUnchanged = useCallback(
-    (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>, grow?: SheetGrowth) => {
-      if (!canEdit || !ydoc) return true;
-      const res = applyCellBatchToYDocIfUnchanged(ydoc, updates, expected, LOCAL_UNDO_ORIGIN, grow);
-      if (res.ok) return true;
-      if (res.changed) return false;
-      setNotice(res.message);
-      return true;
+    (updates: Record<string, CellRawValue | null>, expected: Record<string, CellRawValue | null>, grow?: SheetGrowth): CellBatchResult => {
+      if (!canEdit || !ydoc) return CANNOT_EDIT;
+      return applyCellBatchToYDocIfUnchanged(ydoc, updates, expected, LOCAL_UNDO_ORIGIN, grow);
+    },
+    [canEdit, ydoc],
+  );
+
+  const cutCells = useCallback(
+    (held: Record<string, CellRawValue | null>): CellBatchResult => {
+      const um = undoManagerRef.current;
+      if (!canEdit || !ydoc || !um) return CANNOT_EDIT;
+      const { res, cut } = cutCellsInYDoc(ydoc, um, held);
+      lastCutRef.current = cut;
+      syncUndoFlagsRef.current();
+      return res;
     },
     [canEdit, ydoc],
   );
 
   const putBackCells = useCallback(
     (cells: Record<string, CellRawValue | null>) => {
-      if (!canEdit || !ydoc) return false;
-      const blank = Object.fromEntries(Object.keys(cells).map((key) => [key, null]));
-      return applyCellBatchToYDocIfUnchanged(ydoc, cells, blank, CUT_BACK_ORIGIN).ok;
+      const um = undoManagerRef.current;
+      if (!canEdit || !ydoc || !um) return false;
+      const back = putBackCutInYDoc(ydoc, um, cells, lastCutRef.current);
+      lastCutRef.current = null;
+      syncUndoFlagsRef.current();
+      return back;
     },
     [canEdit, ydoc],
   );
@@ -549,9 +638,8 @@ export function useSheetModel(args: {
   const setCellRaw = useCallback(
     (rowId: string, colId: string, raw: CellRawValue | null) => {
       const key = cellKey(rowId, colId);
-      if (!applyCellBatchIfUnchanged({ [key]: raw }, { [key]: snapshot.cells[key] ?? null })) {
-        setNotice('That cell changed. Nothing was saved.');
-      }
+      const res = applyCellBatchIfUnchanged({ [key]: raw }, { [key]: snapshot.cells[key] ?? null });
+      if (!res.ok) setNotice(res.changed ? 'That cell changed. Nothing was saved.' : res.message);
     },
     [applyCellBatchIfUnchanged, snapshot.cells],
   );
@@ -563,7 +651,9 @@ export function useSheetModel(args: {
         ? a1ToCanonical(parsed, snapshot.rows, snapshot.cols)
         : parsed;
       const key = cellKey(rowId, colId);
-      return applyCellBatchIfUnchanged({ [key]: finalVal }, { [key]: was });
+      const res = applyCellBatchIfUnchanged({ [key]: finalVal }, { [key]: was });
+      if (!res.ok && !res.changed) setNotice(res.message);
+      return res.ok || !res.changed;
     },
     [snapshot.colMeta, snapshot.rows, snapshot.cols, applyCellBatchIfUnchanged],
   );
@@ -583,7 +673,8 @@ export function useSheetModel(args: {
         expected[key] = snapshot.cells[key];
       }
     }
-    if (!applyCellBatchIfUnchanged(updates, expected)) setNotice('Those cells changed. Nothing was cleared.');
+    const res = applyCellBatchIfUnchanged(updates, expected);
+    if (!res.ok) setNotice(res.changed ? 'Those cells changed. Nothing was cleared.' : res.message);
   }, [canEdit, ydoc, selection, visibleRowIndices, snapshot, applyCellBatchIfUnchanged]);
 
   const insertRow = useCallback(
@@ -762,6 +853,7 @@ export function useSheetModel(args: {
     getCellDisplayFormulaOrRaw,
     setCellInputIfUnchanged,
     applyCellBatchIfUnchanged,
+    cutCells,
     putBackCells,
     setCellRaw,
     clearSelectionCells,
