@@ -25,7 +25,11 @@ const whoHas = (value: string) => {
   const { id, org_id } = JSON.parse(Buffer.from(value.split('.')[1]!, 'base64url').toString());
   return (org_id === 'org' ? id : `${id}/${org_id}`) as string;
 };
-const userOf = (init: RequestInit) => whoHas(new Headers(init.headers).get('Authorization')!);
+/** Whose request it is; null without a session, as when a page asks again just after a sign-out. */
+const userOf = (init: RequestInit) => {
+  const value = new Headers(init.headers).get('Authorization');
+  return value ? whoHas(value) : null;
+};
 
 /** The server's push routes, and enough of sign-in. */
 function pushServer() {
@@ -45,12 +49,13 @@ function pushServer() {
     if (pathname === '/api/auth/login') return reply(200, { accessToken: token(sent.email), refreshToken: token(sent.email) });
     if (pathname === '/api/auth/logout') return reply(200, { ok: true });
     if (pathname === '/api/auth/refresh') {
-      if (state.refresh === 'refused') return reply(401, { code: 'UNAUTHORIZED' });
+      if (state.refresh === 'refused' || !sent.refreshToken) return reply(401, { code: 'UNAUTHORIZED' });
       const id = whoHas(sent.refreshToken);
       if (state.delete === 'expired') state.delete = 'ok';
       return reply(200, { accessToken: token(id), refreshToken: token(id) });
     }
     const user = userOf(init);
+    if (!user) return reply(401, { code: 'UNAUTHORIZED' });
     if (pathname === '/api/auth/me') {
       if (state.me !== 200) return reply(state.me, { code: 'REFUSED' });
       if (method === 'PATCH') preferences.set(user, sent.notification_preferences);
@@ -370,6 +375,24 @@ for (const waits of ['its own', 'an earlier one']) test(`sign-out while the serv
   await act(async () => { await done; });
   assert.equal(app.subscription, null);
   assert.equal(f.server.requests.slice(asked).includes('GET /api/push/status'), false, 'nothing is asked without a session');
+});
+
+test('an Enable still on its way when its person signs out makes no new keys', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  const answer = app.call;
+  let go!: () => void;
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  app.call = async (method, params) => { if (method === 'push.state') await held; return answer(method, params); };
+  await f.click('Enable');
+  let done!: Promise<void>;
+  await act(async () => { done = f.seen.auth.logout(); await settled(); });
+  go();
+  await act(async () => { await done; });
+  assert.deepEqual(app.keys, [], 'the app is not asked for a subscription');
+  assert.equal(app.subscription, null);
+  assert.deepEqual(f.server.rows, []);
 });
 
 test('sign-out when the app does not answer still ends', async (t) => {

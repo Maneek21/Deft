@@ -188,6 +188,8 @@ export function enableAppPush(app: DeftApp, account: string, applicationServerKe
       // Left by someone who signed in here before: its endpoint and keys are never used for this person.
       if (own?.account !== account || own.hash !== await pushEndpointHash(existing.endpoint)) await pushDisable(app);
     }
+    // Signed out meanwhile: the app has forgotten its keys already and is not asked for new ones.
+    if (!isSameWebSession(session, readStoredAccessToken())) throw new Error('You have been signed out');
     const { subscription } = await pushEnable(app, applicationServerKey);
     await saveSubscription(app, account, session, subscription);
   });

@@ -141,7 +141,7 @@ test('hosted: on the relay only its push addresses are allowed', async (t) => {
   fakeDns(t, RELAY_DNS);
   await resolvePushEndpoint('https://relay.example.test:443/v1/push/k1.abc_-');
   for (const rest of ['', '/', '/v1/devices', '/health', '/v1/push', '/v1/push/', '/v1/pushed/k1.abc', '/V1/push/k1.abc', '//v1/push/k1.abc',
-    '/x/v1/push/k1.abc', '/v1/push/../devices', '/v1/push/%2e%2e/devices', '/v1/push/k1.abc?to=1', '/v1/push/k1.abc?', '/v1/push/?k1.abc', '/v1/push/k1.abc#1']) {
+    '/x/v1/push/k1.abc', '/v1/push/../devices', '/v1/push/%2e%2e/devices', '/v1/push/%2e%2e%2fdevices', '/v1/push/%252e%252e/devices', '/v1/push/k1.abc/more', '/v1/push/k1.abc?to=1', '/v1/push/k1.abc?', '/v1/push/?k1.abc', '/v1/push/k1.abc#1']) {
     await refuses(`https://relay.example.test${rest}`);
   }
 });

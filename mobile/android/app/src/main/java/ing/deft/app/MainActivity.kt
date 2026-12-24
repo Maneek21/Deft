@@ -274,7 +274,6 @@ class MainActivity : ComponentActivity() {
         closeWeb()
         push.disable()
         deft.pendingPage = null
-        chosenFiles = null
         photo = null
         toSave.clear()
         store.clearing = true
@@ -378,6 +377,7 @@ class MainActivity : ComponentActivity() {
             it.destroy()
         }
         web = null
+        chosenFiles = null // The page that asked is gone; a photo made meanwhile is offered at the next question.
         bridge?.forgetFiles()
         bridge = null
     }

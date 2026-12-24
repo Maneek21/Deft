@@ -56,7 +56,7 @@ export function validatePushRelayEnvironment(source: NodeJS.ProcessEnv = process
 function isPushRelay(url: URL): boolean {
   const relay = pushRelayHost();
   return relay !== null && url.hostname.toLowerCase().replace(/\.$/u, '') === relay
-    && /^\/v1\/push\/./u.test(url.pathname) && url.href === url.origin + url.pathname;
+    && /^\/v1\/push\/[\w.-]+$/u.test(url.pathname) && url.href === url.origin + url.pathname;
 }
 
 /** Shape checks that need no network: returns the parsed URL or throws. */
