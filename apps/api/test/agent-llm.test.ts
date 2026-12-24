@@ -64,3 +64,56 @@ test('Sol rejects malformed completed tool arguments rather than executing an em
   t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output: [{ type: 'function_call', name: 'module_record_get', call_id: 'bad', arguments: '{"record_id":' }] }));
   await assert.rejects(createAgentMessage({ ...params, resolved: { ...params.resolved, model: 'gpt-6.1-sol' } }), /invalid tool call/i);
 });
+
+type Marked = { cache_control?: unknown };
+const anthropicCalls = (t: { mock: any }, usage = {}) => {
+  const requests: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    return Response.json({ id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1, ...usage } });
+  });
+  return requests;
+};
+const anthropic = {
+  resolved: { provider: 'anthropic' as const, model: 'claude-sonnet-5-5', apiKey: 'test-key', baseUrl: 'https://api.anthropic.com' },
+  system: 'Rules.\nCurrent time: now', stableSystem: 'Rules.', maxTokens: 64,
+  tools: [{ name: 'one', input_schema: { type: 'object' as const } }, { name: 'two', input_schema: { type: 'object' as const } }],
+};
+const marks = (request: any): Marked[] => [...request.tools, ...request.system, ...request.messages.flatMap((m: any) => Array.isArray(m.content) ? m.content : [])]
+  .filter((block: Marked) => block.cache_control);
+
+test('each Anthropic call of an answer marks the end of the conversation, and only there', async (t) => {
+  const requests = anthropicCalls(t);
+  const messages: any[] = [{ role: 'user', content: 'Which tasks are open?' }];
+  await createAgentMessage({ ...anthropic, messages });
+  for (const step of ['a', 'b', 'c']) {
+    messages.push({ role: 'assistant', content: [{ type: 'thinking', thinking: 'x', signature: 's' }, { type: 'tool_use', id: step, name: 'one', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: step, content: 'found' }] });
+    const before = structuredClone(messages);
+    await createAgentMessage({ ...anthropic, messages });
+    assert.deepEqual(messages, before, 'the history of the caller is not marked');
+  }
+  assert.deepEqual(requests[0].messages[0].content, [{ type: 'text', text: 'Which tasks are open?', cache_control: { type: 'ephemeral' } }]);
+  requests.forEach((request, i) => {
+    assert.equal(marks(request).length, 3);
+    assert.deepEqual(request.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' });
+    if (i === 0) return;
+    // Without the markers, the call before is the start of this one.
+    const plain = (value: any) => JSON.parse(JSON.stringify(value, (key, v) => key === 'cache_control' ? undefined : key === 'content' && typeof v === 'string' ? [{ type: 'text', text: v }] : v));
+    const previous = plain(requests[i - 1]), current = plain(request);
+    assert.deepEqual(current.tools, previous.tools);
+    assert.deepEqual(current.system, previous.system);
+    assert.deepEqual(current.messages.slice(0, previous.messages.length), previous.messages);
+  });
+});
+
+test('no marker on empty text or thinking, and none on the conversation of a call without tools', async (t) => {
+  const requests = anthropicCalls(t);
+  await createAgentMessage({ ...anthropic, messages: [{ role: 'user', content: [{ type: 'text', text: 'Read this' }, { type: 'text', text: ' ' }] }] });
+  assert.deepEqual(requests[0].messages[0].content, [{ type: 'text', text: 'Read this', cache_control: { type: 'ephemeral' } }, { type: 'text', text: ' ' }]);
+  await createAgentMessage({ ...anthropic, messages: [{ role: 'user', content: '' }] });
+  assert.equal(requests[1].messages[0].content, '');
+  await createAgentMessage({ ...anthropic, tools: [], messages: [{ role: 'user', content: 'Hello' }] });
+  assert.equal(requests[2].messages[0].content, 'Hello');
+});

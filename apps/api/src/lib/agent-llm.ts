@@ -140,6 +140,21 @@ export function isOpenAIReasoningModel(model: string): boolean {
 
 // ─── Anthropic (native passthrough + prompt caching) ───
 
+/**
+ * The messages with a cache marker on the last block that can carry one
+ * (thinking blocks and empty text cannot). Only the copy is marked: a marker
+ * left in the caller's history would add up over the steps of one answer.
+ */
+function withCachedEnd(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  const last = messages.at(-1);
+  if (!last) return messages;
+  const blocks: Anthropic.ContentBlockParam[] = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
+  const at = blocks.findLastIndex((block) => block.type === 'tool_result' || block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== ''));
+  if (at < 0) return messages;
+  const marked = { ...blocks[at]!, cache_control: { type: 'ephemeral' } } as Anthropic.ContentBlockParam;
+  return [...messages.slice(0, -1), { ...last, content: blocks.with(at, marked) }];
+}
+
 async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('Anthropic API key not configured (org or env)');
   // SDK environment headers are outside the immutable private credential review.
@@ -153,8 +168,9 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
     ...(p.privateResponseBytes === undefined ? {} : { fetch: (input, init) => agentFetch(p, input, init) }),
   });
 
-  // Two cache breakpoints: end of the stable part of system, end of tools list
-  // — both stable across iterations within a turn, so re-reads cost 10%.
+  // Three cache breakpoints (the API allows four): end of the tools list, end
+  // of the stable part of system, and, when tools can lead to another call,
+  // the last message, so that call re-reads the conversation before it.
   const stable = p.stableSystem && p.system.startsWith(p.stableSystem) ? p.stableSystem : p.system;
   const changing = p.system.slice(stable.length);
   const cachedSystem: Anthropic.TextBlockParam[] = [
@@ -175,7 +191,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<Provider
       ...anthropicCallFields(p.resolved.model),
       max_tokens: p.maxTokens,
       system: cachedSystem,
-      messages: p.messages,
+      messages: p.tools.length > 0 ? withCachedEnd(p.messages) : p.messages,
       tools: cachedTools,
     },
     p.abortSignal ? { signal: p.abortSignal } : undefined,
