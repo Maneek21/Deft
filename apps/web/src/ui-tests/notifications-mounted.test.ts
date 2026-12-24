@@ -369,6 +369,31 @@ test('Mark seen that fails says so; the seen nobody pressed tries again with the
   assert.deepEqual(server.errors, []);
 });
 
+test('what arrives while the page is behind another app is not seen until the page is on the screen again', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1) });
+  await row(page, 'n1').waitFor();
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  // Read again just before the person leaves, and answered after that.
+  let answer!: () => void;
+  const left = new Promise<void>((done) => { answer = done; });
+  await page.route('**/api/attention?*', async (route: any) => { await left; await route.fallback(); });
+  const asked = page.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/attention');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await asked;
+  await show('hidden');
+  server.rows = listOf(2, { state: 'open_unseen' });
+  answer();
+  await row(page, 'n2').waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(server.posted.includes('mark-all-seen'), false, 'nobody saw it: its phone alert must still be sent');
+  await show('visible');
+  await page.waitForTimeout(150);
+  assert.equal(server.posted.filter((one) => one === 'mark-all-seen').length, 1);
+});
+
 for (const at of ['/inbox', '/bell']) {
   test(`${at}: a person whose access ended sees that, and none of the old rows`, async (t) => {
     let ended = false;

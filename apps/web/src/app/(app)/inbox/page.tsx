@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { AlertTriangle, Bell, CheckCircle2, History } from 'lucide-react';
@@ -62,6 +62,11 @@ const fetchWorkIntents = (url: string): Promise<{ intents: WorkIntent[] }> => ke
   return response.json() as Promise<{ intents: WorkIntent[] }>;
 });
 
+const watchVisibility = (changed: () => void) => {
+  document.addEventListener('visibilitychange', changed);
+  return () => document.removeEventListener('visibilitychange', changed);
+};
+
 export default function InboxPage() {
   const params = useSearchParams();
   const pathname = usePathname();
@@ -119,8 +124,11 @@ export default function InboxPage() {
     { refreshInterval: 30_000, revalidateOnFocus: true, onSuccess: () => listWorked(workFeed(), 'intents') },
   );
 
+  // Behind another tab or app nobody sees the list: what arrives there stays unseen, or its alert would not be sent.
+  const onScreen = useSyncExternalStore(watchVisibility, () => document.visibilityState === 'visible', () => false);
   useEffect(() => {
     readsNow.current = reads;
+    if (!onScreen) return;
     const last = autoSeen.current;
     if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
     if (!items.some((item) => item.state === 'open_unseen')) return;
@@ -128,7 +136,7 @@ export default function InboxPage() {
     autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
     markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
-  }, [error, isLoading, items, lane, markAllSeen, reads]);
+  }, [error, isLoading, items, lane, markAllSeen, onScreen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
