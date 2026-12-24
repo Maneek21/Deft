@@ -776,6 +776,19 @@ export async function listPendingChannelEvents(params: {
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+  // Agents ask every second, and mostly nothing waits. Planning the claim below costs far more than running it,
+  // so first look for any row it could take. This only skips work: every rule is still decided by the claim.
+  const candidates = await executor.execute(sql`
+    SELECT 1 FROM agent_channel_events
+    WHERE agent_channel_events.org_id = ${params.principal.org_id}
+      AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
+      ${stateFilter}
+      ${kindFilter}
+      AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
+      ${cursorFilter}
+    LIMIT 1
+  `);
+  if (resultRows(candidates).length === 0) return [];
   const claim = async (tx: DbTransaction) => {
     const slots = params.onlyKind ? limit : await remainingWorkSlots(tx, params.principal.org_id, params.principal.employee_id);
     return tx.execute(sql`
