@@ -7,7 +7,7 @@ const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
 const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
 const DUPLICATE = 'Duplicate Print the posters and move it to In progress';
-const NOWHERE = `Move ${BADGES} to In progress and post a summary in #nowhere`;
+const NOWHERE = 'Set the priority of Print the posters to p1 and post a summary in #nowhere';
 const REMINDER = 'Remind me to post the announcement in #general tomorrow';
 const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 
@@ -19,7 +19,7 @@ const ANSWERS = [
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
   [`Move ${BADGES} to In progress`, [review]],
   [DUPLICATE, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
-  [NOWHERE, [review, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
+  [NOWHERE, [{ name: 'set_priority', arguments: { task_identifier: 'FAIR-1', priority: 'p1' } }, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
   [REMINDER, [{ name: 'create_reminder', arguments: { content: 'Post the announcement in #general', remind_at: new Date(Date.now() + 86_400_000).toISOString() } }]],
   [`Comment on ${LONG}`, [{ name: 'comment_on_task', arguments: { task_identifier: 'FAIR-7', content: 'Leo has the last twelve forms.' } }]],
 ];
