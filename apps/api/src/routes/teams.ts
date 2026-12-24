@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { and, count, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
 import {
   agentActions,
@@ -33,7 +33,7 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { listedProjectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
@@ -296,11 +296,10 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
  * is left out of resource lists and counts, as if it were not linked. True for every other resource and every
  * non-guest.
  */
-function teamResourceVisibleSql(viewerId: string, orgId: SQLWrapper | string) {
-  const org = typeof orgId === 'string' ? sql`${orgId}` : orgId;
+function teamResourceVisibleSql(viewerId: string, orgId: string) {
   return sql`(CASE ${teamResources.resource_type}
-    WHEN 'project' THEN NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
-    WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
+    WHEN 'project' THEN NOT ${listedProjectHiddenFromGuestSql(viewerId, teamResources.resource_id, orgId)}
+    WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, sql`${orgId}`)}
     ELSE true END)`;
 }
 
@@ -314,7 +313,7 @@ async function decorateResourcesForUser(
   const hiddenProjectIds = new Set(linkedProjectIds.length === 0 ? [] : (await db
     .select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleProjectSql(userId)}`)))
+    .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleListedProjectSql(userId, orgId)}`)))
     .map((project) => project.id));
   // Nor is a workspace task template, which no guest may see.
   const linkedTemplateIds = [...new Set(allResources.filter((resource) => resource.resource_type === 'task_template').map((resource) => resource.resource_id))];
@@ -671,7 +670,7 @@ teamRoutes.get('/', async (c) => {
         and ${personVisibleSql(viewer, sql`team_members.user_id`)})`,
       // A linked project or template a guest may not see is not counted.
       resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
-        and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
+        and ${teamResourceVisibleSql(user.id, user.org_id)})`,
       current_user_role: sql<string | null>`(
         select role::text from team_members
         where team_members.team_id = teams.id

@@ -1,8 +1,9 @@
 /**
  * A query that names its workspace reads the reader's role once
- * (visibleTaskSql, visibleTaskCondition with a known workspace). It must answer
- * for every task and reader exactly as the rule written per row, which is kept
- * below, in this file only.
+ * (visibleTaskSql, visibleTaskCondition with a known workspace), and a list of
+ * projects collects a guest's projects once (visibleListedProjectSql). Both
+ * must answer for every task, project and reader exactly as the rule written
+ * per row, which is kept below, in this file only.
  *
  * A random workspace with fixed seeds: open, restricted, deleted and unassigned
  * tasks; live, archived and deleted projects, some linked to rooms, archived
@@ -19,9 +20,10 @@ import test, { after, before } from 'node:test';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { projects, tasks } from '@deft/db/schema';
+import { projects, savedViews, tasks } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
-import { visibleProjectSql } from '../src/lib/project-visibility.js';
+import { listedProjectHiddenFromGuestSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../src/lib/project-visibility.js';
+import { visibleSavedViewSql } from '../src/lib/saved-view-visibility.js';
 import { calendarDayInZone } from '../src/lib/task-dates.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../src/lib/task-visibility.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
@@ -64,6 +66,15 @@ function projectPerRow(user: string, p: string): SQL {
         WHERE cl.project_id = ${col('id')} LIMIT 1), false)
     OR COALESCE((SELECT true FROM tasks ct WHERE ct.project_id = ${col('id')} AND ct.org_id = ${col('org_id')} AND ct.is_deleted = false
         AND ${taskPerRow(user, 'ct')} LIMIT 1), false)), false)`;
+}
+
+function savedViewPerRow(user: string, org: string): SQL {
+  const refShown = (ref: SQL) => sql`NOT COALESCE((SELECT rp.is_deleted OR NOT ${projectPerRow(user, 'rp')}
+    FROM projects rp WHERE rp.id = ${ref} AND rp.org_id = v.org_id), false)`;
+  return sql`(v.org_id = ${org} AND (v.user_id = ${user} OR (v.is_shared = true
+    AND CASE WHEN v.project_id IS NULL THEN ${fullViewPerRow(user, 'v.org_id')}
+      ELSE COALESCE((SELECT NOT vp.is_deleted AND ${projectPerRow(user, 'vp')} FROM projects vp WHERE vp.id = v.project_id AND vp.org_id = v.org_id), false) END
+    AND ${refShown(sql`v.config->>'projectId'`)} AND ${refShown(sql`v.config->'filters'->>'projectId'`)})))`;
 }
 
 // ── The world ─────────────────────────────────────────────────────────────
@@ -171,6 +182,12 @@ before(async () => {
   const link = (share: number) => taskRows.filter(() => chance(share)).map((task) => ({ id: randomUUID(), task_id: task.id, user_id: pick(NAMED), created_at: now }));
   await insert('task_assignees', link(0.03));
   await insert('task_watchers', [...link(0.1), ...taskRows.filter(() => chance(0.2)).map((task) => ({ id: randomUUID(), task_id: task.id, user_id: id('guest-watcher'), created_at: now }))]);
+  const someProject = () => id(`project-${Math.floor(random() * PROJECTS)}`);
+  await insert('saved_views', Array.from({ length: 200 }, (_, n) => ({
+    id: id(`view-${n}`), org_id: n % 20 === 19 ? otherOrg : org, user_id: n % 10 === 0 ? id('guest-rooms') : id('owner'), name: `View ${n}`,
+    project_id: chance(0.6) ? someProject() : null, is_shared: chance(0.85),
+    config: { ...(chance(0.3) ? { projectId: someProject() } : {}), ...(chance(0.3) ? { filters: { projectId: chance(0.9) ? someProject() : 'gone' } } : {}) }, ...stamps,
+  })));
   await client.query("INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'Team', $1, 'org', $3)", [TEAM, org, id('owner')]);
   await insert('team_resources', Array.from({ length: PROJECTS }, (_, n) => n).filter((n) => n % 2 === 0).map((n) => ({
     id: randomUUID(), org_id: org, team_id: TEAM, resource_type: 'project', resource_id: id(`project-${n}`), created_at: now,
@@ -181,7 +198,7 @@ after(async () => {
   if (client) {
     const orgs = [org, otherOrg];
     for (const [table, where] of [
-      ['team_resources', 'org_id = ANY($1::text[])'], ['teams', 'org_id = ANY($1::text[])'],
+      ['team_resources', 'org_id = ANY($1::text[])'], ['teams', 'org_id = ANY($1::text[])'], ['saved_views', 'org_id = ANY($1::text[])'],
       ['task_assignees', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'], ['task_watchers', 'task_id IN (SELECT id FROM tasks WHERE org_id = ANY($1::text[]))'],
       ['tasks', 'org_id = ANY($1::text[])'], ['project_spaces', 'project_id IN (SELECT id FROM projects WHERE org_id = ANY($1::text[]))'],
       ['projects', 'org_id = ANY($1::text[])'], ['space_members', 'space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))'],
@@ -218,12 +235,22 @@ async function compareAll(reader: string) {
     FROM tasks t WHERE t.org_id = ${org}`), reader, 'task by alias');
   const projectsSeen = same(await db.select({
     id: projects.id, wanted: sql<boolean>`${projectPerRow(reader, 'projects')}`,
-    single: sql<boolean>`${visibleProjectSql(reader)}`,
+    listed: sql<boolean>`${visibleListedProjectSql(reader, org)}`, single: sql<boolean>`${visibleProjectSql(reader)}`,
   }).from(projects).where(eq(projects.org_id, org)) as Answers[], reader, 'project');
+  same(await rowsOf(sql`SELECT p.id, ${projectPerRow(reader, 'p')} AS wanted, ${visibleListedProjectSql(reader, org, projectAliasColumns('p'))} AS listed
+    FROM projects p WHERE p.org_id = ${org}`), reader, 'project by alias');
+  // By id, as a team's links name projects: one of another workspace, or none at all, is not hidden.
+  same(await rowsOf(sql`SELECT named.id, ${projectHiddenFromGuestSql(reader, sql`named.id`, sql`${org}`)} AS wanted,
+    ${listedProjectHiddenFromGuestSql(reader, sql`named.id`, org)} AS listed
+    FROM (SELECT id FROM projects WHERE org_id IN (${org}, ${otherOrg}) UNION ALL SELECT 'gone') named(id)`), reader, 'hidden project');
+  const seenViews = async (query: Promise<Array<{ id: string }>>) => (await query).map((row) => row.id).sort();
+  assert.deepEqual(
+    await seenViews(db.select({ id: savedViews.id }).from(savedViews).where(visibleSavedViewSql(reader, org))),
+    await seenViews(rowsOf(sql`SELECT v.id FROM saved_views v WHERE ${savedViewPerRow(reader, org)}`)), `saved views for ${reader}`);
   return { tasksSeen, projectsSeen };
 }
 
-test('every reader sees the same tasks and projects as by the rule per row', { skip: unavailable }, async () => {
+test('every reader sees the same tasks, projects and saved views as by the rule per row', { skip: unavailable }, async () => {
   const seen = new Map<string, { tasksSeen: number; projectsSeen: number }>();
   for (const reader of READERS) seen.set(reader, await compareAll(reader));
   // The world is worth comparing: some see everything, guests see some, strangers little or nothing.
@@ -268,6 +295,13 @@ test('a statement that names its workspace reads the role once', { skip: unavail
     const query = db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.org_id, org), visibleTaskSql(reader, undefined, org)));
     assert.equal(await readsOf(query.getSQL(), 'full_view_member'), 1, reader);
   }
+});
+
+test('a list of projects collects the tasks that name a guest once, and never for a member', { skip: unavailable }, async () => {
+  const list = (reader: string) => db.select({ id: projects.id }).from(projects).where(and(eq(projects.org_id, org), visibleListedProjectSql(reader, org))).getSQL();
+  assert.equal(await readsOf(list(id('guest-tasks')), 'named_task'), 1);
+  assert.equal(await readsOf(list(id('member')), 'named_task'), 0);
+  assert.equal(await readsOf(list(id('member')), 'full_view_member'), 1);
 });
 
 const app = (reader: string) => {

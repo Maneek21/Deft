@@ -72,12 +72,34 @@ export function unrestrictedTaskCondition() {
  */
 function taskNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns, watchers: boolean): SQL {
   const watcher = watchers ? sql`OR ${taskWatchedBySql(userId, task)}` : sql``;
-  return sql`(COALESCE(${task.assigneeId} = ${userId}, false)
-    OR COALESCE(${task.createdBy} = ${userId}, false)
-    OR coalesce(${task.metadata}->'visible_user_ids', '[]'::jsonb) ? ${userId}
+  return sql`(${taskRowNamesUserSql(userId, task)}
     ${watcher}
     OR COALESCE((SELECT true FROM ${taskAssignees} named_assignee
       WHERE named_assignee.task_id = ${task.id} AND named_assignee.user_id = ${userId} LIMIT 1), false))`;
+}
+
+/** The part of `taskNamesUserSql` the task's own row answers: assignee, creator or named viewer. Never NULL. */
+function taskRowNamesUserSql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {
+  return sql`COALESCE(${task.assigneeId} = ${userId}, false)
+    OR COALESCE(${task.createdBy} = ${userId}, false)
+    OR coalesce(${task.metadata}->'visible_user_ids', '[]'::jsonb) ? ${userId}`;
+}
+
+/**
+ * The projects of the live tasks of `orgId` that name `userId`, each once and
+ * never NULL: assignee, co-assignee, creator or named viewer, as
+ * `taskNamesUserSql` without watchers. It says nothing about the project
+ * itself, which may be deleted. For a list of projects read by a guest
+ * (`visibleListedProjectSql`): one read of the workspace's
+ * tasks, whatever the number of projects.
+ */
+export function namedTaskProjectIdsSql(userId: string, orgId: string): SQL {
+  return sql`SELECT DISTINCT named_task.project_id FROM ${tasks} named_task
+    WHERE named_task.org_id = ${orgId}
+      AND named_task.is_deleted = false
+      AND named_task.project_id IS NOT NULL
+      AND (${taskRowNamesUserSql(userId, taskAliasColumns('named_task'))}
+        OR named_task.id IN (SELECT named_assignee.task_id FROM ${taskAssignees} named_assignee WHERE named_assignee.user_id = ${userId}))`;
 }
 
 function taskWatchedBySql(userId: string | SQLWrapper, task: TaskVisibilityColumns): SQL {

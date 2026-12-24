@@ -18,7 +18,7 @@ import { withMeetingChannels } from '../lib/meeting-link.js';
 import { calendarDayInZone, dueDaySql, getDayBoundaries, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { projectOrder } from '../lib/project-order.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { visibleListedProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -318,7 +318,7 @@ dashboardRoutes.get('/', async (c) => {
             eq(projects.is_archived, false),
             eq(projects.is_deleted, false),
             // A guest sees only connected projects (lib/project-visibility.ts).
-            visibleProjectSql(user.id),
+            visibleListedProjectSql(user.id, user.org_id),
           ))
           .orderBy(...projectOrder);
         if (myProjects.length > 0) widen();

@@ -23,7 +23,7 @@ import { projects, savedViews } from '@deft/db/schema';
 import { db } from './db.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { projectAliasColumns, visibleProjectSql } from './project-visibility.js';
+import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 
 const CONFIG_PROJECT_REFS = [
   sql`${savedViews.config}->>'projectId'`,
@@ -31,10 +31,10 @@ const CONFIG_PROJECT_REFS = [
 ];
 
 /** True unless `ref` names a project of the view's workspace that `userId` may not see, or a deleted one. Never NULL. */
-function configRefNotHiddenSql(userId: string, ref: SQL): SQL {
-  return sql`NOT COALESCE((SELECT saved_view_ref_project.is_deleted OR NOT ${visibleProjectSql(userId, projectAliasColumns('saved_view_ref_project'))}
+function configRefNotHiddenSql(userId: string, orgId: string, ref: SQL): SQL {
+  return sql`NOT COALESCE((SELECT saved_view_ref_project.is_deleted OR NOT ${visibleListedProjectSql(userId, orgId, projectAliasColumns('saved_view_ref_project'))}
     FROM ${projects} saved_view_ref_project
-    WHERE saved_view_ref_project.id = ${ref} AND saved_view_ref_project.org_id = ${savedViews.org_id}), false)`;
+    WHERE saved_view_ref_project.id = ${ref} AND saved_view_ref_project.org_id = ${orgId}), false)`;
 }
 
 /** The saved views of `orgId` that `userId` may see. Never NULL. */
@@ -43,12 +43,12 @@ export function visibleSavedViewSql(userId: string, orgId: string): SQL {
     ${savedViews.user_id} = ${userId}
     OR (${savedViews.is_shared} = true
       AND CASE WHEN ${savedViews.project_id} IS NULL
-        THEN ${fullWorkspaceViewSql(userId, savedViews.org_id)}
-        ELSE COALESCE((SELECT NOT saved_view_project.is_deleted AND ${visibleProjectSql(userId, projectAliasColumns('saved_view_project'))}
+        THEN ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
+        ELSE COALESCE((SELECT NOT saved_view_project.is_deleted AND ${visibleListedProjectSql(userId, orgId, projectAliasColumns('saved_view_project'))}
           FROM ${projects} saved_view_project
-          WHERE saved_view_project.id = ${savedViews.project_id} AND saved_view_project.org_id = ${savedViews.org_id}), false)
+          WHERE saved_view_project.id = ${savedViews.project_id} AND saved_view_project.org_id = ${orgId}), false)
       END
-      AND ${sql.join(CONFIG_PROJECT_REFS.map((ref) => configRefNotHiddenSql(userId, ref)), sql` AND `)})
+      AND ${sql.join(CONFIG_PROJECT_REFS.map((ref) => configRefNotHiddenSql(userId, orgId, ref)), sql` AND `)})
   ))`;
 }
 

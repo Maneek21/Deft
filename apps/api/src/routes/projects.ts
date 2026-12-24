@@ -16,7 +16,7 @@ import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/t
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
 import { projectOrder } from '../lib/project-order.js';
-import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
@@ -62,7 +62,7 @@ projectRoutes.get('/', async (c) => {
     const conditions = [
       eq(projects.org_id, user.org_id),
       // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
-      visibleProjectSql(user.id),
+      visibleListedProjectSql(user.id, user.org_id),
       eq(projects.is_deleted, false),
     ];
     if (!includeArchived) {

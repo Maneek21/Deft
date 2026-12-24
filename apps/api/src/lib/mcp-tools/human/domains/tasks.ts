@@ -9,7 +9,7 @@ import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
 import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
-import { projectAliasColumns, visibleProjectSql } from '../../../project-visibility.js';
+import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
 import { latestProjectUpdateText, latestProjectUpdateTexts } from '../../../project-updates.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../../../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../../../task-parent-projection.js';
@@ -220,7 +220,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
       AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
     GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
@@ -243,7 +243,7 @@ export async function humanResolveProject(args: { query?: string; limit?: number
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND p.is_archived = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
     ORDER BY p.updated_at DESC
     LIMIT 200
   `);
@@ -864,7 +864,7 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'), ctx.org_id)}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
-      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
+      AND ${hasSpecificProject ? visibleProjectSql(ctx.user_id, projectAliasColumns('p')) : visibleListedProjectSql(ctx.user_id, ctx.org_id, projectAliasColumns('p'))}
       AND ${projectWhere}
     GROUP BY p.id, p.name, p.prefix, p.updated_at, t.status
     ORDER BY p.updated_at DESC
