@@ -643,14 +643,16 @@ function createCollabServer(): CollabServer {
     return true;
   };
   /**
-   * Before anything is refused for want of `need()` bytes, documents nobody has open
-   * are stored and let go of, the longest empty first, until there is room or
-   * IDLE_WAIT_MS has passed. Null when there is nothing to wait for. Holds up
-   * only the caller: nothing here waits for a document somebody has open or writes to.
+   * Before anything is refused for want of `need()` bytes, or of a place for `places`
+   * more documents, documents nobody has open are stored and let go of, the longest
+   * empty first, until there is room or IDLE_WAIT_MS has passed. Null when there is
+   * nothing to wait for. Holds up only the caller: nothing here waits for a document
+   * somebody has open or writes to.
    */
-  function makeRoom(need: () => number): Promise<unknown> | null {
+  function makeRoom(need: () => number, places = 0): Promise<unknown> | null {
+    const short = () => docs.size + places > COLLAB_LIMITS.maxLoadedDocuments || overBudget(need);
     const idle = [...docs.values()].filter((other) => other.loaded && !other.unloading && other.connections === 0 && other.writers === 0);
-    if (idle.length === 0 || !overBudget(need)) return null;
+    if (idle.length === 0 || !short()) return null;
     idle.sort((a, b) => (a.emptySince ?? 0) - (b.emptySince ?? 0));
     return settledBy([(async () => {
       for (const other of idle) {
@@ -659,10 +661,12 @@ function createCollabServer(): CollabServer {
         const pendingStore = `onStoreDocument-${other.name}`;
         if (hocuspocus.debouncer.isDebounced(pendingStore)) await hocuspocus.debouncer.executeNow(pendingStore);
         await tryUnload(other);
-        if (!overBudget(need)) return;
+        if (!short()) return;
       }
     })()], Date.now() + IDLE_WAIT_MS);
   }
+  /** What the sheet takes once a write's prepared change is in it; 0 for a write without one. */
+  const preparedBytes = (i: WriteInput) => (i.prepared?.change.state.byteLength ?? 0) * SHEET_HEAP_FACTOR;
   /** What a frame asks for: what its document grows by, or a copy of the document where the check may need one (checkSize). */
   function frameNeed(slot: DocSlot, update: Uint8Array): number {
     let charge: number;
@@ -1340,7 +1344,7 @@ function createCollabServer(): CollabServer {
         // Only someone who may open the document learns that there is no room for it. Its size is read when nobody
         // has it open, and room is made; a slot made meanwhile is joined.
         const estimateBytes = docs.has(documentId) ? 0 : storedEstimate(await readStoredSize(documentId, ctx.orgId));
-        if (!entry.closed && !docs.has(documentId)) await makeRoom(() => estimateBytes + COLLAB_LIMITS.memoryBudgetBytes * GROWTH_ROOM);
+        if (!entry.closed && !docs.has(documentId)) await makeRoom(() => estimateBytes + COLLAB_LIMITS.memoryBudgetBytes * GROWTH_ROOM, 1);
         if (entry.closed) throw new CollabRefusal('unauthenticated');
         const full = destroying ? 'busy' : reserveConnection(entry, documentId, estimateBytes);
         if (full) throw new CollabRefusal(full);
@@ -1892,7 +1896,8 @@ function createCollabServer(): CollabServer {
         try {
           let written: Awaited<ReturnType<typeof changeInTx>>;
           try {
-            if (!i.prepared) await makeRoom(() => copyBytes(slot));
+            // A prepared change needs room for what it adds, or for the copy after all when the sheet has changed since.
+            await makeRoom(() => Math.max(copyBytes(slot), preparedBytes(i)));
             written = await db.transaction((tx) => changeInTx(tx, i, () => {
               if (overBudget(() => copyBytes(slot))) throw new DocumentWriteRefused('BUSY');
               // The scratch copy is a second copy of the document in memory while the write runs. A prepared change needs none.
@@ -2025,7 +2030,7 @@ function createCollabServer(): CollabServer {
       }
       // A cold write holds the document in memory while it runs, and what the write adds from when it is measured.
       let reserved = storedEstimate(await readStoredSize(i.documentId, i.orgId));
-      await makeRoom(() => reserved);
+      await makeRoom(() => Math.max(reserved, preparedBytes(i)));
       if (overBudget(() => reserved)) throw new DocumentWriteRefused('BUSY');
       coldReservedBytes += reserved;
       notePeak();

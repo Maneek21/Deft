@@ -201,6 +201,27 @@ test('an open sheet is sorted where a second copy of it has no room, and as it r
   }
 });
 
+test('a large file goes into a small sheet nobody has open, where a full one was just left', options, async () => {
+  const left = await make(full);
+  const small = await make();
+  const asha = await open(left);
+  for (let n = 0; n < 200 && collabStateForTest().loadedDocumentIds.length > 1; n += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(collabStateForTest().loadedDocumentIds, [left]);
+  const undo = setCollabLimitsForTest({ unloadAfterMs: 60_000, memoryBudgetBytes: Math.ceil(collabStateForTest().reservedBytes * 1.2) });
+  try {
+    asha.destroy();
+    for (let n = 0; n < 200 && collabStateForTest().heldDocuments > 0; n += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+    const csv = ['Item,One,Two,Three', ...Array.from({ length: 4_500 }, (_, n) => `Item ${n},${n * 7},${n % 13},${n * 3}`)].join('\r\n');
+    const res = await fx.request(fx.people.member, 'POST', `/api/documents/${small}/sheet/import-csv`, { csv, mode: 'replace' });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await stored(small)).populated_cell_count, 18_000);
+    assert.ok(!collabStateForTest().loadedDocumentIds.includes(left), 'the one nobody has open made room');
+  } finally {
+    undo();
+    asha.destroy();
+  }
+});
+
 test('someone without access is told so while others work on their files, and waits for nobody', options, async () => {
   const drive = await fx.insertDrive({ kind: 'private', name: 'Closed' });
   await fx.addDriveMember(drive, { user: fx.people.member }, 'edit');

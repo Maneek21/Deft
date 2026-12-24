@@ -299,7 +299,7 @@ export type CompareVersionsResult = {
 };
 
 export async function compareVersionsDetailed(i: {
-  orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
+  orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean; signal?: AbortSignal;
 }): Promise<CompareVersionsResult> {
   // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
   // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
@@ -386,7 +386,7 @@ export async function compareVersionsDetailed(i: {
 
       const lastSheet = endSheet;
       return async () => {
-        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs }));
+        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs }), i.signal);
         const fullDiff = diffSheetSnapshots(startSheet, lastSheet, {
           fromComputed: await valuesOf(startSheet),
           toComputed: await valuesOf(lastSheet),

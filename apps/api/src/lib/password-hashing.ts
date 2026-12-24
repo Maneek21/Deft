@@ -100,8 +100,11 @@ function run(request: Request): Promise<string | boolean> {
   });
 }
 
+/** Whether one more password would be refused now. */
+export const passwordLineFull = () => waiting.length >= MAX_WAITING_PASSWORDS;
+
 function runPassword(request: Request) {
-  if (waiting.length >= MAX_WAITING_PASSWORDS) return Promise.reject(new PasswordsBusyError());
+  if (passwordLineFull()) return Promise.reject(new PasswordsBusyError());
   return run(request);
 }
 

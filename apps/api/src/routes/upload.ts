@@ -113,7 +113,7 @@ async function receiveFile(c: Context, declaredBytes: number | null): Promise<Re
           // The form is a little longer than its file. Without a declared length, room for the largest file is held.
           const stored = await writeDriveFileStream(storageKey, streamOf(checked()), {
             atMost: MAX_ATTACHMENT_BYTES,
-            reserve: Math.min(declaredBytes || MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES),
+            reserve: Math.min(declaredBytes ?? MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES),
           }, c.req.raw.signal);
           found = { ...file, originalName, storageKey, stored, isText: text.isText() };
         } catch (error) {
@@ -161,8 +161,8 @@ uploadRoutes.post(
       return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
     }
     // A length counts only when it is what ends the body. Without one the bytes are counted as they arrive.
-    const declaredBytes = c.req.header('Transfer-Encoding') === undefined && c.req.header('Content-Length') !== undefined
-      ? parseInt(c.req.header('Content-Length') || '0', 10) : null;
+    const length = c.req.header('Content-Length') ?? '';
+    const declaredBytes = c.req.header('Transfer-Encoding') === undefined && /^\d+$/.test(length) ? Number(length) : null;
     if (declaredBytes !== null && declaredBytes > UPLOAD_MAX_BODY_BYTES) throw new UploadFormTooLargeError();
     const target = uploadTarget(c);
     if (target instanceof Response) return target;

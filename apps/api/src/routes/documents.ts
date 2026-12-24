@@ -149,6 +149,7 @@ import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
+import { SheetJobRefusal } from '../lib/sheet-jobs.js';
 import { finishedValues } from '../lib/sheet-values.js';
 import { contentDispositionAttachment } from '../lib/impex-image.js';
 import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCsvAsNewSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
@@ -299,7 +300,7 @@ function failed(c: Context, error: unknown, what: string) {
   if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
   if (error instanceof DocumentRefusal) return c.json({ error: error.message, code: error.code }, error.status);
   if (error instanceof ExportSessionRevokedError) return c.json({ error: error.message, code: error.code }, error.status);
-  if (error instanceof ImportWorkerError) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ImportWorkerError || error instanceof SheetJobRefusal) return c.json({ error: error.message, code: error.code }, error.status);
   if (error instanceof ImpexBusyError) {
     c.header('Retry-After', String(error.retryAfterSeconds));
     return c.json({ error: error.message, code: error.code }, error.status);
@@ -1092,6 +1093,7 @@ documentRoutes.get('/:id/compare', async (c) => {
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
     const result = await compareVersionsDetailed({
       orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
+      signal: c.req.raw.signal,
     });
     // A sheet may have been calculated since the check.
     if (result.sheetDiff) await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });

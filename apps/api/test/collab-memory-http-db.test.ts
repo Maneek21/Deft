@@ -283,6 +283,22 @@ test('documents nobody has open make room for one that is opened and for a write
   assert.ok((await storedText(wanted)).endsWith('written'));
 });
 
+test('with as many documents loaded as may be, one nobody has open gives its place to the one that is opened', { skip }, async (t) => {
+  await empty();
+  t.after(setCollabLimitsForTest({ maxLoadedDocuments: 2, unloadAfterMs: 60_000 }));
+  const [left, kept, wanted, refused] = await Promise.all(Array.from({ length: 4 }, () => insert(100))) as [string, string, string, string];
+  const leaving = await open(t, left);
+  leaving.typeText('left behind');
+  await settled(leaving);
+  leaving.destroy();
+  await pollUntil(() => state().heldDocuments === 0, 'nobody holds it');
+  await open(t, kept);
+  await open(t, wanted);
+  assert.deepEqual([...state().loadedDocumentIds].sort(), [kept, wanted].sort());
+  assert.ok((await storedText(left)).includes('left behind'));
+  assert.equal((await outcomeOf(t, refused)).outcome, 4429, 'both places are in use');
+});
+
 test('a write to a document nobody has open counts what it adds', { skip }, async (t) => {
   await empty();
   t.after(setCollabLimitsForTest({ memoryBudgetBytes: 3 * MB }));

@@ -38,13 +38,15 @@ test('sign-in, reset, change and invitation say try again while the line is full
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: invite, password: 'Another-made-up-1' }),
   });
   assert.deepEqual({ status: accepted.status, body: await accepted.json() }, busy);
-  const refused = { status: 401, body: { error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } };
-  assert.deepEqual(await login(`nobody-${world.s}@test.local`), refused, 'an unknown address, as always');
+  const nobody = () => login(`nobody-${world.s}@test.local`);
+  assert.deepEqual(await nobody(), busy, 'an unknown address, like any other');
 
   await stopPasswordHashing();
   await Promise.all(held);
   _setPasswordWorkerForTest();
+  const refused = { status: 401, body: { error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } };
   assert.equal((await login(world.address('member'))).status, 200, 'the old password still works');
+  assert.deepEqual(await nobody(), refused);
   assert.deepEqual(await login(world.address('member'), 'wrong-password'), refused);
   assert.equal((await change()).body.code, 'INVALID_PASSWORD');
 });

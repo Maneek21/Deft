@@ -1,6 +1,6 @@
 import { renamePersonalAgents } from '../lib/personal-agents.js';
 import { isDatabaseFailure } from '../lib/database-connection-errors.js';
-import { comparePassword, hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
+import { comparePassword, hashPassword, passwordLineFull, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -297,6 +297,8 @@ authRoutes.post('/login', async (c) => {
   const { account: user } = await findAccountByEmail(db, email);
   // An agent or system account never signs in: the answer an unknown account gets.
   if (!user || !user.password_hash || !canSignIn(user.kind)) {
+    // While the line is full, every address gets the same answer.
+    if (passwordLineFull()) return c.json(PASSWORDS_BUSY, 429);
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
 
