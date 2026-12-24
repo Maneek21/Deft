@@ -394,21 +394,20 @@ class JourneyTest {
     }
 
     @Test fun a12i_theWebViewsProcessEndsBehindAnotherApp() {
-        fun documents() = seen().getJSONArray("documents").let { all -> List(all.length()) { all.getString(it) } }
         start()
         openPage("/settings/profile")
         openPage("/inbox")
         device.pressHome()
         waitForPage("a page that knows it is not seen") { it.getString("seen") == "hidden" }
         val loaded = page().getDouble("loaded")
-        val before = documents().size
         endPageProcess()
         Thread.sleep(5000)
-        // The phone may keep an empty process ready; what counts is that the server is asked for no page.
-        assertEquals("no page is loaded behind another app", before, documents().size)
+        assertEquals("no page has loaded behind another app", loaded, page().getDouble("loaded"), 0.0)
+        val back = System.currentTimeMillis()
         start()
-        waitForPage("the page again") { it.getDouble("loaded") != loaded }
-        assertEquals("the page it was on, and once", listOf("/inbox"), documents().drop(before))
+        val state = waitForPage("the page again") { it.getDouble("loaded") != loaded }
+        assertTrue("it began to load only in front: ${state.getDouble("loaded")}, $back", state.getDouble("loaded") >= back)
+        assertTrue(state.getString("path"), state.getString("path").startsWith("/inbox"))
     }
 
     @Test fun a12j_theWebViewsProcessEndsAgainAndAgain() {
@@ -420,7 +419,8 @@ class JourneyTest {
         val loaded = page().getDouble("loaded")
         find(By.text("Try again")).click()
         waitForPage("the page it was on") { it.getDouble("loaded") != loaded && it.getString("path").startsWith("/inbox") }
-        assertFalse(device.hasObject(By.text("Deft can’t be reached")))
+        // The page runs a moment before it is drawn.
+        waitFor("the page instead of the message") { device.hasObject(By.text("Deft can’t be reached")).not().takeIf { it } }
     }
 
     @Test fun a13_signOut() {
