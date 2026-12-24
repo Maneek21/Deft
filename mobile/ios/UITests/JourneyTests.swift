@@ -174,7 +174,7 @@ final class JourneyTests: XCTestCase {
         Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
         app.activate()
         find(app.webViews.buttons["Open navigation"], 30).tap()
-        find(app.webViews.buttons["More options"]).tap()
+        find(text(app.webViews.firstMatch, "More options")).tap() // To iOS it is a pop-up button, not a button.
         find(text(app.webViews.firstMatch, "Log out")).tap()
         waitForPage("sign-in page, no subscription") {
             self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil

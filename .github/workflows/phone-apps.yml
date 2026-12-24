@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: phone-apps-${{ github.run_id }}
-  cancel-in-progress: false
+  group: phone-apps-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   # Made-up values: with them the debug build runs against mobile/testing instead of Apple, Google and a real relay.
