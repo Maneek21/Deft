@@ -299,10 +299,14 @@ class Work extends Budget {
   /** Live text of an element that was used again which belongs to the block it was before. */
   readonly strays = new Map<number, Array<{ clock: number; len: number }>>();
   readonly settled = new Set<Block>();
-  /** Copies whose sender still had them and replaced them now, and text that was moved out of such copies before. */
+  /** Copies whose sender still had them and replaced them now, and where text of such copies is because it was moved. */
   readonly bases = new Set<Block>();
-  readonly movedBefore: Run[] = [];
+  readonly movedBefore: Array<{ owner: Block; id: Id; len: number; isMoved: boolean }> = [];
   readonly undone = new Set<Block>();
+  /** Text blocks in which text is back that others had deleted, or moved behind them, since it isn't known which. */
+  readonly returned = new Set<Block>();
+  /** The live blocks that got their id in this frame, by it; null for an id that more than one got. */
+  made = new Map<string, Y.XmlElement | null>();
   readonly deletes: Array<{ id: Id; len: number }> = [];
   readonly moves: Move[] = [];
   readonly children: Run[] = [];
@@ -333,18 +337,21 @@ export class ReplacedBlocks {
   /** By Yjs client, from which clock on who wrote its content. */
   private authors = new Map<number, Array<{ clock: number; len: number; author: Author }>>();
   private authorCount = 0;
+  /** Text of a joined block that its page, which didn't know, has in a block of its own. */
+  private joined: Array<{ id: Id; len: number }> = [];
   /** Who sent what Yjs holds back, by Yjs client; '' when it was more than one person. */
   private readonly heldBack = new Map<number, string>();
   private frames = 0;
   /** The Yjs client moved text is written as; 0 until it is needed. */
   private client = 0;
+  private readonly ownClients = new Set<number>();
 
   /** `isTaken` tells whether a Yjs client id is in use outside the document's content. */
   constructor(private readonly doc: Y.Doc, private readonly fragment: Y.XmlFragment, private readonly isTaken: (client: number) => boolean = () => false) {}
 
   /** An estimate of the memory this takes. */
   get bytes(): number {
-    return this.rootBytes + this.deletedBytes + this.authorCount * AUTHOR_BYTES;
+    return this.rootBytes + this.deletedBytes + (this.authorCount + this.joined.length) * AUTHOR_BYTES;
   }
 
   // -------------------------------------------------------------------------
@@ -537,7 +544,7 @@ export class ReplacedBlocks {
     this.roots = new Map();
     this.rootBytes = 0;
     this.deleted = new RunIndex();
-    [this.deletedRuns, this.deletedBytes] = [[], 0];
+    [this.deletedRuns, this.deletedBytes, this.joined] = [[], 0, []];
   }
 
   /** The client id is chosen when something is first written, and again when anybody else has used it. */
@@ -545,7 +552,7 @@ export class ReplacedBlocks {
     // Mostly below the ids of pages, so that Yjs puts moved text before what its typist goes on to type at the same place.
     while (this.client === 0) {
       const client = randomInt(1, 2 ** 28);
-      if (!this.doc.store.clients.has(client) && !this.isTaken(client)) this.client = client;
+      if (!this.doc.store.clients.has(client) && !this.isTaken(client)) this.ownClients.add(this.client = client);
     }
     return this.client;
   }
@@ -616,16 +623,21 @@ export class ReplacedBlocks {
     this.takeIn(work);
     this.passOnDeletions(work);
     for (const block of gone) if (block.reused) this.findStrays(work, block);
-    const made = this.newBlocks(work);
+    const made = work.made = this.newBlocks(work);
     if (!frame.sender.whole) this.findOthers(work, made);
     for (const [id, element] of made) if (element) this.settle(work, element, id);
     // Its page took the old block away otherwise, or its text into another one: then it goes from where it was moved to.
-    for (const run of work.movedBefore) if (!work.bases.has(run.owner!)) this.deleteMoved(work, run);
+    for (const { owner, id, len, isMoved } of work.movedBefore) {
+      if (work.bases.has(owner)) continue;
+      if (isMoved) this.planDelete(work, id, len);
+      // Somebody else had joined it to another block: there it stays, but goes nowhere else from there.
+      else if (this.joined.length < 1_000) this.joined.push({ id, len });
+    }
     if (frame.joining && gone.length === 1 && work.settled.size === 0) this.join(work, gone[0]!, frame.joining);
     const kept = new Set(gone.filter((root) => [...blocksOf(root)].some((block) => work.settled.has(block))));
     this.forget(gone.filter((root) => !kept.has(root)));
     for (const root of kept) this.keepChildren(work, root);
-    this.placeArrived(work, made);
+    this.placeArrived(work);
     this.evict();
     return true;
   }
@@ -901,24 +913,19 @@ export class ReplacedBlocks {
             work.spend(1);
             if (!run.live || work.isFresh(run) || !isContent(run)) continue;
             const isHad = stillHasIt(run.owner!);
-            if (!isHad && (run.frame === 0 || work.frame.sender.whole)) continue;
+            if (!isHad && work.frame.sender.whole) continue;
             for (const part of this.cut(index, client, Math.max(clock, run.clock), Math.min(clock + len, run.clock + run.len))) {
-              if (!isHad) {
-                work.movedBefore.push(part);
-                continue;
+              if (isHad) part.live = false;
+              for (const { id, len: count } of this.trace(part.link, part.len, null, work)) {
+                if (!id) continue;
+                if (isHad) this.planDelete(work, id, count);
+                else work.movedBefore.push({ owner: run.owner!, id, len: count, isMoved: part.frame > 0 || this.ownClients.has(id.client) });
               }
-              this.deleteMoved(work, part);
             }
           }
         }
       }
     }
-  }
-
-  /** Plans to delete what `run` of a copy is now. */
-  private deleteMoved(work: Work, run: Run): void {
-    run.live = false;
-    for (const { id, len } of this.trace(run.link, run.len, null, work)) if (id) this.planDelete(work, id, len);
   }
 
   private planDelete(work: Work, id: Id, len: number): void {
@@ -935,10 +942,10 @@ export class ReplacedBlocks {
   }
 
   /** Plans to put what arrived for replaced blocks into the blocks that took their place. */
-  private placeArrived(work: Work, made: ReadonlyMap<string, unknown>): void {
+  private placeArrived(work: Work): void {
     if (work.arrived.length === 0) return;
     // Text that comes with a replaced block's end is that block's, joined or cut and pasted: the block itself is still there.
-    const { sender, deletes } = work.frame;
+    const { made, frame: { sender, deletes } } = work;
     if (!sender.whole && deletes.size > 0) {
       work.spend(this.blocks.size);
       for (const block of this.blocks.values()) if (block.kind === 'text' && block.next && !made.has(block.blockId ?? '') && !work.settled.has(block) && holds(deletes, block.id)) return;
@@ -955,7 +962,6 @@ export class ReplacedBlocks {
   // -------------------------------------------------------------------------
   // Replacements
 
-  /** The live blocks that got their id in this frame, by it; null for an id that more than one got. */
   private newBlocks({ frame }: Work): Map<string, Y.XmlElement | null> {
     const blocks = new Map<string, Y.XmlElement | null>();
     for (const { id, content } of frame.structs) {
@@ -1144,6 +1150,7 @@ export class ReplacedBlocks {
     // What its sender went on to type in the same update came after the copy was made.
     const first = now.parts.filter((part) => part.first);
     const copied = had.blind ? null : had.text === now.text ? now.parts : had.text === first.map(({ at, len }) => now.text.slice(at, at + len)).join('') ? first : null;
+    if (!copied && known.some((run) => !run.live && !work.isFresh(run))) work.returned.add(old);
     /** Where the parts of it are in `old`; `id` null when somebody deleted them, `run` when they only came with this frame. */
     const parts: Array<Part & { id: Id | null; run: Run | null }> = [];
     let text = '';
@@ -1173,6 +1180,7 @@ export class ReplacedBlocks {
         }
       }
     }
+    for (const { id, len } of this.joined) for (const run of this.cut(own, id.client, id.clock, id.clock + len)) if (run.owner === old) run.known = true;
     this.planMoves(work, old, element, (run) => run.live && !run.known && !run.link);
   }
 
@@ -1254,11 +1262,16 @@ export class ReplacedBlocks {
     const undone = blocks.find((block) => work.undone.has(block)) ?? null;
     for (const box of blocks) {
       if (box.kind !== 'box' || (box.parent && !holds(deletes, box.id))) continue;
+      // What was cut off a block whose text is all back is there already.
+      let isBack = false;
       for (const run of runsOf(box)) {
         work.spend(1);
         if (!run.live || !run.block) continue;
+        const isUnknown = !holds(deletes, run);
+        if (!isUnknown) isBack = [...blocksOf(run.block)].some((block) => work.returned.has(block));
+        if (isUnknown && isBack) continue;
         const isOthers = undone !== null && run.author !== null && !isSame(run.author, undone.by) && ![...blocksOf(run.block)].some((block) => work.settled.has(block));
-        if (!holds(deletes, run) || isOthers) this.planChild(work, run);
+        if (isUnknown || isOthers) this.planChild(work, run);
       }
     }
   }
@@ -1530,7 +1543,7 @@ export class ReplacedBlocks {
     const child = run.block!;
     /** Whether the document has the block already, as its sender didn't know. */
     const isElsewhere = (block: Block) => block.next !== null || (block.blockId !== null
-      && (this.byId.get(block.blockId) ?? []).some((one) => one !== block && this.holderOf(one)?.getAttribute('id') === block.blockId));
+      && (work.made.has(block.blockId) || (this.byId.get(block.blockId) ?? []).some((one) => one !== block && this.holderOf(one)?.getAttribute('id') === block.blockId)));
     for (let beside: unknown = next; beside instanceof Y.XmlElement; beside = beside.parent) {
       const parent = beside.parent as Parent;
       const index = lengthBefore(beside._item!) + (behind ? 1 : 0);

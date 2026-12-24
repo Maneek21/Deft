@@ -5,9 +5,9 @@
 // is lost. The server then asks for what it doesn't have, and the page's
 // answer is one change with everything it ever saw deleted, which doesn't
 // tell what the page knew when it replaced a block. So the page keeps its
-// latest changes as it made them, and sends those again that the server
-// doesn't have, right before it answers. A change the server had already
-// does nothing there.
+// latest changes as it made them, and when a block was replaced or taken away
+// in those that the server doesn't have, sends them again right before it
+// answers. A change the server had already does nothing there.
 //
 // What it had seen: the editor may use the element of one block for another
 // block, and then only this tells whether somebody typed in it as the one or
@@ -32,23 +32,34 @@ export type OwnChanges = {
   seen(): Uint8Array;
   /** It has heard from the server again. */
   back(): void;
-  /** The page's changes that a server with the state vector `has` lacks, in order; none when they aren't all kept. */
+  /**
+   * The page's changes that a server with the state vector `has` lacks, in order, when a block was replaced or taken
+   * away in them; none otherwise, or when they aren't all kept. Those between two such changes are one.
+   */
   missing(has: Uint8Array): Uint8Array[];
   destroy(): void;
 };
 
 /** Follows `ydoc`. `isRemote` tells the origins of changes that came from the server. `tellSeen` is called when the server should know. */
 export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boolean, tellSeen: () => void): OwnChanges {
-  let kept: Array<{ update: Uint8Array; client: number; from: number; to: number }> = [];
+  let kept: Array<{ update: Uint8Array; client: number; from: number; to: number; replaces: boolean }> = [];
+  let replaces = false;
   let bytes = 0;
   /** What the page had seen when its connection went. */
   let atLeave: Uint8Array | null = null;
 
   const onTransaction = (transaction: Y.Transaction) => {
+    replaces = false;
+    // Yjs forgets right after this what a deleted item was.
+    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
+      const type = (struct as { content?: { type?: { nodeName?: string } } }).content?.type;
+      if (type?.nodeName) replaces = true;
+    });
     for (const [type, keys] of transaction.changed as Map<Y.AbstractType<unknown>, Set<string | null>>) {
       const id = keys.has('id') ? type._map.get('id') : undefined;
       // Another id in place of the one it had, or none.
       if (id && (id.deleted || id.left)) {
+        replaces = true;
         tellSeen();
         return;
       }
@@ -57,7 +68,7 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
   const onUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
     if (isRemote(origin)) return;
     const client = ydoc.clientID;
-    kept.push({ update, client, from: transaction.beforeState.get(client) ?? 0, to: transaction.afterState.get(client) ?? 0 });
+    kept.push({ update, client, from: transaction.beforeState.get(client) ?? 0, to: transaction.afterState.get(client) ?? 0, replaces });
     bytes += update.byteLength;
     if (kept.length <= KEPT_CHANGES && bytes <= KEPT_BYTES) return;
     // A quarter at once.
@@ -78,7 +89,14 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
       const missing = kept.slice(last + 1);
       const first = missing.find(({ from, to }) => to > from);
       if (last < 0 && first && first.from > (clocks.get(first.client) ?? 0)) return [];
-      return missing.map(({ update }) => update);
+      if (!missing.some((one) => one.replaces)) return [];
+      // What lies between two such changes goes as one.
+      const parts: Array<{ updates: Uint8Array[]; replaces: boolean }> = [];
+      for (const { update, replaces: isAlone } of missing) {
+        const last = parts.at(-1);
+        if (last && !isAlone && !last.replaces) last.updates.push(update); else parts.push({ updates: [update], replaces: isAlone });
+      }
+      return parts.map(({ updates }) => (updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates)));
     },
     destroy() {
       ydoc.off('afterTransaction', onTransaction);

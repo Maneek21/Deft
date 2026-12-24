@@ -164,6 +164,8 @@ export function quiet(seed: number, repaired: boolean, verbose = false): { saved
         const side = chance(50) ? 'before' : 'behind';
         const how = (['merged', 'queued', 'synced', 'reopened'] as const)[below(4)]!;
         if (verbose) log.push(`${away.mark} leaves, ${how}`);
+        // What they take back from here on is in their own blocks.
+        for (const person of doc.people) yUndoPluginKey.getState(person.editor.state)!.undoManager.clear();
         away.away();
         for (let left = 1 + below(5); left > 0; left -= 1) {
           if (chance(50)) act(away, side);

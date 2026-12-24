@@ -589,6 +589,16 @@ export const cases: Case[] = [
     },
   ]),
   {
+    name: 'an item cut in two before the server started again is there once when the whole list changes', blocks: [three(), paragraph('p2', 'End.')],
+    act(ana, ben, restart) { ana.away(); ben.at('i2', 1).enter(); restart(); changeKind(ana, 'i1', 'orderedList'); ana.back('queued'); },
+    expect: 'orderedList>paragraph One\norderedList>paragraph Two\norderedList>paragraph Three\nparagraph End.',
+  },
+  {
+    name: 'an item cut in two stays cut when the whole list changes', blocks: [three(), paragraph('p2', 'End.')],
+    act(ana, ben) { ana.away(); ben.at('i2', 1).enter(); changeKind(ana, 'i1', 'orderedList'); ana.back('queued'); },
+    expect: 'orderedList>paragraph One\norderedList>paragraph T\norderedList>paragraph wo\norderedList>paragraph Three\nparagraph End.',
+  },
+  {
     name: 'a letter that a deleted block ended with, typed in another one, brings nothing along', blocks: [paragraph('p1', 'Alpha'), paragraph('p2', 'Bet')],
     act(ana, ben) { ben.at('p1', 5).type('!'); ana.editor.commands.deleteRange({ from: 0, to: 8 }); ana.at('p2', 3).type('a'); ben.at('p2', 4).type('!'); },
     expect: 'paragraph Beta!',

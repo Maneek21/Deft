@@ -313,11 +313,12 @@ export function openShared(
           if (room.own) {
             tell();
             for (const update of room.own.missing(Y.encodeStateVector(server))) receive(update, ydoc);
+            // The server's request comes before what the page misses.
+            receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
           }
           Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(ydoc)), server);
           room.own?.back();
-          if (room.own) tell();
-          receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
+          if (room.own) tell(); else receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
           catchUp(room);
           return person;
         }
