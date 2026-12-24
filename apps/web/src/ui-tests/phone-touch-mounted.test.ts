@@ -196,6 +196,33 @@ test('the title of a document stays a title on a phone turned sideways', async (
   assert.equal(await page.getByLabel('Title').evaluate((el: Element) => getComputedStyle(el).fontSize), '32px');
 });
 
+test('a field that is larger on purpose keeps its size on a phone, and every other one has 16 px there', async (t) => {
+  const FIELDS = `<div id="fields" style="font-size:14px"><input class="deft-input"><textarea class="deft-input"></textarea><select class="deft-input"></select>
+    <div class="ProseMirror" contenteditable="true"></div><textarea class="deft-doc-title"></textarea><input class="deft-place-title"><input class="deft-input text-[18px]"></div>`;
+  const sizes = (root: any) => root.locator('#fields > *').evaluateAll((all: Element[]) => all.map((el) => Number.parseFloat(getComputedStyle(el).fontSize)));
+  const small = (px: number) => [px, px, px, px];
+  // The name of a document, the name of a channel while it is renamed, the emoji of a status.
+  const [upright, wide] = [[26, 20, 18], [32, 23, 18]];
+  for (const [width, height, touch, expected] of [
+    [390, 844, true, [...small(16), ...upright]], [667, 375, true, [...small(16), ...upright]],
+    [844, 390, true, [...small(16), ...wide]], [956, 440, true, [...small(16), ...wide]],
+    [1024, 768, true, [...small(14), ...wide]], [768, 1024, true, [...small(14), ...wide]],
+    [844, 390, false, [...small(14), ...wide]], [1440, 900, false, [...small(14), ...wide]],
+  ] as const) {
+    const page = await open(t, 'rules', RULES, { viewport: { width, height }, ...(touch ? { isMobile: true, hasTouch: true } : {}) });
+    await page.evaluate((html: string) => document.body.insertAdjacentHTML('beforeend', html), FIELDS);
+    assert.deepEqual(await sizes(page), expected, `${width}x${height}, ${touch ? 'touch' : 'mouse'}`);
+    if (width !== 844 || !touch) continue;
+    // A screen may be a part of a pixel wider than 767 px.
+    await page.evaluate(([html, styles]: [string, string]) => {
+      const frame = Object.assign(document.createElement('iframe'), { srcdoc: `<!doctype html><style>${styles}</style>${html}` });
+      frame.style.cssText = 'width:767.5px;height:375px;border:0';
+      return new Promise((done) => { frame.onload = () => done(null); document.body.append(frame); });
+    }, [FIELDS, css]);
+    assert.deepEqual(await sizes(page.frameLocator('iframe')), expected, '767.5 px wide');
+  }
+});
+
 test('Personal AI connections: only the page scrolls, never the app with its bar', async (t) => {
   const token = { id: 't1', name: 'My laptop', token_prefix: 'deft_abc', scopes: ['read:workspace'], last_used_at: null, created_at: '2026-12-01T00:00:00Z', recent_actions: [] };
   // Low, so that the search field is under the edge, as it is below an open list of setup steps.
