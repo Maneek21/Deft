@@ -13,6 +13,7 @@ export async function setup({ api }) {
   made.film = await sheet(shared, 'Stalls for the autumn fair', LIST);
   made.words = await sheet(shared, 'Welcome signs', LIST);
   made.typed = await sheet(shared, 'Banners', LIST);
+  made.edited = await sheet(shared, 'Posters', LIST);
   made.days = await sheet(shared, 'Days', wide);
   made.closed = await sheet(await drive('For comments', 'comment'), 'Final list', LIST);
   for (const theme of ['light', 'dark']) {
@@ -176,20 +177,35 @@ export async function run({ open, photo, video, step, check, until, api, expect 
 
     // Somebody else makes the column a pick-list while a word is typed in it.
     const [one, two] = await Promise.all(['member', 'member2'].map((person) => open(person, { theme })));
-    for (const each of [one, two]) await ready(each, made.typed);
     const column = theme === 'light' ? 'B' : 'C';
-    await cell(one, `${column}3`).click();
-    const word = await inputMethod(one);
-    await word.compose('ㅎ', '하', '한');
-    await two.getByRole('button', { name: new RegExp(`^Column ${column} .*menu$`) }).click();
-    await two.getByLabel('Format').selectOption('select');
-    await two.getByPlaceholder('Add option…').fill('Ready');
-    await two.getByPlaceholder('Add option…').press('Enter');
-    await check(`The cell says that the text was not saved, and is not stuck, ${theme}`, async () => {
-      await one.getByText('This column is a pick-list now, so your text was not saved: “한”').waitFor();
-      await shows(one, `${column}3`, theme === 'light' ? '1' : '');
-    });
+    const before = theme === 'light' ? '1' : '';
+    const makePickList = async (id, type) => {
+      for (const each of [one, two]) await ready(each, id);
+      await cell(one, `${column}3`).click();
+      await type();
+      await two.getByRole('button', { name: new RegExp(`^Column ${column} .*menu$`) }).click();
+      await two.getByLabel('Format').selectOption('select');
+      await two.getByPlaceholder('Add option…').fill('Ready');
+      await two.getByPlaceholder('Add option…').press('Enter');
+    };
+    const quoted = async (words) => {
+      await one.getByText(`This column is a pick-list now, so your text was not saved: “${words}”`).waitFor();
+      await shows(one, `${column}3`, before);
+      if (await one.getByText('so your text was not saved').count() !== 1) throw new Error('More than one message');
+      return await one.getByLabel('Pick-list value').count() === 0;
+    };
+    await makePickList(made.typed, async () => (await inputMethod(one)).compose('ㅎ', '하', '한'));
+    await check(`The cell says that the text was not saved, and is not stuck, ${theme}`, () => quoted('한'));
     await photo(one, 'The column became a pick-list while a word was typed');
+
+    // The same with the cell open in its input, and in the formula bar.
+    const inBar = theme === 'dark';
+    await makePickList(made.edited, async () => {
+      if (inBar) await one.getByLabel('Formula bar').click(); else await one.keyboard.press('F2');
+      await one.keyboard.type(' of 5');
+    });
+    await check(`Text typed ${inBar ? 'in the formula bar' : 'in the open cell'} is quoted in the same message, ${theme}`, () => quoted(`${before} of 5`));
+    await photo(one, `The column became a pick-list while ${inBar ? 'the formula bar was used' : 'its cell was open'}`);
 
     // The right to edit goes while a word is typed.
     const typist = await open('member', { theme });
