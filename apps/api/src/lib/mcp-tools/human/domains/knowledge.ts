@@ -9,7 +9,8 @@ import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
-import { calendarDayInZone, resolveViewerTimezone } from '../../../task-dates.js';
+import { timeZoneFacts } from '../../../calendar-local-time.js';
+import { calendarDayInZone, savedTimezone } from '../../../task-dates.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../../../people-visibility.js';
 import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../../../guest-org-memory.js';
 import {
@@ -370,9 +371,12 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
     teamSummaries = [];
   }
 
+  const timeZone = await savedTimezone({ userId: ctx.user_id, orgId: ctx.org_id });
   return textResult({
     generated_at: new Date().toISOString(),
-    date: calendarDayInZone(await resolveViewerTimezone({ userId: ctx.user_id, orgId: ctx.org_id })),
+    // Today where the person is, and the zone the calendar tools read a time without an offset in.
+    date: calendarDayInZone(timeZone.time_zone),
+    ...timeZoneFacts(timeZone),
     org,
     user: { ...me, role: ctx.role },
     teammates,

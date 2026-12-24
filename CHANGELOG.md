@@ -10,6 +10,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
+- **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.

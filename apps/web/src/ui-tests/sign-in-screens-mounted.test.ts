@@ -205,6 +205,45 @@ test('L-121: running App actions is an action, with its own box, apart from read
   }
 });
 
+test('the access page names the workspace and the person, counts what can change, and follows a switch in another window', async () => {
+  const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
+  const scopes = ['read:tasks', 'read:wiki', 'write:tasks', 'write:messages'];
+  let now = { workspace: { id: 'org-1', name: 'Harbor Lane', logo_url: null as string | null }, person: { id: 'user-a', name: 'Ada' } };
+  const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), async (route, method) => {
+    if (route === '/api/oauth/authorize/preview') return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null },
+      ...now, has_other_workspaces: true, resource: 'http://127.0.0.1/mcp', scopes, available_scopes: scopes, scope_selection_mode: 'client-requested', profile: 'default' } };
+    if (route === '/api/oauth/authorize' && method === 'POST') {
+      now = { ...now, workspace: { id: 'org-2', name: 'North Pier', logo_url: null } };
+      return { status: 409, body: { error: 'You are now signed in to another workspace or account. Check the page and choose again.', code: 'SESSION_CHANGED' } };
+    }
+    return null;
+  }, appHtml({ theme: 'light', css }));
+  try {
+    const allow = f.tab.getByRole('button', { name: 'Allow access' });
+    await allow.waitFor();
+    await f.tab.getByText('Signed in as Ada').waitFor();
+    await f.tab.getByText(/more than one workspace\. This connects only Harbor Lane\./).waitFor();
+    const beside = () => allow.evaluate((button: Element) => document.getElementById(button.getAttribute('aria-describedby')!)!.textContent);
+    assert.equal(await beside(), 'This connects Helper to Harbor Lane as Ada.');
+
+    const changes = f.tab.getByRole('group', { name: 'Can change: 2' });
+    assert.equal(await changes.getByRole('checkbox').count(), 2);
+    assert.equal(await f.tab.getByRole('group', { name: 'Can only read: 2' }).getByRole('checkbox').count(), 2);
+    assert.equal(await f.tab.getByRole('checkbox', { checked: true }).count(), 4, 'what the app asked for');
+    await f.tab.getByRole('button', { name: 'Read only' }).click();
+    await f.tab.getByRole('group', { name: 'Can change: 0 of 2' }).waitFor();
+
+    await allow.click();
+    await f.tab.getByRole('alert').filter({ hasText: 'now signed in to another workspace' }).waitFor();
+    assert.equal(await beside(), 'This connects Helper to North Pier as Ada.');
+    assert.equal(await f.tab.getByText('Harbor Lane').count(), 0);
+    const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize')!.body as Record<string, string>;
+    assert.deepEqual([sent.shown_workspace_id, sent.shown_user_id, sent.scope], ['org-1', 'user-a', 'read:tasks read:wiki']);
+  } finally {
+    await f.close();
+  }
+});
+
 test('a permission the page has no words for still has a box, and counts as an action', async () => {
   const f = await openAccess({ scopes: ['read:tasks'], available_scopes: ['read:tasks', 'admin:later'], mode: 'client-requested' });
   try {
