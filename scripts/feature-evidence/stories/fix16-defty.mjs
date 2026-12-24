@@ -7,7 +7,8 @@ const BADGES = 'Order the name badges';
 const LONG = 'Collect the signed photo release forms from every exhibitor, helper and visiting speaker before the doors open on Saturday morning';
 const THREE = `Set the priority of ${BADGES} to p1, move it to In progress, then post a summary in #general`;
 const DUPLICATE = 'Duplicate Print the posters and move it to In progress';
-const NOWHERE = 'Set the priority of Print the posters to p1 and post a summary in #nowhere';
+const NOWHERE = 'Post a summary in #general and post a summary in #nowhere';
+const RENAME = 'Rename FAIR-1 to "Print the large posters" and create a task to notify support';
 const REMINDER = 'Remind me to post the announcement in #general tomorrow';
 const SEVERAL = `Move Print the posters and ${BADGES} to Done`;
 
@@ -19,7 +20,8 @@ const ANSWERS = [
   [SEVERAL, [{ name: 'bulk_update_tasks', arguments: { task_identifiers: ['FAIR-1', 'FAIR-2'], updates: { status: 'done' } } }]],
   [`Move ${BADGES} to In progress`, [review]],
   [DUPLICATE, [{ name: 'update_task_status', arguments: { task_identifier: 'FAIR-1', new_status: 'in_progress' } }]],
-  [NOWHERE, [{ name: 'set_priority', arguments: { task_identifier: 'FAIR-1', priority: 'p1' } }, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
+  [RENAME, [{ name: 'create_task', arguments: { title: 'Notify support', project_name: 'Autumn fair' } }]],
+  [NOWHERE, [{ name: 'post_message', arguments: { space_name: 'general', content: 'The badges are next.' } }, { name: 'post_message', arguments: { space_name: 'nowhere', content: 'The badges are next.' } }]],
   [REMINDER, [{ name: 'create_reminder', arguments: { content: 'Post the announcement in #general', remind_at: new Date(Date.now() + 86_400_000).toISOString() } }]],
   [`Comment on ${LONG}`, [{ name: 'comment_on_task', arguments: { task_identifier: 'FAIR-7', content: 'Leo has the last twelve forms.' } }]],
 ];
@@ -133,7 +135,13 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await nadia.getByText(/nowhere.* was not found/).last().waitFor();
     for (const words of ['This step is not on a card yet:', 'post a summary in #nowhere', 'Ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
   });
-  await photo(nadia, 'A refused step and its reason');
+  await photo(nadia, 'A refused step beside a card of its kind');
+  await ask(nadia, RENAME);
+  await check('The card of a new task does not answer for the new title of another', async () => {
+    await card(nadia).getByText(/^Defty wants to create a task/).waitFor();
+    for (const words of ['I may have missed this:', 'Rename FAIR-1 to "Print the large posters"', 'If there is no card for it, ask me for it again on its own.']) await nadia.getByText(words, { exact: true }).last().waitFor();
+  });
+  await photo(nadia, 'A new task beside a step on another one');
   await ask(nadia, REMINDER);
   await check('A reminder gets its card, and nothing is said about its words', async () => {
     await card(nadia).getByText(/^Defty wants to set a reminder/).waitFor();
