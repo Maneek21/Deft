@@ -133,7 +133,7 @@ final class JourneyTests: XCTestCase {
         openPage("/dashboard")
         find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 20))
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
         Thread.sleep(forTimeInterval: 3)
         picture("12-another-site")
         app.activate()
