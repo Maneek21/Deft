@@ -114,13 +114,13 @@ test.before(async () => {
 test.after(async () => { await browser?.close(); });
 
 /** `signedOut`: nobody is on the screen, so From has no "Me" to offer. */
-async function openPalette({ signedOut = false } = {}) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+async function openPalette({ signedOut = false, screen = { viewport: { width: 1280, height: 900 } } as object } = {}) {
+  const page = await browser.newPage(screen);
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   const { js, css } = await bundle();
-  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><style>${css}</style></head><body><div id="root"></div></body></html>`;
+  const html = `<!doctype html><html data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head><body><div id="root"></div></body></html>`;
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`)
     ? route.fulfill({ contentType: 'text/html', body: html })
     : route.abort());
@@ -350,5 +350,34 @@ test('ordinary colons search as before, and a failed suggestion says so', async 
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
+  }
+});
+
+test('by touch the search closes with a ×, and its field is 44 px to press; with a mouse the key ESC is there', async () => {
+  const touch = { isMobile: true, hasTouch: true };
+  for (const [screen, phone] of [[{ ...touch, viewport: { width: 390, height: 844 } }, true], [{ ...touch, viewport: { width: 844, height: 390 } }, true], [{ viewport: { width: 1280, height: 900 } }, false]] as const) {
+    const { page, errors, input } = await openPalette({ screen });
+    try {
+      const button = page.getByRole('button', { name: phone ? 'Close' : 'ESC', exact: true });
+      await button.waitFor();
+      assert.equal(await page.getByText('ESC', { exact: true }).isVisible(), !phone);
+      assert.equal(await button.locator('svg').isVisible(), phone);
+      const [field, close] = [(await input.boundingBox())!, (await button.boundingBox())!];
+      if (phone) {
+        assert.ok(field.height >= 44 && close.height >= 44 && close.width >= 44, `${field.height}, ${close.width} by ${close.height}`);
+        // A press at the upper edge of the field, away from the words.
+        await input.evaluate((el: HTMLElement) => el.blur());
+        await page.touchscreen.tap(field.x + field.width / 2, field.y + 3);
+        assert.ok(await input.evaluate((el: Element) => el === document.activeElement), 'the field takes the press');
+        await button.tap();
+      } else {
+        assert.ok(field.height < 24, `${field.height}`);
+        await button.click();
+      }
+      await input.waitFor({ state: 'detached' });
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
   }
 });

@@ -7,7 +7,7 @@ import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
   Search, Hash, CheckSquare, User, MessageSquare,
   Sun, Plus, Settings, Bot, Tag, CalendarDays,
-  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer, Palette,
+  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer, Palette, X,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
@@ -621,7 +621,7 @@ export function CommandPalette() {
             aria-controls={choosing ? FILTER_CHOICES_ID : undefined}
             aria-autocomplete="list"
             aria-activedescendant={choosing && choices.items[selectedIndex] ? filterChoiceId(selectedIndex) : undefined}
-            className="flex-1 bg-transparent text-[13px] outline-none"
+            className="flex-1 bg-transparent text-[13px] outline-none pointer-coarse:min-h-11 pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-2"
             style={{
               color: 'var(--on-surface)',
             }}
@@ -631,7 +631,7 @@ export function CommandPalette() {
             className="deft-control flex flex-shrink-0 items-center justify-center"
           >
             <kbd
-              className="deft-key px-1.5 py-0.5"
+              className="deft-key px-1.5 py-0.5 pointer-coarse:hidden"
               style={{
                 background: 'var(--surface-container-highest)',
                 color: 'var(--on-surface-variant)',
@@ -640,6 +640,8 @@ export function CommandPalette() {
             >
               ESC
             </kbd>
+            {/* A phone has no such key. */}
+            <span className="hidden pointer-coarse:block"><X size={16} aria-hidden="true" /><span className="sr-only">Close</span></span>
           </button>
         </div>
         {promptError && (
