@@ -107,7 +107,7 @@ async function read(path: string, requests: number): Promise<Cost> {
 
 const percentile = (values: number[], share: number) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * share) - 1]!.toFixed(2);
 
-for (const [name, path] of [['count', '/api/attention?lane=needs_you&limit=1'], ['approvals', '/api/agent/actions/pending']] as const) {
+for (const [name, path] of [['count', '/api/attention?lane=needs_you&limit=1&count_only=1'], ['approvals', '/api/agent/actions/pending']] as const) {
   test(`an idle half hour reads at least 80% less for the ${name} key`, async (t) => {
     if (unavailable) return t.skip(unavailable);
     assert.match(hook('use-inbox-count'), /LIVE_FALLBACK_MS = 90_000;/);

@@ -10,6 +10,7 @@ import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } fro
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
+import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -51,11 +52,15 @@ async function canSeeSpaceForCreatorRoute(space: { id: string; created_by: strin
  * the message it wrote; a scheduling that starts later finds no membership.
  * The cancel skips rows the send worker holds, so it never waits on the
  * worker while the worker waits on the membership row.
+ *
+ * With `allowed`, it is asked under the person's lock, which a change of their
+ * role takes too; when it says no, nothing is removed and the answer is null.
  */
-async function removeSpaceMember(orgId: string, spaceId: string, userId: string) {
-  const { removed, closedActions, documentLoss, stoppedWork } = await db.transaction(async (tx) => {
+async function removeSpaceMember(orgId: string, spaceId: string, userId: string, allowed?: (tx: Pick<typeof db, 'select'>) => Promise<boolean>) {
+  const done = await db.transaction(async (tx) => {
     // DFX2: the person's room-access lock first (lib/room-access-lock.ts).
     await lockRoomAccessChange(tx, orgId, userId);
+    if (allowed && !(await allowed(tx))) return null;
     const removed = await tx.delete(spaceMembers)
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
       .returning();
@@ -72,6 +77,8 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string)
     const documentLoss = removed.length ? { change, result: await applyAccessLossInTx(tx, change) } : null;
     return { removed, closedActions, documentLoss, stoppedWork };
   });
+  if (!done) return null;
+  const { removed, closedActions, documentLoss, stoppedWork } = done;
   // Receipts and attention items (never throws; the sweep repairs a failure).
   if (removed.length) await refreshDeliveryLines(orgId, { spaceId, userId });
   await finishLostRoomCancellations(orgId, closedActions);
@@ -715,7 +722,7 @@ spaceRoutes.post('/:id/members', async (c) => {
     // A guest may add only people they can already see; anyone else is
     // answered like an unknown id (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    const [targetMember] = await db.select({ id: users.id,
+    const [targetMember] = await db.select({ id: users.id, role: orgMembers.role,
         mayInvite: personalWorkAllowedSql({ kind: 'seat', orgId: user.org_id, actor: user.id, userId: users.id }),
       })
       .from(orgMembers)
@@ -749,10 +756,14 @@ spaceRoutes.post('/:id/members', async (c) => {
       return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     }
 
-    const [member] = await db.insert(spaceMembers).values({
-      space_id: spaceId,
-      user_id,
-    }).returning();
+    const member = await db.transaction(async (tx) => {
+      const [added] = await tx.insert(spaceMembers).values({
+        space_id: spaceId,
+        user_id,
+      }).returning();
+      if (targetMember.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
+      return added;
+    });
 
     // W2-LIFE-003: the added person's open screens show the room at once.
     emitSpaceMemberAdded(user.org_id, user_id, spaceId);
@@ -875,7 +886,7 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
 
     const deleted = await removeSpaceMember(user.org_id, spaceId, user.id);
 
-    if (deleted.length === 0) return c.json(NOT_A_MEMBER, 403);
+    if (!deleted?.length) return c.json(NOT_A_MEMBER, 403);
 
     await evictActiveHuddleParticipants({
       orgId: user.org_id,
@@ -904,14 +915,19 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
       .where(and(eq(spaces.id, spaceId), eq(spaces.org_id, user.org_id)))
       .limit(1);
 
-    if (!space || !(await canSeeSpaceForCreatorRoute(space, user))) return c.json(NOT_A_MEMBER, 403);
+    if (!space) return c.json(NOT_A_MEMBER, 403);
 
-    // Only creator can remove members
-    if (space.created_by !== user.id) {
-      return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
+    // Only creator can remove members; an owner a guest from the general room
+    // when its creator is gone (lib/general-guests.ts). Anyone else is answered
+    // without a lock; the owner is asked about again under it.
+    const isCreator = space.created_by === user.id;
+    const ownerMay = (reader: Pick<typeof db, 'select'>) =>
+      ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
+    const mayTry = isCreator || (space.is_default && !space.is_archived && space.type === 'public' && await ownerMay(db));
+    const deleted = mayTry ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
+    if (!deleted) {
+      return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }
-
-    const deleted = await removeSpaceMember(user.org_id, spaceId, userId);
 
     if (deleted.length === 0) {
       return c.json({ error: 'User is not a member of this space', code: 'NOT_FOUND' }, 404);

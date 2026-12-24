@@ -1870,7 +1870,8 @@ taskRoutes.get('/project/:projectId', async (c) => {
           visibleTaskCondition(user.id),
         )
       )
-      .orderBy(tasks.sort_order);
+      // Tasks with the same sort_order stay in the order they were made in, as on that route.
+      .orderBy(tasks.sort_order, tasks.number);
 
     // Fetch creator names
     const creatorIds = [...new Set(result.map((t) => t.created_by))];

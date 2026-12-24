@@ -448,6 +448,35 @@ for (const width of [390, 360]) test(`${width} px: Reverse and Re-activate have 
   assert.deepEqual(errors, []);
 });
 
+for (const width of [390, 1280]) test(`${width} px: a decision is reversed by its tag alone, and the button offers what is left to do`, async (t) => {
+  const unsure = { ...PAGES[0], id: 'w8', title: 'Pallets on Mondays', confidence: 0.2, tags: ['infra'] };
+  const untagged = { ...unsure, id: 'w9', title: 'Two keys per shift', confidence: 0.4, tags: null };
+  const reversed = { ...unsure, id: 'w10', title: 'Weekly release train', confidence: 1, tags: ['reversed'] };
+  const sent: string[] = [];
+  const answers: Answers = (method, url) => {
+    if (method !== 'PATCH' || !url.pathname.startsWith('/api/decisions/')) return listOf([unsure, untagged, reversed])(method, url);
+    sent.push(url.pathname);
+    return { body: { confidence: 0.2, tags: ['infra', 'reversed'] } };
+  };
+  const { page, errors } = await open(t, '/knowledge?view=pages', { width, height: 844, answers });
+  await page.getByText('Weekly release train').waitFor();
+  const shows = async (index: number, state: string, action: string, sure: string) => {
+    const row = page.locator('[data-wiki-row]').nth(index);
+    await row.getByRole('button', { name: action, exact: true }).waitFor();
+    await row.locator('span:visible', { hasText: new RegExp(`^${state}$`) }).first().waitFor();
+    await row.getByText(`${sure} confidence`).waitFor();
+    assert.equal(await row.getByRole('button', { name: /^(Reverse|Re-activate)$/ }).count(), 1);
+  };
+  await shows(0, 'Active', 'Reverse', '20%');
+  await shows(1, 'Active', 'Reverse', '40%');
+  await shows(2, 'Reversed', 'Re-activate', '100%');
+  await page.locator('[data-wiki-row]').nth(0).getByRole('button', { name: 'Reverse', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Reverse', exact: true }).click();
+  await shows(0, 'Reversed', 'Re-activate', '20%');
+  assert.deepEqual(sent, ['/api/decisions/w8']);
+  assert.deepEqual(errors, []);
+});
+
 const EIGHT = { mode: 'org', scope_label: 'Company', edges: [], nodes: PAGES.map(({ id, slug, title, type, confidence }) => ({ id, slug, title, type, confidence })) };
 const eight: Answers = (_method, url) => (url.pathname === '/api/wiki/graph' ? { body: EIGHT } : undefined);
 /** The pages of the graph, circle or name, that do not lie inside the drawing. */

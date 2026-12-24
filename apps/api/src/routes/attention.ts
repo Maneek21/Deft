@@ -177,6 +177,11 @@ attentionRoutes.get('/', async (c) => {
 
   await ensureAttentionBackfillForUser({ orgId: user.org_id, userId: user.id, role: user.role });
 
+  // The badge wants its lane's two numbers alone (use-inbox-count.ts): the same back-fill and the same count, without
+  // the page, its approvals and the other lane. Without a lane, both lanes are counted. It stays on this path because
+  // the back-fill writes, which a paused start refuses here.
+  if (c.req.query('count_only') === '1') return c.json({ counts: await readOpenCounts(user.org_id, user.id, lane) });
+
   // The page and the counts below each read their items' source types on
   // their own snapshot, so their visibility condition plans only those
   // types' rules (lib/attention.ts, readAttentionWithSourceTypes).
@@ -264,12 +269,16 @@ attentionRoutes.get('/', async (c) => {
   });
 });
 
-/** The open items per lane that `userId` may see now, under the Inbox rule (visibleAttentionCondition), counted on one snapshot. */
-async function readOpenCounts(orgId: string, userId: string) {
+/**
+ * The open items per lane that `userId` may see now, under the Inbox rule (visibleAttentionCondition), counted on one
+ * snapshot. With `lane`, only that lane is counted and answered.
+ */
+async function readOpenCounts(orgId: string, userId: string, lane: AttentionLane | null = null) {
   const openWhere = and(
     eq(attentionItems.org_id, orgId),
     eq(attentionItems.user_id, userId),
     inArray(attentionItems.state, OPEN_STATES),
+    lane ? eq(attentionItems.lane, lane) : undefined,
   );
   const rows = await readAttentionWithSourceTypes(openWhere, (tx, sourceTypes) => tx
     .select({
@@ -284,6 +293,7 @@ async function readOpenCounts(orgId: string, userId: string) {
     count: Number(row.count),
     unseen: Number(row.unseen),
   }]));
+  if (lane) return { [lane]: byLane[lane] ?? { count: 0, unseen: 0 } };
   return {
     needs_you: byLane.needs_you ?? { count: 0, unseen: 0 },
     updates: byLane.updates ?? { count: 0, unseen: 0 },

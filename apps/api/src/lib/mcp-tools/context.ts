@@ -931,9 +931,12 @@ export async function platformContext(
       : await readEmployeeModuleDiscovery(ctx);
 
     const now = new Date();
+    // events_query reads a time without an offset in this zone too.
+    const timeZone = await getOrgTimezone(ctx.org_id);
     const payload = {
       generated_at: now.toISOString(),
-      date: calendarDayInZone(await getOrgTimezone(ctx.org_id), 0, now),
+      date: calendarDayInZone(timeZone, 0, now),
+      time_zone: timeZone,
       org: {
         id: org.id,
         name: org.name,
