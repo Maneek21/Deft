@@ -26,8 +26,10 @@ type DeliveredNotification = { metadata: { digest_full: string } };
 const deliveries: Array<{ orgId: string; userId: string; event: string; notification: DeliveredNotification }> = [];
 mock.module(new URL('../src/socket.ts', import.meta.url).href, { namedExports: {
   emitToUser: (orgId: string, userId: string, event: string, notification: DeliveredNotification) => {
-    deliveries.push({ orgId, userId, event, notification });
+    // Its Inbox entry has a live event of its own.
+    if (!event.startsWith('attention:')) deliveries.push({ orgId, userId, event, notification });
   },
+  getIO: () => null,
 } });
 
 const actualLlm = await import('../src/lib/llm.js');
