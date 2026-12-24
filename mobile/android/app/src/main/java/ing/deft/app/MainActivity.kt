@@ -160,11 +160,15 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         started = true
+        web?.onResume()
         askWhereToSave()
     }
 
     override fun onStop() {
         started = false
+        // The web view misses that the app is gone when its screen was made anew before (`inflateScreens`). A page that
+        // believes it is seen tells Deft so, and Deft then sends no notification.
+        web?.onPause()
         super.onStop()
     }
 
@@ -385,6 +389,7 @@ class MainActivity : ComponentActivity() {
         view.setDownloadListener { url, _, _, _, _ -> openOutside(url) }
         bridge = Bridge(origin, store, push, permission, requests, PageFiles(File(cacheDir, FILES)), deft.fileWork).also { it.attach(view) }
         addPage(view)
+        if (!started) view.onPause()
         web = view
     }
 
