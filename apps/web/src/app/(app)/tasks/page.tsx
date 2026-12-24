@@ -7,6 +7,8 @@ import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurface
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
+import { createPastedTaskKeys, PASTE_LIMIT, pastedLines, sendPastedTasks, type PastedTaskKeys } from '@/lib/pasted-tasks';
+import { onProjectChange } from '@/lib/project-changes';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -34,6 +36,8 @@ import {
   GanttChartSquare,
   CalendarDays,
   FileText,
+  Settings,
+  Archive,
 } from 'lucide-react';
 import { TaskBulkBar } from '@/components/task-bulk-bar';
 import { segmentedTabId } from '@/components/segmented-tabs';
@@ -44,6 +48,7 @@ import { EmptyState } from '@/components/empty-state';
 import { FocusFirst } from '@/components/focus-first';
 import { useToast } from '@/components/toast';
 import { CreateProjectModal } from '@/components/create-project-modal';
+import { ProjectSettingsModal } from '@/components/project-settings-modal';
 import ConfirmDialog from '@/components/confirm-dialog';
 import {
   DEFAULT_TASK_VIEW_CONFIG,
@@ -98,6 +103,8 @@ type Project = {
   name: string;
   prefix: string;
   color: string | null;
+  description: string | null;
+  lead_id: string | null;
   task_counter: number;
   total_tasks: number;
   done_tasks: number;
@@ -128,6 +135,8 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
 /** One page of the table: where it starts, and the starts of the pages before it. */
 type TablePageAt = { cursor: string | null; trail: Array<string | null> };
 const FIRST_TABLE_PAGE: TablePageAt = { cursor: null, trail: [] };
+
+const PROJECT_MENU_ITEM = 'deft-menu-item mx-1 flex min-h-9 w-[calc(100%-0.5rem)] items-center gap-2.5 px-2.5 py-1.5 text-left text-[13px]';
 
 /** The shape of what is on its way, until the first answer. */
 function TasksLoading({ board }: { board: boolean }) {
@@ -207,7 +216,11 @@ export default function TasksPage() {
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
   const [pasteTaskText, setPasteTaskText] = useState('');
-  const [pasteCreating, setPasteCreating] = useState(false);
+  /** How many of the pasted lines have had their answer, while they are being made. */
+  const [pasteDone, setPasteDone] = useState<number | null>(null);
+  const pasteCreating = pasteDone !== null;
+  const [pasteProblem, setPasteProblem] = useState<string | null>(null);
+  const [settingsProject, setSettingsProject] = useState<Project | null>(null);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -238,13 +251,15 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
-  const pastedTaskTitles = useMemo(() => pasteTaskText.split(/\r?\n/).map((title) => title.trim()).filter(Boolean).slice(0, 50), [pasteTaskText]);
+  const pastedTaskTitles = useMemo(() => pastedLines(pasteTaskText), [pasteTaskText]);
+  const pasteTooMany = pastedTaskTitles.length > PASTE_LIMIT;
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const projectButtonRef = useRef<HTMLButtonElement | null>(null);
   const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
-  const pastedCreateIntentRefs = useRef(new Map<string, { intent: ReturnType<typeof createNativeCreateIntent>; key?: string }>());
-  const pastedCreateBatchRef = useRef<{ projectId: string; identity: string; completed: Set<string> } | null>(null);
+  /** By project: the keys of the pasted lines that are not known to be made. Kept while the page is open, as the text in the box is. */
+  const pastedKeysRef = useRef(new Map<string, PastedTaskKeys>());
+  const pasteRunning = useRef(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
   const linkAddress = `${searchParams.get('project') ?? ''} ${searchParams.get('task') ?? ''}`;
@@ -317,6 +332,17 @@ export default function TasksPage() {
     return () => { active = false; };
   }, [user, projectsAttempt]);
 
+  // A project was changed in its settings, here or in the side menu. One that is archived or deleted leaves at once, and
+  // the page goes on to the first project when it was the open one.
+  useEffect(() => onProjectChange(({ id, action }) => {
+    if (action !== 'updated') {
+      setProjects((now) => now.filter((project) => project.id !== id));
+      setTasks((now) => now.filter((task) => task.project_id !== id));
+      if (new URLSearchParams(routeRef.current).get('project') === id) router.replace('/tasks');
+    }
+    setProjectsAttempt((attempt) => attempt + 1);
+  }), [router]);
+
   // Sync selectedProject when URL changes
   useEffect(() => {
     if (isMyTasksView) { setSelectedProject(null); return; }
@@ -351,6 +377,8 @@ export default function TasksPage() {
       setSelectedTask((open) => (open?.project_id === urlProject.id ? open : null));
       setTasks([]);
       setTaskLoad('loading');
+    } else if (selectedProject && (['name', 'color', 'description', 'lead_id'] as const).some((field) => urlProject[field] !== selectedProject[field])) {
+      setSelectedProject(urlProject);
     }
     // The initial default project only names itself in the address. A
     // history update, which Next.js syncs with useSearchParams, so
@@ -638,54 +666,46 @@ export default function TasksPage() {
   };
 
   const createPastedTasks = async () => {
-    if (!selectedProject || pastedTaskTitles.length === 0 || pasteCreating) return;
-    setPasteCreating(true);
-    const identity = pastedTaskTitles.join('\n');
-    if (pastedCreateBatchRef.current?.projectId !== selectedProject.id || pastedCreateBatchRef.current.identity !== identity) {
-      pastedCreateIntentRefs.current.forEach((entry) => entry.intent.cancel());
-      pastedCreateIntentRefs.current.clear();
-      pastedCreateBatchRef.current = { projectId: selectedProject.id, identity, completed: new Set() };
-    }
-    const batch = pastedCreateBatchRef.current;
-    let projectDeleted: string | null = null;
+    if (!selectedProject || pastedTaskTitles.length === 0 || pasteTooMany || pasteRunning.current) return;
+    const projectId = selectedProject.id;
+    const total = pastedTaskTitles.length;
+    const keys = pastedKeysRef.current.get(projectId) ?? createPastedTaskKeys();
+    pastedKeysRef.current.set(projectId, keys);
+    const session = api.getAccessToken();
+    pasteRunning.current = true;
+    setPasteDone(0);
+    setPasteProblem(null);
     try {
-      await Promise.allSettled(pastedTaskTitles.map(async (title, index) => {
-        const scope = `${selectedProject.id}:${index}`;
-        if (batch.completed.has(scope)) return;
-        const entry = pastedCreateIntentRefs.current.get(scope) ?? { intent: createNativeCreateIntent(`task:${selectedProject.id}:paste:${index}`) };
-        pastedCreateIntentRefs.current.set(scope, entry);
-        const body = { title };
-        const intentKey = entry.key ?? await entry.intent.keyFor(body);
-        entry.key = intentKey;
-        const response = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-        if (response.ok) batch.completed.add(scope);
-        else projectDeleted ??= await deletedProjectText(response);
-      }));
-      const created = batch.completed.size;
-      if (created === pastedTaskTitles.length) {
-        pastedCreateIntentRefs.current.forEach((entry) => {
-          if (entry.key) entry.intent.acknowledgeSuccess(entry.key);
-        });
-        // A complete batch is acknowledged by the server; release every key
-        // only now so a partial retry cannot recreate a successful row.
-        pastedCreateIntentRefs.current.clear();
-        pastedCreateBatchRef.current = null;
+      const { made, left, message } = await sendPastedTasks({
+        titles: pastedTaskTitles, keys, onProgress: setPasteDone,
+        send: async (title, key) => {
+          // The lines are this person's: none is sent once someone else has signed in here.
+          if (!isSameWebSession(session, api.getAccessToken())) return { made: false, stop: true };
+          const response = await api.post(`/api/projects/${projectId}/tasks`, { title }, { headers: { 'Idempotency-Key': key } });
+          if (response.ok) return { made: true };
+          // Signed out, not allowed, gone or too many requests: the next line would hear the same.
+          return { made: false, stop: [401, 403, 404, 409, 429].includes(response.status), forget: response.status === 404, message: await deletedProjectText(response) };
+        },
+      });
+      setPasteTaskText(left.join('\n'));
+      if (left.length === 0) {
         setPasteCreateOpen(false);
-        setPasteTaskText('');
+        toast({ message: `${made} task${made === 1 ? '' : 's'} created` });
+      } else {
+        const count = `${made} of ${total} task${total === 1 ? '' : 's'} created.`;
+        setPasteProblem(message ? `${count} ${message}` : `${count} The lines still in the box were not: press Create to try them again.`);
       }
       await loadTasks();
-      toast(created === pastedTaskTitles.length
-        ? { message: `${created} tasks created` }
-        : { message: projectDeleted ?? `${created} of ${pastedTaskTitles.length} tasks created; retry to finish`, tone: 'error' });
     } finally {
-      setPasteCreating(false);
+      pasteRunning.current = false;
+      setPasteDone(null);
     }
   };
 
-  const clearPastedTaskBatch = () => {
-    pastedCreateIntentRefs.current.forEach((entry) => entry.intent.cancel());
-    pastedCreateIntentRefs.current.clear();
-    pastedCreateBatchRef.current = null;
+  const closePaste = () => {
+    if (pasteRunning.current) return;
+    setPasteProblem(null);
+    setPasteCreateOpen(false);
   };
 
   // External callers (command palette, etc.) can request the quick-create
@@ -1098,7 +1118,7 @@ export default function TasksPage() {
 
   if (projects.length === 0 && !isMyTasksView) {
     return (
-      <>
+      <div className="relative h-full">
         {/* Guests can't create projects (the API refuses with 403): they see the projects they lead and those of their tasks. */}
         <EmptyState
           icon={<CheckSquare size={20} strokeWidth={1.5} aria-hidden="true" />}
@@ -1108,6 +1128,10 @@ export default function TasksPage() {
             : 'Projects organize your tasks into manageable workstreams.'}
           action={user?.role === 'guest' ? undefined : { label: 'Create project', onClick: () => setCreateProjectOpen(true) }}
         />
+        {/* The only project may be archived or deleted: the way back to it. */}
+        {user?.role !== 'guest' && (
+          <button type="button" onClick={() => router.push('/settings/projects')} className="deft-btn deft-btn-ghost absolute inset-x-0 bottom-6 mx-auto w-fit">Archived and deleted projects</button>
+        )}
         {createProjectOpen && (
           <CreateProjectModal
             onClose={() => setCreateProjectOpen(false)}
@@ -1117,7 +1141,7 @@ export default function TasksPage() {
             }}
           />
         )}
-      </>
+      </div>
     );
   }
 
@@ -1198,6 +1222,20 @@ export default function TasksPage() {
                     <span className="deft-key text-[var(--outline)]">{project.prefix}</span>
                   </button>
                 ))}
+                {user?.role !== 'guest' && (
+                  <div className="mt-1 border-t border-[var(--ghost-border)] pt-1">
+                    {selectedProject && (
+                      <button type="button" onClick={() => { setProjectDropdownOpen(false); setSettingsProject(selectedProject); }} className={PROJECT_MENU_ITEM}>
+                        <Settings size={14} aria-hidden="true" />
+                        Project settings
+                      </button>
+                    )}
+                    <button type="button" onClick={() => { setProjectDropdownOpen(false); router.push('/settings/projects'); }} className={PROJECT_MENU_ITEM}>
+                      <Archive size={14} aria-hidden="true" />
+                      Archived and deleted projects
+                    </button>
+                  </div>
+                )}
               </FocusFirst>
             </AnchoredOverlay>
           </div>
@@ -1535,22 +1573,34 @@ export default function TasksPage() {
         />
       )}
 
+      {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} />}
+
       {pasteCreateOpen && selectedProject && (
         <AppDialog
           open
-          onClose={() => { if (!pasteCreating) { clearPastedTaskBatch(); setPasteCreateOpen(false); } }}
+          onClose={closePaste}
           title="Paste task titles"
-          description="One title per line. Review the list before creating up to 50 tasks."
+          description={`One title per line. Each line becomes a task, in this order, up to ${PASTE_LIMIT} at once.`}
           width={520}
           footer={
             <div className="flex items-center justify-between gap-3">
-              <span className="deft-num text-[12px] text-[var(--outline)]">
-                {pastedTaskTitles.length} task{pastedTaskTitles.length === 1 ? '' : 's'}
-              </span>
+              {pasteCreating ? (
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span role="progressbar" aria-label="Creating tasks" aria-valuemin={0} aria-valuemax={pastedTaskTitles.length} aria-valuenow={pasteDone ?? 0}
+                    className="h-1.5 min-w-0 max-w-40 flex-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
+                    <span className="block h-full bg-[var(--accent-fill)]" style={{ width: `${((pasteDone ?? 0) / pastedTaskTitles.length) * 100}%` }} />
+                  </span>
+                  <span className="deft-num flex-shrink-0 text-[12px] text-[var(--outline)]">{pasteDone} of {pastedTaskTitles.length}</span>
+                </span>
+              ) : (
+                <span className="deft-num text-[12px] text-[var(--outline)]" aria-live="polite">
+                  {pastedTaskTitles.length} task{pastedTaskTitles.length === 1 ? '' : 's'}
+                </span>
+              )}
               <div className="flex gap-2">
-                <button type="button" disabled={pasteCreating} onClick={() => { clearPastedTaskBatch(); setPasteCreateOpen(false); }} className="deft-btn deft-btn-secondary">Cancel</button>
-                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteCreating} aria-busy={pasteCreating || undefined} onClick={() => void createPastedTasks()} className="deft-btn deft-btn-primary">
-                  {pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}
+                <button type="button" disabled={pasteCreating} onClick={closePaste} className="deft-btn deft-btn-secondary">Cancel</button>
+                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteTooMany || pasteCreating} aria-busy={pasteCreating || undefined} onClick={() => void createPastedTasks()} className="deft-btn deft-btn-primary">
+                  {pasteCreating ? 'Creating...' : pasteTooMany ? 'Create' : `Create ${pastedTaskTitles.length}`}
                 </button>
               </div>
             </div>
@@ -1559,12 +1609,20 @@ export default function TasksPage() {
           <textarea
             autoFocus
             value={pasteTaskText}
-            onChange={(event) => { clearPastedTaskBatch(); setPasteTaskText(event.target.value); }}
+            readOnly={pasteCreating}
+            onChange={(event) => { setPasteProblem(null); setPasteTaskText(event.target.value); }}
             placeholder={'Confirm sample count\nDraft buyer update\nSchedule launch review'}
             aria-label="Task titles, one on each line"
+            aria-invalid={pasteTooMany || undefined}
             className="deft-input h-40 resize-y"
           />
-          {pastedTaskTitles.length > 0 && (
+          {pasteTooMany && (
+            <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--danger)]">
+              {pastedTaskTitles.length} lines are {pastedTaskTitles.length - PASTE_LIMIT} too many. You can create up to {PASTE_LIMIT} tasks at once.
+            </p>
+          )}
+          {pasteProblem && <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--danger)]">{pasteProblem}</p>}
+          {pastedTaskTitles.length > 0 && !pasteTooMany && (
             <ol className="mt-3 max-h-36 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-2 text-[13px] leading-5 text-[var(--on-surface)]">
               {pastedTaskTitles.map((title, index) => (
                 <li key={`${title}-${index}`} className="flex gap-2 py-0.5">

@@ -65,14 +65,15 @@ async function call(method: string, path: string): Promise<Response> {
 export const api = {
   fetch: async (path: string, options: RequestInit = {}) => call((options.method ?? 'GET').toUpperCase(), path),
   get: async (path: string) => call('GET', path),
-  post: async (path: string, body?: unknown, _options?: { headers?: HeadersInit }) => {
+  post: async (path: string, body?: unknown, options?: { headers?: HeadersInit }) => {
     window.__deftLastPost = body;
+    window.__deftLastPostKey = (options?.headers as Record<string, string> | undefined)?.['Idempotency-Key'];
     return call('POST', path);
   },
   patch: async (path: string, body?: unknown) => { window.__deftLastPatch = body; return call('PATCH', path); },
   delete: async (path: string, _body?: unknown) => call('DELETE', path),
   upload: async (path: string) => call('POST', path),
-  getAccessToken: () => 'mounted-test-token',
+  getAccessToken: () => window.__deftAccessToken ?? 'mounted-test-token',
   setTokens: () => {},
   clearTokens: () => {},
   dispose: () => {},
@@ -85,6 +86,10 @@ declare global {
     __deftLastPatch?: unknown;
     /** What the last POST sent. */
     __deftLastPost?: unknown;
+    /** The Idempotency-Key it was sent with. */
+    __deftLastPostKey?: string;
+    /** The session's token, for a page that reads who it is for. */
+    __deftAccessToken?: string;
     __deftApiOverride?: (method: string, path: string, fullPath: string) =>
       Route | 'network-error' | undefined | Promise<Route | 'network-error' | undefined>;
   }

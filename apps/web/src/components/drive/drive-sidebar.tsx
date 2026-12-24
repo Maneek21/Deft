@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { ChevronRight, FileText, Folder, FolderOpen, Home, Plus, Star, Users } from 'lucide-react';
+import { ChevronRight, FileText, Folder, FolderOpen, Home, Plus, Settings, Star, Users } from 'lucide-react';
 import { api } from '@/lib/api';
 import { DRIVES_KEY, driveTreeKey, ensureMyDrive, fetchJson } from '@/lib/drive-actions';
 import { buildDriveTree, driveLabel, SIDEBAR_BRANCH_LIMIT, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
@@ -11,8 +11,10 @@ import { DRIVES } from '@/lib/document-copy';
 import { driveFilesKey, type DriveFileDto } from '@/lib/drive-files';
 import { useDriveFavorites } from './drive-favorites';
 import { DriveFileIcon } from './drive-file-icon';
+import { DriveSettingsDialog } from './drive-settings-dialog';
 import { useDriveFilesCapabilities } from './drive-upload';
 import { NewDriveDialog } from './new-drive-dialog';
+import { OverflowMenu } from '../overflow-menu';
 
 export { DRIVES_KEY, driveTreeKey };
 
@@ -91,6 +93,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   const href = `/drive/${drive.id}`;
   const active = pathname === href;
   const [open, setOpen] = useState(pathname.startsWith(href));
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const tree = useDriveTree(open ? drive.id : null);
   // Files in drives (lib/drive-files.ts), only while switched on: listed after
   // the documents, as on the drive page. Until the switch and the list are
@@ -116,7 +119,16 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           {drive.icon ? <span className="shrink-0 leading-none">{drive.icon}</span> : <FolderOpen size={14} strokeWidth={1.5} />}
           <span className="truncate flex-1">{label}</span>
         </Link>
+        {/* Full access: who may rename and delete it (routes/drives.ts). */}
+        {drive.role === 'full' && (
+          <OverflowMenu
+            className="flex-shrink-0"
+            label={`More for ${label}`}
+            items={[{ label: 'Drive settings', icon: <Settings size={14} />, onClick: () => setSettingsOpen(true) }]}
+          />
+        )}
       </div>
+      {settingsOpen && <DriveSettingsDialog drive={drive} onClose={() => setSettingsOpen(false)} />}
       {open && (
         <div className="pl-3">
           {tree.error ? (

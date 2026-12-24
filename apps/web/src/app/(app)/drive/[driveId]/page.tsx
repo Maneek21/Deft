@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
-import { FolderPlus, HardDrive, Lock, Search, X } from 'lucide-react';
+import { FolderPlus, HardDrive, Lock, Search, Settings, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import {
@@ -22,7 +22,7 @@ import {
 } from '@/lib/drive-actions';
 import { ROLE_LABEL } from '@/lib/document-copy';
 import { namesWithDefty } from '@/lib/collab-people';
-import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveSort, type DriveTab } from '@/lib/drive-tree';
+import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveListItem, type DriveSort, type DriveTab } from '@/lib/drive-tree';
 import { EmptyState } from '@/components/empty-state';
 import { SegmentedTabs, segmentedTabId } from '@/components/segmented-tabs';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -31,6 +31,7 @@ import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { DeleteDocumentDialog, DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
 import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-list';
+import { DriveSettingsDialog } from '@/components/drive/drive-settings-dialog';
 import { trashTabCount } from '@/components/drive/trash-count';
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
 import { DocumentMoveDialog } from '@/components/documents/document-move-dialog';
@@ -45,7 +46,7 @@ import {
   downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
 } from '@/lib/drive-files';
 
-type DriveDetail = { id: string; name: string; icon: string | null; kind: string; role: MemberRole | null };
+type DriveDetail = { id: string; name: string; icon: string | null; kind: DriveListItem['kind']; system_key?: string | null; role: MemberRole | null };
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 const TAB_LABEL: Record<DriveTab, string> = { documents: 'Documents', trash: 'Trash', members: 'Members' };
@@ -122,6 +123,7 @@ export default function DriveDetailPage() {
   const [folderName, setFolderName] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
   /** The document whose Move or Delete dialog is open, from its row menu. */
@@ -349,6 +351,11 @@ export default function DriveDetailPage() {
                 driveId={driveId} scope={sessionCacheScope} disabled={busy} onCreated={openCreated}
                 galleryOpen={galleryOpen} onGalleryOpenChange={setGalleryOpen}
               />
+              {canManage && (
+                <button type="button" aria-label="Drive settings" title="Drive settings" onClick={() => setSettingsOpen(true)} className="deft-icon-button">
+                  <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
         </header>
@@ -467,6 +474,9 @@ export default function DriveDetailPage() {
           )}
         </div>
       </div>
+      {settingsOpen && canManage && drive.data && (
+        <DriveSettingsDialog drive={listed ?? drive.data.drive} onClose={() => setSettingsOpen(false)} />
+      )}
       {moving !== null && canEdit && (
         <DocumentMoveDialog
           documentId={moving}

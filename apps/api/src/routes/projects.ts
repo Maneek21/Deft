@@ -111,12 +111,15 @@ projectRoutes.get('/', async (c) => {
 projectRoutes.get('/recently-deleted', async (c) => {
   try {
     const user = c.get('user');
+    const guest = (await peopleViewer(user.org_id, user.id)).guest;
 
     const result = await db.select({
       id: projects.id,
       name: projects.name,
       prefix: projects.prefix,
       color: projects.color,
+      // Its lead may restore it too, never a guest (lib/project-lifecycle.ts).
+      lead_id: guest ? sql<string | null>`NULL::text` : projects.lead_id,
       deleted_at: projects.deleted_at,
     })
       .from(projects)
@@ -644,7 +647,8 @@ async function listProjectTasks(c: any) {
           visibleTaskCondition(user.id),
         )
       )
-      .orderBy(tasks.sort_order);
+      // Tasks nobody has dragged share one sort_order: those stay in the order they were made in.
+      .orderBy(tasks.sort_order, tasks.number);
 
     // Fetch creator names
     const creatorIds = [...new Set(result.map((t) => t.created_by))];

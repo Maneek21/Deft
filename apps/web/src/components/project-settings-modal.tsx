@@ -3,10 +3,12 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { announceProjectChange, managesProject, PROJECT_RESTORE_DAYS, type ProjectChange } from '@/lib/project-changes';
 import { X, Archive, Trash2 } from 'lucide-react';
 import ConfirmDialog from './confirm-dialog';
 import { PRESET_COLORS, ProjectColorField } from './create-project-modal';
 import { AppDialog } from './overlay-primitives';
+import { useToast } from './toast';
 
 type Project = {
   id: string;
@@ -15,157 +17,101 @@ type Project = {
   color: string | null;
   description: string | null;
   lead_id: string | null;
-  is_archived?: boolean;
-  task_counter?: number;
-  total_tasks?: number;
-  done_tasks?: number;
 };
 
-type Member = {
-  id: string;
-  name: string;
-  avatar_url?: string | null;
-};
+type Member = { id: string; name: string; kind?: string | null; agent_can_invoke?: boolean };
 
-type Props = {
-  project: Project;
-  onClose: () => void;
-  // Called after any successful mutation so the sidebar can refresh.
-  // `action` communicates what happened so the parent can update local
-  // state without a round-trip (e.g. remove from active list on archive).
-  onUpdated?: (project: Project, action: 'updated' | 'archived' | 'deleted') => void;
-};
+/** What the server said when it refused, or `fallback`. */
+async function refusalText(res: Response, fallback: string): Promise<string> {
+  if (res.status === 404) return 'This project is no longer there. Close this window and reload the page.';
+  const body = await res.json().catch(() => null) as { error?: unknown } | null;
+  return typeof body?.error === 'string' && body.error ? body.error : fallback;
+}
+const NO_CONNECTION = 'Could not reach the server. Check your connection and try again.';
 
-export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
+/**
+ * A project's name, description, colour and lead, and archiving or deleting it. Every member may change the details; the
+ * lead, archiving and deleting are for owners, admins and the lead. A guest has no settings. The API enforces the same.
+ */
+export function ProjectSettingsModal({ project, onClose }: { project: Project; onClose: () => void }) {
   const { user } = useAuth();
-  // Archive and delete are for owners, admins and the project's lead, never a
-  // guest (the API refuses anyone else).
-  const canManageLifecycle = user?.role === 'owner' || user?.role === 'admin'
-    || (user?.role === 'member' && !!project.lead_id && project.lead_id === user.id);
+  const toast = useToast();
+  const manages = managesProject(user, project.lead_id);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
   const [color, setColor] = useState(project.color ?? PRESET_COLORS[0]!.value);
-  const [leadId, setLeadId] = useState<string | ''>(project.lead_id ?? '');
-  const [members, setMembers] = useState<Member[]>([]);
-
-  const [saving, setSaving] = useState(false);
-  const [archiving, setArchiving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [leadId, setLeadId] = useState(project.lead_id ?? '');
+  const [members, setMembers] = useState<Member[] | null>(null);
+  const [busy, setBusy] = useState<'save' | 'archive' | 'delete' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
+  const [asking, setAsking] = useState<'archive' | 'delete' | null>(null);
+  // One press, one request: a second one comes before the window has drawn that it is busy.
+  const running = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
-
   const selectedOnce = useRef(false);
 
-  // Load org members for the lead picker. Silent-fail — if it fails the
-  // lead dropdown simply shows only the currently-selected lead (if any).
+  // The people a lead is chosen from. Until they are here, or when they cannot load, the choice stays as it is.
   useEffect(() => {
     let cancelled = false;
     api.get('/api/members').then(async (res) => {
-      if (!res.ok || cancelled) return;
-      const data = (await res.json()) as Member[];
-      if (!cancelled) setMembers(data);
+      const people = res.ok ? await res.json() as Member[] : null;
+      if (!cancelled && Array.isArray(people)) setMembers(people);
     }).catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
-  const hasChanges =
-    name.trim() !== project.name ||
-    (description.trim() || null) !== (project.description ?? null) ||
-    color !== (project.color ?? PRESET_COLORS[0]!.value) ||
-    (leadId || null) !== (project.lead_id ?? null);
+  // Only what was changed here is sent, so an older window never puts back what someone else has changed since.
+  const changes = {
+    ...(name !== project.name ? { name: name.trim() } : {}),
+    ...(description !== (project.description ?? '') ? { description: description.trim() || null } : {}),
+    ...(color !== (project.color ?? PRESET_COLORS[0]!.value) ? { color } : {}),
+    ...(manages && (leadId || null) !== project.lead_id ? { lead_id: leadId || null } : {}),
+  };
+  const hasChanges = Object.keys(changes).length > 0;
 
-  const handleSave = async () => {
-    if (!name.trim()) return;
-    setSaving(true);
+  const run = async (what: 'save' | 'archive' | 'delete', request: () => Promise<Response>, action: ProjectChange['action'], done: string, failed: string) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(what);
     setError(null);
     try {
-      // The lead is sent only when it was changed here: changing it needs an
-      // owner, an admin or the current lead, and a stale value must not put
-      // back a lead someone else has since changed.
-      const leadChanged = (leadId || null) !== (project.lead_id ?? null);
-      const res = await api.patch(`/api/projects/${project.id}`, {
-        name: name.trim(),
-        description: description.trim() || null,
-        color,
-        ...(leadChanged ? { lead_id: leadId || null } : {}),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({ error: 'Failed to save' }));
-        throw new Error(data.error || 'Failed to save');
-      }
-      const updated = (await res.json()) as Project;
-      onUpdated?.(updated, 'updated');
+      const res = await request();
+      if (!res.ok) { setError(await refusalText(res, failed)); return; }
+      announceProjectChange({ id: project.id, action });
+      toast({ message: done });
       onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save');
+    } catch {
+      setError(NO_CONNECTION);
     } finally {
-      setSaving(false);
+      running.current = false;
+      setBusy(null);
+      setAsking(null);
     }
   };
-
-  const handleArchive = async () => {
-    setArchiving(true);
-    setError(null);
-    try {
-      const res = await api.patch(`/api/projects/${project.id}`, {
-        is_archived: true,
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({ error: 'Failed to archive' }));
-        throw new Error(data.error || 'Failed to archive');
-      }
-      const updated = (await res.json()) as Project;
-      onUpdated?.(updated, 'archived');
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to archive');
-    } finally {
-      setArchiving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    setDeleting(true);
-    setError(null);
-    try {
-      const res = await api.delete(`/api/projects/${project.id}`);
-      if (!res.ok && res.status !== 204) {
-        const data = await res.json().catch(() => ({ error: 'Failed to delete' }));
-        throw new Error(data.error || 'Failed to delete');
-      }
-      onUpdated?.(project, 'deleted');
-      setConfirmDelete(false);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete');
-      setConfirmDelete(false);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const busy = saving || archiving || deleting;
+  const save = () => run('save', () => api.patch(`/api/projects/${project.id}`, changes), 'updated', 'Project saved', 'The project was not saved. Try again.');
+  const archive = () => run('archive', () => api.patch(`/api/projects/${project.id}`, { is_archived: true }), 'archived', `“${project.name}” is archived`, 'The project was not archived. Try again.');
+  const remove = () => run('delete', () => api.delete(`/api/projects/${project.id}`), 'deleted', `“${project.name}” is deleted`, 'The project was not deleted. Try again.');
 
   // A guest changes nothing about a project (the API refuses them).
-  if (user?.role === 'guest') return null;
+  if (!user || user.role === 'guest') return null;
+
+  // Someone's own agent that this person may not use cannot lead (the API refuses it).
+  const choices = (members ?? []).filter((member) => member.agent_can_invoke !== false || member.id === project.lead_id);
+  const leadName = project.lead_id ? members?.find((member) => member.id === project.lead_id)?.name ?? 'Someone not in this list' : 'No lead';
 
   return (
     <>
       <AppDialog
-        onClose={() => { if (!busy) onClose(); }}
+        onClose={() => { if (!running.current) onClose(); }}
         title="Project settings"
         width={480}
         initialFocusRef={nameRef}
-        headerActions={<button type="button" onClick={onClose} disabled={busy} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
+        headerActions={<button type="button" onClick={onClose} disabled={busy !== null} className="deft-icon-button" aria-label="Close"><X size={16} aria-hidden="true" /></button>}
         footer={
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-secondary">Cancel</button>
-            <button type="button" onClick={handleSave} disabled={busy || !name.trim() || !hasChanges} aria-busy={saving} className="deft-btn deft-btn-primary">
-              {saving ? 'Saving...' : 'Save changes'}
+            <button type="button" onClick={onClose} disabled={busy !== null} className="deft-btn deft-btn-secondary">Cancel</button>
+            <button type="button" onClick={() => void save()} disabled={busy !== null || !name.trim() || !hasChanges} aria-busy={busy === 'save'} className="deft-btn deft-btn-primary">
+              {busy === 'save' ? 'Saving...' : 'Save changes'}
             </button>
           </div>
         }
@@ -185,7 +131,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
           </label>
 
           <label className="block">
-            <span className="deft-label mb-1 block">Prefix (immutable — task IDs reference it)</span>
+            <span className="deft-label mb-1 block">Prefix (stays as it is: task IDs use it)</span>
             <input type="text" value={project.prefix} readOnly disabled className="deft-input font-mono" />
           </label>
 
@@ -196,55 +142,58 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
 
           <ProjectColorField value={color} onChange={setColor} />
 
-          <label className="block">
-            <span className="deft-label mb-1 block">Project lead (optional)</span>
-            <select value={leadId} onChange={(e) => setLeadId(e.target.value)} className="deft-input">
-              <option value="">No lead</option>
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-              {leadId && !members.some((m) => m.id === leadId) && (
-                <option value={leadId}>(current lead)</option>
-              )}
-            </select>
-          </label>
+          {manages ? (
+            <label className="block">
+              <span className="deft-label mb-1 block">Project lead (optional)</span>
+              <select value={leadId} onChange={(e) => setLeadId(e.target.value)} disabled={members === null} className="deft-input">
+                <option value="">No lead</option>
+                {choices.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+                {leadId && !choices.some((member) => member.id === leadId) && <option value={leadId}>Current lead</option>}
+              </select>
+              <span className="mt-1 block text-[12px] leading-4 text-[var(--outline)]">The lead sees every task in the project, and can archive or delete it.</span>
+            </label>
+          ) : (
+            <div>
+              <p className="deft-label mb-1">Project lead</p>
+              <p className="text-[13px] leading-5 text-[var(--on-surface)] [overflow-wrap:anywhere]">{members === null && project.lead_id ? 'Loading...' : leadName}</p>
+              <p className="mt-1 text-[12px] leading-4 text-[var(--outline)]">An owner, an admin or the lead can change the lead, and archive or delete the project.</p>
+            </div>
+          )}
 
           {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
 
-          {/* Archive and delete */}
-          {canManageLifecycle && (
+          {manages && (
             <div className="flex flex-col gap-1 border-t border-[var(--ghost-border)] pt-4">
-              <p className="deft-label mb-1">Danger zone</p>
-              <button type="button" onClick={handleArchive} disabled={busy || project.is_archived} aria-busy={archiving} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] disabled:opacity-50">
-                <span className="flex items-center gap-2">
-                  <Archive size={16} aria-hidden="true" />
-                  {project.is_archived ? 'Already archived' : 'Archive project'}
-                </span>
-                <span className="text-[12px] text-[var(--outline)]">{archiving ? 'Archiving...' : 'Hide from sidebar'}</span>
+              <button type="button" onClick={() => setAsking('archive')} disabled={busy !== null} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] disabled:opacity-50">
+                <span className="flex items-center gap-2"><Archive size={16} aria-hidden="true" />Archive project</span>
+                <span className="text-[12px] text-[var(--outline)]">Restore any time</span>
               </button>
-              <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] text-[var(--danger)] disabled:opacity-50">
-                <span className="flex items-center gap-2">
-                  <Trash2 size={16} aria-hidden="true" />
-                  Delete project
-                </span>
-                <span className="text-[12px] text-[var(--outline)]">7-day recovery window</span>
+              <button type="button" onClick={() => setAsking('delete')} disabled={busy !== null} className="deft-list-row flex min-h-11 w-full items-center justify-between gap-3 px-3 text-left text-[13px] text-[var(--danger)] disabled:opacity-50">
+                <span className="flex items-center gap-2"><Trash2 size={16} aria-hidden="true" />Delete project</span>
+                <span className="text-[12px] text-[var(--outline)]">Restore within {PROJECT_RESTORE_DAYS} days</span>
               </button>
             </div>
           )}
         </div>
       </AppDialog>
 
-      {confirmDelete && (
+      {asking === 'archive' && (
         <ConfirmDialog
-          title="Delete project?"
-          message={`"${project.name}" will be soft-deleted. Tasks remain in the database for audit but stop appearing in views. You can restore the project within 7 days from Settings → Recently deleted.`}
-          confirmLabel={deleting ? 'Deleting...' : 'Delete'}
-          cancelLabel="Cancel"
+          title={`Archive “${project.name}”?`}
+          message="Its tasks are kept as they are, but the project and its tasks leave the side menu, My Tasks and Home for everyone. You can restore it any time under Archived and deleted projects."
+          confirmLabel={busy === 'archive' ? 'Archiving...' : 'Archive project'}
+          onConfirm={() => void archive()}
+          onCancel={() => { if (!running.current) setAsking(null); }}
+        />
+      )}
+      {asking === 'delete' && (
+        <ConfirmDialog
+          title={`Delete “${project.name}”?`}
+          message={`The project and all its tasks go away for everyone, and its tasks can no longer be changed. You can restore it with its tasks for ${PROJECT_RESTORE_DAYS} days, under Archived and deleted projects.`}
+          confirmLabel={busy === 'delete' ? 'Deleting...' : 'Delete project'}
           danger
-          onConfirm={handleDelete}
-          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => void remove()}
+          onCancel={() => { if (!running.current) setAsking(null); }}
         />
       )}
     </>
