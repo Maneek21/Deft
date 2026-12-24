@@ -7,13 +7,13 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import { readdirSync, readFileSync } from 'node:fs';
-import { act, createElement, type ComponentProps, type ReactElement } from 'react';
+import { act, createElement, useState, type ComponentProps, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
 import * as Y from 'yjs';
 import {
-  SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, defaultColumnMeta, evaluateSheet,
+  SHEET_LIMITS, SHEET_YDOC_KEYS, cellKey, createEmptySnapshot, defaultColumnMeta, evaluateSheet,
   generateColId, generateRowId, planRowSort, snapshotToYDoc, yDocToSnapshot,
 } from '@deft/sheet-schema';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
@@ -1336,6 +1336,204 @@ test('someone who may not edit the sheet is told that nothing was pasted', async
     await act(async () => onPaste({ preventDefault() {}, clipboardData: { getData: (type: string) => (type === 'text/plain' ? 'a\tb' : '') } }));
     assert.match(page.doc.querySelector('[data-sheet-flash]')?.textContent ?? '', /Nothing was pasted/);
     assert.deepEqual(grid(ydoc), before);
+  });
+  ydoc.destroy();
+});
+
+/** Runs `change` as somebody else while the clipboard is still answering this person's Paste. */
+async function pasteWhile(page: { press: (label: string) => Promise<void> }, clipboard: Clipboard, change: () => void) {
+  let release = () => {};
+  clipboard.hold = new Promise<void>((done) => { release = done; });
+  await page.press('Paste');
+  await act(async () => {
+    change();
+    release();
+    for (let i = 0; i < 20; i += 1) await null;
+  });
+  clipboard.hold = undefined;
+}
+
+test('a paste the full sheet refuses at the last moment writes nothing, gives cut cells back and keeps the selection', async (t) => {
+  const max = SHEET_LIMITS.maxPopulatedCells;
+  const snapshot = createEmptySnapshot(max / 40 + 1, 41);
+  const keys = snapshot.rows.slice(1).flatMap((row) => snapshot.cols.slice(1).map((col) => cellKey(row, col)));
+  const theirs = keys.splice(-5);
+  for (const key of keys) snapshot.cells[key] = 1;
+  const cut = cellKey(snapshot.rows[0]!, snapshot.cols[0]!);
+  snapshot.cells[cut] = 'Tea';
+  const ydoc = snapshotToYDoc(snapshot);
+  const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+  const free = () => act(async () => { ydoc.transact(() => { cells.delete(theirs[1]!); cells.delete(theirs[2]!); }, 'remote'); });
+  const clipboard: Clipboard = { text: '' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Cut');
+    assert.equal(cells.get(cut), undefined);
+    await page.pick('0:2');
+    // Four more cells leave room for the cut one, and one more takes it.
+    await pasteWhile(page, clipboard, () => ydoc.transact(() => theirs.slice(1).forEach((key) => cells.set(key, 2)), 'remote'));
+    assert.equal(cells.get(cellKey(snapshot.rows[0]!, snapshot.cols[2]!)), 'Tea', 'the last free cell can be filled');
+
+    await page.pick('0:3');
+    clipboard.text = 'a\tb';
+    await free();
+    await pasteWhile(page, clipboard, () => ydoc.transact(() => theirs.slice(1).forEach((key) => cells.set(key, 2)), 'remote'));
+    assert.match(said(page), /Nothing was pasted.*40,000/);
+    assert.equal(page.selection(), 'D1');
+    assert.equal(page.doc.querySelector('[data-sheet-flash]'), null);
+
+    // The same with cut cells and new columns.
+    await page.pick('0:2');
+    await page.press('Cut');
+    await page.pick('0:3');
+    clipboard.text = 'Tea';
+    await free();
+    await pasteWhile(page, clipboard, () => ydoc.transact(() => theirs.forEach((key) => cells.set(key, 2)), 'remote'));
+    assert.match(said(page), /Nothing was pasted.*still on the clipboard/, 'there is no room to put it back either');
+    assert.equal(page.selection(), 'D1');
+  });
+  ydoc.destroy();
+});
+
+test('cut cells go back when only the paste is too much for the sheet', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  const clipboard: Clipboard = { text: '' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.press('Cut');
+    await page.pick('3:0');
+    await pasteWhile(page, clipboard, () => applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[3]!, snapshot.cols[0]!)]: 'Theirs' }, 'remote'));
+    assert.deepEqual([at(0, 0), at(3, 0)], ['Tea', 'Theirs']);
+    assert.match(said(page), /Those cells changed\. Nothing was pasted\. The cut cells are back in their place\./);
+    assert.equal(page.selection(), 'A4');
+  });
+  ydoc.destroy();
+});
+
+test('someone who may no longer edit when the clipboard answers is told that nothing was pasted', async (t) => {
+  const { ydoc } = sheet();
+  const before = grid(ydoc);
+  const clipboard: Clipboard = { text: 'a\nb' };
+  let setCanEdit = (_: boolean) => {};
+  function Changing() {
+    const [canEdit, set] = useState(true);
+    setCanEdit = set;
+    return editor(ydoc, { canEdit });
+  }
+  await mounted(t, createElement(Changing), clipboard, async (page) => {
+    await page.pick('3:0');
+    let release = () => {};
+    clipboard.hold = new Promise<void>((done) => { release = done; });
+    await page.press('Paste');
+    await act(async () => setCanEdit(false));
+    await act(async () => { release(); for (let i = 0; i < 20; i += 1) await null; });
+    assert.deepEqual(grid(ydoc), before);
+    assert.match(said(page), /Nothing was pasted/);
+    assert.equal(page.selection(), 'A4');
+    assert.equal(page.doc.querySelector('[data-sheet-flash]'), null);
+  });
+  ydoc.destroy();
+});
+
+test('cells of deleted rows do not count towards the limit of filled cells', () => {
+  const snapshot = createEmptySnapshot(1000, 41);
+  for (const row of snapshot.rows) for (const col of snapshot.cols.slice(1)) snapshot.cells[cellKey(row, col)] = 1;
+  const ydoc = snapshotToYDoc(snapshot);
+  const key = cellKey(snapshot.rows[0]!, snapshot.cols[0]!);
+  assert.equal(applyCellBatchToYDoc(ydoc, { [key]: 'a' }).ok, false);
+  ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snapshot.rows[999]!, true);
+  assert.equal(applyCellBatchToYDoc(ydoc, { [key]: 'a' }).ok, true);
+  ydoc.destroy();
+});
+
+test('after a cut that was put back, undo and redo go on as if there had been no cut', async (t) => {
+  const { snapshot, ydoc, at } = sheet();
+  applyCellBatchToYDoc(ydoc, { [cellKey(snapshot.rows[1]!, snapshot.cols[0]!)]: 'Water' }, 'seed');
+  const button = (page: { doc: Document }, name: string) => page.doc.querySelector<HTMLButtonElement>(`button[aria-label^="${name}"]`)!;
+  const clipboard: Clipboard = { text: '' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    const refusedPaste = async () => {
+      await page.pick('3:2');
+      await page.press('Paste');
+      assert.match(said(page), /back in their place/);
+    };
+    const write = async (cell: string, value: string) => {
+      await page.pick(cell);
+      await page.type(value);
+      await page.click('button[aria-label="Commit edit"]');
+    };
+    // Sorted, so that a paste of two rows on the last one is refused.
+    await page.click('button[aria-label^="Column B"]');
+    await page.click('[role="dialog"] button', 'A → Z');
+    const cutTwo = async () => { await page.pick('0:0'); await page.press('Select range'); await page.pick('1:0'); await page.press('Cut'); };
+
+    await cutTwo();
+    await refusedPaste();
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
+    assert.equal(button(page, 'Undo').disabled, true, 'an untouched sheet has nothing to undo');
+    assert.equal(button(page, 'Redo').disabled, true);
+
+    // The last change is the one that filled a cut cell.
+    await write('1:0', 'Milk');
+    await cutTwo();
+    assert.equal(at(1, 0), null);
+    await refusedPaste();
+    assert.equal(at(1, 0), 'Milk');
+    await page.click('button[aria-label^="Undo"]');
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
+    assert.equal(button(page, 'Undo').disabled, true);
+
+    // What could be redone before the cut still can.
+    await cutTwo();
+    await refusedPaste();
+    await page.click('button[aria-label^="Redo"]');
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Milk']);
+    assert.equal(button(page, 'Redo').disabled, true);
+
+    // A change made between the cut and the paste stays a step of its own.
+    await cutTwo();
+    await write('2:2', 'Honey');
+    await refusedPaste();
+    assert.deepEqual([at(0, 0), at(1, 0), at(2, 2)], ['Tea', 'Milk', 'Honey']);
+    await page.click('button[aria-label^="Undo"]');
+    assert.deepEqual([at(0, 0), at(1, 0), at(2, 2)], ['Tea', 'Milk', null]);
+    await page.click('button[aria-label^="Undo"]');
+    assert.deepEqual([at(0, 0), at(1, 0)], ['Tea', 'Water']);
+    assert.equal(button(page, 'Undo').disabled, true);
+
+    // A cut that nobody takes back is undone and redone as ever.
+    await page.pick('0:0');
+    await page.press('Cut');
+    await page.click('button[aria-label^="Undo"]');
+    assert.equal(at(0, 0), 'Tea');
+    await page.click('button[aria-label^="Redo"]');
+    assert.equal(at(0, 0), null);
+  });
+  ydoc.destroy();
+});
+
+test('a new column is named by its place, not counting a deleted column that is still listed', async (t) => {
+  const { ydoc } = sheet();
+  const gone = generateColId();
+  ydoc.transact(() => {
+    ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).insert(0, [gone]);
+    ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols).set(gone, true);
+  }, 'remote');
+  await mounted(t, editor(ydoc), { text: 'a\tb\tc' }, async (page) => {
+    await page.pick('0:2');
+    await page.press('Paste');
+    const now = yDocToSnapshot(ydoc);
+    assert.deepEqual(now.cols.map((id) => now.colMeta[id]!.name), ['A', 'B', 'C', 'D', 'E']);
+  });
+  ydoc.destroy();
+});
+
+test('the selection after a paste is on the pasted cells, also when a row above went meanwhile', async (t) => {
+  const { snapshot, ydoc } = sheet();
+  const clipboard: Clipboard = { text: 'a\tb\nc\td\ne\tf' };
+  await mounted(t, editor(ydoc), clipboard, async (page) => {
+    await page.pick('3:2');
+    await pasteWhile(page, clipboard, () => deleteRowsInYDoc(ydoc, [snapshot.rows[1]!], 'remote'));
+    assert.deepEqual(grid(ydoc).slice(2), [[null, null, 'a', 'b'], [null, null, 'c', 'd'], [null, null, 'e', 'f']]);
+    assert.equal(page.selection(), 'C3:D5');
   });
   ydoc.destroy();
 });

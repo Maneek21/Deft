@@ -204,5 +204,8 @@ describe('sheet-clipboard', () => {
     const cols = plan(5, 2, 1, 1, 'a\tb', { visibleRowIndices: [0, 3, 4], filteredOrSorted: true }).plan;
     assert.ok(cols.ok);
     assert.deepEqual([cols.grow.rows.length, cols.grow.cols.length], [0, 1]);
+    const both = plan(5, 50, 1, 49, 'a\tb\nc\nd', { visibleRowIndices: [0, 3], filteredOrSorted: true }).plan;
+    assert.ok(!both.ok);
+    assert.equal(both.message, 'Nothing was pasted: 2 rows do not fit below the rows shown, and 1 column does not fit. Reset the view to see every row in its own order, then paste again. A sheet has at most 50 columns. Copy fewer cells, or paste further left.');
   });
 });

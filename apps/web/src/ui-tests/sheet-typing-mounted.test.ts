@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
 const HARNESS = `
-import React from 'react';
+import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { cellKey, createEmptySnapshot, SHEET_YDOC_KEYS, snapshotToYDoc, yDocToSnapshot } from '@deft/sheet-schema';
 import { SheetEditor } from './src/components/sheets/sheet-editor';
@@ -41,11 +41,24 @@ window.__deleteRow = (r) => ydoc.transact(() => {
   rows.delete(rows.toArray().indexOf(snap.rows[r]), 1);
   ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(snap.rows[r], true);
 }, 'remote');
-createRoot(document.getElementById('root')).render(
-  <main data-ready style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-    <SheetEditor documentId="d1" ydoc={ydoc} provider={{}} canEdit={!window.__viewer} names={new Map()} />
-    <input aria-label="After" />
-  </main>);`;
+window.__setColumn = (c, meta) => ydoc.transact(() => {
+  const metas = ydoc.getMap(SHEET_YDOC_KEYS.colMeta);
+  metas.set(snap.cols[c], { ...metas.get(snap.cols[c]), ...meta });
+}, 'remote');
+const comments = [[1, 1], [4, 1]].map(([r, c], i) => ({
+  id: 'c' + i, resolved_at: null, anchor: { kind: 'sheet_range', startRowId: snap.rows[r], endRowId: snap.rows[r], startColId: snap.cols[c], endColId: snap.cols[c], rowIds: [snap.rows[r]], colIds: [snap.cols[c]] },
+}));
+function App() {
+  const [canEdit, setCanEdit] = useState(!window.__viewer);
+  window.__setCanEdit = setCanEdit;
+  return (
+    <main data-ready style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
+      <SheetEditor documentId="d1" ydoc={ydoc} provider={{}} canEdit={canEdit} names={new Map()} comments={window.__comments ? comments : []} />
+      <input aria-label="After" />
+    </main>
+  );
+}
+createRoot(document.getElementById('root')).render(<App />);`;
 
 let css = '';
 let js = '';
@@ -64,7 +77,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: TestContext, { touch = false, viewer = false } = {}) {
+async function open(t: TestContext, { touch = false, viewer = false, comments = false, plaintextOnly = true } = {}) {
   const context = await browser.newContext({ viewport: { width: touch ? 390 : 1000, height: 700 }, hasTouch: touch, isMobile: touch, permissions: ['clipboard-read', 'clipboard-write'] });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -74,7 +87,15 @@ async function open(t: TestContext, { touch = false, viewer = false } = {}) {
   page.on('console', (message: any) => { if (message.type() === 'error') errors.push(message.text()); });
   await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto('http://127.0.0.1/');
-  await page.evaluate((value: boolean) => { (window as any).__viewer = value; }, viewer);
+  await page.evaluate((value: object) => Object.assign(window, value), { __viewer: viewer, __comments: comments });
+  // A browser that does not know "plaintext-only" takes such an element for one that is no text field.
+  if (!plaintextOnly) await page.evaluate(() => {
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'contentEditable')!;
+    Object.defineProperty(HTMLElement.prototype, 'contentEditable', {
+      get(this: HTMLElement) { return ['true', 'false'].includes(this.getAttribute('contenteditable') ?? '') ? own.get!.call(this) : 'inherit'; },
+      set(this: HTMLElement, value: string) { if (!['true', 'false'].includes(value)) throw new SyntaxError(value); own.set!.call(this, value); },
+    });
+  });
   await page.addScriptTag({ content: js });
   await page.locator('[data-ready]').waitFor({ state: 'attached' });
   const cdp = await context.newCDPSession(page);
@@ -88,6 +109,8 @@ async function open(t: TestContext, { touch = false, viewer = false } = {}) {
     await imeKey();
     await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
   };
+  /** An editing command from the browser's own menu, without a key the page could act on. */
+  const command = (name: string) => cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Shift', windowsVirtualKeyCode: 16, commands: [name] });
   const insert = (text: string) => cdp.send('Input.insertText', { text });
   /** Ends a composition with Enter, as an input method does. */
   const accept = async (text: string) => { await imeKey('Enter'); await insert(text); };
@@ -95,7 +118,7 @@ async function open(t: TestContext, { touch = false, viewer = false } = {}) {
   const selected = () => page.locator('[data-sheet-selection-label]').textContent();
   const bar = () => page.getByLabel('Formula bar').inputValue();
   const editor = page.locator('[role="gridcell"] input:not([type="checkbox"])');
-  return { page, cell, compose, insert, accept, imeKey, at, selected, bar, editor, errors, keyboard: page.keyboard };
+  return { page, cell, compose, command, insert, accept, imeKey, at, selected, bar, editor, errors, keyboard: page.keyboard };
 }
 
 test('a Japanese word composed on a chosen cell arrives whole, and the Enter that ends it does not move the cell', async (t) => {
@@ -414,4 +437,308 @@ test('on a touch screen, and for someone who may only read, a chosen cell takes 
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1');
     assert.equal(await page.locator('[contenteditable]').count(), 0);
   }
+});
+
+test('a screen reader hears the content of a chosen cell that has a comment, and that there is one', async (t) => {
+  const { cell, compose, page } = await open(t, { comments: true });
+  const name = async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const node = nodes.find((n: any) => n.properties?.some((p: any) => p.name === 'focused' && p.value.value === true) && n.role.value !== 'RootWebArea');
+    return [node.role.value, node.name.value];
+  };
+  await cell('B2').click();
+  assert.deepEqual(await name(), ['gridcell', 'Tea, has a comment']);
+  await cell('B5').click();
+  assert.deepEqual(await name(), ['gridcell', 'Empty, has a comment']);
+  await compose('か');
+  assert.doesNotMatch((await name())[1], /Empty/);
+});
+
+test('losing the right to edit: a chosen cell takes no more text at once, and an open edit goes on in the cell\'s input', async (t) => {
+  const { cell, compose, insert, at, editor, page, errors, keyboard } = await open(t);
+  const setCanEdit = (value: boolean) => page.evaluate((v: boolean) => (window as any).__setCanEdit(v), value);
+  await cell('B2').click();
+  await setCanEdit(false);
+  assert.equal(await page.locator('[contenteditable]').count(), 0);
+  await compose('か');
+  await insert('漢字');
+  await keyboard.type('x');
+  assert.equal(await cell('B2').innerText(), 'Tea');
+  assert.equal(await at(1, 1), 'Tea');
+  // Back again, for example after a reconnection.
+  await setCanEdit(true);
+  await compose('か');
+  await setCanEdit(false);
+  assert.equal(await page.locator('[contenteditable]').count(), 0);
+  assert.equal(await editor.inputValue(), 'か');
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'Tea', 'nothing is saved without the right to');
+  assert.equal(await cell('B2').innerText(), 'Tea');
+  assert.deepEqual(errors, []);
+});
+
+test('a browser without plain-text editing takes the same text, and no formatting, drops or line breaks', async (t) => {
+  const { cell, compose, command, accept, at, page, errors, keyboard } = await open(t, { plaintextOnly: false });
+  await cell('B2').click();
+  assert.equal(await cell('B2').getAttribute('contenteditable'), 'true');
+  const markup = () => cell('B2').evaluate((el: HTMLElement) => el.innerHTML);
+  const before = await markup();
+  for (const name of ['insertLineBreak', 'insertNewline', 'toggleBold', 'deleteBackward', 'undo']) await command(name);
+  assert.equal(await markup(), before);
+  await compose('かんじ');
+  await accept('漢字');
+  const slot = () => cell('B2').locator('[data-cell-typing]').evaluate((el: HTMLElement) => el.innerHTML);
+  await command('selectAll');
+  for (const name of ['toggleBold', 'toggleItalic', 'insertLineBreak', 'insertNewline']) await command(name);
+  assert.equal(await slot(), '漢字');
+  await page.getByLabel('After', { exact: true }).evaluate((el: HTMLInputElement) => { el.value = 'dropped'; });
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), '漢字');
+
+  await cell('B2').click();
+  const after = page.getByLabel('After', { exact: true });
+  await after.evaluate((el: HTMLInputElement) => el.setSelectionRange(0, 7));
+  const from = (await after.boundingBox())!;
+  const to = (await cell('B2').boundingBox())!;
+  await page.mouse.move(from.x + 10, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 20, to.y + 10, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await cell('B2').innerText(), '漢字');
+  assert.deepEqual(errors, []);
+});
+
+test('Enter, Backspace and letters with key code 229 and no composition work in the cell, its input, the formula bar and the column menu', async (t) => {
+  const { cell, imeKey, at, selected, bar, page, editor, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  await keyboard.press('F2');
+  await keyboard.type('one');
+  await imeKey('Enter');
+  assert.deepEqual([await at(0, 0), await selected()], ['one', 'A2']);
+  await page.getByLabel('Formula bar').click();
+  await keyboard.type('two');
+  assert.equal(await bar(), 'two');
+  await imeKey('Enter');
+  assert.deepEqual([await at(1, 0), await selected()], ['two', 'A3']);
+  await cell('A1').click();
+  await imeKey('Backspace');
+  assert.equal(await at(0, 0), null);
+  await imeKey('Enter');
+  assert.equal(await editor.count(), 1, 'Enter opens the cell');
+  await keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Column B menu' }).click();
+  await page.getByLabel('Column name').fill('Price');
+  await imeKey('Enter');
+  await page.getByRole('button', { name: 'Column B · Price menu' }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('the Enter that ends a composition is kept once, also in the formula bar and the column menu, and the next one counts', async (t) => {
+  const { cell, compose, insert, imeKey, at, selected, page, errors } = await open(t);
+  await cell('A1').click();
+  await page.getByLabel('Formula bar').click();
+  await compose('かんじ');
+  await insert('漢字');
+  await imeKey('Enter');
+  assert.equal(await selected(), 'A1');
+  await imeKey('Enter');
+  assert.deepEqual([await at(0, 0), await selected()], ['漢字', 'A2']);
+  await page.getByRole('button', { name: 'Column B menu' }).click();
+  await page.getByLabel('Column name').fill('');
+  await compose('ねだん');
+  await insert('値段');
+  await imeKey('Enter');
+  assert.equal(await page.getByRole('dialog').count(), 1);
+  await imeKey('Enter');
+  await page.getByRole('button', { name: 'Column B · 値段 menu' }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a composition whose first key shows its letter starts in the cell, and the next one goes on there', async (t) => {
+  const { cell, compose, insert, imeKey, at, errors, keyboard, page } = await open(t);
+  await cell('B2').click();
+  for (const [key, text] of [['k', 'か'], ['j', '字']] as const) {
+    await imeKey(key);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1');
+    await compose(text);
+    await insert(text);
+  }
+  assert.equal(await cell('B2').innerText(), 'か字');
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), 'か字');
+  assert.deepEqual(errors, []);
+});
+
+test('the Cancel button of the formula bar cancels what is being typed in the cell', async (t) => {
+  const { cell, compose, insert, at, bar, page, errors, keyboard } = await open(t);
+  const cancel = page.getByRole('button', { name: 'Cancel edit' });
+  await cell('B2').click();
+  await compose('かんじ');
+  await cancel.click();
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText(), await bar()], ['Tea', 'Tea', 'Tea']);
+  await compose('字');
+  await insert('字');
+  await cancel.click();
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['Tea', 'Tea']);
+  await keyboard.type('x');
+  await cancel.click();
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['Tea', 'Tea']);
+  // The cell is chosen and ready, and the other button saves.
+  await compose('茶');
+  await page.getByRole('button', { name: 'Commit edit' }).click();
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['茶', '茶']);
+  await keyboard.press('ArrowDown');
+  await compose('字');
+  await insert('字');
+  await keyboard.press('Enter');
+  assert.equal(await at(2, 1), '字');
+  assert.deepEqual(errors, []);
+});
+
+test('going to the formula bar goes on with the same text, and nothing is saved before Enter', async (t) => {
+  const { cell, compose, insert, at, bar, page, errors, keyboard } = await open(t);
+  for (const end of [true, false]) {
+    await cell('B2').click();
+    await compose('漢字');
+    if (end) await insert('漢字');
+    await page.getByLabel('Formula bar').click();
+    assert.deepEqual([await bar(), await at(1, 1)], ['漢字', 'Tea']);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Formula bar');
+    await keyboard.press('End');
+    await keyboard.type('!');
+    assert.equal(await bar(), '漢字!');
+    await keyboard.press('Escape');
+    assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['Tea', 'Tea']);
+  }
+  await compose('漢字');
+  await page.getByLabel('Formula bar').click();
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 1), '漢字');
+  assert.deepEqual(errors, []);
+});
+
+test('text the browser hands over after the cell lost the focus changes nothing', async (t) => {
+  const { cell, compose, at, page, errors } = await open(t);
+  const late = (name: string) => cell(name).evaluate((el: HTMLElement) => {
+    (el.querySelector('[data-cell-typing]') ?? el).append('late');
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'late' }));
+  });
+  await cell('B2').click();
+  await compose('漢字');
+  await page.getByLabel('After', { exact: true }).click();
+  await late('B2');
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['漢字', '漢字']);
+  await cell('B2').click();
+  await compose('茶');
+  await cell('A5').click();
+  await late('B2');
+  assert.deepEqual([await at(1, 1), await cell('B2').innerText()], ['茶', '茶']);
+  assert.equal(await page.locator('[role="gridcell"] input:not([type="checkbox"])').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('when someone else changes the type of the column being typed in, the cell goes on in the way of that type', async (t) => {
+  const { cell, compose, insert, at, editor, page, selected, errors, keyboard } = await open(t);
+  const setColumn = (col: number, meta: object) => page.evaluate(([c, m]: [number, object]) => (window as any).__setColumn(c, m), [col, meta]);
+  const slots = () => page.locator('[data-cell-typing]').count();
+  await cell('B2').click();
+  await compose('かん');
+  await setColumn(1, { type: 'checkbox' });
+  assert.equal(await editor.inputValue(), 'かん', 'the text goes on in the input');
+  assert.equal(await slots(), 0);
+  await insert('漢');
+  await keyboard.press('Escape');
+  assert.equal(await cell('B2').innerText(), '');
+  assert.equal(await cell('B2').getByRole('checkbox').count(), 1);
+  assert.equal(await at(1, 1), 'Tea');
+
+  await cell('A1').click();
+  await compose('漢字');
+  await setColumn(0, { type: 'select', options: [{ id: 'a', label: 'Open' }] });
+  await page.getByText('This column is a pick-list now, so your text was not saved: “漢字”').waitFor();
+  assert.deepEqual([await at(0, 0), await cell('A1').innerText(), await selected()], [null, '', 'A1']);
+  await keyboard.press('Enter');
+  await page.getByLabel('Pick-list value').selectOption({ label: 'Open' });
+  assert.equal(await at(0, 0), 'a');
+  assert.deepEqual(errors, []);
+});
+
+test('two letters made with a dead key in a row both arrive', async (t) => {
+  const { cell, at, compose, insert, imeKey, errors, keyboard, page } = await open(t);
+  const cdp = await page.context().newCDPSession(page);
+  await cell('A1').click();
+  for (let i = 0; i < 2; i += 1) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'BracketLeft', windowsVirtualKeyCode: 221 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69, text: 'ê', unmodifiedText: 'e' });
+  }
+  await keyboard.type('s');
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), 'êês');
+  // macOS and Linux compose the letter.
+  for (let i = 0; i < 2; i += 1) {
+    await imeKey('Dead');
+    await compose('´');
+    await insert('é');
+  }
+  await keyboard.type('s');
+  await keyboard.press('Enter');
+  assert.equal(await at(1, 0), 'éés');
+  assert.deepEqual(errors, []);
+});
+
+test('line breaks in text pasted while typing in the cell come out as in the cell\'s input', async (t) => {
+  const { cell, compose, insert, command, editor, page, errors, keyboard } = await open(t);
+  await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({
+    'text/plain': new Blob(['one\r\ntwo\nthree\n'], { type: 'text/plain' }), 'text/html': new Blob(['<b>one</b>'], { type: 'text/html' }),
+  })]));
+  await cell('A1').click();
+  await keyboard.press('F2');
+  await keyboard.type('字');
+  await command('paste');
+  const usual = await editor.inputValue();
+  assert.match(usual, /^字one two three/);
+  await keyboard.press('Enter');
+  await compose('字');
+  await insert('字');
+  await command('paste');
+  assert.equal(await editor.inputValue(), usual);
+  await keyboard.type('!');
+  assert.equal(await editor.inputValue(), `${usual}!`);
+  assert.deepEqual(errors, []);
+});
+
+test('typing on in a cell that was scrolled away brings it back', async (t) => {
+  const { cell, compose, insert, at, errors, keyboard, page } = await open(t);
+  await cell('A1').click();
+  await page.setViewportSize({ width: 600, height: 300 });
+  const scroller = (top: number) => page.evaluate((to: number) => {
+    const el = document.querySelector('[role="grid"]')!.parentElement!;
+    if (to) el.scrollTo(400, to);
+    return [el.scrollLeft, el.scrollTop];
+  }, top);
+  // Where typing in the input ends up.
+  await keyboard.press('F2');
+  await keyboard.type('a');
+  await scroller(300);
+  await page.waitForTimeout(100);
+  await keyboard.type('b');
+  const usual = await scroller(0);
+  assert.equal(usual[1], 0);
+  await keyboard.press('Escape');
+
+  await compose('か');
+  assert.deepEqual(await scroller(300), [400, 300]);
+  await page.waitForTimeout(100);
+  await compose('かん');
+  assert.deepEqual(await scroller(0), usual);
+  await insert('漢');
+  await scroller(300);
+  await page.waitForTimeout(100);
+  await insert('字');
+  assert.deepEqual(await scroller(0), usual);
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), '漢字');
+  assert.deepEqual(errors, []);
 });
