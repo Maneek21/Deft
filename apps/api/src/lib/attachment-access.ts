@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { documentAttachments, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { driveFiles, driveFileVersions } from '@deft/db/drive-files';
 import {
@@ -130,14 +130,37 @@ async function canReadDriveFileAttachment(
   link: NonNullable<Awaited<ReturnType<typeof driveFileOfAttachment>>>,
   orgId: string, userId: string,
 ): Promise<boolean> {
+  if (!(await onlyInItsDrive(file, link, orgId))) return false;
+  if (!link.current && await isGuest(orgId, userId)) return false;
+  return roleAtLeast(await driveFileRoleFor(userId, orgId, link.drive_file_id), link.current ? 'view' : 'edit');
+}
+
+/** The version of a live drive file that nothing else links, while files in drives are switched on. */
+async function onlyInItsDrive(
+  file: typeof files.$inferSelect, link: NonNullable<Awaited<ReturnType<typeof driveFileOfAttachment>>>, orgId: string,
+): Promise<boolean> {
   if (!driveFilesEnabled() || link.is_deleted || file.message_id || file.task_id) return false;
   const other = await db.execute(sql`SELECT 1 FROM message_attachments WHERE message_attachments.org_id = ${orgId} AND message_attachments.file_id = ${file.id}
     UNION ALL SELECT 1 FROM task_attachments WHERE task_attachments.org_id = ${orgId} AND task_attachments.file_id = ${file.id}
     UNION ALL SELECT 1 FROM document_attachments WHERE document_attachments.org_id = ${orgId} AND document_attachments.file_id = ${file.id}
     LIMIT 1`);
-  if (other.rows.length > 0) return false;
-  if (!link.current && await isGuest(orgId, userId)) return false;
-  return roleAtLeast(await driveFileRoleFor(userId, orgId, link.drive_file_id), link.current ? 'view' : 'edit');
+  return other.rows.length === 0;
+}
+
+/**
+ * The bytes of a link outside whose maker left (lib/drive-file-links.ts):
+ * there is no person to ask about, so only what the link names is given. The
+ * file must be a version of exactly that drive file, live, not blocked, and in
+ * the live drive it was in when the maker left (frozen or not).
+ */
+export async function keptLinkFile(link: { orgId: string; fileId: string; driveFileId: string; driveId: string }) {
+  const [file] = await db.select().from(files)
+    .where(and(eq(files.org_id, link.orgId), eq(files.id, link.fileId), ne(files.processing_status, 'blocked'))).limit(1);
+  const at = file && await driveFileOfAttachment(link.fileId, link.orgId);
+  if (!at || at.drive_file_id !== link.driveFileId || at.drive_id !== link.driveId) return null;
+  const [drive] = await db.select({ id: drives.id }).from(drives)
+    .where(and(eq(drives.org_id, link.orgId), eq(drives.id, link.driveId), eq(drives.is_deleted, false))).limit(1);
+  return drive && await onlyInItsDrive(file, at, link.orgId) ? file : null;
 }
 
 /** A guest never reads a drive file's older versions, whatever their role on the drive (as a document's history). */

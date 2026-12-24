@@ -10,7 +10,8 @@
  * - It stops when it is turned off or past its end; when its file, drive or
  *   version is gone; when its maker lost edit; and when an owner or admin
  *   turned links off. All of these, and a wrong token, get one answer.
- * - The links of someone who leaves or becomes a guest are turned off for good.
+ * - The links of someone who becomes a guest are turned off for good. Those of
+ *   someone who leaves: links-stay-http-db.test.ts.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/drive-file-links-http-db.test.ts
@@ -645,9 +646,9 @@ test('making, copying and turning off wait for a change of the person’s member
 });
 
 // ---------------------------------------------------------------------------
-// Someone who leaves
+// Someone who becomes a guest
 
-async function shareAndLeave(leave: (userId: string) => Promise<{ status: number; body: any }>, reason: string) {
+async function shareAndLose(leave: (userId: string) => Promise<{ status: number; body: any }>, reason: string) {
   const { driveId, fileId } = await driveWithFile();
   const maker = await fx.addPerson();
   await fx.addDriveMember(driveId, { user: maker }, 'edit');
@@ -671,11 +672,8 @@ async function shareAndLeave(leave: (userId: string) => Promise<{ status: number
   await assertGone(theirs.token, 'back again');
 }
 
-test('removing someone turns their links off for good', opts, () =>
-  shareAndLeave((id) => call(fx.people.owner, 'DELETE', `/api/members/${id}`, {}), 'maker_left'));
-
 test('making someone a guest turns their links off for good', opts, () =>
-  shareAndLeave((id) => call(fx.people.owner, 'PATCH', `/api/members/${id}`, { role: 'guest' }), 'maker_became_guest'));
+  shareAndLose((id) => call(fx.people.owner, 'PATCH', `/api/members/${id}`, { role: 'guest' }), 'maker_became_guest'));
 
 test('any other change of role leaves their links alone', opts, async () => {
   const { driveId, fileId } = await driveWithFile();

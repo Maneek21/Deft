@@ -22,6 +22,8 @@ export const driveFileLinks = pgTable('drive_file_links', {
   last_downloaded_at: timestamp('last_downloaded_at'),
   turned_off_at: timestamp('turned_off_at'),
   turned_off_by: text('turned_off_by'),
+  /** Set when its maker left: the drive its file was in then. Null while the link hangs on its maker. */
+  kept_in_drive_id: text('kept_in_drive_id'),
   created_at: timestamp('created_at').defaultNow().notNull(),
   updated_at: timestamp('updated_at').defaultNow().notNull().$onUpdate(() => new Date()),
 }, (t) => [

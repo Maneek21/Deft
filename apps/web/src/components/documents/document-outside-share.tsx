@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import {
   atMost, documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
 } from '@/lib/document-outside-links';
-import { FILE_LINK_DAY_OPTIONS, makerCannotShare, type MadeFileLink } from '@/lib/file-links';
+import { FILE_LINK_DAY_OPTIONS, whyNotWorking, type MadeFileLink } from '@/lib/file-links';
 import { protectedFilePath } from '@/lib/protected-file';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -167,7 +167,7 @@ function LinkRow({ link, enabled, onCopy, onUpdate, onTurnOff }: {
       <p className="text-[12px] [overflow-wrap:anywhere]" style={muted}>
         {`Made by ${who}, ${formatRelative(link.created_at)} · Copy from ${formatDateTime(link.copied_at)} · ${opensLabel(link, formatRelative)}`}
       </p>
-      {enabled && !link.works && <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{makerCannotShare(link, 'doc')}</p>}
+      {enabled && !link.works && <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{whyNotWorking(link, 'doc')}</p>}
       <div className="flex flex-wrap items-center gap-1 pt-1">
         {link.works && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`Copy ${which}`} onClick={onCopy}>Copy</button>}
         {link.works && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`Update the copy behind ${which}`} onClick={onUpdate}>Update the copy</button>}
