@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { onlyKnownAddresses } from '../../../api/src/lib/web-answer-links.js';
 import { NativeMentionMarkdown } from '../components/native-mention-markdown';
 import { resolveAgentCitationLink } from '../lib/agent-citations';
+import { pictureLink } from '../lib/own-pictures';
 
 /** Without the hint for its own pictures that React puts before the markup. */
 const markup = (html: string) => html.replace(/<link rel="preload"[^>]*>/g, '');
@@ -74,6 +75,14 @@ test('the words name the site the link leads to', () => {
   // A place in Deft has no site to name.
   assert.equal(to('/tasks?task=1'), '<p>[Image] <a href="/tasks?task=1">[Image] a cat</a></p>');
   assert.equal(to('//other.test/2'), '<p>[Image] [Image] a cat</p>');
+});
+
+test('a description that names another site is followed by the site of the link', () => {
+  for (const [words, site] of [['bank.test', ' (pics.test)'], ['See https://bank.test/a', ' (pics.test)'], ['bank．test', ' (pics.test)'], ['chart.png', ' (pics.test)'],
+    ['pics.test', ''], ['www.pics.test', ''], ['A chart. Of sales', '']] as const) {
+    for (const draw of [chat, thread]) assert.equal(draw(`![${words}](https://www.pics.test/1.png)`), `<p>${link('https://www.pics.test/1.png', `[Image] ${words}${site}`)}</p>`);
+  }
+  assert.equal(pictureLink('https://pics.test/1.png', 'pics.test', () => 'https://other.test/2')?.words, '[Image] pics.test (other.test)', 'the site the link leads to');
 });
 
 test('outside chat the link of a picture opens in a new tab, and other links stay as they are', () => {

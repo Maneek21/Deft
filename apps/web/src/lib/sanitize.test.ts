@@ -451,6 +451,11 @@ test('in an answer a picture from another site is a link with its description, o
   assert.equal(answer('<img src="https://pics.test/1.png" alt="<b onclick=x()>bold</b>">'), pictureLink('https://pics.test/1.png', '[Image] &lt;b onclick=x()&gt;bold&lt;/b&gt;'));
 });
 
+test('in an answer a description that names another site is followed by the site of the link', () => {
+  assert.equal(answer('<img src="https://pics.test/1.png" alt="bank.test">'), pictureLink('https://pics.test/1.png', '[Image] bank.test (pics.test)'));
+  assert.equal(answer('<img src="https://pics.test/1.png" alt="pics.test">'), pictureLink('https://pics.test/1.png', '[Image] pics.test'));
+});
+
 test('in an answer a name and password, an international name, a port and a bare "www." are named by their site', () => {
   for (const [address, site] of [['https://user:password@pics.test/1.png', 'pics.test'], ['https://bücher.test/1.png', 'xn--bcher-kva.test'],
     ['https://pics.test:65535/1.png', 'pics.test'], ['https://www./1.png', 'www.'], ['https://www.pics.test/1.png', 'pics.test']] as const) {
