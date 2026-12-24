@@ -121,3 +121,12 @@ test('a connection is handed only to the session it was opened for', () => {
     assert.deepEqual(first.auth, { token: token('ana', 'access-2') });
   } finally { disconnectSocket(); }
 });
+
+test('an older token never ends the connection of the session that is stored now', async (t) => {
+  const { socket } = await refusedSocket(t, (jti) => token('ben', jti));
+  const theirs = getSocket(token('ben', 'access-1'));
+  assert.notEqual(theirs, socket);
+  assert.equal(getSocket(token('ana', 'access-1')), theirs);
+  assert.equal(theirs.active, true);
+  assert.deepEqual(theirs.auth, { token: token('ben', 'access-1') });
+});

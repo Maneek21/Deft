@@ -69,7 +69,10 @@ function setLastOwner(value: string | null): void {
   try {
     if (value) window.localStorage.setItem(LAST_OWNER_KEY, value);
     else window.localStorage.removeItem(LAST_OWNER_KEY);
-  } catch { /* unknown to the tabs: nothing is kept past the session */ }
+  } catch {
+    // Unknown to the tabs: nothing is kept past the session, and the name before does not stay either.
+    try { window.localStorage.removeItem(LAST_OWNER_KEY); } catch { /* storage unavailable */ }
+  }
 }
 
 function removeDrafts(gone: (key: string) => boolean): void {

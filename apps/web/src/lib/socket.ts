@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import { hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
+import { hasStoredSessionChanged, hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
 
@@ -67,7 +67,11 @@ export function getSocket(token: string): Socket {
   // Reuse a disconnected socket while Socket.IO performs its configured
   // reconnect cycle. Replacing it would strand listeners on the old instance.
   // Another session never goes on with it: that one gets its own.
-  if (socket && hasWebSessionChanged(socketToken, token, null)) disconnectSocket();
+  if (socket && hasWebSessionChanged(socketToken, token, null)) {
+    // An older token, still in memory somewhere, does not end the connection of the session stored now.
+    if (hasStoredSessionChanged(token)) return socket;
+    disconnectSocket();
+  }
   if (socket) return prepareSocketForUse(socket, token);
 
   const createdSocket = io(WS_URL, {
@@ -164,4 +168,5 @@ export function disconnectSocket() {
     socket.disconnect();
     socket = null;
   }
+  socketToken = null;
 }
