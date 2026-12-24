@@ -76,6 +76,18 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await check('Scout’s own page has the same numbers', () => has(page.locator('[data-agent-usage]'), '168 actions', '42 waited for approval, 14 refused, 9 failed'));
     await photo(page, 'One agent’s own page');
   }
+  // The whole workspace has members' own agents switched off for a while.
+  await api('owner', 'PUT', '/api/personal-agents/setting', { enabled: false });
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
+    const page = await open('owner', screen);
+    await page.goto('/settings/usage');
+    await check('Priya’s own Claude is shown as paused, Atlas and Scout are not', async () => { await has(row(page, /Claude/), 'Paused'); return !/Paused/.test(await row(page, 'Atlas').innerText() + await row(page, 'Scout').innerText()); });
+    await row(page, /Claude/).scrollIntoViewIfNeeded();
+    await photo(page, 'Usage while members’ own agents are off');
+  }
+  await check('It is also paused in the numbers Priya herself gets', async () => (await api('member', 'GET', `/api/agent-employees/${agents.claude}/usage`)).agent.state === 'paused');
+  await api('owner', 'PUT', '/api/personal-agents/setting', { enabled: true });
+  await check('On again, it is no longer paused', async () => (await api('owner', 'GET', '/api/usage')).agents.find((each) => each.id === agents.claude).state === null);
   await check('The API gives the same numbers for the list and for the agent’s page', async () => {
     const { agents: listed } = await api('owner', 'GET', '/api/usage');
     const { agent } = await api('owner', 'GET', `/api/agent-employees/${agents.scout}/usage`);

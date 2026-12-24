@@ -9,7 +9,7 @@ import { createContext } from './context.mjs';
 import { prepareDatabase, startInstall } from './install.mjs';
 import { HERE, option, plain, storyNames } from './lib.mjs';
 
-const LIMIT_MIN = 6;
+const LIMIT_MIN = 10;
 const app = path.resolve(option('app'));
 const out = path.resolve(option('out'));
 const known = storyNames();
