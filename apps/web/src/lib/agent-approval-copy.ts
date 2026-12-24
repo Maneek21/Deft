@@ -1,5 +1,5 @@
-/** The end of a reply that names the steps without a card, as the server writes it (apps/api lib/agent-asked-steps.ts). */
-const STEPS_NOTE = /(?:^|\n\n)(?=(?:(?:This step is|These steps are) not on a card yet|I may have missed (?:this|these)):\n- )/;
+/** The end of a reply that names the steps without a card, as the server writes it (apps/api lib/agent-refused-writes.ts). */
+const STEPS_NOTE = /(?:^|\n\n)(?=(?:This step is|These steps are) not on a card yet:\n- )/;
 const REVIEW = 'Review the approval card below.';
 /** A sentence about the card, or about where else it is listed. */
 const POINTS = /queued for your approval|approve or reject|approval card below|you can approve it|\balso (?:mirrored|listed) in (?:Inbox|Notifications)\b/i;

@@ -30,6 +30,7 @@ import {
 } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
+import { sameWrite } from './agent-refused-writes.js';
 import { hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
 import {
   createModuleNextReadsResolver,
@@ -419,6 +420,8 @@ export async function runAgentQuery(params: {
   executedActions: any[];
   /** The writes the model asked for that were turned down before they could be proposed. */
   refusedWrites?: Array<{ action: string; params: unknown }>;
+  /** The entries of pendingActions, executedActions and refusedWrites, in the order they came. */
+  writeOrder?: object[];
   /** True when a read was held to the conversation's readers and left something out. */
   withheld?: boolean;
   // Phase 2 — last assistant API response, exposed so agent-reply can
@@ -703,6 +706,8 @@ export async function runAgentQuery(params: {
   let pendingActions: any[] = [];
   let executedActions: any[] = [];
   const refusedWrites: Array<{ action: string; params: unknown }> = [];
+  const writeOrder = new Set<object>();
+  const keepWriteOrder = () => { for (const write of [...executedActions, ...pendingActions, ...refusedWrites]) writeOrder.add(write); };
   /** What the document tools left out of this shared conversation (lib/document-audience.ts). */
   const withheldDocuments: WithheldRef[] = [];
   /** What the document tools showed the model, for the reply's check at write time. */
@@ -920,6 +925,7 @@ export async function runAgentQuery(params: {
     // Execute tool calls
     const toolResults: Anthropic.ToolResultBlockParam[] = [];
     for (const tool of toolUseBlocks) {
+      keepWriteOrder();
       // C04: MCP classification was taken at turn start. Re-resolve the live
       // policy (including parameter-dependent destructive modes) BEFORE the
       // read-only / source-grounding vetoes, so a tool re-tiered to a
@@ -952,7 +958,9 @@ export async function runAgentQuery(params: {
         callApprovalTier = 'full';
       }
       if (requestedSourceGrounding && (callIsAction || incidentalWrites.has(tool.name))) {
-        if (callIsAction) refusedWrites.push({ action: tool.name, params: tool.input });
+        // While it checks its answer, the model can repeat a write that is proposed already.
+        const write = { action: tool.name, params: tool.input };
+        if (callIsAction && !pendingActions.some((proposed) => sameWrite(write, proposed))) refusedWrites.push(write);
         toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ code: 'READ_ONLY_REQUEST', error: 'Source verification permits reads only.' }) });
         continue;
       }
@@ -1342,6 +1350,7 @@ export async function runAgentQuery(params: {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 
+  keepWriteOrder();
   return {
     text: verifiedText,
     citations: allCitations,
@@ -1353,6 +1362,7 @@ export async function runAgentQuery(params: {
     pendingActions,
     executedActions,
     ...(refusedWrites.length ? { refusedWrites } : {}),
+    writeOrder: [...writeOrder],
     ...(withheld ? { withheld: true } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,

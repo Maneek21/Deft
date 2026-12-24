@@ -50,10 +50,10 @@ test('only the sentence about the card is replaced: the reason of a refusal and 
   const card = 'Use the approval card below this message to approve or dismiss it. It is also mirrored in Notifications under Needs you.';
   const refused = 'Channel "nowhere" was not found. Which channel should I use?';
   const leftOut = 'Some items were left out because not everyone here can see them.';
-  const missed = 'I may have missed this:\n- post a summary in #random\n\nIf there is no card for it, ask me for it again on its own.';
-  assert.equal(show(`I set that up. ${card}\n\n${refused}\n\n${leftOut}\n\n${missed}`),
-    `I set that up.\n\nReview the approval card below.\n\n${refused}\n\n${leftOut}\n\n${missed}`);
+  const note = 'This step is not on a card yet:\n- post message (#nowhere)\n\nAsk me for it again on its own.';
+  assert.equal(show(`I set that up. ${card}\n\n${refused}\n\n${leftOut}\n\n${note}`),
+    `I set that up.\n\nReview the approval card below.\n\n${refused}\n\n${leftOut}\n\n${note}`);
   assert.equal(show(`I drafted 2 updates:\n- BCN-1 → done\n- BCN-2 → done\n\n${card}`), 'I drafted 2 updates:\n- BCN-1 → done\n- BCN-2 → done\n\nReview the approval card below.');
-  assert.equal(show(`I set that up. ${card}\n\n${missed}`), `I drafted the update. Review the approval card below.\n\n${missed}`);
+  assert.equal(show(`I set that up. ${card}\n\n${note}`), `I drafted the update. Review the approval card below.\n\n${note}`);
   assert.equal(show(card), 'I drafted the update. Review the approval card below.');
 });

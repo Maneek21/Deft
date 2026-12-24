@@ -100,7 +100,7 @@ after(async () => {
   if (fx) {
     const q = (text: string) => fx.client.query(text, [[fx.orgId, fx.otherOrgId]]);
     for (const table of ['attention_events', 'attention_items', 'document_suggestions', 'document_user_settings', 'action_receipts',
-      'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'messages']) {
+      'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'messages', 'tasks', 'projects']) {
       await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`);
     }
     await fx.teardown();
@@ -427,6 +427,35 @@ test('#642 merge: a refused lookup and a refused edit in one batch: the reply is
   assert.deepEqual(await suggestionsOf(hidden.id), [], 'nothing suggested');
   assert.equal(asked.reply?.metadata?.pending_actions, undefined, 'no card');
   assert.ok(!text(asked.reply).includes(token('mixedbody')) && !text(asked.reply).includes('CanaryAnswer'));
+});
+
+test('a card and a refused edit in one reply of a shared room: the edit is named when the reply does not hold its refusal, or when it was refused for another reason', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const room = await insertChat([member, member2], 'private');
+  const project = randomUUID();
+  await fx.client.query("INSERT INTO projects (id,org_id,name,prefix,lead_id,task_counter) VALUES ($1,$2,'Beacon','BCN',$3,17)", [project, fx.orgId, member]);
+  await fx.client.query("INSERT INTO tasks (id,org_id,project_id,number,title,created_by,status) VALUES ($1,$2,$3,17,'Test C',$4,'backlog')", [randomUUID(), fx.orgId, project, member]);
+  const title = `Named edit ${token('nt')}`;
+  const hidden = await twoBlocks(await memberMyDrive(), token('nh'), title, token('nhbody'));
+  const open = await workspaceDocument(token('no'), `Open ${token('nt')}`, token('nobody'));
+  let n = 0;
+  const status = (): Call => ({ id: `toolu_named_${++n}_${run}`, name: 'update_task_status', input: { task_identifier: 'BCN-17', new_status: 'todo' } });
+  const priority = (): Call => ({ id: `toolu_named_${++n}_${run}`, name: 'set_priority', input: { task_identifier: 'BCN-17', priority: 'p1' } });
+  const held = () => editCall(`toolu_named_${++n}_${run}`, hidden.id, hidden.b, 'Beta, tidied');
+  const noBlock = () => editCall(`toolu_named_${++n}_${run}`, open.id, 'no-such-block', 'Beta, tidied');
+  const NAMED = 'This step is not on a card yet:\n- edit document\n\nAsk me for it again on its own.';
+  const cases: Array<[Call[], refusalStays: boolean, named: boolean]> = [
+    [[status(), held()], false, true], [[priority(), held()], true, false], [[priority(), held(), noBlock()], true, true],
+  ];
+  for (const [calls, refusalStays, named] of cases) {
+    const { reply } = await askDefty({ asker: member, spaceId: room, content: '@Defty move BCN-17 and tidy the plan', calls });
+    assert.equal(reply?.metadata?.pending_actions?.length, 1, 'one card');
+    assert.equal(reply?.content.includes(SHARED_CONVERSATION_EDIT_REFUSAL), refusalStays, reply?.content);
+    assert.equal(reply?.content.endsWith(NAMED), named, reply?.content);
+    assert.ok(!text(reply).includes(title));
+  }
 });
 
 // Review C1 (gpt-6.1-sol on the #642 merge): a refusal that ends the batch

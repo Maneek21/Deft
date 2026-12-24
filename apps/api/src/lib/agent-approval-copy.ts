@@ -1,4 +1,4 @@
-import { splitStepsNote } from './agent-asked-steps.js';
+import { splitStepsNote } from './agent-refused-writes.js';
 
 /** Where else a waiting approval is listed. Added to a reply that already points at its card. */
 export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications under Needs you.';

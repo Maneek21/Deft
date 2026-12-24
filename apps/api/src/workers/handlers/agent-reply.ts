@@ -8,13 +8,13 @@ import { db } from '../../lib/db.js';
 import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { normalizeApprovalSurfaceCopy } from '../../lib/agent-approval-copy.js';
-import { stepsLeftOut, stepsNote, withStepsNote } from '../../lib/agent-asked-steps.js';
+import { refusedWritesNote, sameTarget, withStepsNote } from '../../lib/agent-refused-writes.js';
 import { eq, and, desc, sql, ne, inArray, or } from 'drizzle-orm';
 import { messageAuthorForAgents } from '../../lib/message-author-for-agents.js';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_READ_UNAVAILABLE, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -792,6 +792,8 @@ function buildTargetClarificationMessage(warnings: string[]) {
 }
 
 const MAX_INLINE_APPROVAL_ACTIONS = 3;
+/** Which prepared write an action comes from. A spread keeps it, and JSON leaves it out. */
+const PREPARED = Symbol('prepared');
 const INLINE_STATUS_UPDATE_APPROVAL_TIER = 'quick' as const;
 
 function normalizePendingApprovalTier(action: any) {
@@ -2358,7 +2360,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // "could not create a valid approval card" clarification. Derive the same
     // stable key the action compiler would, so every module write survives to
     // the approval queue. No permission, consent, or tenant check is touched.
-    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions, requestMessageId);
+    const pendingActionsWithStableKeys = ensureModuleWriteIdempotencyKeys(rawPendingActions.map((action, index) => ({ ...action, [PREPARED]: index })), requestMessageId);
     const enrichedPendingActions = wantsDiscussionTask
       ? enrichDiscussionTaskActions(pendingActionsWithStableKeys, discussionSourceMessages)
       : pendingActionsWithStableKeys;
@@ -2484,21 +2486,21 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const answeredContent = withLeftOutLine(replyWithEdits,
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
-    // A step that was asked for and has no card is named. Without any card the reply already asks for what is missing.
+    // A write that was turned down is named. Without any card the reply already asks for what is missing.
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
-    // Each kind of write that was prepared more often than it was proposed: what it was about tells which ones have a card.
-    const countOf = (actions: any[], name: unknown) => actions.filter((action) => action.action === name).length;
-    const ownCards = pendingActions.filter((action: any) => !triggerEdits?.pending.includes(action));
-    const turnedDown = rawPendingActions.filter((action: any) => countOf(rawPendingActions, action.action) > countOf(ownCards, action.action));
-    // One that asked for approval waits on its card, and the refusal of a shared conversation already speaks of its edit.
+    const turnedDown = rawPendingActions.filter((_, index) => !pendingActions.some((action: any) => action[PREPARED] === index));
+    // One that asked for approval waits on its card.
     const waiting = new Set(pendingActions.map((action: any) => action.existing_action_id).filter(Boolean));
-    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.filter((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId)
-      && !(result.sharedConversationRefused && action.action === DOCUMENT_EDIT_ACTION))]
-      .map((action: any) => ({ action: String(action.action), params: action.params }));
-    // An answer to Defty's question can also take a part of the request back.
-    const takesBack = Boolean(pendingDraft) && /\b(?:no|not|don['’]?t|only|just|instead|skip|forget|never ?mind|without|cancel)\b/i.test(toPlainText(cleanContent));
-    const agentReplyContent = readOnlyRequest || takesBack || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
-      : withStepsNote(answeredContent, stepsNote(stepsLeftOut(pendingDraft?.request_text ?? content, [...pendingActions, ...doneAtOnce], askerApprovalTasks, notProposed)));
+    // The refusal of a shared conversation speaks of its edit, unless warnings take the place of the text (reconcilePersistedProposalContent).
+    const saysEditRefusal = pendingActionTargetWarnings.length === 0 && answeredContent.includes(SHARED_CONVERSATION_EDIT_REFUSAL);
+    const refusedInRun = [...(result.refusedWrites ?? []), ...result.executedActions.filter((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId)
+      && !(saysEditRefusal && action.action === DOCUMENT_EDIT_ACTION && action.result?.code === SHARED_CONVERSATION_READ_UNAVAILABLE))];
+    // What the run does not hold was prepared after it.
+    const at = (write: object) => { const index = result.writeOrder?.indexOf(write) ?? -1; return index < 0 ? Infinity : index; };
+    // Tried again, it is the later write that counts.
+    const notProposed = [...refusedInRun.filter((write) => ![...rawPendingActions, ...doneAtOnce].some((other) => at(other) > at(write) && sameTarget(write, other))), ...turnedDown];
+    const agentReplyContent = readOnlyRequest || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
+      : withStepsNote(answeredContent, refusedWritesNote(notProposed, pendingDraft?.request_text ?? content, askerApprovalTasks));
 
     const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.
