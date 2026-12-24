@@ -8,7 +8,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { yUndoPluginKey } from '@tiptap/y-tiptap';
 import { openShared, paragraph, type Person } from './shared-editing';
 import { repairSeed } from './random-int';
-import { changeKind, KINDS, random, repairing } from './shared-editing-kinds';
+import { changeKind, KINDS, plain, random, repairing } from './shared-editing-kinds';
 
 const WORDS = ['test', 't', 'Yes', 'draft', ' draft', 'Question: Yes', 'a', 'aa', 'x', ' ', 'The call is on Thursday.', 'call', '.', 'e', 'st'];
 
@@ -58,7 +58,7 @@ export function quiet(seed: number, repaired: boolean, verbose = false): { saved
   const names = ['Ana', 'Ben', 'Cy'].slice(0, 2 + below(2));
   repairSeed(1 + below(0xfffff));
   const doc = openShared([anyBlock(), anyBlock(), anyBlock(), rule, anyBlock(), anyBlock(), anyBlock()], names, {
-    clientIds: names.map((_, i) => 0x1000000 + below(0x10000000) * 8 + i), ...(repaired ? { repairing } : {}),
+    clientIds: names.map((_, i) => 0x1000000 + below(0x10000000) * 8 + i), repairing: repaired ? repairing : plain,
   });
   const log: string[] = [];
   const saved: string[] = [];

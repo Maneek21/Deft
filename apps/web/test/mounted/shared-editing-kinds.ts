@@ -11,6 +11,9 @@ import { yDocToJson } from '../../../../packages/doc-schema/src/convert';
 import { repairSeed } from './random-int';
 import { openShared, paragraph, type Person, type Repairing } from './shared-editing';
 
+/** The API's server with the repair turned off. */
+export const plain = (): Repairing => ({ receive: (_update, _user, apply) => apply() });
+
 /** The API's repair around each update, as apps/api/src/collab/server.ts runs it. */
 export function repairing(server: Y.Doc): Repairing & { restart(): void } {
   let blocks = new ReplacedBlocks(server, server.getXmlFragment('default'));

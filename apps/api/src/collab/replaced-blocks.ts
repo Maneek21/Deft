@@ -48,6 +48,8 @@ const NOTES_BYTES = REMEMBERED_BYTES / 4;
 /** What one frame may cost: units and items looked at, and cells compared. */
 export const MAX_STEPS = 3_000_000;
 const MAX_CELLS = 1_000_000;
+/** The items copied before one frame; with more to copy, the frame is left as it is. */
+const MAX_COPIED = 100_000;
 /** Structs that Yjs holds back are looked through only when they are at most this many bytes. */
 const PENDING_BYTES = 64 * 1024;
 const RUN_BYTES = 250;
@@ -87,7 +89,9 @@ export type Repair = {
 /** What a frame is about to do. */
 export type Frame = {
   sender: Sender;
+  /** What it brings: its `own` content first, then what Yjs held back and may land with it. */
   structs: Y.Item[];
+  own: number;
   deletes: Ranges;
   /** The document's clocks before the frame, for the clients in it. */
   clocks: Map<number, number>;
@@ -213,7 +217,6 @@ function* blocksOf(block: Block): Generator<Block> {
 /** Runs by the ids of their units. */
 class RunIndex {
   private readonly runs = new Map<number, Run[]>();
-  get isEmpty(): boolean { return this.runs.size === 0; }
 
   add(added: Iterable<Run>): void {
     const lists = new Map<number, Run[]>();
@@ -274,9 +277,16 @@ type Move = { runs: Run[]; marks: Marks; to: Y.XmlElement; leaves: boolean };
 
 class TooMuch extends Error {}
 
+class Budget {
+  constructor(public steps: number) {}
+  spend(steps: number): void {
+    this.steps -= steps;
+    if (this.steps < 0) throw new TooMuch();
+  }
+}
+
 /** One frame's repair: what is planned, and what it may still cost. */
-class Work {
-  steps = MAX_STEPS;
+class Work extends Budget {
   cells = MAX_CELLS;
   /** An upper bound of what writing the plan adds to the document. */
   bytes = 0;
@@ -300,12 +310,8 @@ class Work {
   /** Live elements that may be among them. */
   readonly others = new Set<Y.XmlElement>();
   readonly done: Repair = { texts: [], mentions: [], error: null };
-  constructor(readonly frame: Frame, private readonly number: number) {}
+  constructor(readonly frame: Frame, private readonly number: number) { super(MAX_STEPS); }
   isFresh(run: Run): boolean { return run.frame === this.number; }
-  spend(steps: number): void {
-    this.steps -= steps;
-    if (this.steps < 0) throw new TooMuch();
-  }
   get isEmpty(): boolean {
     return this.deletes.length + this.moves.length + this.children.length + this.removals.size === 0;
   }
@@ -327,6 +333,8 @@ export class ReplacedBlocks {
   /** By Yjs client, from which clock on who wrote its content. */
   private authors = new Map<number, Array<{ clock: number; len: number; author: Author }>>();
   private authorCount = 0;
+  /** Who sent what Yjs holds back, by Yjs client; '' when it was more than one person. */
+  private readonly heldBack = new Map<number, string>();
   private frames = 0;
   /** The Yjs client moved text is written as; 0 until it is needed. */
   private client = 0;
@@ -346,6 +354,7 @@ export class ReplacedBlocks {
   before(update: DecodedUpdate, sender: Sender): Frame {
     const { store } = this.doc;
     const structs = update.structs.filter((struct): struct is Y.Item => struct instanceof Y.Item);
+    const own = structs.length;
     const deletes = new Map<number, Array<{ clock: number; len: number }>>();
     const addDeletes = ({ clients }: DecodedUpdate['ds']) => { for (const [client, ranges] of clients) deletes.set(client, [...(deletes.get(client) ?? []), ...ranges]); };
     addDeletes(update.ds);
@@ -358,7 +367,7 @@ export class ReplacedBlocks {
     const clocks = new Map<number, number>();
     for (const { id } of structs) if (!clocks.has(id.client)) clocks.set(id.client, Y.getState(store, id.client));
     const isRepeated = update.structs.length > 0 && update.structs.every(({ id, length }) => id.clock + length <= Y.getState(store, id.client));
-    const frame: Frame = { sender, structs, deletes, clocks, gone: [], deleted: [], joining: null, isRepeated };
+    const frame: Frame = { sender, structs, own, deletes, clocks, gone: [], deleted: [], joining: null, isRepeated };
     if (deletes.size === 0 || isRepeated) return frame;
 
     // An attribute that is overwritten doesn't say which one it is.
@@ -389,23 +398,29 @@ export class ReplacedBlocks {
       for (let up = parentItem(item); up; up = parentItem(up)) if (dying.has(up)) return true;
       return false;
     };
-    const roots = [...dying].filter((item) => Y.isParentOf(this.fragment, item) && !goesWith(item));
-    for (const item of roots) {
-      const element = elementIn(item)!;
-      if (hasId(element, newIds)) frame.gone.push(this.copy(element));
-      else if (roots.length === 1 && kindOf(element.nodeName) === 'text') {
-        let before = item.left;
-        while (before?.deleted) before = before.left;
-        frame.joining = before ? elementIn(before) : null;
-        if (frame.joining && kindOf(frame.joining.nodeName) === 'text') frame.gone.push(this.copy(element));
-        else frame.joining = null;
+    try {
+      const budget = new Budget(MAX_COPIED);
+      const roots = [...dying].filter((item) => Y.isParentOf(this.fragment, item) && !goesWith(item));
+      for (const item of roots) {
+        const element = elementIn(item)!;
+        if (hasId(element, newIds)) frame.gone.push(this.copy(element, budget));
+        else if (roots.length === 1 && kindOf(element.nodeName) === 'text') {
+          let before = item.left;
+          while (before?.deleted) before = before.left;
+          frame.joining = before ? elementIn(before) : null;
+          if (frame.joining && kindOf(frame.joining.nodeName) === 'text') frame.gone.push(this.copy(element, budget));
+          else frame.joining = null;
+        }
       }
-    }
-    for (const [element, item] of renamed) {
-      if (dying.has(element._item!) || goesWith(element._item!) || !isLiveType(element) || !newIds.has(element.getAttribute('id'))) continue;
-      const block = this.copy(element);
-      block.reused = item.id;
-      frame.gone.push(block);
+      for (const [element, item] of renamed) {
+        if (dying.has(element._item!) || goesWith(element._item!) || !isLiveType(element) || !newIds.has(element.getAttribute('id'))) continue;
+        const block = this.copy(element, budget);
+        block.reused = item.id;
+        frame.gone.push(block);
+      }
+    } catch (error) {
+      if (!(error instanceof TooMuch)) throw error;
+      [frame.gone, frame.joining] = [[], null];
     }
     for (const { item, from, to } of texts) {
       if (goesWith(item)) continue;
@@ -434,7 +449,7 @@ export class ReplacedBlocks {
   }
 
   /** Copies `element` with everything in it. Deleted units have a text only when their deletion was noted. */
-  private copy(element: Y.XmlElement, parent: Block | null = null, budget?: Work): Block {
+  private copy(element: Y.XmlElement, budget: Budget, parent: Block | null = null): Block {
     const block = new Block(element._item!.id, element.nodeName, parent);
     for (const [key, value] of Object.entries(element.getAttributes())) block.attrs.set(key, value);
     block.idItem = element._map.get('id')?.id ?? null;
@@ -443,7 +458,7 @@ export class ReplacedBlocks {
       for (let item = start; item; item = item.right) {
         const { client, clock } = item.id;
         const { content, length } = item;
-        budget?.spend(1);
+        budget.spend(1);
         if (item.deleted) {
           let from = clock;
           const gap = (end: number) => { if (end > from) add(new Run(block, client, from, end - from, level, level ? 'text' : 'child', false)); };
@@ -465,7 +480,7 @@ export class ReplacedBlocks {
           visit(content.type._start, 1);
         } else {
           const child = elementIn(item);
-          const copied = child && (inlineOf(item) ? copyInline(child, item.id, block) : this.copy(child, block, budget));
+          const copied = child && (inlineOf(item) ? copyInline(child, item.id, block) : this.copy(child, budget, block));
           add(new Run(block, client, clock, length, level, 'child', true, null, null, copied, this.authorsWithin(client, clock, 1)[0]!.author));
         }
       }
@@ -535,15 +550,20 @@ export class ReplacedBlocks {
     return this.client;
   }
 
-  /** Notes who wrote the frame's content, and what it deleted from blocks that stay. */
+  /** Notes who wrote the content that came into the document, and what the frame deleted from blocks that stay. */
   private note(frame: Frame): void {
-    for (const { id, length } of frame.structs) {
+    const { user } = frame.sender;
+    const { store } = this.doc;
+    frame.structs.forEach(({ id, length }, i) => {
       const from = Math.max(id.clock, frame.clocks.get(id.client)!);
-      const end = id.clock + length;
-      if (end <= from) continue;
-      if (id.client === this.client) this.client = 0;
-      this.noteAuthor(id.client, from, end - from, { user: frame.sender.user, client: id.client });
-    }
+      const end = Math.min(id.clock + length, Y.getState(store, id.client));
+      if (id.client === this.client && id.clock + length > from) this.client = 0;
+      // Content that Yjs held back is whoever's who sent it.
+      const sender = i < frame.own ? user : this.heldBack.get(id.client);
+      if (end > from) this.noteAuthor(id.client, from, end - from, sender ? { user: sender, client: id.client } : null);
+      else if (i < frame.own && id.clock > end) this.heldBack.set(id.client, (this.heldBack.get(id.client) ?? user) === user ? user : '');
+    });
+    if (!store.pendingStructs || this.heldBack.size > 1_000) this.heldBack.clear();
     if (this.authorCount * AUTHOR_BYTES > NOTES_BYTES) {
       for (const [client, list] of this.authors) {
         if (this.authorCount * AUTHOR_BYTES <= NOTES_BYTES / 2) break;
@@ -567,16 +587,16 @@ export class ReplacedBlocks {
     this.deleted.remove(new Set(this.deletedRuns.splice(0, count)));
   }
 
-  private noteAuthor(client: number, clock: number, len: number, author: Author): void {
+  private noteAuthor(client: number, clock: number, len: number, author: Author | null): void {
     let list = this.authors.get(client);
     if (!list) this.authors.set(client, list = []);
     const last = list.at(-1);
+    const place = placeOf(list, clock);
     if (last && last.clock + last.len === clock && isSame(last.author, author)) last.len += len;
-    // Held-back content comes again with a later frame: its first sender stays.
-    else if (!last || last.clock + last.len <= clock) {
-      list.push({ clock, len, author });
+    else if (author && (place === list.length || list[place]!.clock >= clock + len)) {
+      list.splice(place, 0, { clock, len, author });
       this.authorCount += 1;
-    } else if (last.clock + last.len < clock + len) this.noteAuthor(client, last.clock + last.len, clock + len - last.clock - last.len, author);
+    }
   }
 
   /** Plans the repair. False when the frame has nothing to do with replaced blocks. */
@@ -805,6 +825,7 @@ export class ReplacedBlocks {
       const parent = parentId && this.blocks.get(keyOf(parentId));
       if (parent && work.newBlocks.has(parent) && item.content instanceof Y.ContentAny) {
         parent.attrs.set(item.parentSub, item.content.arr[0]);
+        this.addBytes(parent, JSON.stringify(item.content.arr[0] ?? null).length * 2);
         if (item.parentSub === 'id' && parent.blockId !== null && parent.kind === 'text') this.byId.set(parent.blockId, [...(this.byId.get(parent.blockId) ?? []), parent]);
       }
       return;
@@ -859,10 +880,13 @@ export class ReplacedBlocks {
     insertRun(owner, run, prev);
     this.indexOf(owner).add([run]);
     work.arrived.push(run);
-    let root = owner;
+    this.addBytes(owner, sizeOf(run) + (run.block ? BLOCK_BYTES : 0));
+  }
+
+  private addBytes(block: Block, bytes: number): void {
+    let root = block;
     while (root.parent) root = root.parent;
-    const bytes = sizeOf(run) + (run.block ? BLOCK_BYTES : 0);
-    if (this.roots.has(root)) this.roots.set(root, this.roots.get(root)! + bytes);
+    this.roots.set(root, (this.roots.get(root) ?? 0) + bytes);
     this.rootBytes += bytes;
   }
 
@@ -1049,7 +1073,7 @@ export class ReplacedBlocks {
   /** Decides what the new element `element` of block `id` replaces, and plans to merge that into it. */
   private settle(work: Work, element: Y.XmlElement, id: string): void {
     const { frame } = work;
-    const { deletes, sender } = frame;
+    const { sender } = frame;
     const by: Author = { user: sender.user, client: element._map.get('id')!.id.client };
     const next = { id: element._item!.id, blockId: id };
     const first = work.gone.get(id);
@@ -1062,7 +1086,7 @@ export class ReplacedBlocks {
       for (const run of known) run.known = true;
       if (old.reused) for (const run of runsOf(old)) if (run.live && isContent(run) && !holds(work.strays, run)) run.known = true;
       // An undo that leaves the element of the block there, for others' text in it, leaves that text there too.
-      const version = sender.whole || old.reused ? null : this.versionBefore(frame, element, id, by);
+      const version = sender.whole || old.reused ? null : this.versionBefore(frame, element, old, by);
       if (version && this.takeBack(work, version, old, element, by)) work.undone.add(old);
       else this.merge(work, [...runsOf(old)].filter((run) => run.known), old, element);
       old.next = next;
@@ -1077,7 +1101,7 @@ export class ReplacedBlocks {
     if (!copy) {
       const other = this.holderOf(base);
       if (!other || !work.others.has(other)) return;
-      copy = this.copy(other, null, work);
+      copy = this.copy(other, work);
       // Something that can't be moved is in it.
       if ([...runsOf(copy)].some((run) => run.live && run.what === 'child' && !run.block)) return;
       this.remember([copy]);
@@ -1162,19 +1186,22 @@ export class ReplacedBlocks {
   // -------------------------------------------------------------------------
   // Undo
 
-  /** The earlier version of block `id` that `element` brings back in its old place, when `by` had replaced it. */
-  private versionBefore(frame: Frame, element: Y.XmlElement, id: string, by: Author): Block | null {
+  /** The earlier version that `element` brings back in its old place, when `by` had replaced it and `old` is what it became. */
+  private versionBefore(frame: Frame, element: Y.XmlElement, old: Block, by: Author): Block | null {
     let version: Block | undefined;
     const own = this.reused.get(keyOf(element._item!.id));
-    if (own) version = lastOf(own, (block) => block.blockId === id);
+    if (own) version = lastOf(own, (block) => block.blockId === old.blockId);
     else {
       let root = element._item!;
       // With the containers that came with it.
       for (let up = parentItem(root); up && up.id.clock >= (frame.clocks.get(up.id.client) ?? Infinity); up = parentItem(up)) root = up;
       const place = root.rightOrigin && this.blocks.get(keyOf(root.rightOrigin));
-      if (place) version = [...blocksOf(place)].find((block) => block.kind === 'text' && block.blockId === id);
+      if (place) version = [...blocksOf(place)].find((block) => block.kind === 'text' && block.blockId === old.blockId);
     }
-    return version && version.name === element.nodeName && isSame(version.by, by) ? version : null;
+    if (!version || version.name !== element.nodeName || !isSame(version.by, by)) return null;
+    let now: Block | undefined = version;
+    for (let hops = 0; now && now !== old && hops < 1_000; hops += 1) now = now.next ? this.blocks.get(keyOf(now.next.id)) : undefined;
+    return now === old ? version : null;
   }
 
   /** Plans an undo that brings `version` back in `element`: what others typed since then stays. False when it is none. */
@@ -1400,64 +1427,36 @@ export class ReplacedBlocks {
     if ('parent' in place) block.insert(place.index, [element]);
     else {
       const { text, index } = place;
-      const before = lengthBefore(text._item!);
-      const rest = index > 0 && index < text.length ? this.restOf(text, index) : null;
-      if (index === 0) block.insert(before, [element]);
-      else if (!rest) block.insert(before + 1, [element]);
+      const at = lengthBefore(text._item!);
+      const rest = index > 0 && index < text.length && block.get(block.length - 1) === text ? textFrom(text, index) : null;
+      if (!rest) block.insert(index === 0 ? at : at + 1, [element]);
       else {
         // What is behind it goes into a Y.XmlText of its own, as the editor does it.
+        const before = this.contentOf(work, block);
         const made = new Y.XmlText();
-        made.applyDelta(rest.delta);
-        block.insert(before + 1, [element, made]);
+        made.applyDelta(rest);
+        block.insert(at + 1, [element, made]);
         text.delete(index, text.length - index);
-        this.linkRest(rest.parts, made);
+        this.linkRest(before, this.contentOf(work, block), made.length);
       }
     }
     work.done.mentions.push({ from: copied.element, to: element, user: run.author?.user ?? null });
     return element._item!.id;
   }
 
-  /** What `text` holds from `index` on; null when that is more than letters and marks, or not the end of its block. */
-  private restOf(text: Y.XmlText, index: number): { delta: Array<{ insert: string; attributes?: Marks }>; parts: Array<{ id: Id; len: number }> } | null {
-    const parts: Array<{ id: Id; len: number }> = [];
-    let end = 0;
-    for (let item = text._start; item; item = item.right) {
-      if (item.deleted || !item.countable) continue;
-      if (!(item.content instanceof Y.ContentString)) return null;
-      const from = Math.max(0, index - end);
-      if (from < item.length) parts.push({ id: plus(item.id, from), len: item.length - from });
-      end += item.length;
-    }
-    for (let item = text._item!.right; item; item = item.right) if (!item.deleted) return null;
-    let start = 0;
-    const delta = (text.toDelta() as Array<{ insert: string; attributes?: Marks }>).flatMap(({ insert, attributes }) => {
-      const part = insert.slice(Math.max(0, index - start));
-      start += insert.length;
-      return start > index && part ? [{ insert: part, ...(attributes ? { attributes } : {}) }] : [];
-    });
-    return { delta, parts };
-  }
-
-  /** Remembers where the parts of a live text went when it was cut in two: into `text`, one after the other. */
-  private linkRest(parts: Array<{ id: Id; len: number }>, text: Y.XmlText): void {
-    const block = new Block({ client: -1 - parts[0]!.id.client, clock: parts[0]!.id.clock }, 'paragraph', null);
-    const now: Array<Part & { id: Id }> = [];
-    let at = 0;
-    for (let item = text._start; item; item = item.right) {
-      if (!item.countable) continue;
-      now.push({ at, len: item.length, id: item.id });
-      at += item.length;
-    }
-    at = 0;
-    for (const { id, len } of parts) {
-      for (const [part, start, end] of partsWithin(now, at, len)) {
-        const from = plus(id, start - at);
-        const run = new Run(block, from.client, from.clock, end - start, 1, 'text', true);
-        run.link = plus(part.id, start - part.at);
+  /** Remembers where the last `len` units of a live block went when its text was cut in two. */
+  private linkRest(before: Content, now: Content, len: number): void {
+    const from = before.text.length - len;
+    const first = [...partsWithin(before.parts, from, len)][0]![0].id;
+    const block = new Block({ client: -1 - first.client, clock: first.clock }, 'paragraph', null);
+    for (const [part, start, end] of partsWithin(before.parts, from, len)) {
+      for (const [there, begin, stop] of partsWithin(now.parts, start + now.text.length - before.text.length, end - start)) {
+        const id = plus(part.id, begin - now.text.length + before.text.length - part.at);
+        const run = new Run(block, id.client, id.clock, stop - begin, 1, 'text', true);
+        run.link = plus(there.id, begin - there.at);
         insertRun(block, run, block.last);
-        for (const one of this.authorsWithin(run.client, run.clock, run.len)) if (one.author) this.noteAuthor(run.link.client, run.link.clock + one.clock - run.clock, one.len, one.author);
+        for (const { clock, len: count, author } of this.authorsWithin(run.client, run.clock, run.len)) this.noteAuthor(run.link.client, run.link.clock + clock - run.clock, count, author);
       }
-      at += len;
     }
     this.remember([block]);
   }
@@ -1574,7 +1573,7 @@ export class ReplacedBlocks {
   }
 }
 
-const sizeOf = (run: Run) => RUN_BYTES + (run.text?.length ?? 0) * 2 + (run.block?.kind === 'inline' ? BLOCK_BYTES : 0);
+const sizeOf = (run: Run) => RUN_BYTES + (run.text?.length ?? 0) * 2 + (run.mark ? JSON.stringify(run.mark).length * 2 : 0) + (run.block?.kind === 'inline' ? BLOCK_BYTES + JSON.stringify([...run.block.attrs]).length * 2 : 0);
 const lastOf = (blocks: Block[] | undefined, is: (block: Block) => boolean) => [...(blocks ?? [])].reverse().find(is);
 const sameMarks = (a: Marks, b: Marks) => a === b || JSON.stringify(a) === JSON.stringify(b);
 const isDead = (item: Y.Item | null) => item === null || item.deleted;
@@ -1609,6 +1608,17 @@ function copyInline(element: Y.XmlElement, id: Id, parent: Block | null): Block 
   const block = new Block(id, element.nodeName, parent, element);
   for (const [key, value] of Object.entries(element.getAttributes())) block.attrs.set(key, value);
   return block;
+}
+
+/** What `text` holds from `index` on; null when that is more than letters and marks. */
+function textFrom(text: Y.XmlText, index: number): Array<{ insert: string; attributes?: Marks }> | null {
+  let end = 0;
+  const parts = (text.toDelta() as Array<{ insert: unknown; attributes?: Marks }>).map(({ insert, attributes }) => {
+    const from = end;
+    end += typeof insert === 'string' ? insert.length : 1;
+    return { insert: typeof insert === 'string' ? insert.slice(Math.max(0, index - from)) : null, ...(attributes ? { attributes } : {}) };
+  });
+  return parts.some(({ insert }) => insert === null) ? null : (parts as Array<{ insert: string }>).filter(({ insert }) => insert !== '');
 }
 
 /** How much live content comes before `item` in its parent. */

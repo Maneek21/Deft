@@ -2,12 +2,12 @@
 // (apps/api/src/collab/replaced-blocks.ts).
 //
 // Its own changes: when a connection died unnoticed, what the page sent since
-// is lost. The page then asks for what it missed, and Yjs drops the text it
-// had typed into a block that somebody else replaced meanwhile, before the
-// page would send it. The page keeps its latest changes as it made them, and
-// sends those again that the server doesn't have, before it answers the
-// server's request for what is missing. A change the server had already does
-// nothing there.
+// is lost. The server then asks for what it doesn't have, and the page's
+// answer is one change with everything it ever saw deleted, which doesn't
+// tell what the page knew when it replaced a block. So the page keeps its
+// latest changes as it made them, and sends those again that the server
+// doesn't have, right before it answers. A change the server had already
+// does nothing there.
 //
 // What it had seen: the editor may use the element of one block for another
 // block, and then only this tells whether somebody typed in it as the one or

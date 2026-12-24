@@ -283,6 +283,9 @@ const FENCE_ATTEMPTS = 5;
 
 /** The type of Hocuspocus's Stateless frames. */
 const STATELESS_FRAME = 5;
+/** The longest state vector a page may tell, as sent, and what one of its clients takes in memory. */
+const SEEN_MAX_BYTES = 64 * 1024;
+const SEEN_CLIENT_BYTES = 64;
 
 /** The origin of changes that keep text typed into a replaced block: stored like any change, credited by keepReplacedText. */
 const KEEP_ORIGIN = { source: 'local', context: { deft: 'keep-text' } } as const;
@@ -505,14 +508,20 @@ function isSyncReply(frame: Uint8Array): boolean {
   return reader.readVarUint() === 1;
 }
 
-/** What a page says it has seen, in a Stateless frame `seen:<base64 state vector>`; null for any other frame. */
-function seenOf(frame: Uint8Array): Map<number, number> | null {
+/**
+ * What a page says it has seen, in a Stateless frame `seen:<base64 state
+ * vector>`: null when that can't be read or is too long; undefined for any
+ * other frame.
+ */
+function seenOf(frame: Uint8Array): Map<number, number> | null | undefined {
   try {
     const reader = frameReader(frame);
     reader.skip(reader.readVarUint());
-    if (reader.readVarUint() !== STATELESS_FRAME) return null;
-    const payload = Buffer.from(reader.bytes(reader.readVarUint())).toString('latin1');
-    return payload.startsWith('seen:') ? Y.decodeStateVector(Buffer.from(payload.slice(5), 'base64')) : null;
+    if (reader.readVarUint() !== STATELESS_FRAME) return undefined;
+    const payload = reader.bytes(reader.readVarUint());
+    if (payload.length > SEEN_MAX_BYTES) return null;
+    const text = Buffer.from(payload).toString('latin1');
+    return text.startsWith('seen:') ? Y.decodeStateVector(Buffer.from(text.slice(5), 'base64')) : undefined;
   } catch {
     return null;
   }
@@ -642,6 +651,7 @@ function createCollabServer(): CollabServer {
   const memoryEstimate = () => {
     let total = coldReservedBytes;
     for (const slot of docs.values()) total += slotMemory(slot);
+    for (const { seen } of sockets.values()) if (seen) total += seen.size * SEEN_CLIENT_BYTES;
     return total;
   };
   /** Until a document has loaded its size is unknown, so it counts the largest a document of its kind may be. */
@@ -1427,7 +1437,10 @@ function createCollabServer(): CollabServer {
         // Last: a frame that passes this counts as received before the expiry.
         if (expired(entry)) return void dropFrame(entry, connection, 'unauthenticated');
         if (update && !connection.readOnly) beforeReplacing(entry, connection, payload.update);
-        else if (entry.slot?.replaced) entry.seen = seenOf(payload.update) ?? entry.seen;
+        else if (entry.slot?.replaced) {
+          const seen = seenOf(payload.update);
+          if (seen !== undefined) entry.seen = seen;
+        }
       } catch {
         // Never leave the frame applicable after a failure here (afterHandleMessage
         // releases the lock and gives back any admission: the connection is read-only).

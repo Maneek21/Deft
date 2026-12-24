@@ -323,6 +323,39 @@ test('words and mentions are credited to the person whose connection sent them, 
   assert.equal(doc.take(change(cy, () => run(cy, 'a').insert(0, 'x')), cy)!.texts[0]!.user, 'u2');
 });
 
+test('a block taken out of a copy with the same ids, to where the block had been before, is no undo', () => {
+  const doc = open([list('l', p('a', 'one')), p('b', 'st')]);
+  const [ana, ben] = doc.docs;
+  const both = (update: Uint8Array, from: Y.Doc) => {
+    doc.take(update, from);
+    for (const page of [ana, ben]) Y.applyUpdate(page, Y.encodeStateAsUpdate(doc.server));
+  };
+  const fragment = (d: Y.Doc) => d.getXmlFragment('default');
+  /** Moves the block `b` from `from` into `to`, at `index`. */
+  const move = (from: Y.XmlFragment, to: Y.XmlFragment, index: number) => {
+    const old = from.toArray().find((one) => one instanceof Y.XmlElement && one.getAttribute('id') === 'b') as Y.XmlElement;
+    const made = old.clone();
+    from.delete(from.toArray().indexOf(old), 1);
+    to.insert(index, [made]);
+  };
+  both(change(ana, () => move(fragment(ana), (fragment(ana).get(0) as Y.XmlElement).get(0) as Y.XmlElement, 1)), ana);
+  both(change(ben, () => fragment(ben).insert(1, [(fragment(ben).get(0) as Y.XmlElement).clone()])), ben);
+  both(change(ana, () => move((fragment(ana).get(1) as Y.XmlElement).get(0) as Y.XmlElement, fragment(ana), 2)), ana);
+  assert.equal(doc.shown(), 'bulletList#l(listItem(paragraph#a(one), paragraph#b(st))) | bulletList#l(listItem(paragraph#a(one))) | paragraph#b(st)');
+});
+
+test('text that Yjs held back is credited to whoever sent it', () => {
+  const doc = open([p('a', 'one two')], 3);
+  const [ana, ben, cy] = doc.docs;
+  const [first, second] = ['X', 'Y'].map((letter, i) => change(ben, () => run(ben, 'a').insert(3 + i, letter))) as [Uint8Array, Uint8Array];
+  doc.take(second, ben);
+  // The missing one comes from somebody else.
+  doc.take(first, cy);
+  const repair = doc.take(replace(ana, 'a', 'heading'), ana)!;
+  assert.equal(doc.shown(), 'heading#a(oneXY two)');
+  assert.deepEqual(repair.texts.map((one) => one.user), ['u2', 'u1']);
+});
+
 test('an undo keeps what others typed only for the page that made the change', () => {
   for (const isOwn of [true, false]) {
     const doc = open([p('a', 'one'), p('b', 'end')], 3);
@@ -554,4 +587,34 @@ test('everything that is kept is counted and dropped at the limit', () => {
     doc.take(change(ana, () => run(ana, 'b').delete(0, 1)), ana);
   }
   assert.ok(doc.blocks.bytes > 100_000 && doc.blocks.bytes <= REMEMBERED_BYTES / 2, `keeps ${doc.blocks.bytes} bytes`);
+});
+
+test('what comes for a block that was replaced is counted too, with its attributes', () => {
+  const doc = open([list('l', p('a', 'one')), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  doc.take(change(ana, () => {
+    const made = new Y.XmlElement('taskList');
+    made.setAttribute('id', 'l');
+    const item = new Y.XmlElement('taskItem');
+    item.insert(0, [found(ana, 'a').clone()]);
+    made.insert(0, [item]);
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').insert(0, [made]);
+  }), ana);
+  let isDropped = false;
+  for (let i = 0; i < 8 && !isDropped; i += 1) {
+    const before = doc.blocks.bytes;
+    doc.take(change(ben, () => {
+      const item = new Y.XmlElement('listItem');
+      const inner = new Y.XmlElement('paragraph');
+      inner.setAttribute('id', `n${i}`);
+      inner.setAttribute('textAlign', 'x'.repeat(300_000));
+      item.insert(0, [inner]);
+      found(ben, 'l').insert(1, [item]);
+    }), ben);
+    isDropped = doc.blocks.bytes < before;
+    assert.ok(isDropped || doc.blocks.bytes >= before + 600_000, `${before} and then ${doc.blocks.bytes}`);
+    assert.ok(doc.blocks.bytes <= REMEMBERED_BYTES);
+  }
+  assert.ok(isDropped, 'dropped at the limit');
 });
