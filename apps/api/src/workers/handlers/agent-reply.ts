@@ -2491,7 +2491,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       const at = proposedNames.indexOf(name);
       return at < 0 || proposedNames.splice(at, 1).length === 0;
     });
-    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly ? [String(action.action)] : [])];
+    // One that asked for approval waits on its card.
+    const waiting = new Set(pendingActions.map((action: any) => action.existing_action_id).filter(Boolean));
+    const notProposed = [...(result.refusedWrites ?? []), ...turnedDown, ...result.executedActions.flatMap((action: any) => !action.success && !action.readOnly && !waiting.has(action.actionId) ? [String(action.action)] : [])];
     // An answer to Defty's question can also take a part of the request back.
     const takesBack = Boolean(pendingDraft) && /\b(?:no|not|don['’]?t|only|just|instead|skip|forget|never ?mind|without|cancel)\b/i.test(toPlainText(cleanContent));
     const agentReplyContent = readOnlyRequest || takesBack || (pendingActions.length === 0 && doneAtOnce.length === 0) ? answeredContent
