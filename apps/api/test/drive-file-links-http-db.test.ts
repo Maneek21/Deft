@@ -47,9 +47,9 @@ const ONE = Buffer.from('first version\n');
 const TWO = Buffer.from('second version, longer\n');
 const GONE = { error: 'This link doesn’t work any more', code: 'LINK_NOT_WORKING' };
 
-function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 })) {
+function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 }), refusalMs = 0) {
   const app = new Hono();
-  app.route('/api/file-links', createPublicFileLinkRoutes(limits));
+  app.route('/api/file-links', createPublicFileLinkRoutes(limits, undefined, refusalMs));
   app.use('/api/*', authMiddleware);
   app.route('/api/drive-files', driveFileLinkRoutes);
   app.route('/api/drive-files', driveFileRoutes);
@@ -99,10 +99,10 @@ after(async () => {
 
 const auth = (userId: string) => ({ Authorization: `Bearer ${tokens.get(userId)}` });
 
-async function call(userId: string | null, method: string, path: string, body?: unknown): Promise<{ status: number; body: any; headers: Headers }> {
+async function call(userId: string | null, method: string, path: string, body?: unknown, on = app): Promise<{ status: number; body: any; headers: Headers }> {
   const headers: Record<string, string> = userId ? auth(userId) : {};
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const res = await app.request(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await on.request(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
 }
 
@@ -133,7 +133,7 @@ async function makeLink(userId: string, fileId: string, days: unknown = 7, versi
   return { id: res.body.link.id as string, token, link: res.body.link, path: res.body.path as string };
 }
 
-const open = (token: unknown) => call(null, 'POST', '/api/file-links/open', { token });
+const open = (token: unknown, on = app) => call(null, 'POST', '/api/file-links/open', { token }, on);
 const fetchBytes = (token: unknown, on = app) => on.request('/api/file-links/download', {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }),
 });
@@ -381,9 +381,10 @@ test('refusals take the same time, whatever the reason', opts, async () => {
   const { fileId } = await driveWithFile();
   const off = await makeLink(fx.people.member, fileId);
   await call(fx.people.member, 'DELETE', `/api/drive-files/${fileId}/links/${off.id}`);
+  const timed = buildApp(undefined, LINK_REFUSAL_MS);
   for (const token of [off.token, 'C'.repeat(43), 'short']) {
     const started = performance.now();
-    await open(token);
+    assert.equal((await open(token, timed)).status, 404);
     assert.ok(performance.now() - started >= LINK_REFUSAL_MS - 5, token.slice(0, 5));
   }
 });

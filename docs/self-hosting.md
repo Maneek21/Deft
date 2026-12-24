@@ -1169,7 +1169,8 @@ The backup command briefly stops the app and writes a timestamped recovery
 directory under `./backups`. It contains the database, persistent uploads,
 any legacy uploads found in the running container writable layer, `.env`
 (including keyrings), Compose configuration, and the running image identity.
-For the production overlay:
+The uploads are stored uncompressed (`uploads.tar`), so the backup needs as much
+free space as the uploads take. For the production overlay:
 
 ```bash
 pnpm selfhost:backup --prod
@@ -1193,7 +1194,7 @@ docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml 
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/source:ro" \
   -v "$PWD/$RECOVERY:/backup" alpine:3.22 \
-  tar -C /source -czf /backup/uploads.tar.gz .
+  tar -C /source -cf /backup/uploads.tar .
 mkdir -p "$RECOVERY/legacy-container-uploads"
 if [ -n "$container_id" ]; then
   docker cp "$container_id:/app/apps/api/uploads/." "$RECOVERY/legacy-container-uploads/"
@@ -1210,7 +1211,7 @@ while IFS= read -r image; do
 done < "$RECOVERY/configured-images.txt" > "$RECOVERY/image-repo-digests.jsonl"
 (cd "$RECOVERY" && find . -type f ! -name SHA256SUMS -print0 \
   | sort -z | xargs -0 sha256sum > SHA256SUMS)
-chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar.gz"
+chmod 600 "$RECOVERY/.env" "$RECOVERY/database.sql.gz" "$RECOVERY/uploads.tar"
 docker compose -f docker-compose.yml -f compose.prod.yml -f compose.release.yml start deft
 ```
 
@@ -1238,7 +1239,9 @@ gunzip -c /secure/recovery/database.sql.gz \
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
   -v /secure/recovery:/backup:ro alpine:3.22 \
-  tar -C /target -xzf /backup/uploads.tar.gz
+  tar -C /target -xf /backup/uploads.tar
+# A backup made by an older release holds uploads.tar.gz instead. For that one
+# use: tar -C /target -xzf /backup/uploads.tar.gz
 docker run --rm \
   -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
   -v /secure/recovery/legacy-container-uploads:/legacy:ro alpine:3.22 \
