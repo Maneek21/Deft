@@ -143,21 +143,21 @@ final class JourneyTests: XCTestCase {
     }
 
     func test11DarkAndLight() {
-        for round in 1...6 {
-            if round > 1 {
-                XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").activate()
-                Thread.sleep(forTimeInterval: 2)
-            }
-            front()
-            let dark = page()["dark"] as? Bool ?? false
-            let answer = helper("/__test/dark", ["dark": !dark])
-            let end = Date().addingTimeInterval(20)
-            while Date() < end, page()["dark"] as? Bool == dark { Thread.sleep(forTimeInterval: 0.3) }
-            let now = page()
-            print("Test Case DIAG round \(round) was \(dark) now \(now["dark"] ?? "?") native \(now["native"] ?? "?") vis \(now["visibility"] ?? "?") app \(app.state.rawValue) cmd \(answer)".replacingOccurrences(of: "\n", with: " "))
-            if round == 1 { picture("13-dark") }
-        }
-        helper("/__test/dark", ["dark": false])
+        front()
+        switchMode(dark: true)
+        Thread.sleep(forTimeInterval: 1.5)
+        picture("13-dark")
+        // Also right after coming back from another app.
+        XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").activate()
+        Thread.sleep(forTimeInterval: 2)
+        front()
+        switchMode(dark: false)
+    }
+
+    private func switchMode(dark: Bool) {
+        let answer = helper("/__test/dark", ["dark": dark])
+        XCTAssertEqual(answer["ok"] as? Bool, true, "\(answer)")
+        waitForPage(dark ? "dark" : "light") { $0["dark"] as? Bool == dark }
     }
 
     func test12OfflineAndTryAgain() {

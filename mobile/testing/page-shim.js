@@ -85,8 +85,6 @@
       path: location.pathname + location.search,
       bridge: window.deftApp ? { version: window.deftApp.version, platform: window.deftApp.platform } : null,
       dark: matchMedia('(prefers-color-scheme: dark)').matches,
-      native: window.__native ?? null,
-      visibility: document.visibilityState,
       innerHeight: window.innerHeight,
       visible: view ? { top: Math.round(view.offsetTop), height: Math.round(view.height) } : null,
       composer: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
