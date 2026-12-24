@@ -836,6 +836,24 @@ test('@claude means your own, then the shared one you may use, else nobody and a
   const denied = await post(bob, '@claude hi');
   assert.deepEqual([denied.content, denied.agent_access_notice], ['@claude hi', hint]);
 
+  // Someone who owns both: the one connected as their own, wherever the handle is written.
+  await ws.run(sql`UPDATE agent_employees SET created_by = ${mei}, heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}' WHERE id = ${shared.id}`);
+  const both = await post(mei, '@claude hi');
+  assert.deepEqual([both.content, both.agent_access_notice], [`<@${agent.userId}|Claude (Mei)> hi`, undefined]);
+  assert.equal((await post(bob, '@claude hi')).content, `<@${shared.userId}|Claude> hi`);
+  const { extractMentionedAgentUserIds } = await import('../src/lib/dispatch-agent-task.js');
+  assert.deepEqual(await extractMentionedAgentUserIds({ orgId: ws.orgId, actorUserId: mei, content: '@claude hi' } as never), [agent.userId]);
+  const { connectOwnNotice } = await import('../src/lib/agent-access-hint.js');
+  assert.equal(await connectOwnNotice(ws.orgId, mei, '@claude hi'), null);
+  const second = await ws.agent('Helper', mei, { preset: 'workspace' });
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"},"handle_aliases":["claude"]}' WHERE id = ${second.id}`);
+  assert.equal((await post(mei, '@claude hi')).content, `<@${agent.userId}|Claude (Mei)> hi`);
+  await web(admin, 'PUT', '/personal/setting', { enabled: false });
+  assert.equal((await post(mei, '@claude hi')).content, '@claude hi', 'two shared agents of one person stay ambiguous');
+  await ws.run(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${second.id}`);
+  assert.equal((await post(mei, '@claude hi')).content, `<@${shared.userId}|Claude> hi`, 'while they are off it is no candidate');
+  await web(admin, 'PUT', '/personal/setting', { enabled: true });
+
   await ws.person('Claude Monet');
   const ambiguous = await post(mei, '@claude hi');
   assert.deepEqual([ambiguous.content, ambiguous.agent_access_notice], ['@claude hi', undefined]);
