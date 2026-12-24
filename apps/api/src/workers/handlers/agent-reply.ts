@@ -2490,7 +2490,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // model wrote it and with its target resolved. Without any card the reply already asks for what is missing.
     const doneAtOnce = result.executedActions.filter((action: any) => action.success && (!action.readOnly || action.action === 'create_plan'));
     const planned = doneAtOnce.flatMap((action: any) => action.action === 'create_plan' && Array.isArray(action.params?.steps)
-      ? action.params.steps.map((step: any) => ({ action: step?.tool, params: step?.params })) : []);
+      ? action.params.steps.filter((step: any) => typeof step?.tool === 'string' && step.tool !== '').map((step: any) => ({ action: step.tool, params: step.params })) : []);
     const prepared = new Set(pendingActions.map((action: any) => action[PREPARED]));
     const surviving = [...pendingActions, ...rawPendingActions.filter((_, index) => prepared.has(index)), ...doneAtOnce, ...planned];
     const dropped = rawPendingActions.filter((write, index) => !prepared.has(index) && !surviving.some((other) => sameTarget(write, other, askerApprovalTasks)));

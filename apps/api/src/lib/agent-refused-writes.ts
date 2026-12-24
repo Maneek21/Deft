@@ -4,7 +4,7 @@ export type Write = { action: string; params?: unknown };
 const paramsOf = ({ params }: Write): Record<string, unknown> => params !== null && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {};
 const texts = (...values: unknown[]) => values.flat().filter((value): value is string => typeof value === 'string' && value.trim() !== '').map((value) => value.trim());
 
-const TASKS = ['task_identifier', 'task_id', 'task_identifiers', 'task_ids', 'source_task_identifier', 'target_task_identifier'];
+const TASKS = ['task_identifier', 'task_id', 'task_identifiers', 'task_ids', 'resolved_task_id', 'source_task_identifier', 'target_task_identifier'];
 /** The fields that say where a write goes. */
 const PLACES = ['space_id', 'space_name', 'parent_message_id', 'document_id', 'record_id', 'resource_id', 'slug', 'note_id', 'decision_id'];
 const TASK_KEY = /^(?=\d*[A-Z])[A-Z\d]+-\d+$/i;
@@ -20,7 +20,7 @@ const wordsOf = (write: Write, name: string) => texts(paramsOf(write)[name]).map
 
 /** Whether two writes of one kind are about the same task or place, or have the same title or text. */
 export function sameTarget(write: Write, other: Write, tasks: TaskKey[] = []): boolean {
-  const share = (valuesOf: (one: Write) => string[]) => { const theirs = valuesOf(other); return valuesOf(write).some((value) => theirs.includes(value)); };
+  const share = (valuesOf: (one: Write) => string[]) => { const theirs = valuesOf(other); return valuesOf(write).some((value) => value !== '' && theirs.includes(value)); };
   return actionOf(write) === actionOf(other)
     && (share((one) => tasksOf(one, tasks)) || share(placesOf) || ['title', 'content'].some((name) => share((one) => wordsOf(one, name))));
 }

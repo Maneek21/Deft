@@ -28,6 +28,7 @@ test('a write without a card is named by its action, with the task or the room t
 const TASKS = [{ id: 't-17', identifier: 'BCN-17' }, { id: 't-18', identifier: 'BCN-18' }];
 const UNKNOWN = '3f0c2f52-6a0e-4c0c-8b56-5f0d2b0f7c11';
 const PERSON = '[[deft:person:0b7c6f0e-8a57-4c1f-9a44-1f6f0f8b2a10]]';
+const OTHER_PERSON = '[[deft:person:5d3e1c9a-2b64-4f0d-8c1e-7a9b3f6d2e48]]';
 const edit = (params: Record<string, unknown>) => act('edit_document', params);
 
 test('one target: the same task, place, title or text, whichever way round', () => {
@@ -43,6 +44,7 @@ test('one target: the same task, place, title or text, whichever way round', () 
     ['a page by slug, then by title, with one text', act('wiki_write', { slug: 'plan', content: 'New words.' }), act('wiki_write', { title: 'Launch plan', content: 'New words' })],
     ['a title without its mention', act('create_task', { title: `Book the crane ${PERSON}` }), act('create_task', { title: 'Book the  Crane!', project_name: 'Fairs' })],
     ['a text without its mention', act('create_reminder', { content: `${PERSON} call` }), act('create_reminder', { content: 'Call', remind_at: 'x' })],
+    ['a task by the id that was found for it', comment('BCN-17'), act('comment_on_task', { resolved_task_id: 't-17', content: 'b' })],
     ['cells of a sheet', act('write_sheet_cells', { document_id: 'd', cells: [] }), edit({ document_id: 'd', summary: 'Cells' })],
   ];
   for (const [what, write, other] of same) for (const [one, two] of [[write, other], [other, write]] as const) assert.equal(sameTarget(one, two, TASKS), true, what);
@@ -58,6 +60,12 @@ test('another action, or nothing that agrees, is not one target', () => {
     ['a title that says more', act('create_task', { title: 'Book the crane' }), act('create_task', { title: 'Book the crane for Saturday' })],
     ['a title on one side, a text on the other', act('create_note', { title: 'Plan' }), act('create_note', { content: 'Plan' })],
     ['a write that says no target', act('module_record_create', { data: { a: 1 } }), act('module_record_create', { data: { a: 1 } })],
+    ['titles that are only a mention', act('create_task', { title: PERSON }), act('create_task', { title: OTHER_PERSON })],
+    ['texts that are only a mention', act('create_reminder', { content: PERSON }), act('create_reminder', { content: `${OTHER_PERSON}!` })],
+    ['texts of punctuation', act('create_note', { content: '...' }), act('create_note', { content: '?!' })],
+    ['rooms without a letter or digit', room('🎉'), act('post_message', { space_name: '#🚀', content: 'y' })],
+    ['pages without a letter or digit', act('wiki_write', { slug: '--' }), act('wiki_write', { slug: '/' })],
+    ['a task without a key', comment('#'), comment('#', 'b')],
     ['no fields at all', act('create_note'), { action: 'create_note', params: null }],
   ];
   for (const [what, write, other] of others) for (const [one, two] of [[write, other], [other, write]] as const) assert.equal(sameTarget(one, two, TASKS), false, what);
