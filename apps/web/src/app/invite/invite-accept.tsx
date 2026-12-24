@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { endAppSession } from '@/lib/deft-app-bridge';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
@@ -100,6 +101,8 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         setSubmitting(false);
         return;
       }
+      // Whoever was signed in on this phone is not any more: the app forgets their keys. Nothing in a browser.
+      void endAppSession();
       // Hosted: a new admin sets up two-step verification before a session exists.
       const pending = readTwoStepPending(data);
       if (pending) {

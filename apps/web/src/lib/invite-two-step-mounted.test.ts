@@ -24,7 +24,9 @@ function token(claims: Record<string, string>): string {
 }
 const B = { access: token({ id: 'user-b', org_id: 'org', sid: 'session-b', jti: 'b1' }), refresh: token({ id: 'user-b', org_id: 'org', sid: 'session-b', jti: 'b2' }) };
 
-test('accepting an admin invite that needs two-step setup signs out whoever was signed in', async () => {
+const A = { access: token({ id: 'user-a', org_id: 'org', sid: 'session-a', jti: 'a1' }), refresh: token({ id: 'user-a', org_id: 'org', sid: 'session-a', jti: 'a2' }) };
+
+for (const inApp of [false, true]) for (const twoStep of [true, false]) test(`accepting an invite ${twoStep ? 'that needs two-step setup' : 'without two-step setup'} signs out whoever was signed in${inApp ? ', and the phone app forgets their keys first' : ''}`, async () => {
   const accept = path.join(web, 'src/app/invite/invite-accept.tsx');
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const bundle = await build({
@@ -66,12 +68,14 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       if (url.origin !== 'http://127.0.0.1') return route.abort();
       if (url.pathname === '/invite') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
       if (url.pathname === '/api/auth/me') {
-        return json({ user: { id: 'user-b', name: 'B', email: 'b@example.test', timezone: 'UTC' }, org: { id: 'org', name: 'Org', slug: 'org' } });
+        const id = route.request().headers().authorization === `Bearer ${A.access}` ? 'user-a' : 'user-b';
+        return json({ user: { id, name: id, email: `${id}@example.test`, timezone: 'UTC' }, org: { id: 'org', name: 'Org', slug: 'org' } });
       }
       if (url.pathname === '/api/invites/preview') {
         return json({ org_name: 'Org', org_slug: 'org', inviter_name: 'Owner', email: 'a@example.test', role: 'admin', already_accepted: false, expires_at: null });
       }
       if (url.pathname === '/api/invites/accept') {
+        if (!twoStep) return json({ user: { id: 'user-a', name: 'A', email: 'a@example.test' }, org_id: 'org', accessToken: A.access, refreshToken: A.refresh });
         return json({ user: { id: 'user-a', name: 'A', email: 'a@example.test' }, org_id: 'org', two_step: { status: 'enrolment_required', token: 'tsc_enrol_only', expires_at: '' } });
       }
       return route.abort();
@@ -81,16 +85,20 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       localStorage.setItem('deft-access-token', access);
       localStorage.setItem('deft-refresh-token', refresh);
     }, B);
+    // Each call with the session that was stored at that moment.
+    if (inApp) await tab.evaluate(`window.asked = []; window.deftApp = { version: 1, platform: 'ios',
+      call: async (method) => { asked.push([method, localStorage.getItem('deft-access-token')]); return {}; } }; undefined`);
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
     await tab.getByPlaceholder('At least 8 characters').fill('a-long-password');
     await tab.getByRole('button', { name: 'Join Org' }).click();
-    await tab.waitForFunction(() => (window as any).__pushed === '/two-step-setup');
+    await tab.waitForFunction((to: string) => (window as any).__pushed === to, twoStep ? '/two-step-setup' : '/welcome');
     const after = await tab.evaluate(() => ({
       access: localStorage.getItem('deft-access-token'),
       refresh: localStorage.getItem('deft-refresh-token'),
       enrol: sessionStorage.getItem('deft-two-step-enrol-token'),
     }));
-    assert.deepEqual(after, { access: null, refresh: null, enrol: 'tsc_enrol_only' });
+    assert.deepEqual(after, twoStep ? { access: null, refresh: null, enrol: 'tsc_enrol_only' } : { ...A, enrol: null });
+    if (inApp) assert.deepEqual((await tab.evaluate(() => (window as any).asked))[0], ['push.disable', B.access]);
   } finally {
     await browser.close();
   }
