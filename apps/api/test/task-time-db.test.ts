@@ -526,3 +526,29 @@ test('the people to choose from are those of this workspace with hours in a proj
   assert.ok(!(await names(P.owner)).includes('Otto Outsider'));
   await q('DELETE FROM org_members WHERE id = $1', [`both-${tag}`]);
 });
+
+/** The statements of the app while `run` goes on, and how many were on their way at once. */
+async function statements(run: () => Promise<unknown>) {
+  const query = pg.Client.prototype.query as any;
+  const texts: string[] = [];
+  let now = 0, most = 0;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    if (this === c) return query.apply(this, args);
+    texts.push(typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '');
+    most = Math.max(most, ++now);
+    const done = args.at(-1);
+    if (typeof done === 'function') return query.apply(this, [...args.slice(0, -1), (...answer: unknown[]) => { now -= 1; done(...answer); }]);
+    return query.apply(this, args).finally(() => { now -= 1; });
+  } as any;
+  try { await run(); } finally { pg.Client.prototype.query = query; }
+  return { texts, most };
+}
+
+test('a task reads its people in one statement, and leaves a connection of the pool free', async () => {
+  await q('UPDATE tasks SET assignee_id = $2, parent_task_id = $3 WHERE id = $1', [T.web1, P.member, T.web2]);
+  let body: any;
+  const plain = await statements(async () => { ({ body } = await call(P.owner, 'GET', `/api/tasks/${T.web1}`)); });
+  assert.deepEqual([body.assignee_name, body.creator_name, body.parent_task.id], ['Mo Member', 'Olive Owner', T.web2]);
+  assert.equal(plain.texts.filter((text) => /^select "id", "name", "avatar_url", "kind" from "users"/.test(text)).length, 1, plain.texts.map((text) => text.slice(0, 60)).join('\n'));
+  assert.equal(plain.most, 2);
+});

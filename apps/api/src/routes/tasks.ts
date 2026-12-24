@@ -1202,186 +1202,184 @@ taskRoutes.get('/:id', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const [latestAgentEvent] = await db.select().from(agentChannelEvents)
-      .where(and(
-        eq(agentChannelEvents.org_id, user.org_id),
-        eq(agentChannelEvents.source_kind, 'task'),
-        eq(agentChannelEvents.source_id, task.id),
-        task.assignee_id
-          ? sql`EXISTS (
-              SELECT 1 FROM agent_employees ae
-              WHERE ae.id = ${agentChannelEvents.agent_employee_id}
-                AND ae.org_id = ${user.org_id}
-                AND ae.user_id = ${task.assignee_id}
-                AND ae.is_deleted = false
-            )`
-          : sql`FALSE`,
-      ))
-      .orderBy(desc(agentChannelEvents.updated_at))
-      .limit(1);
+    /** What an agent did for the task, and the names of its people and labels. */
+    const readAgentAndNames = async () => {
+      // Without an assignee there is no agent whose work this is.
+      const [latestAgentEvent] = !task.assignee_id ? [] : await db.select().from(agentChannelEvents)
+        .where(and(
+          eq(agentChannelEvents.org_id, user.org_id),
+          eq(agentChannelEvents.source_kind, 'task'),
+          eq(agentChannelEvents.source_id, task.id),
+          sql`EXISTS (
+            SELECT 1 FROM agent_employees ae
+            WHERE ae.id = ${agentChannelEvents.agent_employee_id}
+              AND ae.org_id = ${user.org_id}
+              AND ae.user_id = ${task.assignee_id}
+              AND ae.is_deleted = false
+          )`,
+        ))
+        .orderBy(desc(agentChannelEvents.updated_at))
+        .limit(1);
 
-    const [latestMilestone] = latestAgentEvent
-      ? await db.select({
-        id: agentCooperativeLog.id,
-        summary: agentCooperativeLog.summary,
-        metadata: agentCooperativeLog.metadata,
-        session_turn_id: agentCooperativeLog.session_turn_id,
-        updated_at: agentCooperativeLog.created_at,
-      }).from(agentCooperativeLog).where(and(
-        eq(agentCooperativeLog.org_id, user.org_id),
-        eq(agentCooperativeLog.employee_id, latestAgentEvent.agent_employee_id),
-        eq(agentCooperativeLog.kind, 'milestone'),
-        sql`${agentCooperativeLog.metadata}->>'channel_event_id' = ${latestAgentEvent.id}`,
-      )).orderBy(desc(agentCooperativeLog.created_at)).limit(1)
-      : [];
-    // W2-FIX-006: the milestone's text goes out only when every source it
-    // names (turn, events, task, room, message) is readable to this reader.
-    const milestoneText = latestMilestone && latestAgentEvent
-      && (await readableRecordIds({ orgId: user.org_id, employeeId: latestAgentEvent.agent_employee_id, viewer: user }, [latestMilestone])).has(latestMilestone.id)
-      ? latestMilestone.summary
-      : null;
-    const milestoneStatus = latestMilestone
-      && typeof latestMilestone.metadata === 'object'
-      && latestMilestone.metadata !== null
-      && typeof (latestMilestone.metadata as Record<string, unknown>).status === 'string'
-      ? (latestMilestone.metadata as Record<string, unknown>).status as string
-      : null;
+      const [latestMilestone] = latestAgentEvent
+        ? await db.select({
+          id: agentCooperativeLog.id,
+          summary: agentCooperativeLog.summary,
+          metadata: agentCooperativeLog.metadata,
+          session_turn_id: agentCooperativeLog.session_turn_id,
+          updated_at: agentCooperativeLog.created_at,
+        }).from(agentCooperativeLog).where(and(
+          eq(agentCooperativeLog.org_id, user.org_id),
+          eq(agentCooperativeLog.employee_id, latestAgentEvent.agent_employee_id),
+          eq(agentCooperativeLog.kind, 'milestone'),
+          sql`${agentCooperativeLog.metadata}->>'channel_event_id' = ${latestAgentEvent.id}`,
+        )).orderBy(desc(agentCooperativeLog.created_at)).limit(1)
+        : [];
+      // W2-FIX-006: the milestone's text goes out only when every source it
+      // names (turn, events, task, room, message) is readable to this reader.
+      const milestoneText = latestMilestone && latestAgentEvent
+        && (await readableRecordIds({ orgId: user.org_id, employeeId: latestAgentEvent.agent_employee_id, viewer: user }, [latestMilestone])).has(latestMilestone.id)
+        ? latestMilestone.summary
+        : null;
+      const milestoneStatus = latestMilestone
+        && typeof latestMilestone.metadata === 'object'
+        && latestMilestone.metadata !== null
+        && typeof (latestMilestone.metadata as Record<string, unknown>).status === 'string'
+        ? (latestMilestone.metadata as Record<string, unknown>).status as string
+        : null;
 
-    // A delivered answer can leave a separate change waiting for approval.
-    // Show only the state of this task's own request, never the proposal text.
-    const [pendingApproval] = latestAgentEvent?.work_outcome === 'completed' || latestAgentEvent?.work_outcome === 'work_completed_handoff_uncertain'
-      ? await db.select({ id: agentActions.id }).from(agentActions).where(and(
-        eq(agentActions.org_id, user.org_id),
-        eq(agentActions.agent_employee_id, latestAgentEvent.agent_employee_id),
-        eq(agentActions.channel_event_id, latestAgentEvent.id),
-        eq(agentActions.approval_status, 'pending'),
-        inArray(agentActions.approval_tier, ['quick', 'full']),
-      )).limit(1)
-      : [];
+      // A delivered answer can leave a separate change waiting for approval.
+      // Show only the state of this task's own request, never the proposal text.
+      const [pendingApproval] = latestAgentEvent?.work_outcome === 'completed' || latestAgentEvent?.work_outcome === 'work_completed_handoff_uncertain'
+        ? await db.select({ id: agentActions.id }).from(agentActions).where(and(
+          eq(agentActions.org_id, user.org_id),
+          eq(agentActions.agent_employee_id, latestAgentEvent.agent_employee_id),
+          eq(agentActions.channel_event_id, latestAgentEvent.id),
+          eq(agentActions.approval_status, 'pending'),
+          inArray(agentActions.approval_tier, ['quick', 'full']),
+        )).limit(1)
+        : [];
 
-    let latestReconciliation = null;
-    if (latestAgentEvent && latestAgentEvent.work_outcome && !pendingApproval) {
-      const [attempt] = await db.select({
-        runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
-      }).from(agentChannelDeliveryAttempts).where(and(
-        eq(agentChannelDeliveryAttempts.org_id, user.org_id),
-        eq(agentChannelDeliveryAttempts.agent_employee_id, latestAgentEvent.agent_employee_id),
-        eq(agentChannelDeliveryAttempts.event_id, latestAgentEvent.id),
-        eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
-      )).orderBy(desc(agentChannelDeliveryAttempts.created_at)).limit(1);
-      if (attempt?.runtime_request_key) {
-        latestReconciliation = await reconcileAgentChannelRuntimeAttempt({
-          event: latestAgentEvent,
-          orgId: user.org_id,
-          employeeId: latestAgentEvent.agent_employee_id,
-          runtimeRequestKey: attempt.runtime_request_key,
-        });
+      let latestReconciliation = null;
+      if (latestAgentEvent && latestAgentEvent.work_outcome && !pendingApproval) {
+        const [attempt] = await db.select({
+          runtime_request_key: agentChannelDeliveryAttempts.idempotency_key,
+        }).from(agentChannelDeliveryAttempts).where(and(
+          eq(agentChannelDeliveryAttempts.org_id, user.org_id),
+          eq(agentChannelDeliveryAttempts.agent_employee_id, latestAgentEvent.agent_employee_id),
+          eq(agentChannelDeliveryAttempts.event_id, latestAgentEvent.id),
+          eq(agentChannelDeliveryAttempts.direction, 'outbound_runtime'),
+        )).orderBy(desc(agentChannelDeliveryAttempts.created_at)).limit(1);
+        if (attempt?.runtime_request_key) {
+          latestReconciliation = await reconcileAgentChannelRuntimeAttempt({
+            event: latestAgentEvent,
+            orgId: user.org_id,
+            employeeId: latestAgentEvent.agent_employee_id,
+            runtimeRequestKey: attempt.runtime_request_key,
+          });
+        }
       }
-    }
 
-    // Fetch assignee info
-    let assignee = null;
-    if (task.assignee_id) {
-      const [a] = await db.select({
+      const people = await db.select({
         id: users.id,
         name: users.name,
         avatar_url: users.avatar_url,
         kind: users.kind,
       })
         .from(users)
-        .where(eq(users.id, task.assignee_id))
-        .limit(1);
-      assignee = a ?? null;
-    }
+        .where(inArray(users.id, [task.created_by, ...(task.assignee_id ? [task.assignee_id] : [])]));
+      const assignee = people.find(({ id }) => id === task.assignee_id) ?? null;
+      const creator = people.find(({ id }) => id === task.created_by);
 
-    // Fetch creator info
-    const [creator] = await db.select({
-      id: users.id,
-      name: users.name,
-      avatar_url: users.avatar_url,
-      kind: users.kind,
-    })
-      .from(users)
-      .where(eq(users.id, task.created_by))
-      .limit(1);
+      // Fetch labels
+      const labelsMap = await getLabelsForTasks([task.id]);
 
-    // Fetch labels
-    const labelsMap = await getLabelsForTasks([task.id]);
+      return { latestAgentEvent, latestMilestone, milestoneText, milestoneStatus, pendingApproval, latestReconciliation, assignee, creator, labelsMap };
+    };
 
-    // Fetch subtasks
-    const subtasks = await db.select({
-      id: tasks.id,
-      number: tasks.number,
-      title: tasks.title,
-      status: tasks.status,
-      priority: tasks.priority,
-      assignee_id: tasks.assignee_id,
-      sort_order: tasks.sort_order,
-      parent_task_id: tasks.parent_task_id,
-      assignee_name: users.name,
-      assignee_avatar: users.avatar_url,
-      assignee_kind: users.kind,
-    })
-      .from(tasks)
-      .leftJoin(users, eq(tasks.assignee_id, users.id))
-      .where(and(eq(tasks.parent_task_id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
-      .orderBy(asc(tasks.sort_order));
-
-    // Fetch source message if any
-    let sourceMessage = null;
-    if (task.source_message_id) {
-      const [msg] = await db.select({
-        id: messages.id,
-        content: messages.content,
-        space_id: messages.space_id,
-        space_name: spaces.name,
-        user_id: messages.user_id,
-        author_name: users.name,
-        author_avatar: users.avatar_url,
-        author_kind: users.kind,
-        created_at: messages.created_at,
-      })
-        .from(messages)
-        .innerJoin(spaces, and(
-          eq(spaces.id, messages.space_id),
-          eq(spaces.org_id, user.org_id),
-          eq(spaces.is_archived, false),
-        ))
-        .leftJoin(users, eq(users.id, messages.user_id))
-        .where(and(
-          eq(messages.id, task.source_message_id),
-          readableSpaceSql(user.id, messages.space_id, messages.org_id),
-          eq(messages.org_id, user.org_id),
-          eq(messages.is_deleted, false),
-        ))
-        .limit(1);
-      sourceMessage = msg ?? null;
-    }
-
-    // Fetch parent task info if this is a subtask
-    let parentTask = null;
-    if (task.parent_task_id) {
-      const [pt] = await db.select({
+    /** The tasks and the message around it. */
+    const readAround = async () => {
+      // Fetch subtasks
+      const subtasks = await db.select({
         id: tasks.id,
         number: tasks.number,
         title: tasks.title,
-        project_prefix: projects.prefix,
+        status: tasks.status,
+        priority: tasks.priority,
+        assignee_id: tasks.assignee_id,
+        sort_order: tasks.sort_order,
+        parent_task_id: tasks.parent_task_id,
+        assignee_name: users.name,
+        assignee_avatar: users.avatar_url,
+        assignee_kind: users.kind,
       })
         .from(tasks)
-        .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(eq(tasks.id, task.parent_task_id), eq(tasks.org_id, user.org_id), visibleTaskSql(user.id),
-          // A guest is not shown a deleted parent (fetching it answers 404 too).
-          (await peopleViewer(user.org_id, user.id)).guest ? eq(tasks.is_deleted, false) : undefined))
-        .limit(1);
-      parentTask = pt ?? null;
-    }
+        .leftJoin(users, eq(tasks.assignee_id, users.id))
+        .where(and(eq(tasks.parent_task_id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id)))
+        .orderBy(asc(tasks.sort_order));
+
+      // Fetch source message if any
+      let sourceMessage = null;
+      if (task.source_message_id) {
+        const [msg] = await db.select({
+          id: messages.id,
+          content: messages.content,
+          space_id: messages.space_id,
+          space_name: spaces.name,
+          user_id: messages.user_id,
+          author_name: users.name,
+          author_avatar: users.avatar_url,
+          author_kind: users.kind,
+          created_at: messages.created_at,
+        })
+          .from(messages)
+          .innerJoin(spaces, and(
+            eq(spaces.id, messages.space_id),
+            eq(spaces.org_id, user.org_id),
+            eq(spaces.is_archived, false),
+          ))
+          .leftJoin(users, eq(users.id, messages.user_id))
+          .where(and(
+            eq(messages.id, task.source_message_id),
+            readableSpaceSql(user.id, messages.space_id, messages.org_id),
+            eq(messages.org_id, user.org_id),
+            eq(messages.is_deleted, false),
+          ))
+          .limit(1);
+        sourceMessage = msg ?? null;
+      }
+
+      // Fetch parent task info if this is a subtask
+      let parentTask = null;
+      if (task.parent_task_id) {
+        const [pt] = await db.select({
+          id: tasks.id,
+          number: tasks.number,
+          title: tasks.title,
+          project_prefix: projects.prefix,
+        })
+          .from(tasks)
+          .innerJoin(projects, eq(tasks.project_id, projects.id))
+          .where(and(eq(tasks.id, task.parent_task_id), eq(tasks.org_id, user.org_id), visibleTaskSql(user.id),
+            // A guest is not shown a deleted parent (fetching it answers 404 too).
+            (await peopleViewer(user.org_id, user.id)).guest ? eq(tasks.is_deleted, false) : undefined))
+          .limit(1);
+        parentTask = pt ?? null;
+      }
+      // A parent hidden from a guest is not named, not even by id (lib/task-visibility.ts).
+      const parentTaskId = task.parent_task_id && !parentTask
+        ? (await withoutHiddenParent(task, user.org_id, user.id)).parent_task_id
+        : task.parent_task_id;
+
+      return { subtasks, sourceMessage, parentTask, parentTaskId };
+    };
+    // Two at a time: the pool has four connections.
+    const [{ latestAgentEvent, latestMilestone, milestoneText, milestoneStatus, pendingApproval, latestReconciliation, assignee, creator, labelsMap },
+      { subtasks, sourceMessage, parentTask, parentTaskId }] = await Promise.all([readAgentAndNames(), readAround()]);
 
     return c.json({
       ...withoutTaskAssignmentMetadata(task),
-      // A parent hidden from a guest is not named, not even by id (lib/task-visibility.ts).
-      parent_task_id: task.parent_task_id && !parentTask
-        ? (await withoutHiddenParent(task, user.org_id, user.id)).parent_task_id
-        : task.parent_task_id,
+      parent_task_id: parentTaskId,
       assignee_name: assignee?.name ?? null,
       assignee_avatar: assignee?.avatar_url ?? null,
       assignee_kind: assignee?.kind ?? null,
