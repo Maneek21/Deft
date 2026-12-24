@@ -724,6 +724,8 @@ const PICK_LIST = { type: 'select', options: [{ id: 'a', label: 'Open' }] };
 const setColumn = (page: any, col: number, meta: object) => page.evaluate(([c, m]: [number, object]) => (window as any).__setColumn(c, m), [col, meta]);
 /** No editor is open, B2 shows what is saved, and it is the chosen cell with the focus. */
 async function editIsOver({ page, cell, editor, bar, at, selected }: Awaited<ReturnType<typeof open>>) {
+  // React may draw the change after the call that made it has answered.
+  await editor.waitFor({ state: 'detached', timeout: 2000 });
   assert.equal(await page.getByLabel('Pick-list value').count(), 0);
   assert.equal(await editor.count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Commit edit' }).count(), 0);
