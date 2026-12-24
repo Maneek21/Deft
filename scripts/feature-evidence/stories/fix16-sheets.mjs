@@ -12,6 +12,7 @@ export async function setup({ api }) {
   made.stalls = await sheet(shared, 'Stalls', LIST);
   made.film = await sheet(shared, 'Stalls for the autumn fair', LIST);
   made.words = await sheet(shared, 'Welcome signs', LIST);
+  made.typed = await sheet(shared, 'Banners', LIST);
   made.days = await sheet(shared, 'Days', wide);
   made.closed = await sheet(await drive('For comments', 'comment'), 'Final list', LIST);
 }
@@ -117,6 +118,18 @@ export async function run({ open, photo, video, step, check, until, api, expect 
     await shows(page, 'C2', 'Honey');
   });
   await photo(page, 'A paste that cannot fit changes nothing');
+  await check('The cut is no step to undo any more', () => page.getByRole('button', { name: 'Undo' }).isDisabled());
+
+  // The same in a sorted view, where neither the rows nor the columns fit.
+  const both = 'Nothing was pasted: 1 row does not fit below the rows shown, and 1 column does not fit. Reset the view to see every row in its own order, then paste again.';
+  await page.getByRole('button', { name: /^Column A .*menu$/ }).click();
+  await page.getByRole('button', { name: 'A → Z', exact: true }).click();
+  await copy(page, 'A1', 'C2');
+  await cell(page, 'A2').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Control+v');
+  await check('In a sorted view it tells the rows and the columns apart', () => page.getByText(both).waitFor());
+  await photo(page, 'Neither the rows nor the columns fit in a sorted view');
 
   const phone = await open('member', { phone: true });
   await ready(phone, made.days);
@@ -145,8 +158,34 @@ export async function run({ open, photo, video, step, check, until, api, expect 
     await ime.accept('글');
     await check(`The word is still being typed in the same cell, ${theme}`, async () => { await shows(screen, 'C3', '한글'); return await chosen(screen) === 'C3'; });
     await photo(screen, 'Korean typed on a chosen cell');
-    await screen.keyboard.press('Escape');
-    await check(`Escape leaves the cell as it was, ${theme}`, () => shows(screen, 'C3', ''));
+    await screen.getByLabel('Formula bar').click();
+    await check(`The formula bar goes on with the same word, and nothing is saved yet, ${theme}`, async () => {
+      if (await screen.locator('[data-sheet-formula-input]').inputValue() !== '한글') throw new Error('The formula bar shows something else');
+      return !Object.values((await saved(made.words)).snapshot.cells).includes('한글');
+    });
+    await photo(screen, 'The word goes on in the formula bar');
+    await screen.getByRole('button', { name: 'Cancel edit' }).click();
+    await check(`Cancel leaves the cell as it was, ${theme}`, () => shows(screen, 'C3', ''));
+    await ime.compose('한');
+    await screen.getByRole('button', { name: 'Cancel edit' }).click();
+    await check(`Cancel also works while the word is being composed, ${theme}`, () => shows(screen, 'C3', ''));
+
+    // Somebody else makes the column a pick-list while a word is typed in it.
+    const [one, two] = await Promise.all(['member', 'member2'].map((person) => open(person, { theme })));
+    for (const each of [one, two]) await ready(each, made.typed);
+    const column = theme === 'light' ? 'B' : 'C';
+    await cell(one, `${column}3`).click();
+    const word = await inputMethod(one);
+    await word.compose('ㅎ', '하', '한');
+    await two.getByRole('button', { name: new RegExp(`^Column ${column} .*menu$`) }).click();
+    await two.getByLabel('Format').selectOption('select');
+    await two.getByPlaceholder('Add option…').fill('Ready');
+    await two.getByPlaceholder('Add option…').press('Enter');
+    await check(`The cell says that the text was not saved, and is not stuck, ${theme}`, async () => {
+      await one.getByText('This column is a pick-list now, so your text was not saved: “한”').waitFor();
+      await shows(one, `${column}3`, theme === 'light' ? '1' : '');
+    });
+    await photo(one, 'The column became a pick-list while a word was typed');
   }
 
   const reader = await open('member2');
