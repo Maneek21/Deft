@@ -122,7 +122,7 @@ export function revisionDigest(fields: Record<string, unknown>): string {
 /**
  * Digest over the current values of the fields this action writes. Fields
  * the action leaves alone (confidence, tags, embeddings, timestamps) do not
- * take part, so housekeeping such as wiki lint does not invalidate it.
+ * take part, so housekeeping such as a new embedding does not invalidate it.
  */
 async function writtenFieldsRevision(
   executor: Executor,
