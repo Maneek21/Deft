@@ -17,6 +17,7 @@ let file;
 let budget;
 let shareable;
 let programme;
+let lamps;
 let stopped;
 
 export async function setup({ api, company }) {
@@ -47,6 +48,7 @@ export async function setup({ api, company }) {
   stopped = { file: prices, id: made.link.id, token: made.path.split('#')[1] };
   await api('admin', 'PATCH', `/api/drives/${suppliers}/members/${seat.id}`, { role: 'view' });
   programme = await upload(drive, 'Programme.txt', 'Ten: the doors open.\nThree: the brass band.\n');
+  lamps = await upload(drive, 'Lamp list.txt', 'Hall: twelve lamps.\nEntrance: four lamps.\n');
   budget = await upload(await makeDrive('Accounts', []), 'Fair budget.csv', 'Item,Cost\nHall,900\nLights,240\n');
 }
 
@@ -273,11 +275,17 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
   const tokenOf = (link) => link.url.split('#')[1];
   const stays = await share('member', programme, 30);
   await check('The link in the drive Priya may only view has stopped already', async () => !(await gives(stopped.token)));
-  const SAYS = '3 links outside they made keep working until their end date. You can turn them off in Settings, Links outside.';
+  // The file of one more link is in the trash when Priya leaves.
+  const waits = await share('member', lamps, 30);
+  await api('member', 'DELETE', `/api/drive-files/${lamps}`);
+  await check('The link to a file in the trash gives nothing', async () => !(await gives(tokenOf(waits))));
+  const SAYS = '3 links outside they made keep working until their end date. 1 more link doesn’t work now, because its file is in the trash or blocked. It works again if that changes. You can turn them off in Settings, Links outside.';
+  // A version without links to docs says “file” where the later one says “file or doc”.
+  const said = async (line) => (await line.innerText()).trim().replace('its file or doc is', 'its file is') === SAYS;
   for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
     const page = await open('admin', screen);
     const line = await askRemoval(page);
-    await check('The question before the removal says that three links stay, and where to turn them off', async () => (await line.innerText()).trim() === SAYS);
+    await check('The question before the removal says that three links stay, that one more waits for its file, and where to turn them off', () => said(line));
     await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
     await photo(page, screen.phone && screen.theme ? 'The question before Priya is removed, dark' : 'The question before Priya is removed');
   }
@@ -292,13 +300,13 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
     await leoPage.getByRole('button', { name: /Priya Anand/ }).first().click();
     await check('Priya’s page has Remove', () => leoPage.getByRole('button', { name: 'Remove', exact: true }).waitFor());
 
-    await step(leoPage, 'Leo chooses Remove. The question says that three links outside keep working');
+    await step(leoPage, 'Leo chooses Remove. The question says that three links outside keep working, and one waits for its file');
     await leoPage.getByRole('button', { name: 'Remove', exact: true }).click();
-    await check('The line names the number and the place to turn them off', async () => {
+    await check('The line names both numbers and the place to turn them off', async () => {
       const line = leoPage.getByTestId('offboarding-links');
       await line.waitFor();
       await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
-      return (await line.innerText()).trim() === SAYS;
+      return said(line);
     });
 
     await step(leoPage, 'Priya’s open tasks go to Tomas, and Leo removes Priya');
@@ -337,8 +345,27 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
     const page = await open('admin', screen);
     await page.goto('/settings/links');
     await seen(page, /Made by Priya Anand \(left\)/);
+    const waiting = page.locator('[data-workspace-link]').filter({ hasText: 'A file in the trash' });
+    await check('The link whose file is in the trash is listed too, and can be turned off there', async () => {
+      await waiting.waitFor();
+      const shown = await waiting.innerText();
+      return shown.includes('Priya Anand (left)') && shown.includes('Doesn’t work now') && await waiting.getByRole('button', { name: /^Turn off/ }).count() === 1;
+    });
     await photo(page, 'Links outside after Priya left');
   }
+
+  // The file comes back, and so does its link.
+  await check('While the file is in the trash, its link gives nothing', async () => !(await gives(tokenOf(waits))));
+  const restorer = await open('admin', { phone: true });
+  await restorer.goto(`/drive/${drive}?tab=trash`);
+  await restorer.getByRole('button', { name: 'Restore Lamp list.txt' }).tap();
+  await check('Leo, who restores the file, reads that its links work again', () => seen(restorer, 'Its links for people outside work again.'));
+  await photo(restorer, 'After restoring a file whose link Priya made');
+  const reader = await visitor({ phone: true });
+  await reader.goto(waits.url);
+  await reader.getByRole('heading', { name: 'Lamp list.txt' }).waitFor();
+  await check('Someone without an account opens that link and gets the file', async () => (await saved(reader, () => reader.getByRole('button', { name: 'Download' }).tap())).text.startsWith('Hall: twelve lamps.'));
+  await photo(reader, 'The link of the restored file, for someone without an account');
   const [filePage, movedPage] = [await open('admin'), await open('admin', { phone: true })];
   await filePage.goto(`/f/${file}`);
   await check('The file’s page says that its maker left', () => seen(filePage, /Made by Priya Anand \(left\)/));

@@ -1,3 +1,5 @@
+import { API, Session } from '../lib.mjs';
+
 export const title = 'Share a doc with someone who has no account';
 export const hosted = false;
 // An ended link is opened on purpose: the API answers 404 and the page says that the link does not work any more.
@@ -27,6 +29,15 @@ export async function setup({ api, company, db, visitor }) {
   const { document: budget } = await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: 'Budget, not final' });
   const { document } = await api('member', 'POST', '/api/documents', { drive_id: drive.id, title: 'Autumn fair: for our visitors' });
   Object.assign(fair, { drive: drive.id, id: document.id, page: `/d/${document.id}`, links: `/api/documents/${document.id}/outside-links` });
+
+  // A file of Priya's in the same drive, for a link.
+  const priya = new Session(company.people.member);
+  await priya.login();
+  const uploaded = await fetch(`${API}/api/drive-files?drive_id=${drive.id}`, {
+    method: 'POST', body: 'Hall: twelve lamps.\nEntrance: four lamps.\n', headers: { authorization: `Bearer ${priya.access}`, 'content-type': 'text/plain', 'x-deft-file-name': encodeURIComponent('Lamp list.txt') },
+  });
+  if (!uploaded.ok) throw new Error(`The upload answered ${uploaded.status}`);
+  fair.lamps = (await uploaded.json()).file.id;
 
   // Priya makes a link to this doc of Leo's, then may only view it: that link has stopped.
   const { drive: suppliers } = await api('admin', 'POST', '/api/drives', { name: 'Suppliers', kind: 'private' });
@@ -259,16 +270,19 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
     await line.waitFor();
     return line;
   };
-  const SAYS = '2 links outside they made keep working until their end date. You can turn them off in Settings, Links outside.';
+  // The file of one more link is in the trash when Priya leaves.
+  const waits = (await api('member', 'POST', `/api/drive-files/${fair.lamps}/links`, { days: 30, version: 1 })).path;
+  await api('member', 'DELETE', `/api/drive-files/${fair.lamps}`);
+  const SAYS = '2 links outside they made keep working until their end date. 1 more link doesn’t work now, because its file or doc is in the trash or blocked. It works again if that changes. You can turn them off in Settings, Links outside.';
   const [stays, other] = [await makeLink(), await makeLink()];
   const shows = async (address) => { const page = await visitor(); await page.goto(address); await page.locator('main').getByText(/The doors open at|This link doesn’t work any more/).first().waitFor(); return await page.getByText('This link doesn’t work any more').count() === 0; };
   await check('The link to a doc Priya may only view has stopped already', async () => !(await shows(fair.stopped.address)));
-  for (const screen of [{}, { phone: true, theme: 'dark' }]) {
+  for (const screen of [{}, { theme: 'dark' }, { phone: true }, { phone: true, theme: 'dark' }]) {
     const page = await open('admin', screen);
     const line = await askRemoval(page);
-    await check('The question before the removal says that two links stay, and where to turn them off', async () => (await line.innerText()).trim() === SAYS);
+    await check('The question before the removal says that two links stay, that one more waits for its file, and where to turn them off', async () => (await line.innerText()).trim() === SAYS);
     await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
-    await photo(page, screen.phone ? 'The question before Priya is removed, dark' : 'The question before Priya is removed');
+    await photo(page, screen.phone && screen.theme ? 'The question before Priya is removed, dark' : 'The question before Priya is removed');
   }
 
   await video('Priya leaves, and the page outside stays until an admin turns it off', ['admin', { person: 'visitor', phone: true, name: 'Ines, no account' }], async (leo, ines) => {
@@ -281,9 +295,9 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
     await leo.getByRole('button', { name: /Priya Anand/ }).first().click();
     await check('Priya’s page has Remove', () => leo.getByRole('button', { name: 'Remove', exact: true }).waitFor());
 
-    await step(leo, 'Leo chooses Remove. The question says that two links outside keep working');
+    await step(leo, 'Leo chooses Remove. The question says that two links outside keep working, and one waits for its file');
     await leo.getByRole('button', { name: 'Remove', exact: true }).click();
-    await check('The line names the number and the place to turn them off', async () => {
+    await check('The line names both numbers and the place to turn them off', async () => {
       const line = leo.getByTestId('offboarding-links');
       await line.waitFor();
       await line.evaluate((node) => node.scrollIntoView({ block: 'center' }));
@@ -327,8 +341,25 @@ export async function run({ open: openPage, visitor, photo, video, step, check, 
     const page = await open('admin', screen);
     await page.goto('/settings/links');
     await seen(page, /Made by Priya Anand \(left\)/);
+    const waiting = page.locator('[data-workspace-link]').filter({ hasText: 'A file in the trash' });
+    await check('The link whose file is in the trash is listed too, and can be turned off there', async () => {
+      await waiting.waitFor();
+      const shown = await waiting.innerText();
+      return shown.includes('Priya Anand (left)') && shown.includes('Doesn’t work now') && await waiting.getByRole('button', { name: /^Turn off/ }).count() === 1;
+    });
     await photo(page, 'Links outside after Priya left');
   }
+
+  // The file comes back, and so does its link.
+  const restorer = await open('admin', { phone: true });
+  await restorer.goto(`/drive/${fair.drive}?tab=trash`);
+  await restorer.getByRole('button', { name: 'Restore Lamp list.txt' }).tap();
+  await check('Leo, who restores the file, reads that its links work again', () => seen(restorer, 'Its links for people outside work again.'));
+  await photo(restorer, 'After restoring a file whose link Priya made');
+  const reader = await visitor({ phone: true });
+  await reader.goto(waits);
+  await check('Someone without an account opens the link of the restored file', async () => { await reader.getByRole('heading', { name: 'Lamp list.txt' }).waitFor(); return reader.getByRole('button', { name: 'Download' }).isVisible(); });
+  await photo(reader, 'The link of the restored file, for someone without an account');
   for (const [person, who] of [['member2', 'A member'], ['guest', 'A guest']]) {
     const page = await open(person);
     await page.goto('/settings/links');
