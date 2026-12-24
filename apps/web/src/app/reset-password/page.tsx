@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useLinkToken } from '@/lib/use-link-token';
+import { postOrSay } from '@/lib/auth-request';
 import { AuthAlert, AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -34,24 +35,10 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
     }
 
     setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/api/auth/reset-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Reset failed');
-      }
-
-      setSuccess(true);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+    const problem = await postOrSay(`${API_URL}/api/auth/reset-password`, { token, password }, (_status, said) => said ?? 'Reset failed');
+    if (problem) setError(problem);
+    else setSuccess(true);
+    setLoading(false);
   };
 
   if (token === undefined) {
@@ -87,6 +74,9 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
         {success ? (
           <div className="flex flex-col gap-4">
             <AuthAlert tone="done" role="status">Password has been reset successfully.</AuthAlert>
+            <p className="text-[13px] leading-relaxed text-[var(--on-surface-variant)]">
+              Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.
+            </p>
             <Link href="/login" className={`self-start text-[14px] text-[var(--primary)] underline underline-offset-4 ${LINK_TARGET}`}>
               Sign in with your new password
             </Link>

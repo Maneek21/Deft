@@ -237,6 +237,22 @@ test('one try without an answer does not hold up the next person, and an email n
   assert.equal((await reset(world.service.personMails.at(-1)!.token)).status, 200);
 });
 
+test('refused after a try without an answer: the link of the first try works', async () => {
+  await world.confirm('member');
+  for (const first of [500, 'refused connection'] as const) {
+    await db.delete(userMailLinks);
+    world.fresh().answers = [first, 400];
+    await forgot(world.address('member'));
+    assert.equal(world.service.personMails.length, 2);
+    assert.equal(world.service.personMails[0]!.token, world.service.personMails[1]!.token);
+    assert.equal((await reset(world.service.personMails[0]!.token)).status, 200, String(first));
+  }
+  await db.delete(userMailLinks);
+  world.fresh().answers = [500, 404];
+  await forgot(world.address('member'));
+  assert.equal((await db.select().from(userMailLinks)).length, 0, 'a service without this email sent none');
+});
+
 test('a workspace that sends no email takes no emailed link', async () => {
   const token = await linkFor('member');
   world.fresh(SELF_HOSTED_ENV);

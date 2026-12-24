@@ -200,6 +200,66 @@ test('Reset password: the link of an email sets the password', async (t) => {
   assert.deepEqual(seen, [{ method: 'POST', path: '/api/auth/reset-password', body: { token: TOKEN, password: 'Another-password-2026!' } }]);
 });
 
+const READ_ONLY = 'This workspace is paused. It is read-only for now, so passwords cannot be changed. Try again later or ask an owner.';
+const paused: Reply = { status: 503, body: { error: 'This Deft install started paused: it is read-only until it is restarted without DEFT_PAUSED_START', code: 'PAUSED' } };
+const knows = (reply: () => Reply) => (path: string): Reply => (path.endsWith('has-workspace') ? { body: { hasWorkspace: true, password_email: true } } : reply());
+const askForLink = async (tab: any) => {
+  await tab.getByLabel('Email').fill('ada@example.test');
+  await tab.getByRole('button', { name: 'Email me a link' }).click();
+};
+const setPassword = async (tab: any) => {
+  await tab.getByLabel('New password').fill('Another-password-2026!');
+  await tab.getByLabel('Confirm password').fill('Another-password-2026!');
+  await tab.getByRole('button', { name: 'Reset password' }).click();
+};
+
+test('Forgot password and Set new password: a paused workspace says that it is read-only, and why is not named', async (t) => {
+  for (const [address, press, button] of [['/forgot-password', askForLink, 'Email me a link'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password']] as const) {
+    let reply: Reply = paused;
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => reply) });
+    await press(tab);
+    await tab.getByRole('alert').waitFor();
+    assert.equal(await tab.getByRole('alert').innerText(), READ_ONLY);
+    reply = { status: 503, body: { error: 'Busy', code: 'OTHER' } };
+    await tab.getByRole('button', { name: button }).click();
+    await tab.getByRole('alert').filter({ hasText: address === '/forgot-password' ? 'That did not work. Try again in a moment.' : 'Busy' }).waitFor();
+  }
+});
+
+test('Forgot password and Set new password: a server that does not answer, or cannot be reached, says so and the button works again', async (t) => {
+  for (const [address, press, button, done] of [
+    ['/forgot-password', askForLink, 'Email me a link', 'If this address is confirmed'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password', 'Password has been reset'],
+  ] as const) {
+    let hang = false;
+    let reply: Reply = 'refuse';
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => reply), wait: () => (hang ? new Promise<void>(() => {}) : Promise.resolve()) });
+    await tab.getByRole('button', { name: button }).waitFor();
+    hang = true;
+    const started = Date.now();
+    await press(tab);
+    const alert = tab.getByRole('alert').filter({ hasText: 'Could not reach the server. Try again in a moment.' });
+    await alert.waitFor({ timeout: 12_000 });
+    assert.ok(Date.now() - started >= 7_000, 'it waits as long as the page does elsewhere');
+    hang = false;
+    await tab.getByRole('button', { name: button }).click();
+    await alert.waitFor();
+    assert.equal(await tab.getByRole('button', { name: button }).isEnabled(), true);
+    reply = { body: { success: true } };
+    await tab.getByRole('button', { name: button }).click();
+    await tab.getByRole('status').filter({ hasText: done }).waitFor();
+  }
+});
+
+test('Set new password: afterwards it says that connected programs stay connected, for every link', async (t) => {
+  for (const address of [`/reset-password#mail=${MAILED}`, `/reset-password#token=${TOKEN}`]) {
+    const { tab } = await open(t, address, { signedIn: false });
+    await tab.getByRole('button', { name: 'Reset password' }).waitFor();
+    assert.equal(await tab.getByText('stay connected', { exact: false }).count(), 0);
+    await setPassword(tab);
+    await tab.getByText('Programs connected with their own key, such as Claude or Codex, stay connected after a reset. If somebody else may have known the old password, sign in and disconnect them in Settings, Personal AI connections.').waitFor();
+  }
+});
+
 test('Profile: confirm your email, then Confirmed once the link was opened in another tab', async (t) => {
   let confirmed = false;
   const { tab, seen } = await open(t, '/profile', { mail: () => ({ confirmed, missed_messages: true }), answer: () => ({ status: 202, body: { status: 'queued' } }) });

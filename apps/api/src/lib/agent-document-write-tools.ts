@@ -78,7 +78,9 @@ import {
 import {
   changedSinceReadReply, DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
-import { createDocumentInTx, DocumentRefusal } from './documents.js';
+import { ownerOfPersonalAccount } from './agent-owner-rule.js';
+import { createDocumentInTx, createPlaceRefusal, DocumentRefusal } from './documents.js';
+import { lockActorInTx } from './drive-locks.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
@@ -1388,7 +1390,7 @@ export function directDocumentEditRefs(
 // ---------------------------------------------------------------------------
 // create_document's executor (lib/agent-actions.ts)
 
-type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: null; error: string };
+type CreateOutcome = { success: true; result: { document_id: string; url: string } } | { success: false; result: { terminal_refusal: true } | null; error: string };
 
 const optionalId = (value: unknown): string | undefined | null =>
   value === undefined || value === null || value === '' ? undefined : typeof value === 'string' ? value : null;
@@ -1396,6 +1398,30 @@ const optionalId = (value: unknown): string | undefined | null =>
 /** The Markdown as a document; empty Markdown is an empty document. */
 function markdownDocument(markdown: string): JSONContent {
   return markdown.trim() ? markdownToJson(markdown) as JSONContent : structuredClone(EMPTY_DOCUMENT) as JSONContent;
+}
+
+/** The owner of a member's own agent may not create where it did. The transaction that made the document ends with it. */
+class OwnerMayNotCreate extends DocumentRefusal {}
+
+/**
+ * When `creatorId` is a member's own agent: `lock` holds its owner's rows,
+ * first, as every drive write takes them, and `check` asks, once the document
+ * is made and under the drive's lock, whether its owner, read then, may create
+ * in that very place. For everyone else both do nothing.
+ */
+async function ownerMayCreateToo(orgId: string, creatorId: string) {
+  const listed = await ownerOfPersonalAccount(db, orgId, creatorId);
+  return {
+    lock: async (tx: Tx) => { if (listed) await lockActorInTx(tx, { id: listed, org_id: orgId }); },
+    check: async (tx: Tx, made: typeof documents.$inferSelect) => {
+      const ownerId = await ownerOfPersonalAccount(tx, orgId, creatorId);
+      if (ownerId === undefined) return;
+      const place = { orgId, driveId: made.drive_id, folderId: made.folder_id, parentDocumentId: made.parent_document_id };
+      const refused = ownerId === null || ownerId !== listed
+        ? `${made.parent_document_id ? 'Document' : 'Drive'} not found` : await createPlaceRefusal(tx, { ...place, userId: ownerId });
+      if (refused) throw new OwnerMayNotCreate(404, 'NOT_FOUND', refused);
+    },
+  };
 }
 
 /**
@@ -1425,7 +1451,7 @@ export async function createDocumentFromParams(i: {
   /** M8 fix round 2 (I4 a), internal only: the document's icon, set in the same transaction. */
   icon?: string | null;
 }): Promise<
-  { ok: true; documentId: string } | { ok: false; error: string; code: string }
+  { ok: true; documentId: string } | { ok: false; error: string; code: string; ownerRefused?: true }
 > {
   const title = typeof i.params.title === 'string' ? i.params.title.trim() : '';
   if (!title) return { ok: false, error: 'title is required', code: 'VALIDATION_ERROR' };
@@ -1445,6 +1471,7 @@ export async function createDocumentFromParams(i: {
   if (i.placement && (driveId || folderId || parentDocumentId)) {
     return { ok: false, error: 'A placed document takes no drive, folder or parent page', code: 'VALIDATION_ERROR' };
   }
+  const owner = await ownerMayCreateToo(i.orgId, i.creatorId);
   if (requestedKind === 'spreadsheet') {
     if (i.placement) return { ok: false, error: 'Spreadsheets cannot be created as placed notes', code: 'VALIDATION_ERROR' };
     if (typeof i.params.markdown === 'string' && i.params.markdown.trim().length > 0) {
@@ -1454,6 +1481,7 @@ export async function createDocumentFromParams(i: {
     if (!built.ok) return built;
     try {
       const { document, finish } = await db.transaction(async (tx) => {
+        await owner.lock(tx);
         const created = await createDocumentInTx(tx, {
           orgId: i.orgId,
           userId: i.creatorId,
@@ -1467,11 +1495,13 @@ export async function createDocumentFromParams(i: {
         if (i.icon) {
           await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
         }
+        await owner.check(tx, created.document);
         return created;
       });
       await finish();
       return { ok: true, documentId: document.id };
     } catch (error) {
+      if (error instanceof OwnerMayNotCreate) return { ok: false, error: error.message, code: error.code, ownerRefused: true };
       if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
       throw error;
     }
@@ -1479,6 +1509,7 @@ export async function createDocumentFromParams(i: {
   const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
   try {
     const { document, finish } = await db.transaction(async (tx) => {
+      await owner.lock(tx);
       // A workspace or chat placement: F15's placement code, which reads and links the images by the same rule and
       // creates through the same creator (createDocumentInTx), in this transaction.
       if (i.placement) {
@@ -1496,11 +1527,13 @@ export async function createDocumentFromParams(i: {
       if (i.icon) {
         await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
       }
+      await owner.check(tx, created.document);
       return created;
     });
     await finish();
     return { ok: true, documentId: document.id };
   } catch (error) {
+    if (error instanceof OwnerMayNotCreate) return { ok: false, error: error.message, code: error.code, ownerRefused: true };
     if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
     if (error instanceof ToolImageChanged) return { ok: false, error: error.message, code: 'IMAGE_CHANGED' };
     throw error;
@@ -1511,7 +1544,8 @@ export async function createAgentDocument(i: {
   orgId: string; actionId: string; creatorId: string; agentEmployeeId?: string | null; params: Record<string, any>;
 }): Promise<CreateOutcome> {
   const created = await createDocumentFromParams({ orgId: i.orgId, creatorId: i.creatorId, params: i.params });
-  if (!created.ok) return { success: false, result: null, error: created.error };
+  // The owner's refusal is final; any other one leaves the proposal to be approved again.
+  if (!created.ok) return { success: false, result: created.ownerRefused ? { terminal_refusal: true } : null, error: created.error };
   const documentId = created.documentId;
 
   const result = { document_id: documentId, url: `/d/${documentId}` };

@@ -299,14 +299,14 @@ const stateOf = async ({ event, action, job }: Awaited<ReturnType<typeof leaveWo
 ];
 
 test('from the switch alone nothing gets in, and the sweep cancels what an interruption left', options, async () => {
-  const { switchPersonalAgents } = await import('../src/lib/personal-agents.js');
+  const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
   const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
   const agent = await connect(mei), dm = await dmOf(agent), work = await leaveWork(agent, mei);
   const shared = await ws.agent('Helper', owner, { preset: 'workspace' }), sharedAction = randomUUID();
   await ws.run(sql`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, action, params, approval_tier, approval_status, source)
     VALUES (${sharedAction}, ${ws.orgId}, ${shared.userId}, ${shared.id}, 'task_create', '{"title":"x"}', 'quick', 'pending', 'mcp')`);
-  assert.equal(await switchPersonalAgents(ws.orgId, mei, false), false);
-  assert.equal(await switchPersonalAgents(ws.orgId, owner, false), true);
+  assert.equal(await switchPersonalAgentsOff(ws.orgId, mei), false);
+  assert.equal(await switchPersonalAgentsOff(ws.orgId, owner), true);
   // As if the server had stopped here.
   assert.deepEqual(await stateOf(work), ['pending', 'pending', 'pending']);
   assert.deepEqual([(await mcp(agent.mcp, 'ping')).status, (await mcp(agent.mcp, 'tools/call', { name: 'send_message', arguments: { target: { space_id: dm }, content: 'x' } })).status, await channelStatus(agent)], [403, 403, 403]);
@@ -323,6 +323,86 @@ test('from the switch alone nothing gets in, and the sweep cancels what an inter
   assert.deepEqual([after[0], after[2]], ['cancelled', 'completed']);
   assert.notEqual(after[1], 'pending');
   assert.equal((await rows(sql`SELECT approval_status FROM agent_actions WHERE id = ${sharedAction}`))[0].approval_status, 'pending', 'a shared agent keeps its work');
+});
+
+/** Off by the switch alone, as when the server stopped before it cancelled anything. */
+async function offWithWork(count = 1) {
+  const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
+  const agent = await connect(mei), work = [];
+  for (let n = 0; n < count; n += 1) work.push(await leaveWork(agent, mei));
+  assert.equal(await switchPersonalAgentsOff(ws.orgId, owner), true);
+  return { agent, work };
+}
+const enabled = async () => (await web(mei, 'GET', '/personal')).body.enabled;
+const ended = async (work: Awaited<ReturnType<typeof leaveWork>>) => {
+  const [event, action, job] = await stateOf(work);
+  return event === 'cancelled' && action !== 'pending' && job === 'completed';
+};
+
+test('on again first cancels what an interrupted off left', options, async () => {
+  const { agent, work } = await offWithWork();
+  for (const person of [mei, bob, guest]) assert.equal((await web(person, 'PUT', '/personal/setting', { enabled: true })).status, 403);
+  assert.deepEqual(await stateOf(work[0]!), ['pending', 'pending', 'pending'], 'nobody else starts the cancelling');
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  assert.deepEqual([await enabled(), await ended(work[0]!)], [true, true]);
+  assert.equal((await mcp(agent.mcp, 'ping')).status, 200);
+});
+
+test('when the cancelling fails they stay off, and the admin is asked to try again', options, async () => {
+  const { work } = await offWithWork();
+  const name = `keep_${randomUUID().replaceAll('-', '')}`;
+  await ws.run(sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.org_id = '${ws.orgId}' THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$`));
+  await ws.run(sql.raw(`CREATE TRIGGER ${name} BEFORE UPDATE ON agent_channel_events FOR EACH ROW EXECUTE FUNCTION ${name}()`));
+  try {
+    const refused = await web(admin, 'PUT', '/personal/setting', { enabled: true });
+    assert.deepEqual([refused.status, refused.body], [503, { error: 'Personal agents are still off: their old requests could not all be cancelled. Try again.', code: 'TRY_AGAIN' }]);
+    assert.deepEqual([await enabled(), (await stateOf(work[0]!))[0]], [false, 'pending']);
+  } finally {
+    await ws.run(sql.raw(`DROP TRIGGER ${name} ON agent_channel_events`));
+    await ws.run(sql.raw(`DROP FUNCTION ${name}()`));
+  }
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  assert.deepEqual([await enabled(), await ended(work[0]!)], [true, true]);
+});
+
+test('on again cancels more waiting work than one call takes', options, async () => {
+  const { agent, work } = await offWithWork();
+  const dm = await dmOf(agent), message = await ws.say(dm, mei);
+  // 20 batches of 500 are one call.
+  await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, payload, idempotency_key, status)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, ${agent.id}, 'message.created', 'message', ${message}, ${dm}, ${mei}, '{}', 'many-' || n || ${ws.orgId}, 'pending' FROM generate_series(1, 10600) n`);
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  assert.deepEqual([await enabled(), await ended(work[0]!)], [true, true]);
+  assert.equal((await rows(sql`SELECT count(*)::int AS n FROM agent_channel_events WHERE agent_employee_id = ${agent.id} AND status = 'pending'`))[0].n, 0);
+});
+
+test('on while they are on changes nothing and cancels nothing', options, async () => {
+  const agent = await connect(mei), work = await leaveWork(agent, mei);
+  const before = await rows(sql`SELECT ai_config, updated_at FROM orgs WHERE id = ${ws.orgId}`);
+  assert.equal((await web(admin, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  assert.deepEqual(await stateOf(work), ['pending', 'pending', 'pending']);
+  assert.deepEqual(await rows(sql`SELECT ai_config, updated_at FROM orgs WHERE id = ${ws.orgId}`), before);
+  assert.equal((await rows(sql`SELECT 1 FROM audit_log WHERE org_id = ${ws.orgId} AND action = 'org.personal_agents'`)).length, 0);
+});
+
+test('two admins and a sweep at the same moment leave nothing old and nothing stuck, 20 times', options, async () => {
+  const { switchPersonalAgentsOff } = await import('../src/lib/personal-agents.js');
+  const { sweepStoppedAgentWork } = await import('../src/lib/agent-stopped-work.js');
+  const agent = await connect(mei);
+  for (let round = 0; round < 20; round += 1) {
+    const old = [await leaveWork(agent, mei), await leaveWork(agent, mei)];
+    assert.equal(await switchPersonalAgentsOff(ws.orgId, owner), true);
+    const fresh = web(admin, 'PUT', '/personal/setting', { enabled: true }).then(async (first) => ({ first, work: await leaveWork(agent, mei) }));
+    const [one, two] = await Promise.all([fresh, web(owner, 'PUT', '/personal/setting', { enabled: true }), sweepStoppedAgentWork({ orgId: ws.orgId }), sweepStoppedAgentWork({ orgId: ws.orgId })]);
+    assert.deepEqual([one.first.status, two.status, await enabled()], [200, 200, true], `round ${round}`);
+    assert.deepEqual(await Promise.all(old.map(ended)), [true, true], `round ${round}`);
+    assert.deepEqual(await stateOf(one.work), ['pending', 'pending', 'pending'], `round ${round}: what is asked after they are on stays`);
+    // Off for one of them, on for the other: whoever comes last, no old work with the switch on.
+    await Promise.all([web(admin, 'PUT', '/personal/setting', { enabled: false }), web(owner, 'PUT', '/personal/setting', { enabled: true })]);
+    assert.equal((await web(owner, 'PUT', '/personal/setting', { enabled: false })).status, 200);
+    assert.equal(await ended(one.work), true, `round ${round}`);
+    assert.equal((await web(owner, 'PUT', '/personal/setting', { enabled: true })).status, 200);
+  }
 });
 
 test('turning off 60 agents takes the workspace row for a moment and as many statements as for one', options, async () => {
@@ -759,6 +839,24 @@ test('@claude means your own, then the shared one you may use, else nobody and a
   await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"private"}}' WHERE id = ${shared.id}`);
   const denied = await post(bob, '@claude hi');
   assert.deepEqual([denied.content, denied.agent_access_notice], ['@claude hi', hint]);
+
+  // Someone who owns both: the one connected as their own, wherever the handle is written.
+  await ws.run(sql`UPDATE agent_employees SET created_by = ${mei}, heartbeat_overrides = '{"access_policy":{"preset":"workspace"}}' WHERE id = ${shared.id}`);
+  const both = await post(mei, '@claude hi');
+  assert.deepEqual([both.content, both.agent_access_notice], [`<@${agent.userId}|Claude (Mei)> hi`, undefined]);
+  assert.equal((await post(bob, '@claude hi')).content, `<@${shared.userId}|Claude> hi`);
+  const { extractMentionedAgentUserIds } = await import('../src/lib/dispatch-agent-task.js');
+  assert.deepEqual(await extractMentionedAgentUserIds({ orgId: ws.orgId, actorUserId: mei, content: '@claude hi' } as never), [agent.userId]);
+  const { connectOwnNotice } = await import('../src/lib/agent-access-hint.js');
+  assert.equal(await connectOwnNotice(ws.orgId, mei, '@claude hi'), null);
+  const second = await ws.agent('Helper', mei, { preset: 'workspace' });
+  await ws.run(sql`UPDATE agent_employees SET heartbeat_overrides = '{"access_policy":{"preset":"workspace"},"handle_aliases":["claude"]}' WHERE id = ${second.id}`);
+  assert.equal((await post(mei, '@claude hi')).content, `<@${agent.userId}|Claude (Mei)> hi`);
+  await web(admin, 'PUT', '/personal/setting', { enabled: false });
+  assert.equal((await post(mei, '@claude hi')).content, '@claude hi', 'two shared agents of one person stay ambiguous');
+  await ws.run(sql`UPDATE agent_employees SET is_deleted = true WHERE id = ${second.id}`);
+  assert.equal((await post(mei, '@claude hi')).content, `<@${shared.userId}|Claude> hi`, 'while they are off it is no candidate');
+  await web(admin, 'PUT', '/personal/setting', { enabled: true });
 
   await ws.person('Claude Monet');
   const ambiguous = await post(mei, '@claude hi');
