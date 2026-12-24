@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import bcrypt from 'bcryptjs';
+import { keyHashing } from '../src/lib/password-hashing.js';
 import { eq } from 'drizzle-orm';
 import pg from 'pg';
 import { agentEmployees, mcpTokens, oauthAccessTokens, oauthGrants, orgMembers, orgs, users } from '@deft/db/schema';
@@ -164,7 +165,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     const promotedHash = await bcrypt.hash(promoted, 4);
     await db.update(agentEmployees).set({ mcp_token_hash: promotedHash }).where(eq(agentEmployees.org_id, orgId));
     cache.clear();
-    const held = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
+    const held = t.mock.method(keyHashing, 'compare', async (value: string, hash: string) => {
       const matched = await compare(value, hash);
       if (matched && hash === promotedHash) {
         await db.insert(mcpTokens).values({
@@ -227,7 +228,7 @@ test('MCP resolves live credentials and bounds usage writes', async (t) => {
     assert.equal((await resolveMcpPrincipal(issued.raw)).token_id, issued.tokenId);
     assert.deepEqual([reads, writes], [expectedReads, 0]);
     cache.clear();
-    const changed = t.mock.method(bcrypt, 'compare', async (value: string, hash: string) => {
+    const changed = t.mock.method(keyHashing, 'compare', async (value: string, hash: string) => {
       const matched = await compare(value, hash);
       if (matched) {
         await db.update(mcpTokens).set({ scopes: ['read:wiki'] }).where(eq(mcpTokens.id, issued.tokenId));

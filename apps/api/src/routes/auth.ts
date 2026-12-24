@@ -1,10 +1,10 @@
 import { renamePersonalAgents } from '../lib/personal-agents.js';
 import { isDatabaseFailure } from '../lib/database-connection-errors.js';
+import { comparePassword, hashPassword, PASSWORDS_BUSY, PasswordsBusyError } from '../lib/password-hashing.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { KEYWORD_TAG_ERROR, notificationKeywordsSchema } from '../lib/keyword-text.js';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { eq, and } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -152,7 +152,13 @@ authRoutes.post('/signup', async (c) => {
     return c.json(SINGLE_ORG_ERROR, 403);
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  let passwordHash: string;
+  try {
+    passwordHash = await hashPassword(password);
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
+    throw error;
+  }
 
   // One transaction, under the first-workspace lock: confirm no workspace
   // exists, then create the first user, the org and the owner membership.
@@ -293,7 +299,13 @@ authRoutes.post('/login', async (c) => {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
 
-  const valid = await bcrypt.compare(password, user.password_hash);
+  let valid: boolean;
+  try {
+    valid = await comparePassword(password, user.password_hash);
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
+    throw error;
+  }
   if (!valid) {
     return c.json({ error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' }, 401);
   }
@@ -610,16 +622,17 @@ authRoutes.post('/reset-password', async (c) => {
     // Such a link exists only where this workspace sends email.
     const mailed = mailTarget() ? readPasswordResetLink(token) : null;
     if (mailed) {
-      await resetPasswordByLink(mailed, await bcrypt.hash(password, 12));
+      await resetPasswordByLink(mailed, await hashPassword(password));
       return c.json({ success: true, message: 'Password has been reset. You can now log in.' });
     }
     const payload = z.object({ id: z.string().min(1), org_id: z.string().min(1), purpose: z.literal('password-reset'), password_version: z.number().int().nonnegative(), issued_by: z.string().min(1).max(256).optional() }).parse(jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }));
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await hashPassword(password);
     await changeWebPassword(payload.id, passwordHash, { resetToken: token, passwordVersion: payload.password_version, orgId: payload.org_id, issuedBy: payload.issued_by ?? null });
 
     return c.json({ success: true, message: 'Password has been reset. You can now log in.' });
-  } catch {
+  } catch (error) {
+    if (error instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
     return c.json({ error: 'Reset token is invalid or expired', code: 'INVALID_TOKEN' }, 400);
   }
 });
@@ -651,16 +664,17 @@ authRoutes.patch('/password', async (c) => {
       return c.json({ error: 'Password sign-in is not configured for this account', code: 'PASSWORD_UNAVAILABLE' }, 400);
     }
 
-    const valid = await bcrypt.compare(parsed.data.current_password, user.password_hash);
+    const valid = await comparePassword(parsed.data.current_password, user.password_hash);
     if (!valid) {
       return c.json({ error: 'Current password is incorrect', code: 'INVALID_PASSWORD' }, 403);
     }
 
-    const passwordHash = await bcrypt.hash(parsed.data.new_password, 12);
+    const passwordHash = await hashPassword(parsed.data.new_password);
     await changeWebPassword(payload.id, passwordHash, { expectedPasswordHash: user.password_hash });
 
     return c.json({ success: true });
   } catch (err) {
+    if (err instanceof PasswordsBusyError) return c.json(PASSWORDS_BUSY, 429);
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {
       return c.json({ error: err.message, code: err.code }, err.status as 403);

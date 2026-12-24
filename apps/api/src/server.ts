@@ -17,6 +17,7 @@ import { startImportWorkerEntryCheck } from './lib/document-import-worker-runner
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
+import { stopPasswordHashing } from './lib/password-hashing.js';
 import { applyUpstreamKeepAlive } from './lib/upstream-keep-alive.js';
 
 // Hosted cells that send error events: an uncaught error is recorded and one
@@ -212,6 +213,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     if (rejected) throw rejected.reason;
     const { shutdownAppRunRuntime } = await import('./lib/app-run-runtime.js');
     await shutdownAppRunRuntime();
+    await stopPasswordHashing();
     const { closeDb } = await import('./lib/db.js');
     await closeDb();
   } catch (err) {
