@@ -668,8 +668,10 @@ search off at once, and the key can be deleted.
 - The answer says that it used the web, and when a search did not work. The person who asked, and owners
   and admins in the room, also see the words and the pages found.
 - An answer that searched links only to the pages it found, to addresses in the question and to Deft
-  itself. Of any other address the text stays. A picture from another site is shown as its description
-  in everything Defty writes.
+  itself. Of any other address the text stays.
+- In everything Defty writes, also when somebody forwards it, a picture from another site is shown as a link
+  to it. The picture is not loaded, and the other site is asked only when someone presses the link. Where a
+  link is not possible, the description of the picture stays.
 - Results are outside text: at most 5 pages, each with its title, address and a short excerpt. After a
   search, Defty changes nothing by itself in that answer. Tasks, messages and other proposals wait for
   approval, document edits wait as suggestions, and it does not save memories or draft plans. Once it has
