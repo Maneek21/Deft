@@ -1,11 +1,13 @@
 import { io, Socket } from 'socket.io-client';
-import { refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
+import { hasWebSessionChanged, isSameWebSession, refreshAccessToken, SessionRefreshRateLimitedError, SessionRefreshUnavailableError } from './api';
 import { reportPausedRefusal } from './paused-notice';
 import { noteRoomApprovalEventsDown, noteRoomApprovalEventsReady } from './room-approvals-read';
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
 
 let socket: Socket | null = null;
+// Whose connection it is: a token of the session it was opened for.
+let socketToken: string | null = null;
 let connectionListeners: Array<(connected: boolean) => void> = [];
 // Set when the server refused realtime because the workspace is paused. A
 // paused server refuses every attempt, so retrying is only noise until the
@@ -64,6 +66,8 @@ export function reconnectAfterRefusal(target: Socket, message: string, wanted: (
 export function getSocket(token: string): Socket {
   // Reuse a disconnected socket while Socket.IO performs its configured
   // reconnect cycle. Replacing it would strand listeners on the old instance.
+  // Another session never goes on with it: that one gets its own.
+  if (socket && hasWebSessionChanged(socketToken, token, null)) disconnectSocket();
   if (socket) return prepareSocketForUse(socket, token);
 
   const createdSocket = io(WS_URL, {
@@ -76,6 +80,7 @@ export function getSocket(token: string): Socket {
     reconnectionDelayMax: 10000,
   });
   socket = createdSocket;
+  socketToken = token;
   let authRetry: ReturnType<typeof setTimeout> | null = null;
 
   createdSocket.on('connect', () => {
@@ -134,13 +139,14 @@ export function getSocket(token: string): Socket {
       // A logout/login may have replaced the singleton while refresh was in
       // flight. Never mutate or disconnect that newer socket from this handler.
       if (socket !== createdSocket || refusedWhilePaused) return;
-      if (fresh) {
+      if (isSameWebSession(token, fresh)) {
         createdSocket.auth = { token: fresh };
         createdSocket.connect();
         return;
       }
-      // Refresh failed — stop reconnect attempts to avoid a login-redirect loop.
-      console.warn('[socket] auth refresh failed; stopping reconnect attempts');
+      // Refresh failed — stop reconnect attempts to avoid a login-redirect loop. Or someone else is signed in by
+      // now: this connection ends, and theirs is opened when this window changes over (auth-context.tsx).
+      console.warn('[socket] no renewed token for this session; stopping reconnect attempts');
       createdSocket.disconnect();
       return;
     }

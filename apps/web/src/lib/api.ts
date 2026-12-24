@@ -23,8 +23,9 @@ function sendToLoginAfterExpiry() {
 
 // ── Concurrency-guarded token refresh ────────────────────────────────────────
 // A burst of concurrent 401 responses must only trigger ONE refresh call.
-// Subsequent callers await the same in-flight promise and share the result.
-let _refreshPromise: Promise<string | null> | null = null;
+// Subsequent callers await the same in-flight promise and share the result,
+// as long as they are of the same session (`of`: its refresh token).
+let _refresh: { of: string | null; promise: Promise<string | null> } | null = null;
 const RATE_LIMITED = Symbol('refresh-rate-limited');
 
 /** The server could not establish session status; this is not a logout. */
@@ -159,7 +160,8 @@ export function isSameWebSession(first: string | null, second: string | null): b
   return firstIdentity !== null && firstIdentity === webSessionIdentity(second);
 }
 
-function hasWebSessionChanged(
+/** Whether what is stored now belongs to another session than `anchor`. Without an anchor there is nothing to compare. */
+export function hasWebSessionChanged(
   anchor: string | null,
   currentAccessToken: string | null,
   currentRefreshToken: string | null,
@@ -172,7 +174,9 @@ function hasWebSessionChanged(
 /**
  * Silently refresh the access token using the stored refresh token.
  * Updates both the in-memory ApiClient singleton and localStorage.
- * Returns the new access token, or null for missing/denied authority.
+ * Returns the new access token, or null for missing/denied authority. Null also
+ * means that another session is signed in by now: callers must check that
+ * before they end a session (hasWebSessionChanged).
  * Throws SessionRefreshUnavailableError for unavailable transport or an
  * unconfirmed response. Callers must not turn that uncertainty into logout.
  * A 429 is waited out (Retry-After, jittered exponential back-off) before
@@ -181,10 +185,10 @@ function hasWebSessionChanged(
  * Exported so socket.ts can import it directly without coupling to the class.
  */
 export async function refreshAccessToken(): Promise<string | null> {
-  if (_refreshPromise) return _refreshPromise;
   const observedRefresh = typeof window !== 'undefined'
       ? localStorage.getItem('deft-refresh-token')
       : null;
+  if (_refresh && (_refresh.of === observedRefresh || isSameWebSession(_refresh.of, observedRefresh))) return _refresh.promise;
   let announcedWaiting = false;
   const announceWaiting = () => {
     if (announcedWaiting) return;
@@ -205,15 +209,19 @@ export async function refreshAccessToken(): Promise<string | null> {
       }
     }
   };
+  // Another window has stored other tokens meanwhile. They are used only when both belong to the session this call is
+  // for: it may have signed out, and someone else in, even between the two reads. Otherwise nothing changes here.
+  const takeStoredRenewal = (refresh: string | null): string | null => {
+    const access = readStoredAccessToken();
+    if (!refresh || !access || !isSameWebSession(observedRefresh, refresh) || !isSameWebSession(observedRefresh, access)) return null;
+    api.useStoredTokens(access, refresh);
+    return access;
+  };
   const rotateOnce = async (): Promise<string | null | typeof RATE_LIMITED> => {
     const refresh = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : null;
     if (!refresh) return null;
     // Another tab may have rotated while this caller waited for the lock.
-    if (refresh !== observedRefresh) {
-      const access = localStorage.getItem('deft-access-token');
-      if (access) api.useStoredTokens(access, refresh);
-      return access;
-    }
+    if (refresh !== observedRefresh) return takeStoredRenewal(refresh);
     try {
       const r = await fetch(`${API_URL}/api/auth/refresh`, {
         method: 'POST',
@@ -237,14 +245,7 @@ export async function refreshAccessToken(): Promise<string | null> {
       if (typeof j.accessToken !== 'string' || typeof j.refreshToken !== 'string') throw new SessionRefreshUnavailableError();
       // Logout or a new login during the request must not resurrect this session.
       const stored = localStorage.getItem('deft-refresh-token');
-      if (stored !== refresh) {
-        // Another window renewed this same session first: what it stored counts. It may have
-        // signed out, and someone else in, between the two reads, so both must be of this session.
-        const access = readStoredAccessToken();
-        if (!stored || !access || !isSameWebSession(refresh, stored) || !isSameWebSession(refresh, access)) return null;
-        api.useStoredTokens(access, stored);
-        return access;
-      }
+      if (stored !== refresh) return takeStoredRenewal(stored);
       // Mirror into the singleton instance and localStorage.
       // `api` is initialised before this closure ever runs (module-level const).
       api.setTokens(j.accessToken, j.refreshToken);
@@ -257,11 +258,12 @@ export async function refreshAccessToken(): Promise<string | null> {
   // Another tab may hold the lock while it waits out a 429: say so now, not
   // only once this tab gets the lock.
   if (sharedRefreshNotBefore() > Date.now()) announceWaiting();
-  _refreshPromise = locks ? locks.request('deft-web-session-refresh', rotate) : rotate();
+  const mine = { of: observedRefresh, promise: locks ? locks.request('deft-web-session-refresh', rotate) : rotate() };
+  _refresh = mine;
   try {
-    return await _refreshPromise;
+    return await mine.promise;
   } finally {
-    _refreshPromise = null;
+    if (_refresh === mine) _refresh = null;
     if (announcedWaiting) announceRefreshWaiting(false);
   }
 }
@@ -289,7 +291,7 @@ class ApiClient {
   }
 
   /** Takes over what another window stored. Never written back: storage may have moved on since it was read. */
-  useStoredTokens(access: string, refresh: string) {
+  useStoredTokens(access: string | null, refresh: string | null) {
     this.accessToken = access;
     this.refreshToken = refresh;
   }
