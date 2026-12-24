@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -621,6 +622,10 @@ export function AnchoredOverlay({
       ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}),
     } as CSSProperties);
   }, [align, anchorRef, side, width, viewportRef]);
+
+  // It forgets its place when it closes. One overlay can serve many buttons, and at the place of the last one it would
+  // lie over other rows until it is measured again: a quick press there would meet the menu.
+  useLayoutEffect(() => { if (!open) setStyle(null); }, [open]);
 
   useReturnFocus(open, anchorRef);
   const layer = useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });

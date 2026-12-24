@@ -355,7 +355,8 @@ test('while composing, a change by someone else elsewhere leaves the text alone'
   await cell('B2').click();
   await compose('か');
   await page.evaluate(() => { (window as any).__write(5, 5, 'Theirs'); (window as any).__addRow(0); });
-  assert.equal(await selected(), 'B3', 'the cell moved down');
+  // The cell moved down, once the change is drawn.
+  await page.waitForFunction(() => document.querySelector('[data-sheet-selection-label]')?.textContent === 'B3');
   await compose('かん');
   await accept('漢');
   await keyboard.press('Enter');
@@ -724,11 +725,12 @@ const PICK_LIST = { type: 'select', options: [{ id: 'a', label: 'Open' }] };
 const setColumn = (page: any, col: number, meta: object) => page.evaluate(([c, m]: [number, object]) => (window as any).__setColumn(c, m), [col, meta]);
 /** No editor is open, B2 shows what is saved, and it is the chosen cell with the focus. */
 async function editIsOver({ page, cell, editor, bar, at, selected }: Awaited<ReturnType<typeof open>>) {
+  // A change by someone else is drawn a moment after it arrived.
+  await page.getByRole('button', { name: 'Commit edit' }).waitFor({ state: 'detached' });
   assert.equal(await page.getByLabel('Pick-list value').count(), 0);
   assert.equal(await editor.count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Commit edit' }).count(), 0);
   assert.deepEqual([await cell('B2').innerText(), await bar(), await at(1, 1), await selected()], ['Tea', 'Tea', 'Tea', 'B2']);
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-cell')), '1:1');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
 }
 
 const WAYS: Array<[string, string, (sheet: Awaited<ReturnType<typeof open>>) => Promise<unknown>]> = [
