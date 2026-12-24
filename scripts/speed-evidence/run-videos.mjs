@@ -1,4 +1,4 @@
-// The videos: eight short stories, each with what must be true at its end. Where two people take part, both screens
+// The videos: ten short stories, each with what must be true at its end. Where two people take part, both screens
 // are recorded and put next to each other.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync } from 'node:fs';
@@ -156,6 +156,39 @@ const STORIES = [
       }));
     }
     await check('The server has the typed text', () => until(async () => /Speaks at noon/.test(JSON.stringify(await api.omar.get(`/api/documents/${seed.guests}/sheet`))), 'the sheet is saved'));
+  } },
+  { name: 'Sorting a large sheet while others chat', seats: [[tilda, `/d/${seed.guests}`], [omar, `/chat?space=${seed.spaces.general}`]], run: async (check, [one, two]) => {
+    await seen(one.page.getByRole('grid'), 'Guest 12');
+    await inChat(two.page, 'Hello #general').waitFor();
+    await say([one, two], 'one sorts 3,000 rows, the other writes');
+    const top = () => one.page.locator('[data-cell="2:0"]').innerText();
+    const before = await top();
+    await button(one.page, /^Column A · Name/).click();
+    await button(one.page, 'Sort sheet Z→A').waitFor();
+    await check('Both are done', () => timed('Sheet sorted for everyone while a message is sent', async () => {
+      await button(one.page, 'Sort sheet Z→A').click();
+      await send(two, 'The guest list is being sorted.');
+      await inChat(two.page, 'The guest list is being sorted.').waitFor();
+      await until(async () => await top() !== before && /Guest 99/.test(await top()), 'the last guest is on top');
+    }));
+    await check('The server has the rows in the new order', () => until(async () => {
+      const { sheet: { snapshot } } = await api.omar.get(`/api/documents/${seed.guests}/sheet`);
+      return snapshot.cells[`${snapshot.rows[1]}:${snapshot.cols[0]}`] === 'Guest 999';
+    }, 'the sorted sheet is saved'));
+  } },
+  { name: 'A link to a task', seats: [[tilda, '/dashboard']], run: async (check, [one]) => {
+    await seen(one.page, 'Needs you');
+    await say([one], 'open a link to a task');
+    await check('The task and then its board show', async () => {
+      await timed('Link to a task, until the task shows', async () => {
+        await one.page.goto(`/tasks?project=${seed.project}&task=${seed.tasks['Write the press kit'].key}`, { waitUntil: 'commit' });
+        await seen(one.page, 'One page, two pictures and a short quote.');
+      });
+      await seen(one.page, 'Draw the seating plan');
+    });
+    await say([one], 'close it');
+    await button(one.page, 'Close task').click();
+    await check('The board stays', async () => { await one.page.getByText('One page, two pictures and a short quote.').waitFor({ state: 'detached' }); await seen(one.page, 'Draw the seating plan'); });
   } },
   { name: 'An incoming call', seats: [[omar, `/chat?space=${seed.spaces.dm}`], [tilda, '/dashboard']], run: async (check, [caller, called]) => {
     await seen(called.page, 'Needs you');

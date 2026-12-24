@@ -2,6 +2,7 @@
 // "First visit" has an empty browser cache; "again" is the same address opened a second time by the same browser.
 import { clean, launch, open, readSeed, Report } from './browser.mjs';
 import { Session, option, sleep } from './lib.mjs';
+import { measureBusyWorkspace } from './busy-workspace.mjs';
 
 const out = option('out');
 const rounds = Number(option('rounds', '5'));
@@ -47,7 +48,6 @@ for (let round = 1; round <= rounds; round += 1) {
     await seat.context.close();
   }
 }
-await browser.close();
 for (const [name, visits] of found) {
   const sum = (list) => (list.length ? {
     requests: middle(list.map((entry) => entry.requests)), bytes: middle(list.map((entry) => entry.bytes)), ms: Math.round(middle(list.map((entry) => entry.ms))),
@@ -55,4 +55,6 @@ for (const [name, visits] of found) {
   } : null);
   report.pages.push({ name, first: sum(visits.first), again: sum(visits.again) });
 }
+await report.check('Numbers: the busy workspace was measured to its end', () => measureBusyWorkspace(browser, report, seed));
+await browser.close();
 report.save();

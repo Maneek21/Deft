@@ -88,7 +88,9 @@ for (const { name, before, after } of both('videos', 'facts')) {
 for (const { name, before, after } of both('videos', 'videos')) {
   if (!before || !after) differences.push(`Video "${name}": missing ${before ? 'after' : 'before'}`);
 }
-const numbers = both('numbers', 'pages');
+const isMoment = ({ before, after }) => (before ?? after).moment !== undefined;
+const numbers = both('numbers', 'pages').filter((entry) => !isMoment(entry));
+const work = both('numbers', 'pages').filter(isMoment);
 const moments = both('videos', 'pages');
 const videos = both('videos', 'videos').filter(({ before, after }) => before && after);
 const failed = checks.filter((entry) => !entry.pass);
@@ -120,6 +122,9 @@ img,video{max-width:100%;border:1px solid #d1d5db}.two{display:grid;grid-templat
 <p>Middle value of several visits, one page at a time. "First visit" has an empty browser cache. Time is from opening the address until the page's own content is on it. Both sides ran one after the other on the same machine; compare the change with the spread before reading anything into it.</p>
 <div class="scroll"><table><tr><th>Page</th><th></th><th colspan="3">Requests: before, after, change</th><th colspan="3">KB: before, after, change</th><th colspan="3">Ms until content: before, after, change</th><th>Spread before</th><th>Spread after</th></tr>
 ${numbers.flatMap(({ name, before, after }) => ['first', 'again'].map((visit) => visitRow(name, visit, before?.[visit], after?.[visit]))).join('\n')}</table></div>
+<h3>Work in a busy workspace</h3>
+<p>Middle value of several measurements each. 60 more projects with 6,000 tasks and 400 more messages were added first.</p>
+<div class="scroll"><table><tr><th>What</th><th colspan="3">Before, after, change</th><th>Spread before</th><th>Spread after</th></tr>${work.map(({ name, before, after }) => `<tr><th>${esc(name)}</th>${pair(before?.moment, after?.moment)}<td>${esc(before?.spread)}</td><td>${esc(after?.spread)}</td></tr>`).join('\n')}</table></div>
 <h3>Moments in the videos</h3>
 <p>One measurement each, with typing time and the recording's own load in it.</p>
 <div class="scroll"><table><tr><th>Moment</th><th colspan="3">Ms: before, after, change</th></tr>${moments.map(({ name, before, after }) => `<tr><th>${esc(name)}</th>${pair(before?.moment, after?.moment)}</tr>`).join('\n')}</table></div>
@@ -130,7 +135,7 @@ ${variants.map((variant) => `<h3>${variant.replace('-', ', ')}</h3>${pairs.filte
 <h2 id="checks">All checks</h2><details><summary>${checks.length} checks</summary>${list(checks.map((entry) => `${entry.pass ? 'pass' : '<span class="bad">FAIL</span>'} ${entry.side}: ${esc(entry.name)}`), 'None.')}</details>
 </body></html>
 `);
-const summary = { commits, photos: { pairs: pairs.length, identical: pairs.filter((entry) => !entry.changed).length }, checks: { all: checks.length, failed: failed.map(({ side, name, detail }) => ({ side, name, detail })) }, differences, numbers, moments };
+const summary = { commits, photos: { pairs: pairs.length, identical: pairs.filter((entry) => !entry.changed).length }, checks: { all: checks.length, failed: failed.map(({ side, name, detail }) => ({ side, name, detail })) }, differences, numbers, work, moments };
 writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2));
 const lines = [`## Before and after`, '', `${pairs.length} photo pairs, ${summary.photos.identical} identical. ${checks.length - failed.length} of ${checks.length} checks passed.`, '',
   `### Differences (${differences.length})`, ...differences.map((text) => `- ${text}`), '', `### Failed checks (${failed.length})`, ...failed.map((entry) => `- ${entry.side}: ${entry.name} ${entry.detail ?? ''}`), ''];

@@ -14,7 +14,13 @@ start_app() { # <app folder> <log folder>
   for name in JWT_SECRET JWT_REFRESH_SECRET ENCRYPTION_KEY; do export "$name=$(openssl rand -hex 32)"; done
   # Everyone in the pack shares one address, so the per-address limits are raised.
   for name in AUTH INVITE LOGIN_IP UPLOAD DEFAULT; do export "DEFT_${name}_RATE_LIMIT_PER_MINUTE=100000"; done
-  (cd "$app/apps/api" && NODE_ENV=production exec node --import tsx src/server.ts) > "$logs/api.log" 2>&1 &
+  # The API starts as in the image of its commit: from one built file where there is one, else from its sources.
+  (
+    cd "$app/apps/api"
+    export NODE_ENV=production
+    if [ -f dist/server/server.mjs ]; then exec node dist/server/server.mjs; fi
+    exec node --import tsx src/server.ts
+  ) > "$logs/api.log" 2>&1 &
   API_PID=$!
   (cd "$app/apps/web" && NODE_ENV=production exec node node_modules/next/dist/bin/next start -p 4010) > "$logs/web.log" 2>&1 &
   WEB_PID=$!

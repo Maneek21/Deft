@@ -19,8 +19,8 @@ production on an empty database, fills in the same made-up company (`seed.mjs`) 
 the same for the commit after. A last job compares both (`compare.mjs`).
 
 - `run-photos.mjs`: pages, menus, panels and dialogs, on a desktop in light and dark and on a phone.
-- `run-numbers.mjs`: per page the requests, bytes and time until the content shows, for a first visit and for a second one.
-- `run-videos.mjs`: eight stories. Where two people take part, their screens are next to each other.
+- `run-numbers.mjs`: per page the requests, bytes and time until the content shows, for a first visit and for a second one. Then `busy-workspace.mjs` adds more projects, tasks and messages and times work that takes long there.
+- `run-videos.mjs`: ten stories. Where two people take part, their screens are next to each other.
 
 Every step also checks for console errors, failed requests and the expected texts. A failed check is listed and the
 other steps still run. The last job fails when a check failed, a photo differs by any pixel, or a noted value differs.

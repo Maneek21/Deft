@@ -30,6 +30,8 @@ if [ "$(cat "$app/.speed-evidence-built" 2> /dev/null)" != "$commit" ]; then
     pnpm install --frozen-lockfile
     pnpm --filter @deft/app-kit build
     pnpm --filter @deft/api exec node --import tsx src/scripts/build-import-worker.ts
+    # As the image does it, on a commit that builds its server into one file.
+    if [ -f apps/api/src/scripts/build-server.ts ]; then pnpm --filter @deft/api exec node --import tsx src/scripts/build-server.ts; fi
     NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @deft/web build
   ) > "$logs/build.log" 2>&1 || { tail -n 40 "$logs/build.log"; exit 1; }
   echo "$commit" > "$app/.speed-evidence-built"
@@ -52,5 +54,5 @@ done
 psql -q -v ON_ERROR_STOP=1 "$DATABASE_URL" -f "$out/backdate.sql"
 
 echo "== $label: $part"
-node "$here/run-$part.mjs" --out "$out"
+API_PID=$API_PID node "$here/run-$part.mjs" --out "$out"
 rm -rf "$out/raw" "$out/seed.json" "$out/backdate.sql"
