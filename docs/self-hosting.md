@@ -734,19 +734,24 @@ download that version. Uploading a new version does not change it.
   `POST /api/file-links/open` and `POST /api/file-links/download`. A proxy that
   already sends `/api/*` to the API needs no change.
 - **When a link stops.** It stops when it ends or is turned off; when its file,
-  its version or its drive is deleted; when the person who made it can no longer
-  edit the drive; and when links are turned off for the workspace. If what stopped
+  its version or its drive is deleted; when the person who made it is still a
+  member and can no longer edit the drive; and when links are turned off for the workspace. If what stopped
   it is undone, for example the file is restored, a link that has not ended or been
   turned off works again, and the person who restored the file is told.
-- **When someone leaves.** The links of a person who leaves the workspace or
-  becomes a guest are turned off for good. They stay off if the person comes back.
+- **When someone leaves.** The links of a person who leaves the workspace keep
+  working until their end date, unless the person could no longer edit the drive
+  by then. Such a link works while its file is in the drive it was in when the
+  person left; moved to another drive it stops, and moved back it works again.
+  The people who edit the drive, owners and admins can turn it off. The question
+  before a removal says how many links stay. The links of a person who becomes a
+  guest are turned off for good.
 - **Links that ended.** Deft clears the stored token of a link that ended, and
   deletes a link 90 days after it ended or was turned off.
 - **Seeing and ending links.** Everyone who can edit the drive sees a file's links
   on the file's page. Owners and admins see every link of the workspace in
   **Settings → Links outside**, with a switch for all of them.
-- **Records.** The audit log has an entry when a link is made, copied again or
-  turned off, and for each download, with the actor type `someone_with_a_link`.
+- **Records.** The audit log has an entry when a link is made, copied again, kept
+  because its maker left or turned off, and for each download, with the actor type `someone_with_a_link`.
   Deft stores no address of the person who downloads.
 - **`ENCRYPTION_KEY`.** The database holds a hash of each token and the token
   encrypted with this key. If you change the key, links keep working but can't be

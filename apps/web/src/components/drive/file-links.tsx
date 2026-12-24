@@ -10,7 +10,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { Copy } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite, fetchJson } from '@/lib/drive-actions';
-import { downloadsLabel, FILE_LINK_DAY_OPTIONS, fileLinksKey, makerCannotShare, type FileLink, type FileLinks, type MadeFileLink } from '@/lib/file-links';
+import { downloadsLabel, FILE_LINK_DAY_OPTIONS, fileLinksKey, linkMaker, whyNotWorking, type FileLink, type FileLinks, type MadeFileLink } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -146,7 +146,7 @@ function LinkRow({ link, enabled, onCopy, onTurnOff }: {
   link: FileLink; enabled: boolean; onCopy: () => void; onTurnOff: () => void;
 }): JSX.Element {
   const ends = formatFullDate(link.expires_at);
-  const who = link.created_by_name ?? 'someone';
+  const who = linkMaker(link);
   return (
     <li data-file-link="" className="flex min-w-0 flex-col gap-1 border-b py-3 first:pt-1 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--ghost-border)' }}>
       <p className="text-[13px]" style={{ color: 'var(--on-surface)' }} title={formatDateTime(link.expires_at)}>
@@ -155,7 +155,7 @@ function LinkRow({ link, enabled, onCopy, onTurnOff }: {
       <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>Made by {who}, {formatRelative(link.created_at)}</p>
       <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{downloadsLabel(link, formatRelative)}</p>
       {enabled && !link.works && (
-        <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{makerCannotShare(link)}</p>
+        <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{whyNotWorking(link)}</p>
       )}
       <div className="flex flex-wrap items-center gap-1 pt-1">
         {link.works && (

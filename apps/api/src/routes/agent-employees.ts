@@ -3105,7 +3105,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       // Drives and documents (rules C3 and C5): the agent leaves the
       // workspace, through the same departure seam as a removed member, which
       // freezes its personal drive.
-      return endDriveAccessOnDepartureInTx(tx, user.org_id, agent.userId);
+      return endDriveAccessOnDepartureInTx(tx, user.org_id, agent.userId, []);
     });
     if (!managed.ok) return managementRefused(c, managed);
     await refreshDeliveryLines(user.org_id, { employeeId: id });

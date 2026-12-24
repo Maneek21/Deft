@@ -10,10 +10,14 @@
 //
 // Making, seeing, copying and turning off a file's links needs edit on its
 // drive (the drive role alone, not a chat's folder) and a person who is not a
-// guest. A link is worth no more than its maker: linkWorksSql asks, at every
-// use, whether they could still make it, and the links of someone who leaves
-// or becomes a guest are turned off (endMemberFileLinksInTx). A link is not a
-// role: nothing but openFileLink and startFileLinkDownload reads a token.
+// guest. A link is worth no more than its maker while they are here:
+// linkWorksSql asks, at every use, whether they could still make it, and the
+// links of someone who becomes a guest are turned off (endMemberFileLinksInTx).
+// When someone leaves, the links they could still make then are kept until
+// their end date (stayingFileLinks, keepFileLinksInTx): kept_in_drive_id is
+// set, and from then on a link hangs on its file being in that drive and on
+// nobody. A link is not a role: nothing but openFileLink and
+// startFileLinkDownload reads a token.
 //
 // Locks: the actor, the file's drive, the file, then its links, as every
 // change to a drive's files (lib/drive-locks.ts).
@@ -24,7 +28,7 @@ import { driveFileLinks, driveFileLinkSettings } from '@deft/db/drive-file-links
 import { driveFiles, driveFileVersions } from '@deft/db/drive-files';
 import { auditLog, files, orgMembers, orgs, users } from '@deft/db/schema';
 import { logAuditEvent } from './audit.js';
-import { getVisibleAttachment } from './attachment-access.js';
+import { getVisibleAttachment, keptLinkFile } from './attachment-access.js';
 import { db } from './db.js';
 import { roleAtLeast, visibleDriveFileIdSql, visibleDriveIdSql } from './document-access.js';
 import { DriveFileRefusal, driveFileForViewer } from './drive-files.js';
@@ -80,25 +84,34 @@ export function takePublicFileDownloadSlot(address: string): (() => void) | null
 /** Not turned off and not past its end. */
 const liveSql = (): SQL => sql`(${driveFileLinks.turned_off_at} IS NULL AND ${driveFileLinks.expires_at} > now())`;
 
+/** For a query over drive_file_links: its maker is an active person of the workspace, not a guest. */
+const makerMayShareSql = (): SQL => sql`EXISTS (SELECT 1 FROM org_members link_maker JOIN users link_maker_user ON link_maker_user.id = link_maker.user_id
+      WHERE link_maker.org_id = ${driveFileLinks.org_id} AND link_maker.user_id = ${driveFileLinks.created_by}
+        AND link_maker.is_active = true AND link_maker.role <> 'guest' AND link_maker_user.kind = 'human')`;
+/** And has edit on the live, unfrozen drive `driveId`. */
+const makerEditsSql = (driveId: SQL): SQL => visibleDriveIdSql(sql`${driveFileLinks.created_by}`, sql`${driveFileLinks.org_id}`, driveId, 'edit');
+
 /**
  * For a query over drive_file_links: the link gives its file now. It is live;
  * links are on for the workspace; the file is not in the trash and its bytes
- * are not blocked; and its maker is still an active person of the workspace,
- * not a guest, with edit on the live, unfrozen drive the file is in now.
+ * are not blocked. While its maker is here, they are still an active person
+ * of the workspace, not a guest, with edit on the live, unfrozen drive the
+ * file is in now. A link kept when its maker left needs the file to be in the
+ * drive it was in then, frozen or not, and that drive not to be deleted.
  */
 function linkWorksSql(): SQL {
   if (!driveFilesEnabled()) return sql`false`;
   return sql`(${liveSql()}
     AND NOT EXISTS (SELECT 1 FROM drive_file_link_settings link_setting
       WHERE link_setting.org_id = ${driveFileLinks.org_id} AND link_setting.enabled = false)
-    AND EXISTS (SELECT 1 FROM org_members link_maker JOIN users link_maker_user ON link_maker_user.id = link_maker.user_id
-      WHERE link_maker.org_id = ${driveFileLinks.org_id} AND link_maker.user_id = ${driveFileLinks.created_by}
-        AND link_maker.is_active = true AND link_maker.role <> 'guest' AND link_maker_user.kind = 'human')
+    AND (${driveFileLinks.kept_in_drive_id} IS NOT NULL OR ${makerMayShareSql()})
     AND EXISTS (SELECT 1 FROM drive_files link_file
       JOIN files link_bytes ON link_bytes.org_id = link_file.org_id AND link_bytes.id = ${driveFileLinks.file_id}
       WHERE link_file.org_id = ${driveFileLinks.org_id} AND link_file.id = ${driveFileLinks.drive_file_id} AND link_file.is_deleted = false
         AND link_bytes.processing_status <> 'blocked'
-        AND ${visibleDriveIdSql(sql`${driveFileLinks.created_by}`, sql`${driveFileLinks.org_id}`, sql.raw('link_file.drive_id'), 'edit')}))`;
+        AND CASE WHEN ${driveFileLinks.kept_in_drive_id} IS NULL THEN ${makerEditsSql(sql.raw('link_file.drive_id'))}
+          ELSE link_file.drive_id = ${driveFileLinks.kept_in_drive_id} AND EXISTS (SELECT 1 FROM drives kept_drive
+            WHERE kept_drive.org_id = link_file.org_id AND kept_drive.id = link_file.drive_id AND kept_drive.is_deleted = false) END))`;
 }
 
 /** Whether links are on for the workspace: they are, until an owner or admin turns them off. */
@@ -148,6 +161,12 @@ const linkColumns = () => ({
   id: driveFileLinks.id, created_by_name: users.name, created_at: driveFileLinks.created_at, expires_at: driveFileLinks.expires_at,
   download_count: driveFileLinks.download_count, last_downloaded_at: driveFileLinks.last_downloaded_at,
   works: sql<boolean>`${linkWorksSql()}`,
+  kept: sql<boolean>`(${driveFileLinks.kept_in_drive_id} IS NOT NULL)`,
+  // Its maker left, and is not back.
+  maker_left: sql<boolean>`(${driveFileLinks.kept_in_drive_id} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM org_members link_maker_here
+    WHERE link_maker_here.org_id = ${driveFileLinks.org_id} AND link_maker_here.user_id = ${driveFileLinks.created_by} AND link_maker_here.is_active = true))`,
+  // Kept, and its file is in another drive now.
+  moved: sql<boolean>`coalesce(${driveFiles.drive_id} <> ${driveFileLinks.kept_in_drive_id}, false)`,
 });
 
 type LinkRow = { created_at: Date; expires_at: Date; last_downloaded_at: Date | null };
@@ -165,7 +184,7 @@ const fileLinkRows = (reader: Reader, orgId: string, fileId: string) => reader.s
   .where(and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.drive_file_id, fileId), liveSql()))
   .orderBy(desc(driveFileLinks.created_at), desc(driveFileLinks.id));
 
-/** A file's live links, newest first. One whose maker lost edit is listed with `works` false: it works again if they get it back. */
+/** A file's live links, newest first. One whose maker lost edit is listed with `works` false: it works again if they get it back. So is a kept one whose file was moved (`moved`): it works again back there. */
 export async function listFileLinks(actor: DriveActor, fileId: string) {
   await requireSharer(db, actor, fileId);
   const enabled = await fileLinksEnabled(db, actor.org_id);
@@ -266,22 +285,69 @@ export async function fileHasWorkingLink(orgId: string, fileId: string): Promise
 // ---------------------------------------------------------------------------
 // When the maker leaves, and when a link has ended
 
+/** A link that outlives its maker's membership, and the drive its file was in when they left. */
+export type StayingFileLink = { id: string; drive_id: string };
+
+/** The live links of `userId` that still hang on them: one kept from an earlier membership is not theirs any more. */
+const theirLinks = (orgId: string, userId: string) => and(
+  eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.created_by, userId), isNull(driveFileLinks.kept_in_drive_id), liveSql());
+
 /**
- * Someone leaves the workspace or becomes a guest: every live link they made
- * is turned off, in the transaction that changes their membership, and stays
- * off if they come back. Called by lib/drives.ts endDriveAccessOnDepartureInTx
- * (every way out) and routes/members.ts PATCH /:id (the change to guest),
- * after what else they lock: the links' files first, then the links, so
- * deleting a file never waits on this while this waits on it.
+ * The links that stay when `userId` leaves: those they could still make, so
+ * those of files in a drive they can edit. Links being off for the workspace,
+ * and the file being in the trash, are no reason to end one; `ready` is false
+ * for one whose file is in the trash or blocked, which doesn't work until
+ * that is undone. A plain read, asked before a removal changes anything,
+ * since what it changes takes these rights away.
  */
-export async function endMemberFileLinksInTx(tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest'): Promise<void> {
-  const theirs = and(eq(driveFileLinks.org_id, orgId), eq(driveFileLinks.created_by, userId), liveSql());
-  const linked = await tx.selectDistinct({ id: driveFileLinks.drive_file_id }).from(driveFileLinks).where(theirs);
-  if (linked.length === 0) return;
+export async function stayingFileLinks(reader: Reader, orgId: string, userId: string): Promise<Array<StayingFileLink & { ready: boolean }>> {
+  return reader.select({
+    id: driveFileLinks.id, drive_id: driveFiles.drive_id,
+    ready: driveFilesEnabled() ? sql<boolean>`(${driveFiles.is_deleted} = false AND ${files.processing_status} <> 'blocked')` : sql<boolean>`false`,
+  }).from(driveFileLinks)
+    .innerJoin(driveFiles, and(eq(driveFiles.org_id, driveFileLinks.org_id), eq(driveFiles.id, driveFileLinks.drive_file_id)))
+    .innerJoin(files, and(eq(files.org_id, driveFileLinks.org_id), eq(files.id, driveFileLinks.file_id)))
+    .where(and(theirLinks(orgId, userId), makerMayShareSql(), makerEditsSql(sql`${driveFiles.drive_id}`)));
+}
+
+/** The links' files first, then the links, so deleting a file never waits on a change to its links while that waits on it. */
+async function lockLinkedFilesInTx(tx: Tx, orgId: string, userId: string): Promise<boolean> {
+  const linked = await tx.selectDistinct({ id: driveFileLinks.drive_file_id }).from(driveFileLinks).where(theirLinks(orgId, userId));
+  if (linked.length === 0) return false;
   await tx.select({ id: driveFiles.id }).from(driveFiles)
     .where(and(eq(driveFiles.org_id, orgId), inArray(driveFiles.id, linked.map((file) => file.id)))).orderBy(asc(driveFiles.id)).for('key share');
+  return true;
+}
+
+/** Someone leaves: `staying` (stayingFileLinks, asked before) stand on their own from now on, unless one was turned off meanwhile. */
+async function keepFileLinksInTx(tx: Tx, orgId: string, userId: string, staying: readonly StayingFileLink[]): Promise<void> {
+  const { rows } = await tx.execute<{ id: string; drive_file_id: string }>(sql`UPDATE drive_file_links
+    SET kept_in_drive_id = staying.drive_id, updated_at = now()
+    FROM jsonb_to_recordset(${JSON.stringify(staying.map(({ id, drive_id }) => ({ id, drive_id })))}::jsonb) AS staying(id text, drive_id text)
+    WHERE drive_file_links.id = staying.id AND ${theirLinks(orgId, userId)}
+    RETURNING drive_file_links.id, drive_file_links.drive_file_id`);
+  if (rows.length === 0) return;
+  await tx.insert(auditLog).values(rows.map((link) => ({
+    org_id: orgId, actor_type: 'system', actor_id: 'file-links', action: 'drive_file.link_kept', entity_type: 'drive_file',
+    entity_id: link.drive_file_id, metadata: { link_id: link.id, reason: 'maker_left', maker_id: userId },
+  })));
+}
+
+/**
+ * Someone leaves the workspace or becomes a guest, in the transaction that
+ * changes their membership. When they leave, the links in `staying` are kept;
+ * every other live link that hangs on them is turned off, and stays off if
+ * they come back. Called by lib/drives.ts endDriveAccessOnDepartureInTx
+ * (every way out) and routes/members.ts PATCH /:id (the change to guest),
+ * after what else they lock.
+ */
+export async function endMemberFileLinksInTx(
+  tx: Tx, orgId: string, userId: string, reason: 'maker_left' | 'maker_became_guest', staying: readonly StayingFileLink[] = [],
+): Promise<void> {
+  if (!(await lockLinkedFilesInTx(tx, orgId, userId))) return;
+  if (staying.length > 0) await keepFileLinksInTx(tx, orgId, userId, staying);
   const off = await tx.update(driveFileLinks).set({ turned_off_at: sql`now()`, token_encrypted: null, updated_at: sql`now()` })
-    .where(theirs).returning({ id: driveFileLinks.id, drive_file_id: driveFileLinks.drive_file_id });
+    .where(theirLinks(orgId, userId)).returning({ id: driveFileLinks.id, drive_file_id: driveFileLinks.drive_file_id });
   if (off.length === 0) return;
   await tx.insert(auditLog).values(off.map((link) => ({
     org_id: orgId, actor_type: 'system', actor_id: 'file-links', action: 'drive_file.link_turned_off', entity_type: 'drive_file',
@@ -348,7 +414,7 @@ export async function listWorkspaceFileLinks(actor: DriveActor, after: FileLinkC
   return {
     enabled,
     links: page.map(({ micros: _micros, can_open, file_id, file_name, ...row }) => ({
-      ...withIsoDates(row), file_id: can_open ? file_id : null, file_name: can_open ? file_name : null,
+      ...withIsoDates(row), moved: can_open && row.moved, file_id: can_open ? file_id : null, file_name: can_open ? file_name : null,
     })),
     next: found.length > FILE_LINK_PAGE && last ? `${last.micros}_${last.id}` : null,
   };
@@ -379,6 +445,7 @@ export type OpenedFileLink = NonNullable<Awaited<ReturnType<typeof openFileLink>
 export function openFileLinkQuery(token: string) {
   return db.select({
     id: driveFileLinks.id, org_id: driveFileLinks.org_id, created_by: driveFileLinks.created_by, expires_at: driveFileLinks.expires_at,
+    kept_in_drive_id: driveFileLinks.kept_in_drive_id,
     drive_file_id: driveFiles.id, workspace_name: orgs.name, file_name: driveFiles.name, version_number: driveFileVersions.version_number, file: files,
   }).from(driveFileLinks)
     .innerJoin(orgs, eq(orgs.id, driveFileLinks.org_id))
@@ -400,8 +467,15 @@ export async function openFileLink(token: string) {
   return row ?? null;
 }
 
-/** The link's bytes as its maker may read them now: the check every read of a drive file's bytes goes through. */
+/**
+ * The link's bytes as its maker may read them now: the check every read of a
+ * drive file's bytes goes through. For a kept link, whose maker left, exactly
+ * the linked version while its file is live in the drive it was kept in.
+ */
 export async function fileLinkBytes(link: OpenedFileLink) {
+  if (link.kept_in_drive_id !== null) {
+    return keptLinkFile({ orgId: link.org_id, fileId: link.file.id, driveFileId: link.drive_file_id, driveId: link.kept_in_drive_id });
+  }
   return getVisibleAttachment(link.file.id, link.org_id, link.created_by, { driveFiles: true });
 }
 

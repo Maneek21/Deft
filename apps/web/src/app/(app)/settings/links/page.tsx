@@ -13,7 +13,7 @@ import useSWRInfinite from 'swr/infinite';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { driveWrite } from '@/lib/drive-actions';
-import { downloadsLabel, makerCannotShare, WORKSPACE_FILE_LINKS_PATH, workspaceFileLinkPages, type WorkspaceFileLinks } from '@/lib/file-links';
+import { downloadsLabel, linkMaker, whyNotWorking, WORKSPACE_FILE_LINKS_PATH, workspaceFileLinkPages, type WorkspaceFileLinks } from '@/lib/file-links';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { DRIVE_FILES_CAPABILITIES_KEY } from '@/lib/drive-files';
 import { fetchScopedJson } from '@/components/documents/document-keys';
@@ -105,11 +105,11 @@ export default function SettingsLinksPage() {
                             {link.file_id ? <Link href={`/f/${encodeURIComponent(link.file_id)}`} className="font-medium hover:underline">{name}</Link> : name}
                           </p>
                           <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(link.expires_at)}>
-                            {`Made by ${link.created_by_name ?? 'someone'}, ${formatRelative(link.created_at)} · Ends ${formatFullDate(link.expires_at)} · ${downloadsLabel(link, formatRelative)}`}
+                            {`Made by ${linkMaker(link)}, ${formatRelative(link.created_at)} · Ends ${formatFullDate(link.expires_at)} · ${downloadsLabel(link, formatRelative)}`}
                           </p>
-                          {enabled && !link.works && <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{link.file_id ? makerCannotShare(link) : 'Doesn’t work now'}</p>}
+                          {enabled && !link.works && <p className="mt-0.5 text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{link.file_id ? whyNotWorking(link) : 'Doesn’t work now'}</p>}
                         </div>
-                        <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0" aria-label={`Turn off the link to ${name}, made by ${link.created_by_name ?? 'someone'}`}
+                        <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm shrink-0" aria-label={`Turn off the link to ${name}, made by ${linkMaker(link)}`}
                           onClick={() => setTurningOff(link.id)}>Turn off</button>
                       </li>
                     );

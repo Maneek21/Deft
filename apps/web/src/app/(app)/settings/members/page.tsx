@@ -139,6 +139,8 @@ type ShareLink = {
 type OffboardingPreview = {
   /** A live, unfrozen personal drive with a document in it: the remover chooses to hand it on or freeze it. */
   personal_drive_with_documents?: boolean;
+  /** The links outside that outlive the membership, and whether links are on for the workspace. */
+  links_outside?: { kept: number; on: boolean };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -203,6 +205,18 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }
 
 function counted(count: number, label: string) {
   return `${count} ${label}${count === 1 ? '' : 's'}`;
+}
+
+/** The links to people outside that stay when the person leaves; nothing when there are none. */
+function stayingLinksText(links: OffboardingPreview['links_outside']): string | null {
+  if (!links?.kept) return null;
+  const one = links.kept === 1;
+  const what = `${counted(links.kept, 'link')} outside they made`;
+  const until = `until ${one ? 'its' : 'their'} end date`;
+  const stays = links.on
+    ? `${what} ${one ? 'keeps' : 'keep'} working ${until}.`
+    : `${what} ${one ? 'stays' : 'stay'} ${until}. No link works while links outside are off.`;
+  return `${stays} You can turn ${one ? 'it' : 'them'} off in Settings, Links outside.`;
 }
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
@@ -1356,6 +1370,11 @@ export default function MembersPage() {
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                                   Also revokes {counted(endingKeyCount(offboardingPreview), 'key')}, {counted(offboardingPreview.counts.active_oauth_grants, 'app grant')}, and {counted(offboardingPreview.counts.secondary_task_assignments, 'secondary task assignment')}.
                                 </div>
+                                {stayingLinksText(offboardingPreview.links_outside) && (
+                                  <p data-testid="offboarding-links" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
+                                    {stayingLinksText(offboardingPreview.links_outside)}
+                                  </p>
+                                )}
                                 {(offboardingPreview.revoke_now.agents ?? []).length > 0 && (
                                   <p data-testid="offboarding-agents" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {stoppingAgentsText(offboardingPreview.revoke_now.agents!, user?.role === 'owner')}
