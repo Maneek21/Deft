@@ -221,7 +221,6 @@ async function claimOrDrop(app: DeftApp, account: string, signedIn: () => boolea
 
 async function bringUpToDate(app: DeftApp, account: string, session: string | null): Promise<void> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
-  if (!signedIn()) return;
   const own = readOwnDevice();
   if (!own) return claimOrDrop(app, account, signedIn);
   if (own.account !== account) {
@@ -240,6 +239,7 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
     subscription = null;
   }
   if (!subscription) {
+    if (!signedIn()) return;
     const key = (await serverPush())?.public_key;
     if (typeof key !== 'string' || !signedIn()) return;
     ({ subscription } = await pushEnable(app, key));
