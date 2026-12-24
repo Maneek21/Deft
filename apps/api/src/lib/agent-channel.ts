@@ -776,6 +776,7 @@ export async function listPendingChannelEvents(params: {
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+  const leaseFilter = sql`AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())`;
   // Agents ask every second, and mostly nothing waits. Planning the claim below costs far more than running it,
   // so first look for any row it could take. This only skips work: every rule is still decided by the claim.
   const candidates = await executor.execute(sql`
@@ -784,7 +785,7 @@ export async function listPendingChannelEvents(params: {
       AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
       ${stateFilter}
       ${kindFilter}
-      AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
+      ${leaseFilter}
       ${cursorFilter}
     LIMIT 1
   `);
@@ -806,7 +807,7 @@ export async function listPendingChannelEvents(params: {
         AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`)}
         ${stateFilter}
         ${slots ? kindFilter : sql`AND agent_channel_events.kind = 'certification.challenge'`}
-        AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
+        ${leaseFilter}
         ${cursorFilter}
         AND ${currentTaskAssignmentEventSql('agent_channel_events')}
         AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}

@@ -36,17 +36,17 @@ after(async () => {
   await closeDb();
 });
 
-async function waiting(actor: string, message: string) {
+async function waiting(actor: string, message: string, kind = 'message.created', source = 'message') {
   const id = randomUUID();
   // The cursor is read back in whole milliseconds.
   await ws.run(sql`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id,
-    space_id, actor_user_id, idempotency_key, payload, created_at) VALUES (${id}, ${ws.orgId}, ${agent}, 'message.created',
-    'message', ${message}, ${room}, ${actor}, ${id}, '{}', date_trunc('milliseconds', now()))`);
+    space_id, actor_user_id, idempotency_key, payload, created_at) VALUES (${id}, ${ws.orgId}, ${agent}, ${kind},
+    ${source}, ${message}, ${room}, ${actor}, ${id}, '{}', date_trunc('milliseconds', now()))`);
   return id;
 }
 
 /** One ask as the agent, with what it returned and whether the claim was run. */
-async function ask(more: { afterEventId?: string; onlyKind?: 'certification.challenge' } = {}) {
+async function ask(more: Partial<Parameters<typeof listPendingChannelEvents>[0]> = {}) {
   const principal = await getAgentChannelPrincipal(agent, ws.orgId);
   assert.ok(principal);
   const dialect = new PgDialect();
@@ -89,4 +89,18 @@ test('a row the rules refuse is still refused by the claim', options, async () =
   assert.deepEqual(await ask(), { ids: [], claimed: true }, 'only the owner may send a personal agent work');
   const { rows } = await ws.run(sql`SELECT status, delivery_count FROM agent_channel_events WHERE id = ${refused}`);
   assert.deepEqual(rows[0], { status: 'pending', delivery_count: 0 });
+});
+
+test('the look misses no row the claim would hand out', options, async () => {
+  await ws.run(sql`DELETE FROM agent_channel_events WHERE org_id = ${ws.orgId}`);
+  const event = await waiting(owner, await ws.say(room, owner));
+  assert.deepEqual(await ask({ adapterMode: 'autonomous_platform' }), { ids: [event], claimed: true }, 'an autonomous adapter');
+  await ws.run(sql`UPDATE agent_channel_events SET lease_expires_at = NULL WHERE id = ${event}`);
+  assert.deepEqual(await ask(), { ids: [event], claimed: true }, 'a claim without an end');
+
+  // At its daily limit an agent is handed only the check of its connection.
+  await ws.run(sql`UPDATE agent_channel_events SET lease_expires_at = now() - interval '1 second' WHERE id = ${event}`);
+  await ws.run(sql`UPDATE agent_employees SET max_daily_actions = 0 WHERE id = ${agent}`);
+  const check = await waiting(owner, await ws.say(room, owner), 'certification.challenge', 'certification');
+  assert.deepEqual(await ask(), { ids: [check], claimed: true });
 });
