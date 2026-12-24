@@ -135,13 +135,13 @@ async function eventually(check: () => Promise<boolean>, what: string): Promise<
   }
   assert.fail(what);
 }
-/** Runs `work` and checks it left no file, part file or row, and three free slots for `userId`. */
-async function leavesNothing(userId: string, work: () => Promise<void>): Promise<void> {
+/** Runs `work` and checks it left no file, part file or row, and three free slots for `userId` (an upload takes one when it does not say its size). */
+async function leavesNothing(userId: string, work: () => Promise<void>, sizeSaid = false): Promise<void> {
   const before = [await onDisk(), await rows()] as const;
   await work();
   await eventually(async () => JSON.stringify(await onDisk()) === JSON.stringify(before[0]), 'nothing new is left on disk');
   assert.equal(await rows(), before[1]);
-  const three = await Promise.all([1, 2, 3].map(() => send(userId, formOf(Buffer.from('after')), '', false)));
+  const three = await Promise.all([1, 2, 3].map(() => send(userId, formOf(Buffer.from('after')), '', sizeSaid)));
   assert.deepEqual(three.map((answer) => answer.status), [201, 201, 201]);
 }
 /** Shortens the given waits: the clock itself stays real. */
@@ -351,7 +351,8 @@ test('room is held for the declared size, or for the largest file, and freed aga
       const { status } = await send(member, formOf(Buffer.alloc(20 * MIB)));
       assert.equal(status, 413, 'an upload on its way counts');
       request.destroy();
-    });
+      // There is no room for one that does not say its size.
+    }, true);
     assert.equal((await send(member, formOf(Buffer.alloc(20 * MIB)))).status, 201, 'its room is free again');
   } finally {
     _setWorkspaceLimitsForTest(undefined);
