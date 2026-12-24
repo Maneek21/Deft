@@ -6,12 +6,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { sql } from 'drizzle-orm';
+import { eventWhen, localIso, readCalendarTime, readEventTime } from '../src/lib/calendar-local-time.js';
 import { closeDb } from '../src/lib/db.js';
 import { eventsQuery } from '../src/lib/mcp-tools/events.js';
 import { platformContext } from '../src/lib/mcp-tools/context.js';
-import { calendarTools, humanCalendarAvailability, humanCalendarEventCreate, humanCalendarEventUpdate, humanCalendarGet, humanCalendarList } from '../src/lib/mcp-tools/human/domains/calendar.js';
+import { calendarTools, humanCalendarAvailability, humanCalendarEventCreate, humanCalendarEventUpdate, humanCalendarGet, humanCalendarList, humanEventsQuery } from '../src/lib/mcp-tools/human/domains/calendar.js';
 import { humanPlatformContext } from '../src/lib/mcp-tools/human/domains/knowledge.js';
+import { buildHumanToolSchemas } from '../src/lib/mcp-tools/human/schemas.js';
 import type { HumanToolContext } from '../src/lib/mcp-tools/human/shared.js';
+import { toolSchemas } from '../src/lib/mcp-tools/index.js';
 import type { ToolResult } from '../src/lib/mcp-tools/types.js';
 import { createAgentAccessWorkspace } from './fixtures/agent-access-workspace.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -73,6 +76,86 @@ test('a time without an offset is on the clock of the profile, and an exact time
   }
 });
 
+const read = (value: string, zone = 'Asia/Kolkata') => readCalendarTime(value, zone)?.instant.toISOString() ?? null;
+
+test('the ways a time can be written', () => {
+  for (const [written, exact] of [
+    ['2026-12-25 10:00', '2026-12-25T04:30:00.000Z'],
+    ['2026-12-25t10:00:30', '2026-12-25T04:30:30.000Z'],
+    ['2026-12-25T10:00:00.250', '2026-12-25T04:30:00.250Z'],
+    ['2026-12-25', '2026-12-24T18:30:00.000Z'],
+    ['2026-12-25T04:30z', '2026-12-25T04:30:00.000Z'],
+    ['2026-12-25 04:30:00.5Z', '2026-12-25T04:30:00.500Z'],
+    ['Fri, 25 Dec 2026 04:30:00 GMT', '2026-12-25T04:30:00.000Z'],
+    ['2026-12-31T24:00Z', '2027-01-01T00:00:00.000Z'],
+    ['2028-02-29T10:00Z', '2028-02-29T10:00:00.000Z'],
+    ['10:00', null], ['10:00Z', null], ['', null],
+  ] as const) assert.equal(read(written), exact, written);
+  assert.equal(read('2026-12-25T10:00', 'America/St_Johns'), '2026-12-25T13:30:00.000Z');
+  assert.equal(read('2026-07-01T10:00', 'America/St_Johns'), '2026-07-01T12:30:00.000Z');
+  assert.equal(localIso(new Date('2026-12-25T13:30:00Z'), 'America/St_Johns'), '2026-12-25T10:00:00-03:30');
+});
+
+test('a time has a day that exists and a year from 1000 to 9999', options, async () => {
+  for (const wrong of ['2026-02-30T10:00', '2026-02-30T10:00Z', '2026-02-30 10:00+05:30', '2027-02-29T10:00:00Z', '2026-04-31T24:00Z', 'Mon, 30 Feb 2026 10:00:00 GMT',
+    '0026-12-25', '0026-12-25T10:00', '0026-12-25T10:00Z', '0999-12-31T10:00Z', '12026-12-25T10:00Z', '+012026-12-25T10:00Z']) {
+    assert.equal(read(wrong), null, wrong);
+  }
+  assert.equal(read('1000-01-01T00:00', 'UTC'), '1000-01-01T00:00:00.000Z');
+  assert.equal(read('9999-12-31T23:59', 'UTC'), '9999-12-31T23:59:00.000Z');
+  // The year is in the range on the reader's clock and in UTC.
+  assert.equal(read('9999-12-31T23:00', 'America/New_York'), null);
+  assert.equal(read('9999-12-31T23:00Z', 'Asia/Kolkata'), null);
+  assert.equal(readEventTime('9999-12-31T10:00', 'UTC', 'end', true), null);
+
+  const asha = await someone('Asia/Kolkata');
+  for (const start of ['0026-12-25T10:00', '12026-12-25T10:00Z', '2026-02-30T10:00Z']) {
+    const refused = await humanCalendarEventCreate({ title: 'Review', start, end: '2027-01-01T10:00' }, asha);
+    assert.equal(refused.isError, true, start);
+    assert.match(refused.content[0]!.text, /start must be a valid ISO timestamp/);
+    assert.equal((await humanCalendarList({ from: start, until: '2027-01-01' }, asha)).isError, true, start);
+  }
+  assert.equal(eventWhen({ timestamp: new Date('+012026-12-25T10:00:00Z') }, { time_zone: 'UTC', time_zone_source: 'default' }), null);
+});
+
+test('an unknown or empty zone is read as UTC', () => {
+  for (const zone of ['', 'Not/AZone', undefined as unknown as string]) {
+    assert.equal(readCalendarTime('2026-12-25T10:00', zone)!.instant.toISOString(), '2026-12-25T10:00:00.000Z', String(zone));
+    assert.equal(readEventTime('2026-12-25T10:00', zone, 'start', false)!.toISOString(), '2026-12-25T10:00:00.000Z');
+    assert.equal(localIso(new Date('2026-12-25T10:00:00Z'), zone), '2026-12-25T10:00:00+00:00');
+    const when = eventWhen({ timestamp: new Date('2026-12-25T10:00:00Z') }, { time_zone: zone, time_zone_source: 'profile' })!;
+    assert.equal(when.text, 'Fri, 25 Dec 2026, 10:00 (UTC)');
+    assert.deepEqual([when.start, when.time_zone, when.time_zone_source], ['2026-12-25T10:00:00+00:00', 'UTC', 'default']);
+  }
+});
+
+test('a new start without an end keeps the end, and is refused after it', options, async () => {
+  const asha = await someone('Asia/Kolkata');
+  const made = await make(asha, '2026-12-25T10:00', '2026-12-25T11:00');
+  const change = (start: string) => humanCalendarEventUpdate({ event_id: made.event.id, start }, asha);
+  const earlier = answer(await change('2026-12-25T09:15'));
+  assert.deepEqual(times(earlier), ['2026-12-25T03:45:00.000Z', '2026-12-25T05:30:00.000Z']);
+  assert.equal(earlier.when.text, 'Fri, 25 Dec 2026, 09:15 to 11:00 (Asia/Kolkata)');
+  for (const late of ['2026-12-25T11:00', '2026-12-25T12:00']) {
+    const refused = await change(late);
+    assert.equal(refused.isError, true, late);
+    assert.match(refused.content[0]!.text, /end must be after start/);
+  }
+  assert.equal(answer(await humanCalendarGet({ event_id: made.event.id }, asha)).when.text, earlier.when.text);
+});
+
+test('an event that has only its own time reads the same in the list, in free time and alone', options, async () => {
+  const asha = await someone('Asia/Kolkata');
+  await ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+    VALUES (${randomUUID()}, ${ws.orgId}, 'google_calendar', 'calendar_event', 'Call', '2026-12-25 04:30:00', ${asha.user_id}, '{}'::jsonb)`);
+  const [row] = answer(await humanCalendarList({ from: '2026-12-25', until: '2026-12-26' }, asha));
+  const [free] = answer(await humanCalendarAvailability({ from: '2026-12-25', until: '2026-12-26' }, asha)).busy;
+  const alone = answer(await humanCalendarGet({ event_id: row.id }, asha));
+  for (const when of [row.when, free.when, alone.when]) assert.equal(when.text, 'Fri, 25 Dec 2026, 10:00 (Asia/Kolkata)');
+  assert.deepEqual([row.timestamp, free.start, free.end], Array(3).fill('2026-12-25T04:30:00.000Z'));
+  assert.deepEqual(row, alone);
+});
+
 test('a changed time is on the same clock, and a change of only the title does not move the event', options, async () => {
   const asha = await someone('Asia/Kolkata');
   const made = await make(asha, '2026-12-25T10:00', '2026-12-25T11:00');
@@ -125,6 +208,22 @@ test('an event over midnight ends the next day', options, async () => {
   assert.deepEqual(times(late), ['2026-12-31T17:30:00.000Z', '2026-12-31T19:30:00.000Z']);
   assert.equal(late.when.text, 'Thu, 31 Dec 2026, 23:00 to Fri, 1 Jan 2027, 01:00 (Asia/Kolkata)');
   assert.deepEqual(await busy(asha, '2026-12-31', '2027-01-01'), ['Review']);
+});
+
+test('the context tool reads the clock once', options, async (t) => {
+  const ctx = await someone('Pacific/Kiritimati');
+  // Midnight there falls between any two looks at the clock.
+  const start = Date.parse('2026-12-25T09:59:59.999Z');
+  let reads = 0;
+  const RealDate = Date;
+  class TickingDate extends RealDate {
+    constructor(...args: any[]) { if (args.length) super(...(args as [any])); else super(start + (reads++ % 2)); }
+  }
+  globalThis.Date = TickingDate as DateConstructor;
+  t.after(() => { globalThis.Date = RealDate; });
+  const context = answer(await humanPlatformContext({}, ctx));
+  globalThis.Date = RealDate;
+  assert.equal(context.date, new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Kiritimati' }).format(new Date(context.generated_at)));
 });
 
 test('an all-day event keeps its date in every zone', options, async () => {
@@ -192,7 +291,29 @@ test('the tools say how a time is read, and that they cannot invite', () => {
   for (const name of ['calendar_event_create', 'calendar_event_update', 'calendar_availability', 'calendar_list']) {
     assert.match(text(name), /without an offset[^"]*time zone of the person's Deft profile/i, name);
   }
+  for (const name of ['calendar_event_create', 'calendar_event_update', 'calendar_availability', 'calendar_list']) {
+    assert.match(text(name), /without a zone there, the workspace's is used, then UTC/i, name);
+  }
+  assert.match(text('calendar_get'), /local time in when/);
   for (const name of ['calendar_event_create', 'calendar_event_update']) assert.match(text(name), /cannot invite people/, name);
+});
+
+test("a person's events_query says what it does: the nearest events, up to a limit", options, async () => {
+  const [tool] = buildHumanToolSchemas(toolSchemas as any).filter((schema) => schema.name === 'events_query') as any[];
+  assert.deepEqual(Object.keys(tool.inputSchema.properties), ['limit']);
+  assert.match(tool.description, /nearest to now, latest first/);
+  assert.match(tool.description, /no filter/);
+  assert.match(tool.description, /calendar_list/);
+  const agents = toolSchemas.find((schema) => schema.name === 'events_query') as any;
+  assert.ok(agents.inputSchema.properties.since && agents.inputSchema.properties.until, 'an agent still has its filters');
+
+  const asha = await someone('Asia/Kolkata');
+  const day = 86_400_000;
+  for (const [title, away] of [['Far', 40], ['Next', 1], ['Before', -2]] as const) {
+    await ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+      VALUES (${randomUUID()}, ${ws.orgId}, 'ics', 'calendar_event', ${title}, ${new Date(Date.now() + away * day).toISOString()}::timestamp, ${asha.user_id}, '{}'::jsonb)`);
+  }
+  assert.deepEqual(answer(await humanEventsQuery({ limit: 2 }, asha)).map((row: any) => row.title), ['Next', 'Before']);
 });
 
 test('an agent asks for events on the clock its context names', options, async () => {
@@ -210,6 +331,9 @@ test('an agent asks for events on the clock its context names', options, async (
     assert.deepEqual(await found('2026-12-25T09:59', '2026-12-25T10:01'), ['Call', 'Holiday']);
     assert.deepEqual(await found('2026-12-25T04:29:00Z', '2026-12-25T04:31:00Z'), ['Call']);
     assert.deepEqual(await found('2026-12-24', '2026-12-25'), []);
+    // One date for both, without an hour: the all-day events of that date.
+    assert.deepEqual(await found('2026-12-25', '2026-12-25'), ['Holiday']);
+    assert.deepEqual(await found('2026-12-24', '2026-12-24'), []);
   } finally {
     await workspaceZone('UTC');
   }

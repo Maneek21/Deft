@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { events, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -38,13 +38,10 @@ async function eventsInRange(args: { from?: string; until?: string; limit?: numb
   const from = args.from ? readCalendarTime(args.from, zone.time_zone) : exact(Date.now() - 2 * 60 * 60 * 1000);
   const until = args.until ? readCalendarTime(args.until, zone.time_zone) : exact(Date.now() + 30 * 24 * 60 * 60 * 1000);
   if (!from || !until || until.instant <= from.instant) return null;
-  const result = await db.execute(sql`
-    SELECT events.* FROM events
-    WHERE ${liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id)}
-      AND events.event_type = 'calendar_event' AND ${eventsStartingInSql(from, until)}
-    ORDER BY events.timestamp ASC LIMIT ${Math.min(Math.max(1, args.limit ?? 100), 200)}
-  `);
-  const rows = ((result as any).rows ?? []) as Array<any>;
+  const rows = await db.select().from(events)
+    .where(and(liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), eq(events.event_type, 'calendar_event'), eventsStartingInSql(from, until)))
+    .orderBy(asc(events.timestamp))
+    .limit(Math.min(Math.max(1, args.limit ?? 100), 200));
   return { from: from.instant, until: until.instant, rows: rows.map((row) => ({ ...row, when: eventWhen(row, zone) })) };
 }
 
@@ -74,7 +71,10 @@ export async function humanCalendarAvailability(args: { from?: string; until?: s
   return textResult({
     from: args.from ?? null, until: args.until ?? null,
     range: { from: localIso(found.from, zone.time_zone), until: localIso(found.until, zone.time_zone), ...timeZoneFacts(zone) },
-    busy: found.rows.map((row) => ({ event_id: row.id, title: row.title, when: row.when, start: row.metadata?.start ?? row.timestamp, end: row.metadata?.end ?? row.timestamp, source: row.source })),
+    busy: found.rows.map((row) => {
+      const metadata = row.metadata as { start?: unknown; end?: unknown } | null;
+      return { event_id: row.id, title: row.title, when: row.when, start: metadata?.start ?? row.timestamp, end: metadata?.end ?? row.timestamp, source: row.source };
+    }),
   });
 }
 
@@ -130,7 +130,7 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
 }
 
 const NO_INVITATIONS = 'This tool cannot invite people, so nobody was invited. If the person asked for that, tell them to add people in Deft.';
-const TIME_READING = 'A time without an offset, such as 2026-12-25T10:00, is read in the time zone of the person\'s Deft profile. A time with an offset or Z is exact. Tell the person the local time in when.';
+const TIME_READING = 'A time without an offset, such as 2026-12-25T10:00, is read in the time zone of the person\'s Deft profile. Without a zone there, the workspace\'s is used, then UTC. A time with an offset or Z is exact. Tell the person the local time in when.';
 const CANNOT_INVITE = 'It cannot invite people. If asked to, say so: people are added in Deft.';
 const allDayDates = 'All day: send dates, with end the day after the last.';
 
@@ -152,7 +152,7 @@ export const calendarTools: HumanToolDescriptor[] = [
     scope: 'read:calendar', scopeOrder: 57,
     handler: humanCalendarGet,
     schemaOrder: 9,
-    schema: () => read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event.', { event_id: id('Event id') }, ['event_id']),
+    schema: () => read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event. Tell the person the local time in when.', { event_id: id('Event id') }, ['event_id']),
   },
   {
     name: 'calendar_availability', order: 81, mode: 'read', modeOrder: 52,

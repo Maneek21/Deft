@@ -36,8 +36,8 @@ export function AuthWorkspace({ name, logoUrl, person }: { name: string; logoUrl
       {/* A square, so it does not read as a person. */}
       <PersonAvatar name={name} avatarUrl={logoUrl} size={40} className="rounded-lg!" />
       <div className="min-w-0 [overflow-wrap:anywhere]">
-        <p className="deft-section-title text-[var(--on-surface)]"><span className="sr-only">Workspace: </span>{name}</p>
-        {person && <p className="text-[13px] leading-[18px] text-[var(--on-surface-variant)]">Signed in as {person}</p>}
+        <p className="deft-section-title text-[var(--on-surface)]"><span className="sr-only">Workspace: </span><bdi>{name}</bdi></p>
+        {person && <p className="text-[13px] leading-[18px] text-[var(--on-surface-variant)]">Signed in as <bdi>{person}</bdi></p>}
       </div>
     </div>
   );
