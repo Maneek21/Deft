@@ -13,6 +13,7 @@ export async function setup({ api, company }) {
   root = await api('admin', 'POST', room, { content: '<p>We meet at the hall on <s>Monday</s> Tuesday at nine</p>' });
   await api('member', 'POST', room, { parent_id: root.id, content: '<p>I will bring <s>two</s> three lamps</p>' });
   await api('admin', 'POST', room, { parent_id: root.id, content: '<p>Thanks, that is plenty</p>' });
+  await api('member', 'POST', '/api/bookmarks', { message_id: root.id, space_id: company.spaces.launch });
   // Forwarded, so the mark goes with it.
   await api('admin', 'POST', '/api/messages/forward', { message_id: root.id, target_space_id: company.spaces.design });
 }
@@ -44,6 +45,12 @@ export async function run({ open, photo, video, step, check, seen, api, company,
   await check('The forwarded message keeps the struck-through word on a phone', () => struck(pocket, ['Monday']));
   await photo(pocket, 'A forwarded message on a phone');
 
+  await laptop.getByRole('button', { name: 'More options' }).click();
+  await laptop.getByRole('menuitem', { name: 'Saved messages' }).click();
+  const saved = laptop.getByRole('dialog', { name: 'Saved messages' });
+  await check('Saved lists the message in plain words', () => saved.getByText('We meet at the hall on Monday Tuesday at nine').waitFor());
+  await photo(laptop, 'The same message in Saved');
+
   // 2. /remind.
   await laptop.goto(room);
   await seen(laptop, 'Tuesday at nine');
@@ -59,6 +66,27 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     return set.message === 'check email' && clockTime === '09:00';
   });
   await photo(laptop, 'Remind tomorrow at nine');
+  await command(laptop, '/remind tomorrow 3:30 p.m. call Kai');
+  await check('The notice names the afternoon and keeps the words', () => laptop.getByText(/^Reminder set for \w+, \w{3} \d+(, \d{4})? at 3:30 PM: "call Kai"$/).waitFor());
+  await check('It is half past three in the afternoon in the time zone of the profile', async () => {
+    const set = (await pending()).find((one) => one.message === 'call Kai');
+    return new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', minute: '2-digit' }).format(new Date(set.remind_at)) === '15:30';
+  });
+  await photo(laptop, 'Remind tomorrow at 3.30 p.m.');
+  await command(laptop, '/remind tomorrow 3 check mail');
+  await check('A number that may be a time sets nothing, and the box says what works', async () => {
+    await laptop.getByRole('alert').getByText(HELP).waitFor();
+    return (await box(laptop).innerText()).trim() === '/remind tomorrow 3 check mail' && (await pending()).length === 2;
+  });
+  await photo(laptop, 'Remind with an unclear time');
+  await box(laptop).click();
+  await laptop.keyboard.press('ControlOrMeta+a');
+  await laptop.keyboard.type('/remi', { delay: 50 });
+  await check('The menu names a duration and a day with a time', () => laptop.getByText('30m check email, tomorrow 9am check email').waitFor());
+  await photo(laptop, 'Remind in the slash menu');
+  await laptop.keyboard.press('Escape');
+  await laptop.keyboard.press('ControlOrMeta+a');
+  await laptop.keyboard.press('Backspace');
 
   // 3. A reminder reaches the person with Calendar notices off.
   await video('A reminder comes with Calendar notices off', ['member'], async (priya) => {
@@ -76,7 +104,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
 
     await step(priya, 'She asks for a reminder and forgets to say when');
     await command(priya, '/remind order the lamps');
-    await check('Nothing is set, and the box says what works', async () => { await priya.getByRole('alert').getByText(HELP).waitFor(); return (await pending()).length === 1; });
+    await check('Nothing is set, and the box says what works', async () => { await priya.getByRole('alert').getByText(HELP).waitFor(); return (await pending()).length === 2; });
 
     await step(priya, 'She adds a time');
     await command(priya, '/remind 30m order the lamps');
@@ -105,6 +133,13 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     return ['React', 'Edit', 'Create task', 'Save for later', 'Copy link', 'Quote', 'Forward', 'Save to Knowledge', 'Remind me', 'Delete'].every((name) => names.includes(name));
   });
   await photo(laptop, 'The menu of an own reply');
+  await menu(laptop).getByRole('menuitem', { name: 'Remind me', exact: true }).click();
+  await check('The first time is in view', () => menu(laptop).getByRole('menuitem', { name: 'In 20 minutes', exact: true }).evaluate(async (el) => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  }));
+  await photo(laptop, 'The times under Remind me');
   const dark = await open('member', { theme: 'dark' });
   await dark.goto(thread);
   await openMenu(dark, 'that is plenty');
@@ -127,7 +162,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await check('Leo has neither', async () => !(await menu(leo).getByRole('menuitem', { name: /^(Edit|Delete)$/ }).count()));
     await leo.keyboard.press('Escape');
 
-    await step(priya, 'Priya edits it');
+    await step(priya, 'Priya edits it and presses Enter');
     await menu(priya).getByRole('menuitem', { name: 'Edit', exact: true }).click();
     const edit = priya.getByRole('textbox', { name: 'Edit message' });
     await edit.waitFor();
@@ -135,6 +170,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await priya.keyboard.type(' and a cable', { delay: 60 });
     await priya.keyboard.press('Enter');
     await check('Leo sees the new text without a reload', () => reply(leo, 'three lamps and a cable').waitFor());
+    await check('The box is closed', () => edit.waitFor({ state: 'detached' }));
 
     await step(priya, 'She gives it the first emoji');
     await openMenu(priya, 'three lamps');
