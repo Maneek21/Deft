@@ -57,7 +57,8 @@ before(async () => {
   fx = await setupDrivesFixture('sheets-large', {
     routes: [{ path: '/api/drives', app: driveRoutes }, { path: '/api/documents', app: documentRoutes }],
   });
-  restoreLimits = setCollabLimitsForTest({ unloadAfterMs: 200, memoryBudgetBytes: 1_000_000_000 });
+  // The full sheet is above the size of the warning: raised, so that it opens without one.
+  restoreLimits = setCollabLimitsForTest({ unloadAfterMs: 200, memoryBudgetBytes: 1_000_000_000, docWarnBytes: 4_000_000 });
   srv = await startCollabTestServer(fx);
   full = fullSheet();
   values = evaluateSheet(full);
