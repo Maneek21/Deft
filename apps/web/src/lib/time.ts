@@ -13,6 +13,22 @@ export function getUserTimezone(): string {
   return userTimezone;
 }
 
+/** The most formatters kept: one per set of options and time zone, and senders bring their own zones. */
+const KEPT_FORMATTERS = 100;
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** An English formatter, made once: making one takes far longer than using it. A zone the browser does not know throws. */
+function formatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify(options);
+  let kept = formatters.get(key);
+  if (!kept) {
+    kept = new Intl.DateTimeFormat('en-US', options);
+    if (formatters.size >= KEPT_FORMATTERS) formatters.delete(formatters.keys().next().value!);
+    formatters.set(key, kept);
+  }
+  return kept;
+}
+
 /** Ensure a timestamp string is parseable as UTC. Postgres timestamps without 'Z' get treated as local time by JS. */
 function ensureUTC(iso: string): string {
   if (!iso) return iso;
@@ -26,7 +42,7 @@ function parseDate(iso: string): Date {
 }
 
 function partsFor(date: Date) {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = formatter({
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     timeZone: userTimezone,
@@ -90,14 +106,14 @@ export function wallTimePartsInUserTimezone(value: string | Date): { date: strin
 /** Long label for a date-only calendar key, without timezone rollover. */
 export function formatCalendarDateLong(dateKey: string): string {
   const date = new Date(`${dateKey}T12:00:00Z`);
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
   }).format(date);
 }
 
 // "2:30 PM"
 export function formatMessageTime(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     hour: 'numeric',
     minute: '2-digit',
     timeZone: userTimezone,
@@ -106,7 +122,7 @@ export function formatMessageTime(iso: string): string {
 
 // "Mar 28"
 export function formatShortDate(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     month: 'short',
     day: 'numeric',
     timeZone: userTimezone,
@@ -115,7 +131,7 @@ export function formatShortDate(iso: string): string {
 
 // "Mar 28, 2:30 PM"
 export function formatDateTime(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
@@ -126,7 +142,7 @@ export function formatDateTime(iso: string): string {
 
 // "Mar 28, 2026"
 export function formatFullDate(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -166,7 +182,7 @@ export function formatDayLabel(iso: string): string {
   const now = new Date();
 
   // Convert both to the user's timezone for day comparison
-  const fmt = new Intl.DateTimeFormat('en-US', {
+  const fmt = formatter({
     year: 'numeric', month: '2-digit', day: '2-digit',
     timeZone: userTimezone,
   });
@@ -180,7 +196,7 @@ export function formatDayLabel(iso: string): string {
   const yesterdayStr = fmt.format(yesterday);
   if (dateStr === yesterdayStr) return 'Yesterday';
 
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     weekday: 'long',
     month: 'short',
     day: 'numeric',
@@ -190,7 +206,7 @@ export function formatDayLabel(iso: string): string {
 
 // "2:30 PM EDT" — with explicit timezone abbreviation
 export function formatTimeWithZone(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     hour: 'numeric',
     minute: '2-digit',
     timeZoneName: 'short',
@@ -207,7 +223,7 @@ export function formatTimeWithSenderZone(
   const viewerTime = formatTimeWithZone(iso);
   if (!senderTimezone || senderTimezone === userTimezone) return viewerTime;
 
-  const senderTime = new Intl.DateTimeFormat('en-US', {
+  const senderTime = formatter({
     hour: 'numeric',
     minute: '2-digit',
     timeZoneName: 'short',
@@ -219,7 +235,7 @@ export function formatTimeWithSenderZone(
 
 // Check if two ISO dates are the same calendar day in the user's timezone
 export function isSameDay(iso1: string, iso2: string): boolean {
-  const fmt = new Intl.DateTimeFormat('en-US', {
+  const fmt = formatter({
     year: 'numeric', month: '2-digit', day: '2-digit',
     timeZone: userTimezone,
   });
@@ -228,7 +244,7 @@ export function isSameDay(iso1: string, iso2: string): boolean {
 
 // Format a Date object as "h:mm AM/PM" in user timezone (for calendar events etc.)
 export function formatEventTime(iso: string): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     hour: 'numeric',
     minute: '2-digit',
     timeZone: userTimezone,
@@ -237,7 +253,7 @@ export function formatEventTime(iso: string): string {
 
 // "Monday, March 28, 2026" — for dashboard header
 export function formatFullDateLong(date: Date): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     weekday: 'long',
     month: 'long',
     day: 'numeric',
@@ -248,7 +264,7 @@ export function formatFullDateLong(date: Date): string {
 
 // "2:30 PM" — format current time for dashboard
 export function formatCurrentTime(): string {
-  return new Intl.DateTimeFormat('en-US', {
+  return formatter({
     hour: 'numeric',
     minute: '2-digit',
     timeZone: userTimezone,

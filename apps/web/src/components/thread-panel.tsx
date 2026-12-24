@@ -346,7 +346,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
   // A message's "…" menu: Save to Knowledge, as in the channel.
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -596,7 +596,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   }, []);
 
   // The server accepted a reply to this thread, also one sent before the thread was closed and opened again.
-  useEffect(() => outbox.listen(() => {}, (created) => applyLive({ type: 'new', message: created as Message })), [outbox, applyLive]);
+  useEffect(() => outbox.listen(() => {}, (created) => {
+    noteOwnMessage(created.id);
+    applyLive({ type: 'new', message: created as Message });
+  }), [outbox, applyLive, noteOwnMessage]);
 
   // Socket listeners
   useEffect(() => {

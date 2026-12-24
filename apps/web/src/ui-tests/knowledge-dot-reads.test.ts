@@ -27,6 +27,57 @@ test('each message is asked about once; one more message is one read about it', 
   assert.deepEqual(said, [['m1:p1']], 'and nothing is drawn for it when it has no page');
 });
 
+test('a message that just arrived is not asked about, and the next refresh includes it', async () => {
+  const { dots, reads, said } = harness();
+  dots.show(['a']);
+  await reads[0]!.answer([]);
+  dots.arrived('live');
+  dots.show(['a', 'live']);
+  dots.arrived('unseen');
+  assert.equal(reads.length, 1);
+  dots.refresh();
+  assert.deepEqual(reads[1]!.ids, ['a', 'live']);
+  await reads[1]!.answer([source('live', 'p1')]);
+  assert.deepEqual(said, [['live:p1']]);
+});
+
+test('messages read from the server are asked about, also together with one that just arrived', () => {
+  const { dots, reads } = harness();
+  dots.arrived('live');
+  dots.show(['old', 'live', 'older']);
+  assert.deepEqual(reads.map((read) => read.ids), [['old', 'older']]);
+});
+
+test('a notice that comes before its message has the message asked about', async () => {
+  const { dots, reads, said } = harness();
+  dots.notice('live');
+  dots.arrived('live');
+  dots.show(['live']);
+  assert.deepEqual(reads.map((read) => read.ids), [['live']]);
+  await reads[0]!.answer([source('live', 'p1')]);
+  assert.deepEqual(said, [['live:p1']]);
+});
+
+test('a message first shown long after it arrived is asked about, and an old notice is forgotten', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { dots, reads } = harness();
+  dots.arrived('reply');
+  dots.notice('late');
+  t.mock.timers.tick(31_000);
+  dots.arrived('late');
+  dots.show(['reply', 'late']);
+  assert.deepEqual(reads.map((read) => read.ids), [['reply']]);
+});
+
+test('a just arrived message that goes is forgotten', () => {
+  const { dots, reads } = harness();
+  dots.arrived('live');
+  dots.show(['a', 'live']);
+  dots.show(['a']);
+  dots.refresh();
+  assert.deepEqual(reads.map((read) => read.ids), [['a'], ['a']]);
+});
+
 test('answers are put together, whatever order they come in', async () => {
   const { dots, reads, said } = harness();
   dots.show(['a']);
