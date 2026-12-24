@@ -137,3 +137,30 @@ test('task rules: Copy beside the signing secret is 44 px high on a phone, and a
     assert.ok(copy >= least && copy <= most, `${copy} px`);
   }
 });
+
+const CHECK = {
+  own_export: false, columns: [{ name: 'Summary', field: 'title', example: 'A' }, { name: 'Colour', field: null, example: 'red' }], statuses: [], priorities: [], people: [], members: [],
+  dates: { order: null, ask: null }, missing: [], counts: { rows: 1, tasks: 1, subtasks: 0, assigned: 0, existing: 0, left_out: 0, new_labels: 0 }, preview: [], existing: [], problems: [], digest: 'd'.repeat(64),
+};
+const DAYS = Array.from({ length: 30 }, (_, i) => ({ date: new Date(Date.UTC(2026, 10, 24 + i)).toISOString().slice(0, 10), answers: 1, tokens_in: 100, tokens_out: 10 }));
+const AGENT = { id: 'a1', user_id: 'u1', program: 'claude', name: 'Claude (Ines)', slug: 'claude-ines', is_active: true, paused_by_admin: false, status: { state: 'setup_required', title: 'Not connected', detail: '' }, daily_action_count: 0, max_daily_actions: 50 };
+const FOLDS: Array<[string, string, object, string | RegExp]> = [
+  ['the ignored columns of a CSV', 'tasks', { 'POST /api/task-imports/check': CHECK, '/api/task-imports': { imports: [] } }, /^Ignored: Colour/],
+  ['how to get a zip of docs', 'documents', { '/api/drives': { drives: [] } }, 'How to get a zip of your docs'],
+  ['each day of Usage', 'usage', { '/api/usage': { resets_at: '2026-12-24T00:00:00Z', agents: [], defty: { timezone: 'UTC', days: DAYS, models: [{ model: 'm', answers: 30, tokens_in: 3000, tokens_out: 300 }] } } }, 'Each day as a table'],
+  ['starting your own agent', 'agents', { '/api/personal-agents': { enabled: true, can_connect: true, can_change_setting: false, programs: [{ id: 'claude', name: 'Claude' }], agents: [AGENT], mcp_url: `${ORIGIN}/mcp`, channel_url: `${ORIGIN}/channel` } }, /^(Setup steps|Start it again)/],
+];
+for (const [what, view, data, words] of FOLDS) {
+  test(`a line that folds out, ${what}: 44 px on a phone, 28 with a mouse`, async (t) => {
+    for (const [screen, tall] of [[PHONE, 44], [LAPTOP, 28]] as const) {
+      const page = await open(t, view, data, screen);
+      if (view === 'tasks') {
+        await page.locator('input[type=file]').setInputFiles({ name: 'tasks.csv', mimeType: 'text/csv', buffer: Buffer.from('Summary,Colour\nA,red') });
+        await page.getByRole('button', { name: 'Continue' }).click();
+      }
+      const line = page.locator('summary').filter({ hasText: words });
+      await line.waitFor();
+      assert.equal(await height(line), tall);
+    }
+  });
+}
