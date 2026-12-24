@@ -12,7 +12,8 @@ const PAGES = ['https://pages.test/1', 'https://pages.test/?a=1&b=2', 'http://ww
 const allowed = { pages: new Set(PAGES), ownHosts: ['deft.acorn.test'] };
 
 function strangers(answer: string): string[] {
-  const html = renderToStaticMarkup(<NativeMentionMarkdown chat linkifyTasks content={answer} />);
+  // Once with every picture as it is, once as the chat draws an answer: pictures of other sites as links.
+  const html = [false, true].map((own) => renderToStaticMarkup(<NativeMentionMarkdown chat linkifyTasks ownPicturesOnly={own} content={answer} />)).join('');
   return [...html.matchAll(/\s(?:href|src|srcset)="([^"]*)"/giu)].map((match) => decodeHtmlEntitiesOnce(match[1]!))
     .filter((address) => {
       if (address.startsWith('mailto:')) return false;

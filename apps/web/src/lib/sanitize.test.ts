@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import createDOMPurify from 'dompurify';
+import { onlyKnownAddresses } from '../../../api/src/lib/web-answer-links.js';
 import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
 import { decorateSpaceChatHtml, formatChatInline, linkifyChatTaskReferences } from './chat-links';
 import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
@@ -434,6 +435,43 @@ test('task previews replace outside images with readable text and keep local ima
     ['/logo.png', 'https://deft.example/page.png', '/local.png']);
   assert.equal(task.querySelectorAll('[srcset]').length, 0);
   assert.match(task.textContent ?? '', /Diagram.*Photo/);
+});
+
+// ── Pictures in an answer ───────────────────────────────────────────────
+
+const answer = (html: string) => sanitizeHtml(html, win, 'own-pictures');
+const pictureLink = (href: string, words: string) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${words}</a>`;
+
+test('in an answer a picture from another site is a link with its description, or with the name of the site', () => {
+  assert.equal(answer('<p>See <img src="https://pics.test/1.png?a=1&amp;b=2" alt=" a cat " title="x" class="y">.</p>'),
+    `<p>See ${pictureLink('https://pics.test/1.png?a=1&amp;b=2', '[Image] a cat')}.</p>`);
+  assert.equal(answer('<img src="http://www.pics.test:8080/1.png">'), pictureLink('http://www.pics.test:8080/1.png', '[Image] pics.test'));
+  const long = 'word '.repeat(400).trim();
+  assert.equal(answer(`<img src="https://pics.test/1.png" alt="${long}">`), pictureLink('https://pics.test/1.png', `[Image] ${long}`));
+  assert.equal(answer('<img src="https://pics.test/1.png" alt="<b onclick=x()>bold</b>">'), pictureLink('https://pics.test/1.png', '[Image] &lt;b onclick=x()&gt;bold&lt;/b&gt;'));
+});
+
+test('in an answer a picture inside a link leaves its words in that link', () => {
+  assert.equal(answer('<a href="https://pages.test/"><strong><img src="https://pics.test/1.png" alt="a cat"></strong> <img src="https://pics.test/2.png"></a>'),
+    pictureLink('https://pages.test/', '<strong>[Image] a cat</strong> [Image]'));
+});
+
+test('in an answer a picture whose address cannot be a link leaves its words', () => {
+  for (const address of ['//pics.test/1.png', 'data:image/png;base64,AAAA', 'javascript:alert(1)', 'ftp://pics.test/1.png', 'https://', 'https://[pics/1.png', 'https://pics.test\\1.png', '']) {
+    assert.equal(answer(`<img src="${address}" alt="a cat"> <img src="${address}">`), '[Image] a cat [Image]', address);
+  }
+  assert.equal(answer('<img alt="a cat">'), '[Image] a cat');
+});
+
+test('after a web search only a picture at an address that was found is a link in the answer', () => {
+  const left = onlyKnownAddresses('<p><img src="https://pages.test/1.png" alt="found"> <img src="https://pics.test/1.png" alt="not found"> <img src="//pics.test/2.png"></p>',
+    { pages: new Set(['https://pages.test/1.png']), ownHosts: ['deft.example'] });
+  assert.equal(answer(left), `<p>${pictureLink('https://pages.test/1.png', 'found')} not found pics.test</p>`);
+});
+
+test('in an answer a picture of this Deft is shown', () => {
+  const own = '<img src="/api/files/1.png" alt="ours"><img src="https://deft.example/api/files/2.png">';
+  assert.equal(answer(own), own);
 });
 
 test('without a window the sanitizer returns an empty string', () => {

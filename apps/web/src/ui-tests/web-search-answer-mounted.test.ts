@@ -1,7 +1,7 @@
 /**
  * What Defty wrote, in the real channel and the real thread in a browser: a
- * picture from another site is its description and asks no other site, both
- * show the same links to somebody who is not shown the sources, and the line
+ * picture from another site is a link to it and that site is asked only when
+ * the link is pressed, both show the same links to somebody who is not shown the sources, and the line
  * about a search is there without a model's name.
  */
 import assert from 'node:assert/strict';
@@ -29,6 +29,7 @@ const MESSAGES = [
   message('markdown', 'Defty', 'agent', 3, 'Markdown ![a cat](https://evil.test/1.png?d=secret) ![](//evil.test/2.png) ![r][r] ![ours](/api/files/ours.png)\n\n[r]: https://evil.test/3.png', { is_agent_reply: true }),
   message('html', 'Defty', 'agent', 4, '<p>Html <img src="https://evil.test/4.png" alt="a dog"> <img src="//evil.test/5.png"> <img src="/api/files/ours2.png" alt="ours"></p>', null),
   message('nameless', 'Defty', 'agent', 6, 'An answer.', { is_agent_reply: true, model: '', web_search: {} }),
+  message('linked', 'Defty', 'agent', 5, 'Inside [![a bird](https://evil.test/6.png)](https://pages.test/bird)', { is_agent_reply: true }),
   message('between', 'Nadia', 'human', 7, 'Thanks'),
   message('nameless2', 'Defty', 'agent', 8, 'Another answer.', { is_agent_reply: true, model: '', web_search: {} }),
 ];
@@ -94,10 +95,12 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 for (const surface of ['channel', 'thread'] as const) {
-  test(`${surface}: no picture of another site is asked for, and links and the line about the web are there for everybody`, async () => {
+  test(`${surface}: a picture of another site is a link and is asked for only when it is pressed, and links and the line about the web are there for everybody`, async () => {
     const page = await browser.newPage();
     const asked: string[] = [];
-    await page.route('**/*', (route: any) => {
+    // The whole context, so that the tab a link opens counts too.
+    const outsideAsked = () => asked.filter((url) => new URL(url).hostname !== '127.0.0.1' && !url.endsWith('/favicon.ico'));
+    await page.context().route('**/*', (route: any) => {
       asked.push(route.request().url());
       return new URL(route.request().url()).pathname === '/chat' ? route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }) : route.fulfill({ status: 404, body: '' });
     });
@@ -107,15 +110,33 @@ for (const surface of ['channel', 'thread'] as const) {
     await page.getByText('Another answer.').waitFor({ timeout: 15_000 });
     await page.waitForFunction(() => performance.getEntriesByType('resource').some((entry) => entry.name.includes('ours2.png')), undefined, { timeout: 5_000 });
 
-    assert.deepEqual(asked.filter((url) => new URL(url).hostname !== '127.0.0.1'), [], 'no other site is asked');
+    assert.deepEqual(outsideAsked(), [], 'no other site is asked');
     assert.ok(asked.some((url) => url.endsWith('/api/files/ours.png')), 'a picture of Deft stays');
     const text: string = await page.evaluate(() => document.body.innerText);
     assert.match(text, /Markdown \[Image\] a cat \[Image\] \[Image\] r/);
     assert.match(text, /Html \[Image\] a dog \[Image\]/);
-    const links: string[] = await page.evaluate(() => [...document.querySelectorAll('.message-content a')].map((link) => (link as HTMLAnchorElement).href));
-    assert.deepEqual(links.slice(0, 2), ['https://pages.test/tasks/tax', 'https://pages.test/docs']);
+    const links: string[][] = await page.evaluate(() => [...document.querySelectorAll('.message-content a')].map((link) => [(link as HTMLAnchorElement).href, link.textContent!, (link as HTMLAnchorElement).target, (link as HTMLAnchorElement).rel]));
+    const outside = (href: string, words: string) => [href, words, '_blank', 'noopener noreferrer'];
+    assert.deepEqual(links.slice(0, 2), [outside('https://pages.test/tasks/tax', 'the page'), outside('https://pages.test/docs', 'the other')]);
+    assert.deepEqual(links.slice(-4), [
+      outside('https://evil.test/1.png?d=secret', '[Image] a cat'), outside('https://evil.test/3.png', '[Image] r'),
+      outside('https://evil.test/4.png', '[Image] a dog'), outside('https://pages.test/bird', '[Image] a bird'),
+    ]);
     assert.match(text, /This answer used a web search\. Not every search worked\./);
     assert.equal(await page.locator('[data-web-search]').count(), 3, 'also under the two answers without a model’s name');
+
+    for (const [words, address] of [['[Image] a cat', 'https://evil.test/1.png?d=secret'], ['[Image] a dog', 'https://evil.test/4.png']] as const) {
+      const link = page.getByRole('link', { name: words });
+      await link.hover();
+      await link.focus();
+      assert.deepEqual(outsideAsked(), [], 'pointing at the link and focus on it ask nothing');
+      const [opened] = await Promise.all([page.context().waitForEvent('page'), page.keyboard.press('Enter')]);
+      await opened.waitForLoadState();
+      assert.equal(opened.url(), address);
+      assert.deepEqual(outsideAsked(), [address], 'one request, once the link is pressed');
+      await opened.close();
+      asked.length = 0;
+    }
     await page.close();
   });
 }
