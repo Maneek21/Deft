@@ -93,7 +93,7 @@ PY
     status=0
     # Which test runs and how far it is, while it runs; and an end before the job's own, so there are always results.
     touch "$OUT/results/ui.log"
-    tail -f "$OUT/results/ui.log" | grep --line-buffered -E "^Test Case|error: |    t = .*(Tap|Type|Wait|Open|Activate|Launch|Terminate|idle|Swipe|Press)" | cut -c1-220 &
+    tail -f "$OUT/results/ui.log" | grep --line-buffered -E "^Test Case|error: |notification not received|    t = .*(Tap|Type|Wait|Open|Activate|Launch|Terminate|idle|Swipe|Press)" | cut -c1-220 &
     # Its output goes nowhere: whatever holds a step's output open keeps the step from ending.
     (for _ in $(seq 360); do sleep 5; done; pkill -INT xcodebuild) > /dev/null 2>&1 < /dev/null &
     watchdog=$!

@@ -16,12 +16,13 @@
     pushState = await window.deftApp.call('push.state').catch((reason) => ({ error: reason?.code }));
   };
 
+  const taps = []; // Which of these buttons were really pressed.
   const button = (label, top, work) => {
     const element = document.createElement('button');
     element.textContent = label;
     element.style.cssText = `position:fixed;right:4px;top:${top}px;z-index:99999;font:12px sans-serif;padding:8px;`
       + 'background:#fff;color:#000;border:1px solid #000;border-radius:6px';
-    element.addEventListener('click', work);
+    element.addEventListener('click', () => { taps.push(label); work(); });
     document.body.appendChild(element);
     return element;
   };
@@ -30,8 +31,8 @@
   for (const name of ['beforeprint', 'afterprint']) addEventListener(name, () => printed.push(name));
   // One item, by the web app's own function for it.
   const printItem = async () => {
-    if (!window.printTestItem) await new Promise((done) => {
-      document.head.append(Object.assign(document.createElement('script'), { src: '/__test/print-item.js', onload: done }));
+    if (!window.printTestItem) await new Promise((done, failed) => {
+      document.head.append(Object.assign(document.createElement('script'), { src: '/__test/print-item.js', onload: done, onerror: () => failed(new Error('no print-item.js')) }));
     });
     window.printTestItem({ format: 'html', content: '<table><tr><th>Loaf</th><th>Price</th></tr><tr><td>Rye</td><td>4.50</td></tr></table>' }, 'Price list',
       [{ label: 'From', value: 'Example Bakery' }]);
@@ -51,7 +52,7 @@
     }),
     button('Test print', 340, () => window.print()),
     linkFrame(380),
-    button('Test print item', 430, () => void printItem()),
+    button('Test print item', 430, () => run(printItem)),
   ];
   // The person's own tap on a link in a frame.
   const linkFrame = (top) => {
@@ -93,7 +94,7 @@
       input.onchange = () => { chosen = { type: input.files[0]?.type, size: input.files[0]?.size }; };
       input.click();
     }),
-    button('Test print item', 540, () => void printItem()),
+    button('Test print item', 540, () => run(printItem)),
   ];
 
   let shown = [];
@@ -148,6 +149,7 @@
       composer: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
       push: pushState,
       printed,
+      taps,
       files,
       error,
       ...(window.deftApp?.platform === 'android' ? { chosen, loaded: performance.timeOrigin } : {}),

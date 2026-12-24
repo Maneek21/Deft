@@ -1,6 +1,7 @@
 import XCTest
 
-/// One person's way through the app against a real Deft (mobile/testing). The steps build on each other, in order.
+/// One person's way through the app against a real Deft (mobile/testing). The steps build on each other, in the order
+/// of their names; XCTest takes capitals and small letters for the same, so parts of a step are a, b and so on.
 final class JourneyTests: XCTestCase {
     private let app = XCUIApplication()
     private let phone = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -54,7 +55,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(frame["answer"] as? String, "refused")
     }
 
-    func test04TurnOnNotifications() {
+    func test04aTurnOnNotifications() {
         app.activate()
         find(app.webViews.buttons["Test bad key"]).tap()
         waitForPage("BAD_PARAMS") { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
@@ -114,7 +115,7 @@ final class JourneyTests: XCTestCase {
         picture("07-message-sent")
     }
 
-    func test06TapANotificationWithTheAppInTheBackground() {
+    func test06aTapANotificationWithTheAppInTheBackground() {
         let space = say("The oven is ready")
         XCUIDevice.shared.press(.home)
         let shown = find(notification("The oven is ready"), 20)
@@ -171,6 +172,7 @@ final class JourneyTests: XCTestCase {
     func test10AnotherSiteOpensInTheBrowser() {
         app.activate()
         openPage("/dashboard")
+        findOnPage("Nothing due today.") // Whoever leaves while it loads comes back to a page that asks to try again.
         find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
@@ -211,7 +213,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"), "the page stayed")
     }
 
-    func test13Print() {
+    func test13aPrint() {
         app.activate()
         openPage("/dashboard")
         findOnPage("Nothing due today.")
@@ -262,7 +264,8 @@ final class JourneyTests: XCTestCase {
         helper("/__test/offline", ["offline": false])
         app.buttons["Try again"].tap()
         waitForPage("the page it wanted") { self.path($0).hasPrefix("/inbox") }
-        XCTAssertFalse(app.staticTexts["Deft can’t be reached"].exists)
+        wait("the page instead of the message") { self.app.staticTexts["Deft can’t be reached"].exists ? nil : true }
+        findOnPage("The oven is ready")
     }
 
     func test16OfflineWithTheLargestText() {
@@ -314,7 +317,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertFalse(notification("On its way while signing out").waitForExistence(timeout: 12))
     }
 
-    func test18OnAgainAfterSigningIn() {
+    func test18aOnAgainAfterSigningIn() {
         app.activate()
         find(text(app, "Sign in to your workspace"), 30)
         signIn()
@@ -345,6 +348,7 @@ final class JourneyTests: XCTestCase {
 
     func test19ANewAddressClearsAll() {
         // The way a person finds it: hold the app's icon.
+        app.activate() // From the app, the home button leads to the page of icons where it is.
         XCUIDevice.shared.press(.home)
         let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
         for _ in 1...3 where !item.exists {
