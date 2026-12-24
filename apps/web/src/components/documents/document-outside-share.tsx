@@ -43,6 +43,8 @@ export function ShareDocumentOutsideDialog({ documentId, title, heading, scope, 
   const [made, setMade] = useState<{ url: string; expiresAt: string } | 'updated' | null>(null);
   const path = documentLinksPath(documentId);
   const leftOutId = useId();
+  // Never the preview, however soon it is there: the window would move down to it, past what was left out.
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -104,6 +106,7 @@ export function ShareDocumentOutsideDialog({ documentId, title, heading, scope, 
         ? 'This is the doc as it is now. It takes the place of the copy people with the link see. The address and the end stay the same.'
         : 'Anyone with the link can read this copy until it ends. Later changes to the doc don’t show in it.'}
       width={760}
+      initialFocusRef={cancelRef}
       footer={(
         <div className="flex flex-col gap-3">
           {note && <Callout tone={note.tone} urgent={note.tone === 'error'}>{note.text}</Callout>}
@@ -115,7 +118,7 @@ export function ShareDocumentOutsideDialog({ documentId, title, heading, scope, 
               </div>
             )}
             <div className="ml-auto flex gap-2">
-              <button type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
+              <button ref={cancelRef} type="button" className="deft-btn deft-btn-ghost" disabled={busy} onClick={onClose}>Cancel</button>
               <button type="button" className="deft-btn deft-btn-primary" disabled={busy || !copy} aria-busy={busy} onClick={() => { void finish(); }}>
                 {link ? (busy ? 'Updating…' : 'Update the copy') : (busy ? 'Making…' : 'Make link')}
               </button>

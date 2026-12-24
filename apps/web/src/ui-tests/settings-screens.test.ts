@@ -1442,8 +1442,9 @@ const ruleApi = (rules: object[]) => (method: string, at: string) => at === '/ap
   : at === '/api/projects' ? { body: [{ id: 'p1', name: 'Launch' }, { id: 'p2', name: 'Website' }] }
     : at === '/api/members' ? { body: [{ id: 'u1', name: 'Ada', email: 'ada@example.test' }] }
       : at.startsWith('/api/workflows') ? { body: {} } : undefined;
-const pickOption = (page: Awaited<ReturnType<typeof show>>, id: string, value: string) => {
-  const select = page.document.querySelector(`#${id}`) as any;
+/** The projects arrive after the form: a choice is there to pick only then. */
+const pickOption = async (page: Awaited<ReturnType<typeof show>>, id: string, value: string) => {
+  const select: any = await page.until(`the choice "${value}" of ${id}`, () => page.document.querySelector(`#${id} option[value="${value}"]`)?.closest('select'));
   select.value = value;
   select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
 };
@@ -1453,9 +1454,9 @@ test('task rules: a rule can start from a new task of one project', async () => 
   const page = await show(RULE_PAGE, { api: ruleApi([]) });
   await page.click('New task rule');
   fill(page, await page.until('the form', () => page.document.querySelector('#task-rule-name')), 'Welcome');
-  pickOption(page, 'task-rule-start', 'task.created');
+  await pickOption(page, 'task-rule-start', 'task.created');
   await page.until('no status is asked for', () => !page.document.querySelector('[aria-label="Status that starts the rule"]'));
-  pickOption(page, 'task-rule-project', 'p2');
+  await pickOption(page, 'task-rule-project', 'p2');
   page.all('input[type="checkbox"]')[0].click();
   fill(page, page.document.querySelector('input[placeholder="Comment text..."]'), 'Hello');
   await page.click('Create task rule');
@@ -1469,7 +1470,7 @@ test('task rules: editing one keeps what the form does not show', async () => {
   await page.until('what it does, in words', () => page.text().includes('When a task moves to Done in Launch: notify someone'));
   await page.click('Edit Ship on done');
   await page.until('its values', () => (page.document.querySelector('#task-rule-name') as any)?.value === 'Ship on done');
-  pickOption(page, 'task-rule-project', '');
+  await pickOption(page, 'task-rule-project', '');
   await page.click('Save task rule');
   await page.until('it is sent', () => written(page, 'PATCH').length === 1);
   assert.deepEqual(written(page, 'PATCH')[0], { name: 'Ship on done', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' },
@@ -1550,8 +1551,9 @@ test('task rules: the project of a rule that was deleted is shown as such, and a
   await page.click('Edit Ship on done');
   await page.until('its project', () => (page.document.querySelector('#task-rule-project') as any)?.value === 'p9');
   const options = () => [...page.document.querySelectorAll('#task-rule-project option')].map((one) => one.textContent);
+  await page.until('the other projects', () => options().length > 2);
   assert.deepEqual(options(), ['All projects', 'Old (deleted)', 'Launch', 'Website']);
-  pickOption(page, 'task-rule-project', 'p2');
+  await pickOption(page, 'task-rule-project', 'p2');
   await page.click('Save task rule');
   await page.until('it is sent', () => written(page, 'PATCH').length === 1);
   assert.equal((written(page, 'PATCH')[0] as any).project_id, 'p2');
