@@ -1,0 +1,160 @@
+name: Feature evidence
+# Photos and videos of new features, from the stories in scripts/feature-evidence/stories.
+# Runs for pull requests from a branch with "evidence" in its name, or by hand. It tests the commit that branch
+# starts from. Made-up people and data only; no secrets.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feature-evidence-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+env:
+  EVIDENCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  build:
+    name: Build the commit under test
+    if: github.event_name == 'workflow_dispatch' || (contains(github.head_ref, 'evidence') && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      zone: ${{ steps.plan.outputs.zone }}
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EVIDENCE_REF }}
+          # The commit under test is found by going back through the history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - id: plan
+        run: |
+          set -euo pipefail
+          node scripts/feature-evidence/plan.mjs | tee -a "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+        run: bash scripts/feature-evidence/build.sh "$COMMIT" "$RUNNER_TEMP/feature-evidence-work/app" "$RUNNER_TEMP/built.tgz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: feature-evidence-build
+          path: ${{ runner.temp }}/built.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  stories:
+    name: Stories ${{ matrix.group.number }} (${{ matrix.group.stories }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Let every group finish so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.build.outputs.groups) }}
+    services:
+      postgres:
+        # The same image as in ci.yml.
+        image: mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      COMMIT: ${{ needs.build.outputs.commit }}
+      FEATURE_EVIDENCE_ZONE: ${{ needs.build.outputs.zone }}
+      STORIES: ${{ matrix.group.stories }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EVIDENCE_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/download-artifact@v8
+        with:
+          name: feature-evidence-build
+          path: ${{ runner.temp }}/built
+      - name: Unpack the build
+        run: bash scripts/feature-evidence/build.sh "$COMMIT" "$RUNNER_TEMP/feature-evidence-work/app" "$RUNNER_TEMP/built/built.tgz"
+      - name: Install Chromium and ffmpeg
+        run: |
+          (cd "$RUNNER_TEMP/feature-evidence-work/app" && pnpm exec playwright install --with-deps chromium)
+          command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Run the stories
+        # Ends before the job does, so what was made is still uploaded.
+        timeout-minutes: 24
+        run: |
+          read -ra names <<< "$STORIES"
+          bash scripts/feature-evidence/run.sh --commit "$COMMIT" --out "$RUNNER_TEMP/pack" "${names[@]}"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: feature-evidence-part-${{ matrix.group.number }}
+          path: ${{ runner.temp }}/pack
+          retention-days: 3
+          if-no-files-found: warn
+
+  pack:
+    name: One pack
+    needs: [build, stories]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMMIT: ${{ needs.build.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EVIDENCE_REF }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: feature-evidence-part-*
+          path: ${{ runner.temp }}/pack
+          merge-multiple: true
+      - id: pack
+        name: Write the index page
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          node scripts/feature-evidence/pack.mjs --out "$RUNNER_TEMP/pack" --commit "$COMMIT"
+      - if: always()
+        run: head -c 60000 "$RUNNER_TEMP/pack/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: feature-evidence
+          path: ${{ runner.temp }}/pack
+          retention-days: 14
+      - name: Fail when a check failed
+        if: steps.pack.outcome != 'success' || needs.stories.result != 'success'
+        run: exit 1
