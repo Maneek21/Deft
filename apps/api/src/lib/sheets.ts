@@ -170,6 +170,8 @@ export async function readCurrentSheet(
 /** `expected_state` longer than this is not read (a fingerprint of a sheet at its size caps is far smaller). */
 export const SHEET_SORT_STATE_MAX_CHARS = 1_000_000;
 
+const SORT_INCOMPLETE_MESSAGE = 'Deft could not finish calculating this sheet, so nothing was sorted. Use fewer formulas or smaller ranges, then try again.';
+
 /**
  * Whether `ydoc` is exactly the sheet state a sorter's fingerprint names:
  * `expectedState` is base64 of `Y.encodeSnapshot(Y.snapshot(doc))` taken on
@@ -254,6 +256,8 @@ export async function sortSheetPermanently(i: {
         throw new DocumentRefusal(400, 'COLUMN_NOT_FOUND', 'Column not found');
       }
       const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      // The formulas a cut-off calculation did not reach have no value to sort by.
+      if (computed.incomplete) throw new DocumentRefusal(400, 'CALCULATION_INCOMPLETE', SORT_INCOMPLETE_MESSAGE);
       const pinnedCount = i.preserveHeaderRow === false
         ? 0
         : i.preserveHeaderRow === true

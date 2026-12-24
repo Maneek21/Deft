@@ -120,6 +120,8 @@ export class SheetEvaluator {
   private computed = new Map<string, ComputedCellValue>();
   /** Set if `loadSnapshot` exceeded its wall-clock deadline before indexing all formulas. */
   private loadTimedOut = false;
+  /** Set when a pass stopped at a limit; stays until everything is evaluated again. */
+  private incomplete: SheetComputedV1['incomplete'];
 
   constructor(snapshot?: SheetSnapshotV1, opts?: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'>) {
     if (snapshot) {
@@ -165,6 +167,7 @@ export class SheetEvaluator {
     this.scalars.clear();
     this.computed.clear();
     this.volatileCells.clear();
+    this.incomplete = undefined;
 
     const dirty = new Set<string>(Object.keys(this.cells));
     this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
@@ -267,6 +270,7 @@ export class SheetEvaluator {
       computedAt: now.toISOString(),
       hasVolatile: this.volatileCells.size > 0,
       values,
+      ...(this.incomplete ? { incomplete: this.incomplete } : {}),
     };
   }
 
@@ -582,6 +586,7 @@ export class SheetEvaluator {
     let steps = 0;
     let nextDeadlineCheck = 256;
     let budgetExceeded = this.loadTimedOut || (deadlineMs !== undefined && Date.now() > deadlineMs);
+    let stoppedBy: 'time' | 'steps' = 'time';
 
     const tick = (n = 1): void => {
       if (budgetExceeded) {
@@ -590,6 +595,7 @@ export class SheetEvaluator {
       steps += n;
       if (steps > maxSteps) {
         budgetExceeded = true;
+        stoppedBy = 'steps';
         throw new EvalLimitError(`Evaluation exceeded ${maxSteps} steps`);
       }
       if (deadlineMs !== undefined && (n === 0 || n >= 128 || steps >= nextDeadlineCheck)) {
@@ -837,6 +843,7 @@ export class SheetEvaluator {
 
     // Mark any remaining unevaluated cells in `dirty` (when budget/deadline hit) as #LIMIT!.
     if (budgetExceeded) {
+      if (dirty.size > 0) this.incomplete = stoppedBy;
       for (const key of dirty) {
         if (this.cells[key] === undefined) continue;
         if (!this.scalars.has(key)) {

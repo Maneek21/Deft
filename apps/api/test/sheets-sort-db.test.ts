@@ -20,6 +20,8 @@ import {
   a1ToCanonical,
   canonicalToA1,
   cellKey,
+  createEmptySnapshot,
+  evaluateSheet,
   SHEET_YDOC_KEYS,
   yDocToSnapshot,
   type CellRawValue,
@@ -29,6 +31,7 @@ import {
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
 import { collabStateForTest } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
+import { createDocument } from '../src/lib/documents.js';
 import { SHEET_SORT_STATE_MAX_CHARS } from '../src/lib/sheets.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
@@ -348,4 +351,41 @@ test('with no blank row everything below the header sorts, and an empty sorted c
     asha.destroy();
   }
   await collabStateForTest().unloadIdle(5000);
+});
+
+/** A sheet with a header and `rows` more rows: numbers in A, and in B what `formula` gives for each row (its id, and the ids of the first and last row). */
+function formulaSheet(rows: number, formula: (row: string, first: string, last: string, cols: string[], index: number) => string): SheetSnapshotV1 {
+  const sheet = createEmptySnapshot(rows + 1, 3);
+  for (let r = 1; r <= rows; r += 1) {
+    sheet.cells[cellKey(sheet.rows[r]!, sheet.cols[0]!)] = (r * 7_919) % 10_007;
+    sheet.cells[cellKey(sheet.rows[r]!, sheet.cols[1]!)] = formula(sheet.rows[r]!, sheet.rows[1]!, sheet.rows[rows]!, sheet.cols, r);
+  }
+  return sheet;
+}
+
+test('a sheet whose calculation can’t finish is not sorted; one with its own #LIMIT! cell is', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  const owned = { orgId: fx.orgId, userId: fx.people.member, driveId: fx.workspaceDriveId, kind: 'spreadsheet' as const };
+  // Every row adds up the whole column: more steps than one calculation has.
+  const heavy = formulaSheet(1_000, (row, first, last, [a]) => `=SUM(#{${first}:${a}}:#{${last}:${a}})+#{${row}:${a}}`);
+  assert.equal(evaluateSheet(heavy).incomplete, 'steps');
+  const doc = await createDocument({ ...owned, title: 'Too much', sheet: heavy });
+  const refused = await sort(fx.people.member, doc.id, { col_id: heavy.cols[1] });
+  assert.equal(refused.status, 400);
+  const body = (await refused.json()) as { code: string; error: string };
+  assert.equal(body.code, 'CALCULATION_INCOMPLETE');
+  assert.match(body.error, /nothing was sorted/);
+  const now = await readSheet(fx.people.member, doc.id);
+  assert.deepEqual(now.rows, heavy.rows, 'the rows are where they were');
+  assert.equal(now.revision, 0, 'nothing was stored');
+
+  // One formula over a range that is too large gives #LIMIT! by itself: the others have their values.
+  const own = createEmptySnapshot(5_000, 12);
+  [3, null, 1, 2].forEach((value, index) => {
+    own.cells[cellKey(own.rows[index + 1]!, own.cols[0]!)] = value ?? `=SUM(#{!${own.rows[0]}:!${own.cols[1]}}:#{!${own.rows[4_999]}:!${own.cols[11]}})`;
+  });
+  const small = await createDocument({ ...owned, title: 'One large range', sheet: own });
+  const sorted = await sort(fx.people.member, small.id, { col_id: own.cols[0] });
+  assert.equal(sorted.status, 200);
+  assert.deepEqual((await readSheet(fx.people.member, small.id)).column('A', 2, 5), [1, 2, 3, '#LIMIT!']);
 });
