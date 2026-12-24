@@ -25,7 +25,7 @@ dc stop deft
 dc exec -T postgres pg_dump -U postgres --clean --if-exists --no-owner --no-privileges deft \
   | gzip -9 > "$RECOVERY/database.sql.gz"
 docker run --rm -v "$uploads_volume:/source:ro" -v "$RECOVERY:/backup" alpine:3.22 \
-  tar -C /source -czf /backup/uploads.tar.gz .
+  tar -C /source -cf /backup/uploads.tar .
 if [ "$legacy_uploads" = present ]; then
   mkdir "$RECOVERY/legacy-container-uploads"
   docker cp "$container_id:/app/apps/api/uploads/." "$RECOVERY/legacy-container-uploads/"
