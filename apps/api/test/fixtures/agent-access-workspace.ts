@@ -57,12 +57,13 @@ export async function createAgentAccessWorkspace(label: string) {
   }
 
   const projectId = randomUUID();
-  let taskNumber = 0;
+  let projectMade = false;
   async function task(createdBy: string, options: { assigneeId?: string; visibleTo?: string[] } = {}) {
-    if (taskNumber === 0) await run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${projectId}, ${orgId}, 'Shop', 'SHOP')`);
+    if (!projectMade) await run(sql`INSERT INTO projects (id, org_id, name, prefix) VALUES (${projectId}, ${orgId}, 'Shop', 'SHOP')`);
+    projectMade = true;
     const id = randomUUID();
     await run(sql`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, metadata)
-      VALUES (${id}, ${orgId}, ${projectId}, ${taskNumber += 1}, 'Pick a name', ${createdBy}, ${options.assigneeId ?? null},
+      VALUES (${id}, ${orgId}, ${projectId}, (SELECT coalesce(max(number), 0) + 1 FROM tasks WHERE project_id = ${projectId}), 'Pick a name', ${createdBy}, ${options.assigneeId ?? null},
         ${JSON.stringify(options.visibleTo ? { visibility: 'restricted', visible_user_ids: options.visibleTo } : {})}::jsonb)`);
     return id;
   }
