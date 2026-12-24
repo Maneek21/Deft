@@ -546,9 +546,10 @@ final class JourneyTests: XCTestCase {
     private func connect(_ address: String) {
         let field = app.textFields["address"]
         find(field).tap()
-        if let old = field.value as? String, !old.isEmpty, old != "name.deft.ing" {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
-        }
+        // Not by deleting: a tap puts the cursor where it lands, also in the middle of a long address.
+        let clear = field.buttons.firstMatch
+        if clear.exists { clear.tap() }
+        XCTAssertTrue(["", "name.deft.ing", nil].contains(field.value as? String), "left in the field: \(String(describing: field.value))")
         field.typeText(address + "\n")
     }
 
