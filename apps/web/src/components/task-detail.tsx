@@ -8,6 +8,8 @@ import { useState, useEffect, useCallback, useMemo, useReducer, useRef, useSyncE
 import { flushSync } from 'react-dom';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
+import useSWR from 'swr';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
@@ -283,6 +285,9 @@ type AgentEmployee = {
   last_mcp_call_at?: string | null;
   pending_action_count?: number;
 };
+
+type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
+const NO_MEMBERS: Member[] = [];
 
 type Props = {
   taskId: string;
@@ -1000,7 +1005,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     commentEditor?.view.focus();
     commentEditor?.view.dom.scrollIntoView({ block: 'nearest' });
   };
-  const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
+  // The list the app around this panel reads too, so it is asked for once.
+  const { data: members = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
@@ -1540,15 +1546,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       loadDependencies();
     } else await tellIfProjectDeleted(res);
   };
-
-  // Load members
-  useEffect(() => {
-    async function load() {
-      const res = await api.get('/api/members');
-      if (res.ok) setMembers(await res.json());
-    }
-    load();
-  }, []);
 
   // Load agent employees. The plain list does not say what waits for approval; the side menu's does.
   useEffect(() => {

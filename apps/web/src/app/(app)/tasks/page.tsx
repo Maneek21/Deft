@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { api, isSameWebSession } from '@/lib/api';
 import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
@@ -127,6 +129,9 @@ type Project = {
   /** False where a guest sees the project only through a task (the API refuses a new one). */
   can_add_tasks?: boolean;
 };
+
+type Member = { id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null };
+const NO_MEMBERS: Member[] = [];
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
@@ -342,7 +347,8 @@ export default function TasksPage() {
     danger?: boolean;
     success: string;
   } | null>(null);
-  const [orgMembers, setOrgMembers] = useState<{ id: string; name: string; avatar_url: string | null; kind?: string | null; agent_can_invoke?: boolean; agent_ask_for_access?: string | null }[]>([]);
+  // The list the app around this page reads too, so it is asked for once.
+  const { data: orgMembers = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
   const [orgLabels, setOrgLabels] = useState<{ id: string; name: string; color: string }[]>([]);
   const toast = useToast();
   const [velocity, setVelocity] = useState<{ average: number } | null>(null);
@@ -751,18 +757,6 @@ export default function TasksPage() {
       socket.off('task:deleted', onDeleted);
     };
   }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
-
-  // Load org members for assignee dropdown in bulk actions
-  useEffect(() => {
-    if (!user) return;
-    api.get('/api/members').then(async (res) => {
-      if (res.ok) {
-        const data = await res.json();
-        const list = data.members || data || [];
-        setOrgMembers(list);
-      }
-    });
-  }, [user]);
 
   const readLabels = useCallback(async () => {
     const res = await api.get('/api/tasks/labels');
