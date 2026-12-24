@@ -369,6 +369,18 @@ test('a removal that is refused is said, the guest stays, and the focus is on th
   await page.until('the focus is back', () => page.focused() === 'Remove Ben Ito from #general');
 });
 
+test('Cancel closes the question, nobody is removed, and the focus is back on the button', async (t) => {
+  const page = await people(t);
+  (await page.until('the button', () => page.button('Remove Ben Ito from #general'))).focus();
+  await page.click('Remove Ben Ito from #general');
+  await page.until('the focus is in the question', () => page.document.activeElement?.closest('[role="dialog"], [role="alertdialog"]'));
+  await page.click('Cancel');
+  await page.until('the question is gone', () => !page.document.querySelector('[role="dialog"], [role="alertdialog"]'));
+  await page.until('the focus is back', () => page.focused() === 'Remove Ben Ito from #general');
+  assert.deepEqual(page.saves(), []);
+  assert.match(page.text(), /3 guests can read #general/);
+});
+
 test('a refusal is said, and nothing looks done', async (t) => {
   const page = await people(t, { refuse: true });
   await page.click('Keep all');

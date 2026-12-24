@@ -3,7 +3,9 @@
  * default space by themselves, so owners and admins decide once about each one
  * who is there: take them out with the room's own route, or keep them. Whoever
  * made the room takes people out of it; when the workspace no longer has that
- * person, its owners may take guests out (ownerMayRemoveGuest).
+ * person, its owners may take guests out (ownerMayRemoveGuest). Only people
+ * count, as makers, as guests and as those who decide: not agents or system
+ * accounts.
  *
  * The decision is an entry in the workspace's audit log, which is never
  * deleted: who kept whom, in which room, as ids. Being added to the room by an
@@ -41,20 +43,22 @@ async function generalRoom(reader: Reader, orgId: string) {
   return room ?? null;
 }
 
-/** Whoever made the room, while they are an active member of the workspace. */
+/** The person who made the room, while they are an active member of the workspace. */
 async function roomMaker(reader: Reader, orgId: string, room: { created_by: string | null }) {
   if (!room.created_by) return null;
   const [maker] = await reader.select({ id: users.id, name: users.name })
     .from(users)
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true)))
-    .where(eq(users.id, room.created_by))
+    .where(and(eq(users.id, room.created_by), eq(users.kind, 'human')))
     .limit(1);
   return maker ?? null;
 }
 
+/** Whether this is a person with one of these roles in the workspace. */
 async function hasRole(reader: Reader, orgId: string, userId: string, roles: Array<'owner' | 'admin' | 'member' | 'guest'>): Promise<boolean> {
   const [member] = await reader.select({ id: orgMembers.id }).from(orgMembers)
-    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), inArray(orgMembers.role, roles)))
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true), inArray(orgMembers.role, roles), eq(users.kind, 'human')))
     .limit(1);
   return !!member;
 }
@@ -101,7 +105,7 @@ export async function generalGuestsFor(orgId: string, viewerId: string) {
   return { room: { id: room.id, name: room.name }, guests, can_remove: canRemove, remover_name: canRemove ? null : maker?.name ?? null };
 }
 
-/** An owner takes a guest out of the general room while nobody who made it is an active member. */
+/** An owner takes a guest out of the general room while the person who made it is not an active member. */
 export async function ownerMayRemoveGuest(reader: Reader, input: { orgId: string; actorId: string; roomId: string; userId: string }): Promise<boolean> {
   const room = await generalRoom(reader, input.orgId);
   return room?.id === input.roomId

@@ -30,6 +30,7 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
   const { memberRoutes } = await import('../src/routes/members.js');
   const { spaceRoutes } = await import('../src/routes/spaces.js');
   const { notifyOwnersOfGeneralGuests } = await import('../src/lib/general-guests.js');
+  const { lockRoomAccessChange } = await import('../src/lib/room-access-lock.js');
   t.after(() => closeDb());
 
   const workspace = async () => {
@@ -234,6 +235,81 @@ test('guests in the general room', { skip: !databaseUrl && 'needs DEFT_TEST_DATA
     await org.seat(ana);
     await notifyOwnersOfGeneralGuests();
     assert.deepEqual([(await notices(org)).map((row) => row.title), (await read(org, org.ownerId)).json.room.name], [['1 guest can read #general'], 'general']);
+  });
+
+  await t.test('a room made by an agent or a system account is the owners\' to look after', async () => {
+    for (const kind of ['agent', 'system'] as const) {
+      const org = await workspace();
+      const maker = await org.person('Room Maker', 'admin');
+      await db.update(users).set({ kind }).where(eq(users.id, maker));
+      await db.update(spaces).set({ created_by: maker }).where(eq(spaces.id, org.generalId));
+      const ana = await org.guest('Ana Guest');
+      const [owner, admin] = [await read(org, org.ownerId), await read(org, org.adminId)];
+      assert.deepEqual([owner.json.can_remove, owner.json.remover_name, admin.json.can_remove, admin.json.remover_name], [true, null, false, null], kind);
+      const path = `/api/spaces/${org.generalId}/members/${ana}`;
+      assert.equal((await ask(org, org.adminId, 'DELETE', path)).status, 403, kind);
+      assert.equal((await ask(org, org.ownerId, 'DELETE', path)).status, 200, kind);
+    }
+  });
+
+  await t.test('a guest an agent adds is still to be decided on', async () => {
+    const org = await workspace();
+    const helper = await org.person('Helper', 'member');
+    await db.update(users).set({ kind: 'agent' }).where(eq(users.id, helper));
+    await org.seat(helper);
+    const asked = await org.person('Asked In', 'guest');
+    assert.equal((await ask(org, helper, 'POST', `/api/spaces/${org.generalId}/members`, { user_id: asked })).status, 201);
+    assert.deepEqual(await names(org), ['Asked In']);
+  });
+
+  await t.test('an agent with the role guest is not a guest here', async () => {
+    const org = await workspace();
+    const helper = await org.guest('Helper');
+    await db.update(users).set({ kind: 'agent' }).where(eq(users.id, helper));
+    await db.update(spaces).set({ created_by: null }).where(eq(spaces.id, org.generalId));
+    assert.deepEqual(await names(org), []);
+    const answer = await ask(org, org.ownerId, 'DELETE', `/api/spaces/${org.generalId}/members/${helper}`);
+    assert.deepEqual([answer.status, answer.json.code], [403, 'FORBIDDEN']);
+    assert.equal((await db.select().from(spaceMembers).where(and(eq(spaceMembers.space_id, org.generalId), eq(spaceMembers.user_id, helper)))).length, 1);
+  });
+
+  await t.test('a refused caller is answered at once, and a hidden room as one that does not exist', async () => {
+    const org = await workspace();
+    const second = await org.person('Omar Owner', 'owner');
+    await org.seat(second);
+    const ana = await org.guest('Ana Guest');
+    const hidden = randomUUID();
+    await db.insert(spaces).values({ id: hidden, org_id: org.orgId, name: 'quiet room', type: 'private', created_by: org.ownerId });
+    await org.seat(ana, hidden);
+    const remove = (actor: string, roomId = org.generalId, target = ana) => ask(org, actor, 'DELETE', `/api/spaces/${roomId}/members/${target}`);
+    await db.transaction(async (tx) => {
+      await lockRoomAccessChange(tx, org.orgId, ana);
+      for (const actor of [org.adminId, org.memberId, second]) {
+        const answer = await inTime(remove(actor));
+        assert.deepEqual([answer?.status, answer?.json.code], [403, 'FORBIDDEN'], 'it does not wait for the lock');
+      }
+      const [unseen, missing] = [await inTime(remove(second, hidden)), await inTime(remove(second, randomUUID()))];
+      assert.equal(unseen?.status, 403);
+      assert.deepEqual(unseen, missing);
+    });
+  });
+
+  await t.test('an owner whose role changes while the removal waits is refused', async () => {
+    const org = await workspace();
+    const second = await org.person('Omar Owner', 'owner');
+    await org.seat(second);
+    const ana = await org.guest('Ana Guest');
+    await db.update(spaces).set({ created_by: null }).where(eq(spaces.id, org.generalId));
+    const removal = await db.transaction(async (tx) => {
+      await lockRoomAccessChange(tx, org.orgId, ana);
+      const answer = ask(org, second, 'DELETE', `/api/spaces/${org.generalId}/members/${ana}`);
+      assert.equal(await Promise.race([answer, new Promise((resolve) => { setTimeout(resolve, 1_000, 'waits'); })]), 'waits');
+      await tx.update(orgMembers).set({ role: 'member' }).where(and(eq(orgMembers.org_id, org.orgId), eq(orgMembers.user_id, second)));
+      return { answer };
+    });
+    const { status, json } = await removal.answer;
+    assert.deepEqual([status, json.code], [403, 'FORBIDDEN']);
+    assert.deepEqual(await names(org), ['Ana Guest']);
   });
 
   await t.test('a notice that cannot be passed on does not stop the others', async () => {
