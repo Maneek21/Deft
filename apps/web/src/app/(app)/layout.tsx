@@ -72,6 +72,7 @@ import {
   rememberRecent,
   type NotificationToast,
 } from '@/lib/notification-toast';
+import { ShownReceipts } from '@/lib/shown-receipts';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
 import { ScreenEntranceContext, useAnnounceScreen, useScreenEntrance } from '@/lib/motion';
@@ -154,6 +155,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const topLevelMessageIds = useRef<Set<string>>(new Set());
   // Notifications already shown here: the same event again (a reconnect) does not bring a closed card back.
   const toastedIds = useRef<Set<string>>(new Set());
+  const shownReceipts = useMemo(() => new ShownReceipts(), []);
+  // A page that is hidden or closed sends what waits at once. When another person signs in it is forgotten (flush).
+  useEffect(() => {
+    const leave = () => shownReceipts.flush();
+    const onVisibility = () => { if (document.visibilityState === 'hidden') leave(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', leave);
+      leave();
+    };
+  }, [shownReceipts, user?.id]);
   const doNotDisturbRef = useRef(false);
   useEffect(() => { doNotDisturbRef.current = isDoNotDisturbStatus(user?.status_text); }, [user?.status_text]);
   useEffect(() => {
@@ -392,7 +406,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setNotificationToasts((stack) => addNotificationToast(stack, toast));
       // Seen in a tab the person is at: its browser alert, still waiting, is not sent as well (api lib/web-push.ts shownInApp).
       if (document.visibilityState === 'visible' && document.hasFocus()) {
-        void api.post(`/api/notifications/${encodeURIComponent(toast.id)}/shown`).catch(() => {});
+        shownReceipts.add(toast.id);
       }
     };
     socket.on('notification:new', handleNotification);
@@ -449,7 +463,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread]);
+  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, shownReceipts]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
