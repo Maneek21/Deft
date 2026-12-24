@@ -115,7 +115,7 @@ export default function ProjectsRecoveryPage() {
                 </div>
                 <p className="text-[12px] mt-0.5" style={{ color: 'var(--muted)' }}>
                   {p.deleted_at ? deletedNote(p.deleted_at) : 'Archived'}
-                  {!managesProject(user, p.lead_id) && '. An owner, an admin or the project lead can restore it.'}
+                  {!managesProject(user, p.lead_id) && '. An owner, an admin or a project lead who is not a guest can restore it.'}
                 </p>
               </div>
               {managesProject(user, p.lead_id) && (

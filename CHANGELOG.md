@@ -10,8 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in the box to try again.
-- **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place.
+- **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you leave the page, and a notice says how it ended.
+- **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
 - **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
 
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)

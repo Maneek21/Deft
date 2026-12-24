@@ -36,6 +36,9 @@ const PLACES = `(() => { const frame = ${SERVER}; const answer = (method, bare, 
   if (bare === '/api/projects/recently-deleted') return { body: data.projects.filter((p) => p.is_deleted) };
   const task = /^\\/api\\/projects\\/([^/]+)\\/tasks$/.exec(bare);
   if (task && method === 'POST') {
+    // One answer for each time the line is asked for, before the usual ones.
+    const given = data.answers && data.answers[body.title] && data.answers[body.title].shift();
+    if (given) return given;
     const answer = data.failTitles && data.failTitles.includes(body.title) ? { status: 500, body: { error: 'Failed to create task', code: 'INTERNAL_ERROR' } } : { status: 201, body: { id: 't' + log.length } };
     return data.slow ? new Promise((resolve) => setTimeout(() => resolve(answer), data.slow)) : answer;
   }
@@ -44,8 +47,11 @@ const PLACES = `(() => { const frame = ${SERVER}; const answer = (method, bare, 
   if (row && method === 'PATCH') { Object.assign(row, body); return { body: { ...row } }; }
   if (row && method === 'DELETE') { Object.assign(row, { is_deleted: true, deleted_at: new Date().toISOString() }); return { status: 204, body: null }; }
   if (row && one[2]) { row.is_deleted = false; return { body: { ...row } }; }
-  if (bare === '/api/drives') return { body: { drives: data.drives, notes_move_pending: false } };
-  if (bare === '/api/drive-files/capabilities') return { body: { files_enabled: false, max_file_bytes: 1 } };
+  if (bare === '/api/drives') return data.neverLists ? new Promise(() => {}) : { body: { drives: data.drives, notes_move_pending: false } };
+  if (bare === '/api/drive-files/capabilities') return { body: { files_enabled: Boolean(data.home), max_file_bytes: 1 } };
+  const home = data.home && /^\\/api\\/(documents|drive-files)\\/(favorites|recent)$/.exec(bare);
+  // Once something is deleted these are never answered again: what goes, goes without them.
+  if (home) return log.length ? new Promise(() => {}) : { body: { [home[1] === 'documents' ? 'documents' : 'files']: data.home[home[1]] } };
   const place = /^\\/api\\/drives\\/([^/]+)(\\/[a-z]+)?$/.exec(bare);
   if (place) {
     const it = data.drives.find((d) => d.id === place[1]);
@@ -65,13 +71,14 @@ const scripts: Record<string, string> = {};
 let browser: any;
 before(async () => {
   css = await appStyles(['src/app/(app)/layout.tsx', 'src/app/(app)/tasks', 'src/app/(app)/drive', 'src/app/(app)/settings/projects', 'src/components']);
-  [scripts.tasks, scripts.drive, scripts.recovery] = await Promise.all(['(app)/tasks/page.tsx', '(app)/drive/[driveId]/page.tsx', '(app)/settings/projects/page.tsx'].map((page) => frameScript(page)));
+  [scripts.tasks, scripts.drive, scripts.recovery, scripts.home, scripts.favorites] = await Promise.all(
+    ['../../test/mounted/tasks-and-elsewhere.tsx', '(app)/drive/[driveId]/page.tsx', '(app)/settings/projects/page.tsx', '(app)/drive/page.tsx', '(app)/drive/favorites/page.tsx'].map((page) => frameScript(page)));
   browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 });
 after(async () => { await browser?.close(); });
 
 type Options = { role?: string; phone?: boolean; dark?: boolean; data?: Record<string, unknown> };
-async function open(t: any, screen: 'tasks' | 'drive' | 'recovery', at: string, { role = 'admin', phone = false, dark = false, data = {} }: Options = {}) {
+async function open(t: any, screen: 'tasks' | 'drive' | 'recovery' | 'home' | 'favorites', at: string, { role = 'admin', phone = false, dark = false, data = {} }: Options = {}) {
   const session = await browser.newContext({ reducedMotion: 'reduce', viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: phone, isMobile: phone });
   t.after(() => session.close());
   await session.addInitScript('globalThis.__name = (value) => value;');
@@ -91,6 +98,7 @@ async function open(t: any, screen: 'tasks' | 'drive' | 'recovery', at: string, 
   }, { spaces: SPACES, people: [...PEOPLE, { id: 'u-lead', name: 'Lea Lead', kind: 'human', avatar_url: null }], projects: PROJECTS, drives: DRIVES, role, token: TOKEN, ...data });
   await page.evaluate(`window.__deftApiOverride = ${PLACES}`);
   await page.addScriptTag({ content: scripts[screen] });
+  await page.evaluate((token: string) => localStorage.setItem('deft-access-token', token), TOKEN);
   return { page, errors };
 }
 const writes = (page: any): Promise<any[]> => page.evaluate(() => ((window as any).__deftWrites ?? []).filter((w: any) => /^\/api\/(projects|drives)/.test(w.bare)));
@@ -118,7 +126,9 @@ test('sixty pasted lines are sixty tasks in the order of the list, and the windo
 test('more than 200 lines: the window says how many are too many and creates nothing until they fit', async (t) => {
   const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board');
   await paste(page, lines(212).join('\n'));
-  await page.getByText('212 lines are 12 too many. You can create up to 200 tasks at once.').waitFor();
+  await page.getByText('12 lines over the limit of 200 tasks.').waitFor();
+  await page.getByLabel('Task titles, one on each line').fill(lines(201).join('\n'));
+  await page.getByText('1 line over the limit of 200 tasks.').waitFor();
   const create = dialog(page, 'Paste task titles').getByRole('button', { name: /^Create/ });
   assert.equal(await create.isDisabled(), true);
   await page.getByLabel('Task titles, one on each line').fill(lines(200).join('\n'));
@@ -130,7 +140,7 @@ test('lines that fail stay in the box, and a second press makes only those', asy
   const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { failTitles: ['Line 2', 'Line 4'] } });
   await paste(page, lines(5).join('\n'));
   await page.getByRole('button', { name: 'Create 5' }).click();
-  await page.getByText('3 of 5 tasks created. The lines still in the box were not: press Create to try them again.').waitFor();
+  await page.getByText('3 of 5 tasks created. Failed to create task. The remaining lines were not created. Press Create to try again.').waitFor();
   const text = page.getByLabel('Task titles, one on each line');
   assert.equal(await text.inputValue(), 'Line 2\nLine 4');
   await page.evaluate(() => { (window as any).__deftTestData.failTitles = []; });
@@ -139,6 +149,149 @@ test('lines that fail stay in the box, and a second press makes only those', asy
   const sent = await writes(page);
   assert.deepEqual(sent.map((w) => w.body.title), [...lines(5), 'Line 2', 'Line 4']);
   assert.deepEqual([sent[5].key, sent[6].key], [sent[1].key, sent[3].key]);
+});
+
+const box = (page: any) => page.getByLabel('Task titles, one on each line');
+const create = (page: any) => dialog(page, 'Paste task titles').getByRole('button', { name: /^Create/ });
+const titlesSent = async (page: any) => (await writes(page)).map((w) => w.body.title);
+const go = (page: any, to: string) => page.evaluate((at: string) => (window as any).__deftRouter.push(at), to);
+const refusal = (status: number, error: string, headers = {}) => ({ status, body: { error, code: 'NO' }, headers });
+const sentSoFar = (page: any, count: number) => page.waitForFunction((n: number) => ((window as any).__deftWrites ?? []).length >= n, count);
+
+test('one pasted line is one task', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board');
+  await paste(page, '  Call the printer \n\n');
+  await dialog(page, 'Paste task titles').getByText('1 task', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Create 1', exact: true }).click();
+  await page.getByText('1 task created', { exact: true }).waitFor();
+  assert.deepEqual(await titlesSent(page), ['Call the printer']);
+});
+test('a short limit is waited out and the rest goes on by itself; a long one stops and says when', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 2': [refusal(429, 'Too many requests.', { 'Retry-After': '2' })] } } });
+  await paste(page, lines(3).join('\n'));
+  await create(page).click();
+  await dialog(page, 'Paste task titles').getByText(/^Too many requests\. Goes on in [12] s\.$/).waitFor();
+  await page.getByText('3 tasks created').waitFor();
+  const sent = await writes(page);
+  assert.deepEqual(sent.map((w) => w.body.title), ['Line 1', 'Line 2', 'Line 2', 'Line 3']);
+  assert.equal(sent[1].key, sent[2].key);
+  await page.evaluate((answer: any) => { (window as any).__deftTestData.answers = { 'Line 2': [answer] }; }, refusal(429, 'Too many requests.', { 'Retry-After': '290' }));
+  await paste(page, lines(3).join('\n'));
+  await create(page).click();
+  const said = dialog(page, 'Paste task titles').getByRole('alert');
+  await said.waitFor();
+  assert.equal(await said.innerText(), '1 of 3 tasks created. Too many requests. The remaining lines were not created. Try again in about 5 minutes.');
+  assert.equal(await box(page).inputValue(), 'Line 2\nLine 3');
+});
+test('a refusal is said in the server’s words, and the lines after it are not sent', async (t) => {
+  for (const answer of [refusal(403, 'Guests cannot add tasks to this project'), refusal(404, 'Project not found')]) {
+    const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: { 'Line 2': [answer] }, refused: answer.status === 404 ? { 'GET /api/projects/p1': answer } : {} } });
+    await paste(page, lines(4).join('\n'));
+    await create(page).click();
+    const said = dialog(page, 'Paste task titles').getByRole('alert');
+    await said.waitFor();
+    assert.equal(await said.innerText(), `1 of 4 tasks created. ${answer.body.error}. The remaining lines were not created.`);
+    assert.deepEqual(await titlesSent(page), ['Line 1', 'Line 2']);
+    assert.equal(await box(page).inputValue(), 'Line 2\nLine 3\nLine 4');
+  }
+});
+test('a line whose task was deleted since does not stop the lines after it', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { answers: {
+    'Line 1': [refusal(500, 'Failed to create task'), refusal(404, 'The previously created resource is no longer available')], 'Line 2': [refusal(500, 'Failed to create task')],
+  } } });
+  await paste(page, lines(2).join('\n'));
+  await create(page).click();
+  await page.getByText('0 of 2 tasks created.', { exact: false }).waitFor();
+  await create(page).click();
+  await page.getByText('1 of 2 tasks created. The previously created resource is no longer available. The remaining lines were not created. Press Create to try again.').waitFor();
+  assert.equal(await box(page).inputValue(), 'Line 1');
+  await create(page).click();
+  await gone(dialog(page, 'Paste task titles'));
+  const sent = await writes(page);
+  assert.deepEqual(sent.map((w) => w.body.title), ['Line 1', 'Line 2', 'Line 1', 'Line 2', 'Line 1']);
+  assert.equal(sent[0].key, sent[2].key);
+  assert.notEqual(sent[2].key, sent[4].key);
+});
+test('leaving the page: the rest is still made, and a notice says how many were made and how many were not', async (t) => {
+  const { page, errors } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 40, failTitles: ['Line 9'] } });
+  await paste(page, lines(12).join('\n'));
+  await create(page).click();
+  await sentSoFar(page, 2);
+  await go(page, '/drive');
+  await page.getByRole('heading', { name: 'Another page' }).waitFor();
+  await page.getByText('11 of 12 tasks created in Harbor Fest, 1 was not. Failed to create task. The remaining line is kept in the project’s Paste tasks window.').waitFor();
+  assert.deepEqual(await titlesSent(page), lines(12));
+  await go(page, '/tasks?project=p1&view=board');
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 9');
+  await page.evaluate(() => { Object.assign((window as any).__deftTestData, { failTitles: [], slow: 500 }); });
+  await create(page).click();
+  await sentSoFar(page, 13);
+  await go(page, '/drive');
+  await page.getByText('1 task created in Harbor Fest').waitFor();
+  const sent = await writes(page);
+  assert.equal(sent[12].key, sent[8].key);
+  assert.deepEqual(errors, []);
+});
+test('another project’s window has its own lines, also while the first one’s are being made', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 60, failTitles: ['Line 1'] } });
+  await paste(page, lines(8).join('\n'));
+  await create(page).click();
+  await sentSoFar(page, 2);
+  await go(page, '/tasks?project=p2&view=board');
+  await page.locator('h1').getByRole('button', { name: 'Print shop' }).waitFor();
+  await gone(dialog(page, 'Paste task titles'));
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), '');
+  await page.getByText('7 of 8 tasks created in Harbor Fest, 1 was not.', { exact: false }).waitFor();
+  assert.equal(await box(page).inputValue(), '');
+  assert.deepEqual([...new Set((await writes(page)).map((w) => w.bare))], ['/api/projects/p1/tasks']);
+  await dialog(page, 'Paste task titles').getByRole('button', { name: 'Cancel' }).click();
+  await go(page, '/tasks?project=p1&view=board');
+  await page.locator('h1').getByRole('button', { name: 'Harbor Fest' }).waitFor();
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 1');
+});
+test('after a sign-out or a change of account nothing more is sent, shown or loaded', async (t) => {
+  for (const next of [null, `${part({ alg: 'none' })}.${part({ id: 'u-other', org_id: 'org-1', sid: 'other-session' })}.x`]) {
+    const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { slow: 60 } });
+    await paste(page, lines(10).join('\n'));
+    await create(page).click();
+    await sentSoFar(page, 2);
+    const asked = await page.evaluate((token: string | null) => {
+      const w = window as any;
+      if (token) localStorage.setItem('deft-access-token', token); else { localStorage.removeItem('deft-access-token'); w.__deftSignOut(); }
+      return { sent: w.__deftWrites.length, calls: w.__deftApiCalls.length };
+    }, next);
+    await page.waitForTimeout(500);
+    assert.deepEqual(await page.evaluate(() => ({ sent: (window as any).__deftWrites.length, calls: (window as any).__deftApiCalls.length })), asked);
+    assert.equal(await page.getByText(/tasks? created/).count(), 0);
+  }
+});
+test('the key of a line goes when the line is taken out, edited, or the window is cancelled', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data: { failTitles: lines(4) } });
+  await paste(page, lines(4).join('\n'));
+  await create(page).click();
+  const failed = () => dialog(page, 'Paste task titles').getByRole('alert').waitFor();
+  await failed();
+  await box(page).fill('Line 1\nLine 2 again\n\nLine 4');
+  await box(page).fill('Line 1\nLine 2 again\nLine 3\nLine 4');
+  await create(page).click();
+  await failed();
+  await page.waitForFunction(() => (window as any).__deftWrites.length === 8);
+  const sent = await writes(page);
+  assert.deepEqual([0, 1, 2, 3].map((i) => sent[i].key === sent[i + 4].key), [true, false, false, true]);
+  // Escape only closes the window; Cancel also empties the box.
+  await failed();
+  await page.keyboard.press('Escape');
+  await gone(dialog(page, 'Paste task titles'));
+  await page.getByRole('button', { name: 'Paste tasks' }).click();
+  assert.equal(await box(page).inputValue(), 'Line 1\nLine 3\nLine 4');
+  await dialog(page, 'Paste task titles').getByRole('button', { name: 'Cancel' }).click();
+  await paste(page, 'Line 1');
+  await create(page).click();
+  await sentSoFar(page, 9);
+  assert.notEqual((await writes(page))[8].key, sent[0].key);
 });
 
 // ── A project ───────────────────────────────────────────────────
@@ -229,6 +382,77 @@ test('archived and deleted projects are found and restored in one place', async 
   await guest.page.getByText('Guests can’t restore projects').waitFor();
   assert.equal(await guest.page.getByText('Shop front').count(), 0);
 });
+test('a member who leads a project chooses its lead, archives it, and finds the way to restore it', async (t) => {
+  const led = PROJECTS.map((row) => ({ ...row, lead_id: 'u-priya' }));
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { role: 'member', data: { projects: led } });
+  await side(page).click();
+  await page.getByRole('menuitem', { name: 'Project settings' }).click();
+  const settings = dialog(page, 'Project settings');
+  await settings.getByText('unless they are a guest').waitFor();
+  await settings.getByRole('combobox').locator('option', { hasText: 'Lea Lead' }).waitFor({ state: 'attached' });
+  assert.equal(await settings.getByRole('combobox').inputValue(), 'u-priya');
+  await settings.getByRole('button', { name: /^Archive project/ }).click();
+  await dialog(page, 'Archive “Harbor Fest”?').getByRole('button', { name: 'Archive project' }).click();
+  await gone(side(page));
+  const recovery = await open(t, 'recovery', '/settings/projects', { role: 'member', data: { projects: led } });
+  await recovery.page.getByRole('link', { name: 'Project recovery' }).waitFor();
+  await recovery.page.getByRole('button', { name: 'Restore Old site' }).click();
+  await gone(recovery.page.getByRole('button', { name: 'Restore Old site' }));
+  const guest = await open(t, 'recovery', '/settings/projects', { role: 'guest' });
+  await guest.page.getByText('Guests can’t restore projects').waitFor();
+  assert.equal(await guest.page.getByRole('link', { name: 'Project recovery' }).count(), 0);
+});
+test('a lead who left the workspace stays the lead until someone chooses another', async (t) => {
+  const data = { projects: [project('p1', 'Harbor Fest', { lead_id: 'u-left' })] };
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { data });
+  await side(page).click();
+  await page.getByRole('menuitem', { name: 'Project settings' }).click();
+  const settings = dialog(page, 'Project settings');
+  await settings.getByRole('combobox').locator('option', { hasText: 'Lea Lead' }).waitFor({ state: 'attached' });
+  assert.equal(await settings.getByRole('combobox').locator('option:checked').innerText(), 'Current lead');
+  await settings.getByLabel('Name').fill('Harbor Festival');
+  await settings.getByRole('button', { name: 'Save changes' }).click();
+  await gone(settings);
+  assert.deepEqual((await writes(page)).map((w) => w.body), [{ name: 'Harbor Festival' }]);
+  const member = await open(t, 'tasks', '/tasks?project=p1&view=board', { role: 'member', data });
+  await side(member.page).click();
+  await member.page.getByRole('menuitem', { name: 'Project settings' }).click();
+  await dialog(member.page, 'Project settings').getByText('Someone not in this list').waitFor();
+});
+test('when the people cannot be loaded the window says so, tries again, and the rest of it works', async (t) => {
+  for (const role of ['admin', 'member']) {
+    const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { role, data: { fail: { '/api/members': 500 } } });
+    await side(page).click();
+    await page.getByRole('menuitem', { name: 'Project settings' }).click();
+    const settings = dialog(page, 'Project settings');
+    await settings.getByText('Could not load the list of people.').waitFor();
+    assert.equal(await settings.getByText('Loading...').count(), 0);
+    await settings.getByLabel('Name').fill('Harbor Festival');
+    assert.equal(await settings.getByRole('button', { name: 'Save changes' }).isEnabled(), true);
+    await page.evaluate(() => { (window as any).__deftTestData.fail = {}; });
+    await settings.getByRole('button', { name: 'Try again' }).click();
+    await gone(settings.getByText('Could not load the list of people.'));
+    if (role === 'admin') assert.equal(await settings.getByRole('combobox').isEnabled(), true);
+    else await settings.getByText('Lea Lead').waitFor();
+  }
+});
+test('spaces added at the ends of a name or a description are not a change', async (t) => {
+  const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board');
+  await side(page).click();
+  await page.getByRole('menuitem', { name: 'Project settings' }).click();
+  const settings = dialog(page, 'Project settings');
+  await settings.getByLabel('Name').fill('Harbor Fest  ');
+  await settings.getByLabel(/^Description/).fill('  \n');
+  assert.equal(await settings.getByRole('button', { name: 'Save changes' }).isDisabled(), true);
+  await settings.getByLabel(/^Description/).fill('On the pier');
+  await settings.getByRole('button', { name: 'Save changes' }).click();
+  await gone(settings);
+  assert.deepEqual((await writes(page)).map((w) => w.body), [{ description: 'On the pier' }]);
+  const place = await open(t, 'drive', '/drive/d1');
+  await place.page.getByRole('button', { name: 'Drive settings' }).click();
+  await dialog(place.page, 'Drive settings').getByLabel('Name').fill(' Plans ');
+  assert.equal(await dialog(place.page, 'Drive settings').getByRole('button', { name: 'Save changes' }).isDisabled(), true);
+});
 
 // ── A drive ─────────────────────────────────────────────────────
 test('a drive is renamed from its page; the page and the side menu follow', async (t) => {
@@ -285,5 +509,74 @@ test('on a phone the windows fit, in light and dark, and the keyboard goes back 
     await page.keyboard.press('Escape');
     await gone(dialog(page, 'Drive settings'));
     assert.equal(await opener.evaluate((el: Element) => el === document.activeElement), true);
+  }
+});
+test('My drive says what it is before the list of drives is there', async (t) => {
+  const { page } = await open(t, 'drive', '/drive/d-mine', { data: { neverLists: true } });
+  await page.getByRole('button', { name: 'Drive settings' }).click();
+  await dialog(page, 'Drive settings').getByText('My drive holds your own documents.').waitFor();
+});
+test('what was in a deleted drive leaves Drive home and Favourites at once', async (t) => {
+  const documentIn = (id: string, title: string, drive_id: string) => ({ id, title, icon: null, drive_id, folder_id: null, parent_document_id: null, last_edited_at: null, updated_at: '2026-12-20T09:00:00.000Z', favorited_at: '2026-12-20T09:00:00.000Z' });
+  const fileIn = (id: string, name: string, drive_id: string) => ({ id, drive_id, folder_id: null, name, mime_type: 'application/pdf', size_bytes: 10, created_at: '2026-12-20T09:00:00.000Z', updated_at: '2026-12-20T09:00:00.000Z', favorited_at: '2026-12-20T09:00:00.000Z' });
+  const home = { documents: [documentIn('a', 'Stage plan', 'd1'), documentIn('b', 'Rota', 'd-org')], 'drive-files': [fileIn('c', 'permit.pdf', 'd1'), fileIn('d', 'map.pdf', 'd-org')] };
+  for (const [screen, at] of [['home', '/drive'], ['favorites', '/drive/favorites']] as const) {
+    const { page } = await open(t, screen, at, { data: { home } });
+    const main = page.locator('main');
+    for (const name of ['Stage plan', 'permit.pdf', 'Rota', 'map.pdf']) await main.getByText(name).first().waitFor();
+    await page.getByRole('button', { name: 'More for Plans' }).click();
+    await page.getByRole('menuitem', { name: 'Drive settings' }).click();
+    await dialog(page, 'Drive settings').getByRole('button', { name: /^Delete drive/ }).click();
+    await dialog(page, 'Delete “Plans”?').getByRole('button', { name: 'Delete drive' }).click();
+    await page.getByText('“Plans” is deleted').waitFor();
+    await page.waitForFunction(() => !document.querySelector('main')!.textContent!.includes('Stage plan'));
+    assert.equal(await main.getByText('permit.pdf').count(), 0);
+    for (const name of ['Rota', 'map.pdf']) assert.ok(await main.getByText(name).count() > 0, name);
+  }
+});
+
+// ── A phone ─────────────────────────────────────────────────────
+test('on a phone the side menu closes after a project or a drive is removed from it', async (t) => {
+  for (const [screen, at, more, item, press, sure] of [
+    ['tasks', '/tasks?project=p2&view=board', 'More for Harbor Fest', 'Project settings', /^Archive project/, 'Archive project'],
+    ['tasks', '/tasks?project=p2&view=board', 'More for Harbor Fest', 'Project settings', /^Delete project/, 'Delete project'],
+    ['drive', '/drive/d-org', 'More for Plans', 'Drive settings', /^Delete drive/, 'Delete drive'],
+  ] as const) {
+    const { page } = await open(t, screen, at, { phone: true });
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await dialog(page, 'Navigation').getByRole('button', { name: more }).click();
+    await page.getByRole('menuitem', { name: item }).click();
+    await dialog(page, item).getByRole('button', { name: press }).click();
+    await dialog(page, /^(Archive|Delete) “/).getByRole('button', { name: sure }).click();
+    await page.waitForFunction(() => (window as any).__deftWrites?.length === 1);
+    await gone(dialog(page, 'Navigation'));
+  }
+});
+test('at 390 px, light and dark, Paste, Project settings and Project recovery fit', async (t) => {
+  for (const dark of [false, true]) {
+    const fits = async (page: any, name?: string) => {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (!name) return;
+      const at = await dialog(page, name).boundingBox();
+      assert.ok(at.x >= 0 && at.x + at.width <= 390 && at.y >= 0 && at.y + at.height <= 844, JSON.stringify(at));
+      assert.ok(await dialog(page, name).evaluate((el: Element) => el.scrollWidth <= el.clientWidth + 1), name);
+    };
+    // The button is on wider screens; a window opened there stays when the screen turns.
+    const { page } = await open(t, 'tasks', '/tasks?project=p1&view=board', { dark, data: { answers: { 'Line 2': [refusal(429, 'Too many requests.', { 'Retry-After': '40' })] } } });
+    await paste(page, lines(60).join('\n'));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fits(page, 'Paste task titles');
+    await create(page).click();
+    await page.getByText(/^Too many requests\. Goes on in/).waitFor();
+    await fits(page, 'Paste task titles');
+    const phone = await open(t, 'tasks', '/tasks?project=p1&view=board', { phone: true, dark, data: { fail: { '/api/members': 500 } } });
+    await phone.page.locator('h1').getByRole('button', { name: 'Harbor Fest' }).click();
+    await phone.page.getByRole('button', { name: 'Project settings' }).click();
+    await phone.page.getByText('Could not load the list of people.').waitFor();
+    await fits(phone.page, 'Project settings');
+    const recovery = await open(t, 'recovery', '/settings/projects', { phone: true, dark });
+    const restore = await recovery.page.getByRole('button', { name: 'Restore Old site' }).boundingBox();
+    assert.ok(restore.x >= 0 && restore.x + restore.width <= 390, JSON.stringify(restore));
+    await fits(recovery.page);
   }
 });

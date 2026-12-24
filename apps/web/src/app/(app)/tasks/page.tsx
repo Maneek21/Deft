@@ -7,7 +7,8 @@ import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurface
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
-import { createPastedTaskKeys, PASTE_LIMIT, pastedLines, sendPastedTasks, type PastedTaskKeys } from '@/lib/pasted-tasks';
+import { PASTE_LIMIT, pastedLines } from '@/lib/pasted-tasks';
+import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePasteBox } from '@/lib/paste-boxes';
 import { onProjectChange } from '@/lib/project-changes';
 import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch, taskEventConcernsList, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
@@ -214,12 +215,8 @@ export default function TasksPage() {
   const [taskLoad, setTaskLoad] = useState<'loading' | 'ready' | 'error'>('loading');
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
-  const [pasteCreateOpen, setPasteCreateOpen] = useState(false);
-  const [pasteTaskText, setPasteTaskText] = useState('');
-  /** How many of the pasted lines have had their answer, while they are being made. */
-  const [pasteDone, setPasteDone] = useState<number | null>(null);
-  const pasteCreating = pasteDone !== null;
-  const [pasteProblem, setPasteProblem] = useState<string | null>(null);
+  /** The project the paste window was opened for: it never shows over another one. */
+  const [pasteProjectId, setPasteProjectId] = useState<string | null>(null);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
   const [templatesDropdownOpen, setTemplatesDropdownOpen] = useState(false);
   const [quickCreateStatus, setQuickCreateStatus] = useState<string | undefined>(undefined);
@@ -251,15 +248,15 @@ export default function TasksPage() {
     /** The page Next or Previous asked for, when it did not load. */
     failed: null as TablePageAt | null,
   });
-  const pastedTaskTitles = useMemo(() => pastedLines(pasteTaskText), [pasteTaskText]);
+  const pasteOpen = pasteProjectId !== null && pasteProjectId === selectedProject?.id;
+  const pasteKey = selectedProject ? pasteBoxKey(sessionCacheScope, selectedProject.id) : null;
+  const pasteBox = usePasteBox(pasteKey);
+  const pastedTaskTitles = useMemo(() => pastedLines(pasteBox.text), [pasteBox.text]);
   const pasteTooMany = pastedTaskTitles.length > PASTE_LIMIT;
   const viewMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const projectButtonRef = useRef<HTMLButtonElement | null>(null);
   const templatesButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineCreateIntentRef = useRef<{ projectId: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
-  /** By project: the keys of the pasted lines that are not known to be made. Kept while the page is open, as the text in the box is. */
-  const pastedKeysRef = useRef(new Map<string, PastedTaskKeys>());
-  const pasteRunning = useRef(false);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // The address names a project or a task that is not there for this viewer (`missing`) or could not be read (`failed`).
   const linkAddress = `${searchParams.get('project') ?? ''} ${searchParams.get('task') ?? ''}`;
@@ -665,47 +662,14 @@ export default function TasksPage() {
     });
   };
 
-  const createPastedTasks = async () => {
-    if (!selectedProject || pastedTaskTitles.length === 0 || pasteTooMany || pasteRunning.current) return;
-    const projectId = selectedProject.id;
-    const total = pastedTaskTitles.length;
-    const keys = pastedKeysRef.current.get(projectId) ?? createPastedTaskKeys();
-    pastedKeysRef.current.set(projectId, keys);
-    const session = api.getAccessToken();
-    pasteRunning.current = true;
-    setPasteDone(0);
-    setPasteProblem(null);
-    try {
-      const { made, left, message } = await sendPastedTasks({
-        titles: pastedTaskTitles, keys, onProgress: setPasteDone,
-        send: async (title, key) => {
-          // The lines are this person's: none is sent once someone else has signed in here.
-          if (!isSameWebSession(session, api.getAccessToken())) return { made: false, stop: true };
-          const response = await api.post(`/api/projects/${projectId}/tasks`, { title }, { headers: { 'Idempotency-Key': key } });
-          if (response.ok) return { made: true };
-          // Signed out, not allowed, gone or too many requests: the next line would hear the same.
-          return { made: false, stop: [401, 403, 404, 409, 429].includes(response.status), forget: response.status === 404, message: await deletedProjectText(response) };
-        },
-      });
-      setPasteTaskText(left.join('\n'));
-      if (left.length === 0) {
-        setPasteCreateOpen(false);
-        toast({ message: `${made} task${made === 1 ? '' : 's'} created` });
-      } else {
-        const count = `${made} of ${total} task${total === 1 ? '' : 's'} created.`;
-        setPasteProblem(message ? `${count} ${message}` : `${count} The lines still in the box were not: press Create to try them again.`);
-      }
-      await loadTasks();
-    } finally {
-      pasteRunning.current = false;
-      setPasteDone(null);
-    }
-  };
-
-  const closePaste = () => {
-    if (pasteRunning.current) return;
-    setPasteProblem(null);
-    setPasteCreateOpen(false);
+  // Lines that are being made end on whatever screen is there by then (lib/paste-boxes.ts).
+  useEffect(() => showPasteScreen({ key: pasteKey, open: pasteOpen, close: () => setPasteProjectId(null), reload: loadTasks }));
+  /** Closes the window; what is in the box stays for this project. */
+  const closePaste = () => { if (!pasteBox.running) setPasteProjectId(null); };
+  const cancelPaste = () => {
+    if (pasteKey === null || pasteBox.running) return;
+    setPasteText(pasteKey, '');
+    setPasteProjectId(null);
   };
 
   // External callers (command palette, etc.) can request the quick-create
@@ -1267,7 +1231,7 @@ export default function TasksPage() {
                   />
                 </>
               )}
-              {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteCreateOpen(true)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
+              {canAddTasks && <button type="button" disabled={noProject} onClick={() => setPasteProjectId(selectedProject?.id ?? null)} className="deft-btn deft-btn-secondary max-md:hidden">Paste tasks</button>}
               {canAddTasks && <button type="button" disabled={noProject} onClick={openQuickCreate} className="deft-btn deft-btn-primary">
                 <Plus size={15} aria-hidden="true" />
                 New task
@@ -1575,7 +1539,7 @@ export default function TasksPage() {
 
       {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} />}
 
-      {pasteCreateOpen && selectedProject && (
+      {pasteOpen && selectedProject && pasteKey !== null && (
         <AppDialog
           open
           onClose={closePaste}
@@ -1584,13 +1548,14 @@ export default function TasksPage() {
           width={520}
           footer={
             <div className="flex items-center justify-between gap-3">
-              {pasteCreating ? (
-                <span className="flex min-w-0 flex-1 items-center gap-2">
-                  <span role="progressbar" aria-label="Creating tasks" aria-valuemin={0} aria-valuemax={pastedTaskTitles.length} aria-valuenow={pasteDone ?? 0}
-                    className="h-1.5 min-w-0 max-w-40 flex-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
-                    <span className="block h-full bg-[var(--accent-fill)]" style={{ width: `${((pasteDone ?? 0) / pastedTaskTitles.length) * 100}%` }} />
+              {pasteBox.running ? (
+                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+                  <span role="progressbar" aria-label="Creating tasks" aria-valuemin={0} aria-valuemax={pasteBox.running.total} aria-valuenow={pasteBox.running.done}
+                    className="h-1.5 min-w-8 max-w-40 flex-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
+                    <span className="block h-full bg-[var(--accent-fill)]" style={{ width: `${(pasteBox.running.done / pasteBox.running.total) * 100}%` }} />
                   </span>
-                  <span className="deft-num flex-shrink-0 text-[12px] text-[var(--outline)]">{pasteDone} of {pastedTaskTitles.length}</span>
+                  <span className="deft-num text-[12px] text-[var(--outline)]">{pasteBox.running.done} of {pasteBox.running.total}</span>
+                  {pasteBox.running.waiting !== null && <span className="deft-num text-[12px] text-[var(--outline)]">Too many requests. Goes on in {pasteBox.running.waiting} s.</span>}
                 </span>
               ) : (
                 <span className="deft-num text-[12px] text-[var(--outline)]" aria-live="polite">
@@ -1598,9 +1563,9 @@ export default function TasksPage() {
                 </span>
               )}
               <div className="flex gap-2">
-                <button type="button" disabled={pasteCreating} onClick={closePaste} className="deft-btn deft-btn-secondary">Cancel</button>
-                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteTooMany || pasteCreating} aria-busy={pasteCreating || undefined} onClick={() => void createPastedTasks()} className="deft-btn deft-btn-primary">
-                  {pasteCreating ? 'Creating...' : pasteTooMany ? 'Create' : `Create ${pastedTaskTitles.length}`}
+                <button type="button" disabled={pasteBox.running !== null} onClick={cancelPaste} className="deft-btn deft-btn-secondary">Cancel</button>
+                <button type="button" disabled={pastedTaskTitles.length === 0 || pasteTooMany || pasteBox.running !== null} aria-busy={pasteBox.running !== null || undefined} onClick={() => void createPastedTasks(pasteKey, selectedProject, toast)} className="deft-btn deft-btn-primary">
+                  {pasteBox.running ? 'Creating...' : pasteTooMany ? 'Create' : `Create ${pastedTaskTitles.length}`}
                 </button>
               </div>
             </div>
@@ -1608,9 +1573,9 @@ export default function TasksPage() {
         >
           <textarea
             autoFocus
-            value={pasteTaskText}
-            readOnly={pasteCreating}
-            onChange={(event) => { setPasteProblem(null); setPasteTaskText(event.target.value); }}
+            value={pasteBox.text}
+            readOnly={pasteBox.running !== null}
+            onChange={(event) => setPasteText(pasteKey, event.target.value)}
             placeholder={'Confirm sample count\nDraft buyer update\nSchedule launch review'}
             aria-label="Task titles, one on each line"
             aria-invalid={pasteTooMany || undefined}
@@ -1618,10 +1583,10 @@ export default function TasksPage() {
           />
           {pasteTooMany && (
             <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--danger)]">
-              {pastedTaskTitles.length} lines are {pastedTaskTitles.length - PASTE_LIMIT} too many. You can create up to {PASTE_LIMIT} tasks at once.
+              {pastedTaskTitles.length - PASTE_LIMIT} line{pastedTaskTitles.length - PASTE_LIMIT === 1 ? '' : 's'} over the limit of {PASTE_LIMIT} tasks.
             </p>
           )}
-          {pasteProblem && <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--danger)]">{pasteProblem}</p>}
+          {pasteBox.problem && <p role="alert" className="mt-2 text-[13px] leading-5 text-[var(--danger)] [overflow-wrap:anywhere]">{pasteBox.problem}</p>}
           {pastedTaskTitles.length > 0 && !pasteTooMany && (
             <ol className="mt-3 max-h-36 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-2 text-[13px] leading-5 text-[var(--on-surface)]">
               {pastedTaskTitles.map((title, index) => (
