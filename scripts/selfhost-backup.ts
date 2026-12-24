@@ -88,6 +88,8 @@ export async function main(argv = process.argv.slice(2)) {
     run('docker', [...compose, 'stop', 'deft']);
     restart = true;
   }
+  let captured = false;
+  let startError: unknown = null;
   try {
     await streamToFile('docker', [...compose, 'exec', '-T', 'postgres', 'pg_dump', '-U', 'postgres', '--clean', '--if-exists', '--no-owner', '--no-privileges', 'deft'], resolve(artifact, 'database.sql.gz'), true);
     await streamToFile('docker', [...compose, 'run', '--rm', '--no-deps', '--entrypoint', 'tar', 'deft', '-C', '/app/uploads', '-cf', '-', '.'], resolve(artifact, 'uploads.tar'), false);
@@ -114,15 +116,25 @@ export async function main(argv = process.argv.slice(2)) {
       writeFileSync(resolve(artifact, 'running-image-repo-digests.json'), `${run('docker', ['image', 'inspect', imageId, '--format', '{{json .RepoDigests}}'], true)}\n`);
     }
     for (const file of ['.env', 'docker-compose.yml', 'compose.prod.yml', 'compose.release.yml', 'release-manifest.json', 'SHA256SUMS']) {
-      if (existsSync(file)) copyFileSync(file, resolve(artifact, basename(file)));
+      if (existsSync(file)) copyFileSync(file, resolve(artifact, file === 'SHA256SUMS' ? 'release-SHA256SUMS' : file));
     }
     writeFileSync(resolve(artifact, 'README.txt'), 'Restore database.sql.gz with psql -v ON_ERROR_STOP=1 into a clean database. Extract uploads.tar, then overlay legacy-container-uploads into the uploads volume. Upgrade backups also overlay captured legacy files into the corrected volume before migration. Use the recorded running image digest and preserved .env/keyrings.\n');
+    captured = true;
   } finally {
-    if (restart) run('docker', [...compose, 'start', 'deft']);
+    if (restart) {
+      try {
+        run('docker', [...compose, 'start', 'deft']);
+      } catch (error) {
+        // The capture's own error, if there is one, is the one to report.
+        startError = error;
+        if (!captured) console.error('[FAIL] Deft did not start again:', error instanceof Error ? error.message : error);
+      }
+    }
   }
   // Everything is captured: the app is back while the files are read again.
   writeFileSync(resolve(artifact, 'SHA256SUMS'), await checksumLines(artifact));
   console.log(`[OK] Complete recovery artifact written: ${artifact}`);
+  if (startError) throw startError;
 }
 
 if (process.argv[1]?.endsWith('selfhost-backup.ts')) {

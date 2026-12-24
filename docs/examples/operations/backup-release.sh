@@ -37,12 +37,15 @@ cp .env docker-compose.yml compose.prod.yml compose.release.yml "$RECOVERY/"
 for file in release-manifest.json SHA256SUMS; do
   if [ -f "$file" ]; then cp "$file" "$RECOVERY/release-$file"; fi
 done
+# Everything is captured: Deft runs again while the files are read for their checksums.
+start_status=0
+"$leave_stopped" || dc start deft || start_status=$?
 (cd "$RECOVERY" && find . -type f ! -name SHA256SUMS -print0 \
   | sort -z | xargs -0 sha256sum > SHA256SUMS)
 printf 'Recovery folder: %s\n' "$RECOVERY"
+test "$start_status" -eq 0 || { echo 'Backup complete, but Deft did not start.' >&2; exit "$start_status"; }
 if "$leave_stopped"; then
   echo 'Backup complete. Deft remains stopped for the upgrade.'
 else
-  dc start deft
   echo 'Backup complete. Deft restarted.'
 fi

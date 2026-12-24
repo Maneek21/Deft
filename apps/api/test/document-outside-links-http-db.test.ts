@@ -47,9 +47,11 @@ const opts = { skip: !url && 'Set DEFT_TEST_DATABASE_URL to a disposable test da
 const GONE = { error: 'This link doesn’t work any more', code: 'LINK_NOT_WORKING' };
 const ORIGIN = 'https://work.example.com';
 
-function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 }), refusalMs = 0) {
+function buildApp(limits = createFileLinkRateLimits({ addressLimit: 10_000, linkLimit: 10_000 }), refusalMs: number | null = 0) {
   const app = new Hono();
-  app.route('/api/file-links', createPublicFileLinkRoutes(limits, undefined, refusalMs));
+  // null: the time the server itself uses.
+  app.route('/api/file-links', refusalMs === null
+    ? createPublicFileLinkRoutes(limits) : createPublicFileLinkRoutes(limits, undefined, refusalMs));
   app.use('/api/*', authMiddleware);
   app.route('/api/drive-files', driveFileLinkRoutes);
   app.route('/api/drive-files', driveFileRoutes);
@@ -686,7 +688,7 @@ test('refusals take the same time; bad bodies are refused; the limits per link a
   const { base } = await driveWithDocument();
   const off = await makeLink(fx.people.member, base);
   await call(fx.people.member, 'DELETE', `${base}/${off.id}`);
-  const timed = buildApp(undefined, LINK_REFUSAL_MS);
+  const timed = buildApp(undefined, null);
   for (const token of [off.token, 'C'.repeat(43), 'short']) {
     const started = performance.now();
     assert.equal((await open(token, timed)).status, 404);
