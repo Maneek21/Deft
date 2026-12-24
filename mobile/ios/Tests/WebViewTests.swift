@@ -94,6 +94,24 @@ final class WebViewTests: XCTestCase {
         XCTAssertEqual(title, "Page", "the page stayed")
     }
 
+    func testManyFilesWithAnAddressThatIsGoneAtOnce() async throws {
+        let (controller, _) = try await open("<title>Page</title><iframe srcdoc='<a href=#>frame</a>'></iframe>")
+        for number in 1...12 {
+            // With the page busy or not, and with the frame in it in use or not.
+            _ = try await run(controller, """
+                if (\(number) % 2) { const frame = document.querySelector('iframe').contentWindow; frame.focus(); frame.document.querySelector('a').focus(); }
+                const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob(['\(number)'])), download: '\(number).txt' });
+                document.body.append(link); link.click(); link.remove();
+                setTimeout(() => { URL.revokeObjectURL(link.href); if (\(number) % 3 === 0) for (const end = Date.now() + 300; Date.now() < end;); }, 0);
+                return ''
+                """)
+            let (preview, file) = try await preview(controller)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "\(number)")
+            close(preview)
+            try await wait("the page again") { controller.presentedViewController == nil ? true : nil }
+        }
+    }
+
     func testAFileOfTheServerIsShownAndThePageStays() async throws {
         let (controller, _) = try await open("<title>List</title><a id=a href=/export>1</a><a id=b href=/note>2</a>", [
             "/export": .init(headers: ["Content-Type": "application/octet-stream"], body: "bytes"),

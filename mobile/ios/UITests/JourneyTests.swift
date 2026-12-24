@@ -164,7 +164,9 @@ final class JourneyTests: XCTestCase {
     func test12DownloadAFile() {
         app.activate()
         openPage("/dashboard")
+        findOnPage("Nothing due today.")
         find(app.webViews.buttons["Test file"], 30).tap()
+        waitForPage("the button's click") { $0["files"] as? Int == 1 }
         find(text(app, "2 loaves of rye"), 30)
         find(text(app, "Shopping list"))
         picture("15-file-in-quick-look")
@@ -400,6 +402,7 @@ final class JourneyTests: XCTestCase {
         password.tap()
         password.typeText("made-up-pass-1\n")
         waitForPage("dashboard") { self.path($0).hasPrefix("/dashboard") }
+        findOnPage("Nothing due today.")
         // iOS may offer to keep the password.
         for place in [phone, app] {
             let later = place.buttons["Not Now"]

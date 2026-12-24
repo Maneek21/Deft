@@ -41,6 +41,7 @@
     return element;
   };
   // Files and printing as the web app does them. The iPhone's journey uses these.
+  let files = 0; // how often the button was really pressed
   const printed = [];
   for (const name of ['beforeprint', 'afterprint']) addEventListener(name, () => printed.push(name));
   const moreButtons = () => [
@@ -50,6 +51,7 @@
       document.body.appendChild(link);
       link.click();
       link.remove();
+      files += 1;
       setTimeout(() => URL.revokeObjectURL(url), 0);
     }),
     button('Test print', 340, () => window.print()),
@@ -115,6 +117,7 @@
       composer: box ? { top: Math.round(box.top), bottom: Math.round(box.bottom) } : null,
       push: pushState,
       printed,
+      files,
       error,
     };
     const text = JSON.stringify(now);

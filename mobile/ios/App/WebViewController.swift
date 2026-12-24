@@ -250,6 +250,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         let source = action.value(forKey: "sourceFrame") as? WKFrameInfo
         let target = action.targetFrame.map { $0.isMainFrame ? Target.page : .frame } ?? .newWindow
         let fromFrame = source?.isMainFrame == false
+        NSLog("STEP %@ %@ fromFrame %d download %d", url.scheme ?? "", "\(target)", fromFrame ? 1 : 0, action.shouldPerformDownload ? 1 : 0)
         switch step(to: url.absoluteString, saved: origin, target: target, fromFrame: fromFrame,
                     tappedLink: fromFrame && takeTap(action), download: action.shouldPerformDownload) {
         case .allow:
