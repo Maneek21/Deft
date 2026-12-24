@@ -139,7 +139,7 @@ import {
   type SuggestionApprovalCode,
   type SuggestionClaim,
 } from './document-suggestions.js';
-import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './document-comments.js';
+import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, endRefusedComment } from './document-comments.js';
 import { taskBasisIn, taskEditedIn, type TaskBasis, type TaskReview } from './task-proposal-basis.js';
 import {
   APP_RUN_APPROVAL_ACTION,
@@ -1776,6 +1776,7 @@ async function approveActionLocked(
       || !await actionSourceIsCurrent(actionId, sourceReaderId, 'work', true)) {
       toolResult = { content: [{ type: 'text', text: sourceUnavailable().message }], isError: true };
     } else if ((personalRefusal = await personalActionRefusal(row.org_id, actionId))) {
+      await endRefusedComment(row.org_id, actionId, row.action);
       toolResult = { content: [{ type: 'text', text: personalRefusal }], isError: true };
     } else if (
       isNativeAction

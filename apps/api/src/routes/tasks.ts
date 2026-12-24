@@ -13,7 +13,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
-import { emitToUser, emitOrgTaskEvent } from '../socket.js';
+import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -67,7 +67,8 @@ import { exportTasksCsv, TASK_EXPORT_RETRY_SECONDS, TaskExportError } from '../l
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { restrictionForCopy, spawnNextRecurringTaskIfNeeded } from '../lib/task-recurrence-service.js';
-import { enqueueTaskStatusEffects, releaseTaskStatusEffects } from '../lib/task-status-effects.js';
+import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
+import { enqueueTaskStatusEffects, releaseTaskStatusEffects, writeTaskStatusLines } from '../lib/task-status-effects.js';
 import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange } from '../lib/task-rules.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
@@ -2394,6 +2395,7 @@ taskRoutes.patch('/:id', async (c) => {
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
     let heldRuleJobIds: string[] = [];
+    let statusLines: Awaited<ReturnType<typeof writeTaskStatusLines>> = [];
     const writeActivity = async (executor: Pick<typeof db, 'insert'>) => {
       if (activityEntries.length === 0) return;
       await executor.insert(taskActivity).values(
@@ -2509,10 +2511,16 @@ taskRoutes.patch('/:id', async (c) => {
             assignee_id: updated.assignee_id,
             activity_id: statusActivityId,
             notice_id: statusNoticeId,
-            handed_over: assigneeActuallyChanged,
             rules_started: true,
           }, { hold });
           if (hold) heldEffectsJobId = jobId;
+          statusLines = await writeTaskStatusLines(tx, {
+            org_id: user.org_id,
+            project_id: updated.project_id,
+            task_key: `${project?.prefix ?? ''}-${updated.number}`,
+            actor_user_id: user.id,
+            new_status: updateData.status,
+          });
         }
         const ruleJobIds = await startTaskRules(tx, { orgId: user.org_id, actorUserId: user.id, hold, changes: ruleChanges });
         if (hold) heldRuleJobIds = ruleJobIds;
@@ -2657,7 +2665,7 @@ taskRoutes.patch('/:id', async (c) => {
 
     if (heldEffectsJobId) {
       // The change is saved; without the release the job runs when its hold is over.
-      await releaseTaskStatusEffects(heldEffectsJobId)
+      await releaseTaskStatusEffects(heldEffectsJobId, agentDispatchOnUpdate?.queued)
         .catch(() => console.warn('[tasks] status effects not released early'));
     }
     await releaseTaskRules(user.org_id, heldRuleJobIds)
@@ -2675,6 +2683,11 @@ taskRoutes.patch('/:id', async (c) => {
     if (labelsChanged) listFields.push('labels');
     if (listFields.length > 0) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: listFields });
+    }
+    // Sent before the answer, so open rooms show them before what the person posts next.
+    for (const line of statusLines) {
+      await emitCurrentMessageToSpaceViewers(getIO(), line.space_id, 'message:new', line)
+        .catch(() => console.warn('[tasks] live status line not sent'));
     }
 
     const agentDispatchNoticeOnUpdate = await taskDispatchNotice(agentDispatchOnUpdate, { orgId: user.org_id, assignedBy: user.id, assigneeUserId: updatedTask.assignee_id });

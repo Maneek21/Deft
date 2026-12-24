@@ -700,6 +700,12 @@ const taskPairs: Record<string, (people: { person: string; other: string }) => P
     await rule(other);
     return { first: move(other, further), second: async () => (await Promise.all([remove(person)(), move(other, mine)()])).find((one) => one.status !== 200) ?? { status: 200, body: null } };
   },
+  'a task of a project with a linked room is moved while who made the room is removed': async ({ person, other }) => {
+    const task = await ws.task(other, { assigneeId: person }), room = await ws.room('private', [person, other, owner]);
+    await ws.run(sql`INSERT INTO project_spaces (id, project_id, space_id) VALUES (${randomUUID()}, ${ws.projectId}, ${room})`);
+    await rule(other);
+    return { first: move(other, task), second: remove(person) };
+  },
   'a rule runs while its task is moved': async ({ person, other }) => {
     const task = await ws.task(other, { assigneeId: person });
     return { first: await run(await rule(other), task, other), second: move(other, task) };
@@ -765,6 +771,7 @@ for (const [what, pair] of Object.entries(taskPairs)) {
   test(`${what} at once`, options, () => together(what, async () => ({
     ...await pair({ person: await ws.person('Tia', 'admin'), other: await ws.person('Ugo', 'admin') }), allowed: [200, 201, 400, 403, 404, 409],
     undo: async () => {
+      await ws.run(sql`DELETE FROM project_spaces WHERE project_id = ${ws.projectId}`);
       await ws.run(sql`DELETE FROM workflow_runs WHERE rule_id IN (SELECT id FROM workflow_rules WHERE org_id = ${ws.orgId})`);
       await ws.run(sql`DELETE FROM workflow_rules WHERE org_id = ${ws.orgId}`);
     },
@@ -804,7 +811,7 @@ for (const [what, pair] of Object.entries(documentPairs)) {
 }
 
 for (const how of ['removed', 'made a guest'] as const) {
-  test(`somebody ${how}: what they were asked, set, saved and shared ends, and what they answered stays`, options, async () => {
+  test(`somebody ${how}: what they were asked, set and saved ends, what they answered stays, and what they shared ${how === 'removed' ? 'stays' : 'ends'}`, options, async () => {
     const person = await ws.person('Lea', 'admin'), task = await ws.task(owner);
     assert.equal((await ask(owner, task, person)).status, 201);
     const asked = await waitingSignOff(task);
@@ -836,7 +843,8 @@ for (const how of ['removed', 'made a guest'] as const) {
     await (await run(id, task, owner))();
     assert.equal((await rows(sql`SELECT 1 FROM workflow_web_sends WHERE rule_id = ${id} AND id <> ${waiting}`)).length, 0);
     assert.equal((await rows(sql`SELECT web_pause_reason AS why FROM workflow_rule_settings WHERE rule_id = ${id}`))[0].why, 'saver');
-    assert.equal(await findDocumentLink(token), null);
+    // A link to a copy outlives its maker when they leave, and ends when they become a guest.
+    assert.equal(await findDocumentLink(token) !== null, how === 'removed');
     assert.equal((await rows(sql`SELECT 1 FROM member_exports WHERE user_id = ${person} AND status <> 'deleted'`)).length, 0);
     const [{ attendees }] = await rows(sql`SELECT metadata->'attendees' AS attendees FROM events WHERE id = ${event}`);
     assert.equal(attendees.find((one: { email: string }) => one.email === `${person}@test.invalid`).responseStatus, 'accepted');

@@ -1,7 +1,7 @@
 import { and, eq, ne, sql, type SQLWrapper } from 'drizzle-orm';
 import { agentEmployees, orgMembers } from '@deft/db/schema';
 import type { db } from './db.js';
-import { isPersonalAgentSql, personalAgentsOnSql } from './personal-agent-rule.js';
+import { isPersonalAgentSql, personalAgentRowSql, personalAgentsOnSql } from './personal-agent-rule.js';
 
 /** A guest may use an agent shared with them, but cannot own one. */
 export function eligibleAgentOwner(orgId: string | SQLWrapper) {
@@ -35,6 +35,17 @@ export function ownerLeftMarker(overrides: unknown): boolean {
 /** For queries on agent_employees without a SQL alias. */
 export function currentEmployeeOwnerSql(orgId: string | SQLWrapper) {
   return currentAgentOwnerSql({ orgId, ownerId: agentEmployees.created_by, overrides: agentEmployees.heartbeat_overrides });
+}
+
+/**
+ * When the account `userId` is a member's own agent: who may use it now, read
+ * on `reader`, or null when nobody may. Undefined for everyone else. Such an
+ * agent writes only where that person may write too.
+ */
+export async function ownerOfPersonalAccount(reader: Pick<typeof db, 'select'>, orgId: string, userId: string): Promise<string | null | undefined> {
+  const [agent] = await reader.select({ ownerId: currentEmployeeOwnerSql(orgId) }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.user_id, userId), personalAgentRowSql)).limit(1);
+  return agent?.ownerId ?? (agent ? null : undefined);
 }
 
 /** agentOwnerSql for queries on agent_employees without a SQL alias. */

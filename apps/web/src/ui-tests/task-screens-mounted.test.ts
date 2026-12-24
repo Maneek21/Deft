@@ -995,6 +995,33 @@ test('a changed task is read alone, those of one second together, on the board a
   }
 });
 
+test('a subtask changed by someone else counts at once in its parent, on the board and in My Tasks', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const mine = { assignee_id: 'u-priya' };
+  // In My Tasks the subtask is of another project than its parent.
+  for (const [at, project] of [['/tasks?project=p1&view=board', 'p1'], ['/tasks?view=my', 'p2']]) {
+    const { page, errors } = await open(t, { at, tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, subtask_count: 2 }, { ...task(3, 'Print run on Press 2', 'todo'), ...mine }], unlisted: [child] });
+    const counts = (text: string) => card(page, 't4').getByText(text, { exact: true }).waitFor();
+    /** What the server counts now, then the event of the subtask, which no list shows. */
+    const childChanged = (count: object, field: string) => page.evaluate(([now, name, of]: any[]) => {
+      const data = (window as any).__deftTestData;
+      data.tasks = data.tasks.map((row: any) => (row.id === 't4' ? { ...row, ...now } : row));
+      // Hidden from this person: a read that asks for it does not find its parent.
+      if (name === 'metadata') data.unlisted.length = 0;
+      (window as any).__deftDeliver('task:updated', { id: 't9', project_id: of, changed_fields: [name] });
+    }, [count, field, project]);
+    await counts('0/2');
+    await page.waitForTimeout(300);
+    const before = (await boardReads(page)).length;
+    await childChanged({ subtask_done_count: 1 }, 'status');
+    await counts('1/2');
+    await childChanged({ subtask_count: 1, subtask_done_count: 0 }, 'metadata');
+    await counts('0/1');
+    assert.deepEqual(await boardReads(page, before), ['t9', 'all'], at);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('the whole board is read again after a lost connection, a new parent and a change of more than 50 tasks', async (t) => {
   const { page } = await open(t);
   await page.locator('[data-task-card="t3"]').first().waitFor();
@@ -1079,6 +1106,22 @@ test('coming back to Tasks shows the last board at once and reads it again behin
     assert.equal(await card(page, 't3').count(), 0);
     assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]).includes('Changed meanwhile')), false, 'not in browser storage');
     assert.deepEqual(errors, []);
+  }
+});
+
+test('a remembered board that cannot be read again gives way to the error with Retry', async (t) => {
+  for (const [at, path] of [['/tasks?project=p1&view=board', '/api/projects/p1/tasks'], ['/tasks?view=my', '/api/tasks/my']]) {
+    const { page } = await open(t, { at, tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+    await card(page, 't4').waitFor();
+    await page.waitForTimeout(300);
+    await comeBack(page, () => page.evaluate((read: string) => { (window as any).__deftTestData.failing = [read]; }, `GET ${path}`));
+    assert.equal(await card(page, 't4').count(), 1, 'shown while it is read');
+    await answer(page);
+    await page.getByRole('alert').getByText('Tasks could not load').waitFor();
+    assert.equal(await page.locator('[data-task-card]').count(), 0);
+    await works(page);
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await card(page, 't4').waitFor();
   }
 });
 

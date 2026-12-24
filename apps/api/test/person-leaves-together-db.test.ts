@@ -1,6 +1,6 @@
 /**
- * What a person made ends together when they are removed or become a guest: the links to files they shared outside,
- * their agent schedules and, on removal, the email about missed messages. And what an import and a template make is
+ * What a person made is settled together when they are removed or become a guest: the links to files they shared outside
+ * (kept on removal, off for a guest), their agent schedules and, on removal, the email about missed messages. And what an import and a template make is
  * found by search, while the secret of a link, a webhook or an email never is; none of it changes the storage in use.
  *
  * Run: pnpm --filter @deft/api test test/person-leaves-together-db.test.ts
@@ -117,12 +117,12 @@ async function failing(table: string, event: string, when: string, work: () => P
   }
 }
 
-test('removing someone turns off their links, stops their schedules and leaves out their waiting email', options, async () => {
+test('removing someone keeps their links, stops their schedules and leaves out their waiting email', options, async () => {
   const gone = await busyPerson('Gil'), stays = await busyPerson('Sia');
   assert.deepEqual(await state(gone), BUSY);
   const removed = await remove(gone);
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
-  assert.deepEqual(await state(gone), { opens: false, link: 'off', schedule: 'stopped', reason: 'owner_left', role: 'admin', active: false });
+  assert.deepEqual(await state(gone), { opens: true, link: 'on', schedule: 'stopped', reason: 'owner_left', role: 'admin', active: false });
   assert.deepEqual(await state(stays), BUSY);
   await sendMissedMail();
   assert.deepEqual(mailed(), [stays.id], 'only the person who is still here');
@@ -135,7 +135,7 @@ test('making someone a guest turns off their links and stops their schedules', o
   assert.deepEqual(await state(person), { opens: false, link: 'off', schedule: 'stopped', reason: 'owner_left', role: 'guest', active: true });
 });
 
-test('it is one step: when a link cannot be turned off, the person, the link and the schedule are as before', options, async () => {
+test('it is one step: when a link cannot be kept or turned off, the person, the link and the schedule are as before', options, async () => {
   const person = await busyPerson('Ona');
   await failing('drive_file_links', 'UPDATE', `NEW.created_by = '${person.id}'`, async () => {
     assert.equal((await remove(person)).status, 500);

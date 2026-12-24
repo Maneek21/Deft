@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import {
   atMost, documentLinksKey, documentLinksPath, leftOutLabel, opensLabel, pictureOf, type DocumentCopyPreview, type DocumentLink, type DocumentLinks, type LoadImage,
 } from '@/lib/document-outside-links';
-import { FILE_LINK_DAY_OPTIONS, makerCannotShare, type MadeFileLink } from '@/lib/file-links';
+import { FILE_LINK_DAY_OPTIONS, linkMaker, whyNotWorking, type MadeFileLink } from '@/lib/file-links';
 import { protectedFilePath } from '@/lib/protected-file';
 import { formatDateTime, formatFullDate, formatRelative } from '@/lib/time';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -159,7 +159,7 @@ function LinkRow({ link, enabled, onCopy, onUpdate, onTurnOff }: {
   link: DocumentLink; enabled: boolean; onCopy: () => void; onUpdate: () => void; onTurnOff: () => void;
 }): JSX.Element {
   const ends = formatFullDate(link.expires_at);
-  const who = link.created_by_name ?? 'someone';
+  const who = linkMaker(link);
   const which = `the link that ends ${ends}, made by ${who}`;
   return (
     <li data-document-link="" className="flex min-w-0 flex-col gap-1 border-b py-3 first:pt-1 last:border-b-0 last:pb-0" style={{ borderColor: 'var(--ghost-border)' }}>
@@ -167,7 +167,7 @@ function LinkRow({ link, enabled, onCopy, onUpdate, onTurnOff }: {
       <p className="text-[12px] [overflow-wrap:anywhere]" style={muted}>
         {`Made by ${who}, ${formatRelative(link.created_at)} · Copy from ${formatDateTime(link.copied_at)} · ${opensLabel(link, formatRelative)}`}
       </p>
-      {enabled && !link.works && <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{makerCannotShare(link, 'doc')}</p>}
+      {enabled && !link.works && <p className="text-[12px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{whyNotWorking(link, 'doc')}</p>}
       <div className="flex flex-wrap items-center gap-1 pt-1">
         {link.works && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`Copy ${which}`} onClick={onCopy}>Copy</button>}
         {link.works && <button type="button" className="deft-btn deft-btn-secondary deft-btn-sm" aria-label={`Update the copy behind ${which}`} onClick={onUpdate}>Update the copy</button>}

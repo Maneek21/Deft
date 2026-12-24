@@ -9,6 +9,7 @@ const jobSchema = z.object({
   mentionedUserIds: z.array(z.string()),
   nativeRecipientIds: z.array(z.string()),
   plainBroadcasts: z.literal(true).optional(),
+  broadcast: z.boolean().optional(),
   onlineUserIds: z.array(z.string()).optional(),
 });
 

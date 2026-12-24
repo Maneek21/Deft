@@ -66,6 +66,8 @@ async function newTask(where = project, fields: Record<string, unknown> = {}) {
 }
 async function newFile(name = 'poster.pdf', of = task, uploadedBy = P.member, over: { id?: string; at?: string; linked?: boolean } = {}) {
   const made = over.id ?? id();
+  // A later millisecond than the file before it: files of the same one are ordered by id.
+  if (!over.at) await q('SELECT pg_sleep(0.002)');
   await q(`INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, size_bytes, storage_key, task_id, created_at) VALUES ($1, $2, $3, $4, 'application/pdf', 3, $1, $5, COALESCE($6::timestamp, clock_timestamp()))`, [made, org, uploadedBy, name, of, over.at ?? null]);
   if (over.linked !== false) await q(`INSERT INTO task_attachments (org_id, task_id, file_id) VALUES ($1, $2, $3)`, [org, of, made]);
   return made;
@@ -122,6 +124,8 @@ async function clear() {
 beforeEach(async () => { await clear(); task = await newTask(); });
 after(async () => {
   await clear();
+  // A changed status writes its line in the linked room.
+  await q(`DELETE FROM messages WHERE org_id = $1`, [org]);
   await q(`DELETE FROM project_spaces WHERE project_id = $1`, [project]);
   await q(`DELETE FROM projects WHERE org_id = $1`, [org]);
   await q(`DELETE FROM space_members WHERE space_id = $1`, [room]);

@@ -352,8 +352,8 @@ function promptMessage(agent: StartableAgent, prompt: string): string {
 }
 
 type Posted = { outcome: 'posted'; message: typeof messages.$inferSelect };
-/** A run that a webhook started. Its message has one id however often the job runs, so it is posted once. */
-type WebhookStart = { webhookId: string; messageId: string; calledAt: Date; file: Buffer | null; storageKey: string };
+/** A run that a webhook started. `spaceId`: the schedule's room when the call was accepted, not known of an older call. Its message has one id however often the job runs, so it is posted once. */
+type WebhookStart = { webhookId: string; spaceId: string | null | undefined; messageId: string; calledAt: Date; file: Buffer | null; storageKey: string };
 type RunOutcome = Posted | { outcome: 'waiting' } | { outcome: 'none' } | { outcome: 'stopped'; reason: StopReason };
 
 /** Posts the prompt, or says why not. The caller holds the schedule's row and saves what changed on it. */
@@ -376,7 +376,7 @@ async function postRun(tx: AgentManagementTx, row: AgentScheduleRow, webhook?: W
   if (!message) throw new Error('Schedule message insert returned no row');
   if (webhook?.file) await attachOutsideData(tx, message, webhook.file, webhook.storageKey);
   await enqueueMessageAlerts(tx, {
-    orgId: row.org_id, spaceId: room.id, messageId: message.id, mentionedUserIds: [agent.user_id], nativeRecipientIds: [], content, parentId: null, plainBroadcasts: true,
+    orgId: row.org_id, spaceId: room.id, messageId: message.id, senderId: row.owner_user_id, mentionedUserIds: [agent.user_id], nativeRecipientIds: [], content, parentId: null, plainBroadcasts: true,
   });
   await enqueueAgentEmployeeMessageJobs({ employeeIds: [agent.id], isDirect: room.type === 'dm' },
     { messageId: message.id, spaceId: room.id, orgId: row.org_id }, tx);
@@ -454,6 +454,8 @@ async function runDue(due: ScheduleKey, webhook?: WebhookStart): Promise<void> {
         // The webhook may have been revoked, or taken off the schedule, since the call. Made already: the job ran again.
         const [made] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.id, webhook.messageId), eq(messages.org_id, due.org_id))).limit(1);
         if (made || row.webhook_id !== webhook.webhookId || !await ownWebhook(tx, person, row.agent_employee_id, webhook.webhookId)) return { outcome: 'none' };
+        // What was sent was meant for the room of that moment.
+        if (webhook.spaceId !== undefined && row.space_id !== webhook.spaceId) return { outcome: 'none' };
       } else if (row.next_run_at! > now) return { outcome: 'none' };
       const save = (changes: Partial<AgentScheduleRow>) => tx.update(agentSchedules).set(changes).where(live(due.org_id, eq(agentSchedules.id, due.id)));
       if (row.ends_at <= now) {
@@ -544,7 +546,7 @@ export const webhookSchedulesSql = () => sql<'on' | 'off' | null>`(SELECT CASE W
 
 type WebhookKey = { id: string; org_id: string };
 const schedulesOfWebhook = (executor: Pick<typeof db, 'select'>, hook: WebhookKey) =>
-  executor.select({ id: agentSchedules.id, status: agentSchedules.status }).from(agentSchedules)
+  executor.select({ id: agentSchedules.id, status: agentSchedules.status, space_id: agentSchedules.space_id }).from(agentSchedules)
     .where(live(hook.org_id, eq(agentSchedules.webhook_id, hook.id)));
 
 export const webhookStartsSchedule = async (hook: WebhookKey) => (await schedulesOfWebhook(db, hook)).some((schedule) => schedule.status === 'active');
@@ -553,14 +555,15 @@ export const webhookStartsSchedule = async (hook: WebhookKey) => (await schedule
  * On the transaction that accepts a webhook's call, which holds the webhook:
  * queues a run of each active schedule that uses it, with what `outside`
  * returns. One run of a schedule waits at a time; the newest call replaces the
- * data of the one that waits. True when a schedule uses the webhook, also when
+ * data of the one that waits, and its room: a call runs only while the schedule
+ * still has the room it had when the call was accepted. True when a schedule uses the webhook, also when
  * it is paused or stopped: such a webhook starts its schedules and nothing else.
  */
 export async function queueWebhookRuns(executor: QueueExecutor & Pick<typeof db, 'select'>, hook: WebhookKey, outside: () => OutsideData | null): Promise<boolean> {
   const linked = await schedulesOfWebhook(executor, hook);
   for (const schedule of linked) {
     if (schedule.status !== 'active') continue;
-    const call = { org_id: hook.org_id, schedule_id: schedule.id, webhook_id: hook.id, called_at: new Date().toISOString(), outside: outside() };
+    const call = { org_id: hook.org_id, schedule_id: schedule.id, webhook_id: hook.id, space_id: schedule.space_id, called_at: new Date().toISOString(), outside: outside() };
     const { rows } = await executor.execute(sql`UPDATE job_queue SET data = ${JSON.stringify(call)}::jsonb
       WHERE org_id = ${hook.org_id} AND queue = ${QUEUE_NAMES.AGENT_JOBS} AND name = ${SCHEDULE_RUN_JOB} AND status = 'pending'
         AND data->>'schedule_id' = ${schedule.id} RETURNING id`);
@@ -571,7 +574,7 @@ export async function queueWebhookRuns(executor: QueueExecutor & Pick<typeof db,
 
 /** One queued call (workers/handlers/agent-schedule-run.ts). */
 export async function runWebhookCall(jobId: string, call: {
-  org_id: string; schedule_id: string; webhook_id: string; called_at: string; outside: OutsideData | null;
+  org_id: string; schedule_id: string; webhook_id: string; space_id?: string | null; called_at: string; outside: OutsideData | null;
 }): Promise<void> {
   const [schedule] = await db.select(scheduleKey).from(agentSchedules).where(live(call.org_id, eq(agentSchedules.id, call.schedule_id))).limit(1);
   if (!schedule) return;
@@ -580,7 +583,7 @@ export async function runWebhookCall(jobId: string, call: {
   const storageKey = `${randomUUID()}.txt`;
   try {
     await runDue(schedule, {
-      webhookId: call.webhook_id, messageId, calledAt: new Date(call.called_at), file: call.outside && outsideDataFile(call.outside), storageKey,
+      webhookId: call.webhook_id, spaceId: call.space_id, messageId, calledAt: new Date(call.called_at), file: call.outside && outsideDataFile(call.outside), storageKey,
     });
   } catch (error) {
     // The file is written before the message commits. Without its row nobody can reach it.

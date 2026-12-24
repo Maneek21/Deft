@@ -3,7 +3,7 @@
 // (/d-shared) asks. They work as links to files do (file-links.ts): the token
 // is after `#` and reaches the API in a POST body.
 import { documentKey, type SessionScope } from '@/components/documents/document-keys';
-import { refusal, send, unreachable, type OutsideRefusal } from './file-links';
+import { refusal, send, unreachable, type KeptLink, type OutsideRefusal } from './file-links';
 
 /** A block or a piece of text of a copy (apps/api/src/lib/document-outside-copy.ts): never an id, and a `leftOut` where something of the workspace was. */
 export type OutsideNode = {
@@ -17,9 +17,9 @@ export type DocumentCopyPreview = { page: Omit<OutsideDocumentPage, 'expires_at'
 export type DocumentLink = {
   id: string; created_by_name: string | null; created_at: string; expires_at: string; copied_at: string;
   open_count: number; last_opened_at: string | null;
-  /** False while its maker can't share the doc, or links are off for the workspace. */
+  /** False while its maker is here and can't share the doc, while a kept one's doc is in another drive, while the doc is in the trash, or while links are off for the workspace. */
   works: boolean;
-};
+} & KeptLink;
 export type DocumentLinks = { enabled: boolean; links: DocumentLink[] };
 /** In Settings, Links outside. No id and title: the reader can't open the doc. */
 export type WorkspaceDocumentLink = DocumentLink & { kind: 'document'; document_id: string | null; document_title: string | null; in_trash: boolean };

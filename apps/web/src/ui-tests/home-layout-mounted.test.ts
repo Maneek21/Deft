@@ -135,6 +135,27 @@ test('chat learns about a newly connected agent, a changed alias and removal wit
   }
   assert.deepEqual(errors, []);
 });
+test('the standup: a picture from another site is a link, asked for once it is pressed', async (t) => {
+  const summary = '## Done\n- Lights are up <img src="https://evil.test/1.png" alt="the lights">\n- <img src="//evil.test/2.png">';
+  const { page, errors } = await open(t, 1190, 820, { answers: { '/api/dashboard': { ...HOME['/api/dashboard'], standup: { summary, date: '2026-12-14T09:00:00.000Z', generator: 'agent', model: 'm' } } } });
+  const outside: string[] = [];
+  page.context().on('request', (request: any) => { if (!request.url().startsWith(`${ORIGIN}/`)) outside.push(request.url()); });
+  await page.context().route('https://evil.test/**', (route: any) => route.fulfill({ contentType: 'text/plain', body: '' }));
+  await page.getByRole('button', { name: /standup/i }).first().click();
+  const panel = page.getByRole('region', { name: 'Daily standup' }).or(page.getByRole('dialog', { name: 'Daily standup' }));
+  await panel.getByText('Lights are up').waitFor();
+  assert.equal(await panel.locator('img').count(), 0);
+  const link = panel.getByRole('link', { name: '[Image] the lights' });
+  assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')], ['https://evil.test/1.png', '_blank', 'noopener noreferrer']);
+  assert.equal(await link.evaluate((element: Element) => getComputedStyle(element).textDecorationLine), 'underline', 'it looks like a link');
+  await link.hover();
+  await link.focus();
+  assert.equal(outside.length, 0, 'no other site is asked');
+  const [opened] = await Promise.all([page.context().waitForEvent('page'), page.keyboard.press('Enter')]);
+  await opened.waitForLoadState();
+  assert.deepEqual(outside.filter((url) => !url.endsWith('/favicon.ico')), ['https://evil.test/1.png']);
+  assert.deepEqual(errors, []);
+});
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
 const near = (actual: number, wanted: number, what: string) => assert.ok(Math.abs(actual - wanted) <= 2, `${what}: ${actual}, wanted ${wanted}`);
 const card = (page: any, title: string) => page.locator('.widget-shell').filter({ has: page.getByRole('heading', { name: title, exact: true }) });

@@ -56,13 +56,15 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
   for (const agent of agentIdentities) {
     if (!agent.userId) continue;
     const own = agent.ownerId === actorUserId;
+    const personal = isPersonalAgent(agent.heartbeatOverrides);
     const identity: AgentMentionIdentity = {
       userId: agent.userId,
       name: agent.name,
       slug: agent.slug,
       handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
       ownedBySender: own,
-      ...(isPersonalAgent(agent.heartbeatOverrides) && !own ? { withoutHandles: PERSONAL_PROGRAMS } : {}),
+      connectedAsOwn: personal && own,
+      ...(personal && !own ? { withoutHandles: PERSONAL_PROGRAMS } : {}),
     };
     if (!aliasesForAgent(identity).some((alias) => tokens.has(alias))) continue;
     const mayUse = await canActorInvokeEmployee(orgId, {

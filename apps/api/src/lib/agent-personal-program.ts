@@ -370,9 +370,9 @@ export const programPolls = {
     }
   },
   /**
-   * True when `changed` found something. After five seconds the program asks
+   * True when `changed` found something. After five seconds, and one last look, the program asks
    * again: a longer hold would leave a dead connection more time to take work.
-   * One failed look is tried again at the next beat; a second in a row ends the wait.
+   * One failed look is tried again at the next beat; a second in a row, or a failed last one, ends the wait.
    */
   async wait(agent: AgentKey, signal: AbortSignal, changed: () => Promise<boolean>) {
     if (stopping || signal.aborted || held.size >= this.limit) return false;
@@ -383,6 +383,8 @@ export const programPolls = {
     let checking = false;
     let noticed = false;
     let failed = false;
+    // The five seconds are over: the next look to start is the last.
+    let closing = false;
     // Once set, no new look starts.
     let ending = false;
     // The caller is gone or the server stops: whatever a look finds now is for the next poll.
@@ -394,14 +396,15 @@ export const programPolls = {
     };
     const check = async () => {
       if (checking || ending) return;
+      const last = closing;
       checking = true;
       noticed = false;
       try {
         found = await changed();
         failed = false;
-        if (found) ending = true;
+        if (found || last) ending = true;
       } catch (error) {
-        if (failed) {
+        if (failed || last) {
           ending = true;
           reject(error);
         }
@@ -411,7 +414,7 @@ export const programPolls = {
         if (ending) resolve();
       }
       // After a failure the next beat looks for the notice too.
-      if (noticed && !failed) void check();
+      if (closing || (noticed && !failed)) void check();
     };
     const notice = () => {
       noticed = true;
@@ -423,9 +426,9 @@ export const programPolls = {
       held.add(poll);
       beat ??= setInterval(() => { for (const each of held) each.check(); }, 1000);
       deadline = setTimeout(() => {
-        ending = true;
-        // A look that has already started may have seen a question.
-        if (!checking) resolve();
+        // A look under way may have read before a change: the last one follows it.
+        closing = true;
+        void check();
       }, 5000);
       signal.addEventListener('abort', end, { once: true });
       await ready;

@@ -668,8 +668,10 @@ search off at once, and the key can be deleted.
 - The answer says that it used the web, and when a search did not work. The person who asked, and owners
   and admins in the room, also see the words and the pages found.
 - An answer that searched links only to the pages it found, to addresses in the question and to Deft
-  itself. Of any other address the text stays. A picture from another site is shown as its description
-  in everything Defty writes.
+  itself. Of any other address the text stays.
+- In everything Defty writes, also when somebody forwards it, a picture from another site is shown as a link
+  to it. The picture is not loaded, and the other site is asked only when someone presses the link. Where a
+  link is not possible, the description of the picture stays.
 - Results are outside text: at most 5 pages, each with its title, address and a short excerpt. After a
   search, Defty changes nothing by itself in that answer. Tasks, messages and other proposals wait for
   approval, document edits wait as suggestions, and it does not save memories or draft plans. Once it has
@@ -760,19 +762,25 @@ download that version. Uploading a new version does not change it.
   `POST /api/file-links/open` and `POST /api/file-links/download`. A proxy that
   already sends `/api/*` to the API needs no change.
 - **When a link stops.** It stops when it ends or is turned off; when its file,
-  its version or its drive is deleted; when the person who made it can no longer
-  edit the drive; and when links are turned off for the workspace. If what stopped
+  its version or its drive is deleted; when the person who made it is still a
+  member and can no longer edit the drive; and when links are turned off for the workspace. If what stopped
   it is undone, for example the file is restored, a link that has not ended or been
   turned off works again, and the person who restored the file is told.
-- **When someone leaves.** The links of a person who leaves the workspace or
-  becomes a guest are turned off for good. They stay off if the person comes back.
+- **When someone leaves.** The links of a person who leaves the workspace keep
+  working until their end date, unless the person could no longer edit the drive
+  by then. Such a link works while its file is in the drive it was in when the
+  person left; moved to another drive it stops, and moved back it works again.
+  The people who edit the drive, owners and admins can turn it off. The question
+  before a removal says how many links stay, and how many of them don't work now
+  because their file is in the trash or blocked. The links of a person who becomes a
+  guest are turned off for good.
 - **Links that ended.** Deft clears the stored token of a link that ended, and
   deletes a link 90 days after it ended or was turned off.
 - **Seeing and ending links.** Everyone who can edit the drive sees a file's links
   on the file's page. Owners and admins see every link of the workspace in
   **Settings → Links outside**, with a switch for all of them.
-- **Records.** The audit log has an entry when a link is made, copied again or
-  turned off, and for each download, with the actor type `someone_with_a_link`.
+- **Records.** The audit log has an entry when a link is made, copied again, kept
+  because its maker left or turned off, and for each download, with the actor type `someone_with_a_link`.
   Deft stores no address of the person who downloads.
 - **`ENCRYPTION_KEY`.** The database holds a hash of each token and the token
   encrypted with this key. If you change the key, links keep working but can't be
@@ -810,12 +818,16 @@ and switch in **Settings → Links outside**. What differs:
   `POST /api/file-links/document` and `POST /api/file-links/document-image`. The
   page has a strict content security policy of its own; a proxy must not replace it.
 - **When a link stops.** Also when the doc or its drive goes to the trash, and when
-  the person who made it may no longer share the doc.
+  the person who made it is still a member and may no longer share the doc.
+- **When someone leaves.** The links to docs the person could still share keep
+  working until their end date, while the doc is in the drive it was in then. The
+  numbers in the question before a removal include them.
 - **What is kept.** The copy is deleted when its link is turned off, when its maker
-  leaves or becomes a guest, and within an hour of its end. Copies count in the
+  becomes a guest or leaves without the right to share the doc, and within an hour of
+  its end. Copies count in the
   workspace's storage under **Other**.
-- **Records.** The audit log has an entry when a link is made, updated, copied again
-  or turned off, and for each opening.
+- **Records.** The audit log has an entry when a link is made, updated, copied again,
+  kept because its maker left or turned off, and for each opening.
 
 ### Health checks and a paused start
 

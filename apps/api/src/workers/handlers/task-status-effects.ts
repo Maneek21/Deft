@@ -1,14 +1,13 @@
 // Handler: task-status-effects. What follows a task's status change, after the
 // person who made it has their answer: the assignee's notice, the agent's
-// event and the line in linked spaces. The task rules start with the change
-// itself (lib/task-rules.ts).
+// event. The line in linked spaces and the task rules belong to the change
+// itself (lib/task-status-effects.ts, lib/task-rules.ts).
 //
-// Delivery is at least once. The notice, the agent's event and the
-// messages commit together with the job's `applied` mark, so a repeated run
-// does not make them again; the Inbox copy of a notice is made once per notice.
+// Delivery is at least once. The notice and the agent's event commit together
+// with the job's `applied` mark, so a repeated run does not make them again;
+// the Inbox copy of a notice is made once per notice.
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { attentionItems, messages, notifications, projects, projectSpaces, taskActivity, tasks, users } from '@deft/db/schema';
-import { emitCurrentMessageToSpaceViewers } from '../../lib/agent-message-run-details.js';
+import { attentionItems, notifications, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { programPolls } from '../../lib/agent-personal-program.js';
 import { syncNotificationToAttention, transitionAttentionItem } from '../../lib/attention.js';
 import { db } from '../../lib/db.js';
@@ -22,7 +21,6 @@ import { activeInOrgSql } from '../../lib/resolve-assignee.js';
 import { startTaskRules } from '../../lib/task-rules.js';
 import type { TaskStatusEffects } from '../../lib/task-status-effects.js';
 import { visibleTaskSql } from '../../lib/task-visibility.js';
-import { getIO } from '../../socket.js';
 import { jobOrgId } from '../job-org.js';
 import type { JobData } from '../types.js';
 
@@ -37,18 +35,14 @@ export async function handleTaskStatusEffects(job: JobData): Promise<void> {
 
   // The changes of one task are told in the order they were made. The claim
   // already keeps that order (dequeueJob); this is the safety net.
-  const { rows: [self] } = await db.execute<{ too_old: boolean; waits: boolean }>(sql`
-    SELECT self.created_at < now() - interval '24 hours' AS too_old, EXISTS (
+  const { rows: [self] } = await db.execute<{ waits: boolean }>(sql`
+    SELECT EXISTS (
       SELECT 1 FROM job_queue earlier
       WHERE earlier.queue = self.queue AND earlier.name = self.name AND earlier.org_id = self.org_id
         AND earlier.status IN ('pending', 'running')
         AND earlier.data->>'task_id' = self.data->>'task_id'
         AND (earlier.created_at, earlier.id) < (self.created_at, self.id)) AS waits
     FROM job_queue self WHERE self.id = ${job.id}`);
-  if (self?.too_old) {
-    console.warn('[task-status-effects] skipped a change older than 24 hours');
-    return;
-  }
   if (self?.waits) throw new RetryLaterJobError('an earlier change of this task comes first', 1_000);
 
   if (!change.applied) await apply(job, change, orgId);
@@ -118,38 +112,16 @@ async function apply(job: JobData, change: TaskStatusEffects, orgId: string): Pr
       });
     }
 
-    const linkedSpaces = await tx.select({ space_id: projectSpaces.space_id })
-      .from(projectSpaces)
-      .where(eq(projectSpaces.project_id, task.project_id));
-    const posted = linkedSpaces.length > 0 ? await tx.insert(messages).values(linkedSpaces.map(({ space_id }) => ({
-      org_id: orgId,
-      space_id,
-      user_id: change.actor_user_id,
-      content: `${actor?.name ?? 'Someone'} changed ${taskKey} status to ${change.new_status.replace(/_/g, ' ')}`,
-    }))).returning() : [];
-
-    return { employeeId, notice, posted, actorName: actor?.name ?? null };
+    return { employeeId, notice };
   });
   if (!told) return;
 
   // Live updates only: what they show is already stored.
-  const { employeeId, notice, posted, actorName } = told;
+  const { employeeId, notice } = told;
   if (employeeId) programPolls.notify(orgId, employeeId);
   if (notice) {
     await emitVisibleNotification({ id: notice.id, org_id: notice.org_id, user_id: notice.user_id })
       .catch(() => console.warn('[task-status-effects] live notice not sent'));
-  }
-  const io = getIO();
-  if (!io) return;
-  for (const message of posted) {
-    await emitCurrentMessageToSpaceViewers(io, message.space_id, 'message:new', {
-      ...message,
-      user_name: actorName,
-      user_avatar: null,
-      reactions: [],
-      reply_count: 0,
-      latest_reply_at: null,
-    }).catch(() => console.warn('[task-status-effects] live message not sent'));
   }
 }
 
@@ -189,7 +161,7 @@ async function copyNoticeToInbox(change: TaskStatusEffects, orgId: string): Prom
   });
 }
 
-/** How the task was closed, given away or deleted since this change, if it was. */
+/** How the task was closed, given away, moved to another due date or deleted since this change, if it was. */
 async function overtakenBy(change: TaskStatusEffects, orgId: string): Promise<string | null> {
   // Its activity also shows a task closed or given away and put back since.
   const later = (what: SQL) => sql<boolean>`EXISTS (
@@ -200,11 +172,13 @@ async function overtakenBy(change: TaskStatusEffects, orgId: string): Promise<st
     assignee_id: tasks.assignee_id,
     closed_again: later(sql`later.action = 'status_changed' AND later.new_value IN ('done', 'cancelled')`),
     given_away: later(sql`later.action = 'assigned'`),
+    due_again: later(sql`later.action = 'due_date_changed'`),
   }).from(tasks)
     .where(and(eq(tasks.id, change.task_id), eq(tasks.org_id, orgId), writableTaskCondition())).limit(1);
   if (!task) return 'task_deleted';
   if (task.closed_again || (task.status !== change.new_status && ['done', 'cancelled'].includes(task.status))) {
     return task.status === 'cancelled' ? 'task_cancelled' : 'task_completed';
   }
-  return task.given_away || task.assignee_id !== change.assignee_id ? 'task_reassigned' : null;
+  if (task.given_away || task.assignee_id !== change.assignee_id) return 'task_reassigned';
+  return task.due_again ? 'task_due_date_changed' : null;
 }

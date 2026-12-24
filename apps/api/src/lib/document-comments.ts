@@ -61,6 +61,7 @@ import {
   type SheetCommentCorners,
 } from '@deft/sheet-schema';
 import { agentAccessNotice } from './agent-access-hint.js';
+import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
 import { readCurrentSheet } from './sheets.js';
@@ -168,6 +169,24 @@ async function requireRole(tx: Tx | typeof db, userId: string, orgId: string, do
   if (!role) throw notFound();
   if (!roleAtLeast(role, min)) throw cannotComment();
   return role;
+}
+
+/** For an agent's comment or reply: when `agentUserId` is a member's own agent, its owner must be able to comment there too. Asked first, so its answer does not depend on the agent's own right. */
+async function requireOwnersRole(tx: Tx | typeof db, agentUserId: string, orgId: string, documentId: string): Promise<void> {
+  const ownerId = await ownerOfPersonalAccount(tx, orgId, agentUserId);
+  if (ownerId === null) throw notFound();
+  if (ownerId) await requireRole(tx, ownerId, orgId, documentId, 'comment');
+}
+
+/** What that says before anything is written, or null. */
+export async function ownerCommentRefusal(agentUserId: string, orgId: string, documentId: string): Promise<CommentRefusal | null> {
+  try {
+    await requireOwnersRole(db, agentUserId, orgId, documentId);
+    return null;
+  } catch (error) {
+    if (error instanceof CommentRefusal) return error;
+    throw error;
+  }
 }
 
 /** The document's top-level block ids now, live edits included; null when it can't be read. */
@@ -393,6 +412,7 @@ export async function replyToComment(
   const id = options?.replyId ?? randomUUID();
   const text = bodyText(body);
   const { notices, thread } = await db.transaction(async (tx) => {
+    await requireOwnersRole(tx, userId, orgId, documentId);
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (options?.channelEventId) {
@@ -764,12 +784,24 @@ export async function commentWaitsForSpreadsheets(orgId: string, actionId: strin
   return row?.kind === 'spreadsheet';
 }
 
+/**
+ * After a member's own agent was refused when its approved proposal ran: true
+ * when that ends a comment's proposal, as the refusals of publishAgentComment
+ * do. The hidden comment then keeps no text.
+ */
+export async function endRefusedComment(orgId: string, actionId: string, action: string): Promise<boolean> {
+  if (action !== COMMENT_ON_DOCUMENT_ACTION || await commentWaitsForSpreadsheets(orgId, actionId)) return false;
+  await clearPendingCommentInTx(db, orgId, actionId);
+  return true;
+}
+
 /** publishAgentComment's answer while commentWaitsForSpreadsheets: not final, so the approval reopens and nothing is cleared. */
 const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable: true as const }, error: 'Document not found' };
 
 /**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
- * thread, when its author can still comment on the document, and records
+ * thread, when its author can still comment on the document (for a member's
+ * own agent its owner too), and records
  * the action with references only, queueing its notices in the same
  * transaction. Then tells the people it reaches. A refusal (the thread or
  * the document gone, or the author without comment access) is final (owner
@@ -796,6 +828,7 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       if (thread.body_text === '') throw commentNotFound();
       // Before the role, which reads as none for a spreadsheet while spreadsheets are off, and before any write.
       if (await commentWaitsForSpreadsheets(i.orgId, i.actionId, tx)) return 'spreadsheets_off' as const;
+      await requireOwnersRole(tx, thread.author_user_id, i.orgId, thread.document_id);
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
