@@ -50,7 +50,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
-        web.isOpaque = false // No white before the first page; `didCommit` ends it.
+        // Opaque, as it is by itself: WebKit tells the colour of a page (`colourEdges`) only for an opaque web view.
         web.backgroundColor = Colour.surface
         web.scrollView.contentInsetAdjustmentBehavior = .never
         #if DEBUG
@@ -260,8 +260,6 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         loading = false
         shown = webView.url?.absoluteString
-        // While the web view is see-through, WebKit does not say what colour the page has.
-        webView.isOpaque = true
         showOffline(false)
     }
 

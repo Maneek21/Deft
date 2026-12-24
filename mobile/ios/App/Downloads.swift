@@ -17,7 +17,8 @@ final class Downloads: NSObject, WKDownloadDelegate, QLPreviewControllerDataSour
     private let onFailure: () -> Void
     private var running: [ObjectIdentifier: (download: WKDownload, file: URL?)] = [:]
     private var ready: [URL] = []
-    private var showing = false
+    /// The file that Quick Look has. It may ask for it again while it closes.
+    private var showing: URL?
 
     init(on screen: UIViewController, onFailure: @escaping () -> Void) {
         self.screen = screen
@@ -60,6 +61,7 @@ final class Downloads: NSObject, WKDownloadDelegate, QLPreviewControllerDataSour
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        NSLog("A download failed: %@ %ld", (error as NSError).domain, (error as NSError).code)
         failed(download)
     }
 
@@ -95,26 +97,26 @@ final class Downloads: NSObject, WKDownloadDelegate, QLPreviewControllerDataSour
     // ---- Showing
 
     private func showNext() {
-        guard !showing, let screen, !ready.isEmpty else { return }
+        guard showing == nil, let screen, !ready.isEmpty else { return }
         guard screen.presentedViewController == nil, screen.view.window != nil else {
             // Something else is over the page: after it.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showNext() }
             return
         }
-        showing = true
+        showing = ready.removeFirst()
         let preview = QLPreviewController()
         preview.dataSource = self
         preview.delegate = self
         screen.present(preview, animated: true)
     }
 
-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { min(ready.count, 1) }
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { showing == nil ? 0 : 1 }
 
-    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { ready[index] as NSURL }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { (showing ?? Downloads.folder) as NSURL }
 
     func previewControllerDidDismiss(_ controller: QLPreviewController) {
-        showing = false
-        if !ready.isEmpty { delete(ready.removeFirst()) }
+        if let showing { delete(showing) }
+        showing = nil
         showNext()
     }
 }
