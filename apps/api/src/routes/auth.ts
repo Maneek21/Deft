@@ -37,6 +37,7 @@ import { pausedNotice } from '../lib/paused-start.js';
 import { ownMailSettings } from '../lib/account-mail.js';
 import { mailTarget } from '../lib/hosted-mail.js';
 import { readPasswordResetLink, requestPasswordReset, resetPasswordByLink } from '../lib/password-reset-mail.js';
+import { avatarColumn, isOwnAvatarAddress } from '../lib/avatar-address.js';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { workspaceTimezoneSchema } from '../lib/workspace-identity.js';
 import { reschedulePersonZone } from '../lib/event-reminders.js';
@@ -394,55 +395,54 @@ authRoutes.get('/me', async (c) => {
   try {
     const payload = await verifyWebAccess(token);
 
-    const [user] = await db.select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      avatar_url: users.avatar_url,
-      title: users.title,
-      profile_summary: users.profile_summary,
-      expertise_tags: users.expertise_tags,
-      timezone: users.timezone,
-      status_emoji: users.status_emoji,
-      status_text: users.status_text,
-      status_expires_at: users.status_expires_at,
-      notification_keywords: users.notification_keywords,
-      notification_preferences: users.notification_preferences,
-      show_read_receipts: users.show_read_receipts,
-    }).from(users).where(eq(users.id, payload.id)).limit(1);
+    const [[user], [org], [defty], appearance, mail] = await Promise.all([
+      db.select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        // The short address for a client that asks for it, the stored photo for any other.
+        avatar_url: avatarColumn(c, payload.org_id),
+        title: users.title,
+        profile_summary: users.profile_summary,
+        expertise_tags: users.expertise_tags,
+        timezone: users.timezone,
+        status_emoji: users.status_emoji,
+        status_text: users.status_text,
+        status_expires_at: users.status_expires_at,
+        notification_keywords: users.notification_keywords,
+        notification_preferences: users.notification_preferences,
+        show_read_receipts: users.show_read_receipts,
+      }).from(users).where(eq(users.id, payload.id)).limit(1),
+      db.select({
+        id: orgs.id,
+        name: orgs.name,
+        slug: orgs.slug,
+        logo_url: orgs.logo_url,
+      }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1),
+      // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
+      // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides
+      // it (the M4 ruling). Found by its system email plus agent kind, as document-versions.ts does.
+      db.select({ id: users.id }).from(users)
+        .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1),
+      // A look that cannot be read is no reason to fail the sign-in check.
+      loadAppearance(payload.id).catch((error: unknown) => {
+        // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
+        console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
+        // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
+        return undefined;
+      }),
+      // Hosted only: the person's own email settings. Left out when they cannot be read.
+      mailTarget() ? ownMailSettings(payload.id).catch(() => undefined) : undefined,
+    ]);
 
     if (!user) {
       return c.json({ error: 'User not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
-
-    const [org] = await db.select({
-      id: orgs.id,
-      name: orgs.name,
-      slug: orgs.slug,
-      logo_url: orgs.logo_url,
-    }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1);
-    // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
-    // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides
-    // it (the M4 ruling). Found by its system email plus agent kind, as document-versions.ts does.
-    const [defty] = await db.select({ id: users.id }).from(users)
-      .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
-
-    // A look that cannot be read is no reason to fail the sign-in check.
-    const appearance = await loadAppearance(user.id).catch((error: unknown) => {
-      // Without this line a missing table would look like "nobody chose anything". The database code is on the cause.
-      console.error('[auth] the look-up of a saved look failed:', logRouteFailure('GET', '/api/auth/me', error));
-      // Left out, not null: null says nothing is saved, and the page would ask about dark by mistake.
-      return undefined;
-    });
-
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
-    // Hosted only: the person's own email settings. Left out when they cannot be read.
-    const mail = mailTarget() ? await ownMailSettings(user.id).catch(() => undefined) : undefined;
     return c.json({
-      user: { ...user, role: membership.role, appearance },
+      user: { ...user, role: payload.role, appearance },
       org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
       ...(paused ? { paused } : {}),
       ...(mail ? { mail } : {}),
@@ -648,7 +648,6 @@ authRoutes.patch('/password', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    await requireActiveOrgMembership(payload.org_id, payload.id);
     const body = await c.req.json().catch(() => null);
     const parsed = passwordChangeSchema.safeParse(body);
     if (!parsed.success) {
@@ -691,7 +690,6 @@ authRoutes.get('/onboarding', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    await requireActiveOrgMembership(payload.org_id, payload.id);
     let [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     if (!state) {
       // First load sends several onboarding requests together; the unique
@@ -764,8 +762,9 @@ authRoutes.patch('/me', async (c) => {
   const token = authHeader.slice(7);
   try {
     const payload = await verifyWebAccess(token);
-    const membership = await requireActiveOrgMembership(payload.org_id, payload.id);
     const body = await c.req.json().catch(() => null);
+    // The web page may send back the short address it was given: the photo stays as it is.
+    if (isOwnAvatarAddress(payload.id, body?.avatar_url)) delete body.avatar_url;
     const parsed = profileUpdateSchema.safeParse(body);
     if (!parsed.success) {
       const error = parsed.error.issues.some(issue => issue.message === KEYWORD_TAG_ERROR) ? KEYWORD_TAG_ERROR : 'Invalid input';
@@ -830,7 +829,7 @@ authRoutes.patch('/me', async (c) => {
 
     if (updates.name !== undefined) await renamePersonalAgents(payload.id);
 
-    return c.json({ success: true, user: { ...updated, role: membership.role } });
+    return c.json({ success: true, user: { ...updated, role: payload.role } });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {

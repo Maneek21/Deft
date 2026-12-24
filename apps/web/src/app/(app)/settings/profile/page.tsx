@@ -162,7 +162,8 @@ export default function ProfileSettingsPage() {
       const profileRes = await api.patch('/api/auth/me', {
         name,
         title: title || null,
-        avatar_url: avatarUrl || null,
+        // Only when it changed: an uploaded photo is known here by its address alone.
+        ...(avatarUrl === (user?.avatar_url ?? '') ? {} : { avatar_url: avatarUrl || null }),
         timezone,
         profile_summary: profileSummary || null,
         expertise_tags: splitList(expertiseTags),
