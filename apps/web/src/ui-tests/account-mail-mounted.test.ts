@@ -4,7 +4,9 @@
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -248,6 +250,67 @@ test('Forgot password and Set new password: a server that does not answer, or ca
     await tab.getByRole('button', { name: button }).click();
     await tab.getByRole('status').filter({ hasText: done }).waitFor();
   }
+});
+
+test('Forgot password and Set new password: an answer that stops half way is no answer', async (t) => {
+  // It sends the headers and the beginning of the body, and never ends it.
+  const server = createServer((request, response) => {
+    response.writeHead(Number(request.url!.slice(1)), { 'content-type': 'application/json' });
+    response.write('{"error":"Not this');
+  });
+  await new Promise<void>((ready) => { server.listen(0, '127.0.0.1', ready); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address() as AddressInfo;
+  await Promise.all([503, 500, 400].flatMap((status) => ([['/forgot-password', askForLink, 'Email me a link'], [`/reset-password#mail=${MAILED}`, setPassword, 'Reset password']] as const).map(async ([address, press, button]) => {
+    const { tab } = await open(t, address, { signedIn: false, answer: knows(() => ({})) });
+    await tab.context().grantPermissions(['local-network-access']);
+    await tab.route(/\/api\/auth\/(forgot|reset)-password$/, (route: any) => route.continue({ url: `http://127.0.0.1:${port}/${status}` }));
+    const begun = tab.waitForResponse((response: any) => response.status() === status);
+    await press(tab);
+    await begun;
+    await tab.getByRole('alert').waitFor({ timeout: 14_000 });
+    assert.equal(await tab.getByRole('alert').innerText(), 'Could not reach the server. Try again in a moment.', `${address} ${status}`);
+    assert.equal(await tab.getByRole('button', { name: button }).isEnabled(), true);
+  })));
+});
+
+test('Set new password: after no answer it advises to sign in with the new password first, also beside a later refusal', async (t) => {
+  const refusal: Reply = { status: 400, body: { error: 'Invalid or expired reset token', code: 'INVALID_TOKEN' } };
+  let reply: Reply = refusal;
+  const { tab } = await open(t, `/reset-password#mail=${MAILED}`, { signedIn: false, answer: () => reply });
+  const advice = tab.getByRole('status').filter({ hasText: 'Your new password may already be saved. Try to sign in with it first.' });
+  const press = () => tab.getByRole('button', { name: 'Reset password' }).click();
+  await setPassword(tab);
+  await tab.getByRole('alert').filter({ hasText: 'Invalid or expired reset token' }).waitFor();
+  assert.equal(await tab.getByRole('status').count(), 0, 'a plain refusal says only that');
+
+  reply = 'refuse';
+  await press();
+  await tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+  await advice.waitFor();
+  assert.equal(await advice.getByRole('link', { name: 'Go to sign in' }).getAttribute('href'), '/login');
+  assert.equal(await tab.getByLabel('New password').inputValue(), 'Another-password-2026!', 'the form stays');
+
+  for (const [later, words] of [[refusal, 'Invalid or expired reset token'], [paused, READ_ONLY]] as const) {
+    reply = later;
+    await press();
+    await tab.getByRole('alert').filter({ hasText: words }).waitFor();
+    assert.equal(await advice.count(), 1);
+  }
+  await tab.getByLabel('Confirm password').fill('something else');
+  await press();
+  await tab.getByRole('alert').filter({ hasText: 'Passwords do not match' }).waitFor();
+  assert.equal(await advice.count(), 1);
+
+  reply = {};
+  await setPassword(tab);
+  await tab.getByRole('status').filter({ hasText: 'Password has been reset successfully.' }).waitFor();
+  assert.equal(await advice.count(), 0);
+
+  const forgot = await open(t, '/forgot-password', { signedIn: false, answer: knows(() => 'refuse') });
+  await askForLink(forgot.tab);
+  await forgot.tab.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+  assert.equal(await forgot.tab.getByRole('status').count(), 0, 'Forgot password keeps its words');
 });
 
 test('Set new password: afterwards it says that connected programs stay connected, for every link', async (t) => {
