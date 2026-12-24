@@ -100,7 +100,7 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
               <label htmlFor="reset-password" className="deft-label">
                 New password
               </label>
-              <input id="reset-password" type="password" value={password} onChange={e => setPassword(e.target.value)}
+              <input id="reset-password" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)}
                 className="deft-input"
                 required minLength={8} />
             </div>
@@ -109,7 +109,7 @@ function ResetPasswordContent({ token }: { token: string | null | undefined }) {
               <label htmlFor="reset-password-confirm" className="deft-label">
                 Confirm password
               </label>
-              <input id="reset-password-confirm" type="password" value={confirm} onChange={e => setConfirm(e.target.value)}
+              <input id="reset-password-confirm" type="password" autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)}
                 className="deft-input"
                 required minLength={8} />
             </div>

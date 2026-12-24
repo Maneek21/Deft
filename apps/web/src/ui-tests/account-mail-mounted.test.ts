@@ -195,6 +195,8 @@ test('Forgot password: a hosted workspace emails a link and says the same whatev
 
 test('Reset password: the link of an email sets the password', async (t) => {
   const { tab, seen } = await open(t, `/reset-password#mail=${MAILED}`, { signedIn: false });
+  // A phone then offers a strong password of its own, and to keep it.
+  for (const name of ['New password', 'Confirm password']) assert.equal(await tab.getByLabel(name).getAttribute('autocomplete'), 'new-password', name);
   await tab.getByLabel('New password').fill('Another-password-2026!');
   await tab.getByLabel('Confirm password').fill('Another-password-2026!');
   await tab.getByRole('button', { name: 'Reset password' }).click();

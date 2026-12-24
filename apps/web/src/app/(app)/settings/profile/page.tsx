@@ -440,16 +440,16 @@ export default function ProfileSettingsPage() {
                 <KeyRound size={16} />
                 Password
               </h2>
-              <div className="space-y-3">
-                <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
-                <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
+              <form onSubmit={(event) => { event.preventDefault(); void handlePasswordChange(); }} className="space-y-3">
+                <input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="Current password" className="deft-input w-full" />
+                <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="New password" className="deft-input w-full" />
                 {passwordError && <div className="text-[12px]" style={{ color: 'var(--status-red)' }}>{passwordError}</div>}
                 {passwordMessage && <div className="text-[12px]" style={{ color: 'var(--status-green)' }}>{passwordMessage}</div>}
-                <button type="button" onClick={handlePasswordChange} disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="deft-btn deft-btn-secondary w-full">
+                <button type="submit" disabled={passwordSaving || !currentPassword || newPassword.length < 8} className="deft-btn deft-btn-secondary w-full">
                   {passwordSaving && <Loader2 size={13} className="animate-spin" />}
                   Change password
                 </button>
-              </div>
+              </form>
             </div>
             {section === 'security' && <TwoStepSettings />}
             {section === 'security' && <SignIns onOpenNotifications={openNotifications} />}
