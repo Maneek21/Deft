@@ -7,9 +7,11 @@ import {
   taskAssignees,
   taskLabels,
   tasks,
+  users,
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { PROJECT_DELETED } from './deleted-project.js';
+import { startTaskRules, type TaskRuleChange } from './task-rules.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
@@ -224,6 +226,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const committedAssigneeChangedIds = new Set<string>();
 
   await db.transaction(async (tx) => {
+    // The account before the tasks, as someone's removal holds them (membership-guard.ts).
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, actor.userId)).for('key share');
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
@@ -403,6 +407,13 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       await tx.delete(taskAssignees).where(and(inArray(taskAssignees.task_id, [...actualAssigneeChangedIds]), eq(taskAssignees.user_id, nextAssigneeId)));
     }
     if (finalActivityRows.length) await tx.insert(taskActivity).values(finalActivityRows);
+    // The live rows decided what really changed.
+    await startTaskRules(tx, {
+      orgId: actor.orgId, actorUserId: actor.userId,
+      changes: finalActivityRows.flatMap((row): TaskRuleChange[] =>
+        row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
+          : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
+    });
   });
 
   if (!finalUpdatedIds.length) {

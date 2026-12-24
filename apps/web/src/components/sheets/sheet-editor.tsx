@@ -10,6 +10,7 @@ import { SHEET_LIMITS, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import type { CommentDraft, CommentThread } from '@/lib/document-comments';
+import { useSheetExcel } from './sheet-excel';
 import { SheetGrid } from './sheet-grid';
 import { useSheetModel } from './use-sheet-model';
 
@@ -72,6 +73,7 @@ export function SheetEditor({
 }) {
   const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor });
   const [csvBusy, setCsvBusy] = useState(false);
+  const excel = useSheetExcel({ documentId, canImport: canEdit, onImported: onCsvImported });
   const [pendingCsv, setPendingCsv] = useState<{ documentId: string; file: File; hasHeader: boolean } | null>(null);
 
   const handleExportCsv = useCallback(async () => {
@@ -138,7 +140,10 @@ export function SheetEditor({
         onExportCsv={() => { void handleExportCsv(); }}
         onImportCsvFile={canEdit ? chooseCsv : undefined}
         csvBusy={csvBusy}
+        onExportExcel={excel.onExportExcel}
+        onImportExcelFile={excel.onImportExcelFile}
       />
+      {excel.dialog}
       {canEdit && pendingCsv?.documentId === documentId && (
         <AppDialog
           title="Replace this sheet?"
@@ -198,6 +203,7 @@ export function SheetReadOnly({
 }) {
   const model = useSheetModel({ initialSnapshot: snapshot, initialComputed: computed ?? null, canEdit: false });
   const [csvBusy, setCsvBusy] = useState(false);
+  const excel = useSheetExcel({ documentId, canImport: false });
 
   const handleExportCsv = useCallback(async () => {
     if (!documentId || csvBusy) return;
@@ -213,17 +219,21 @@ export function SheetReadOnly({
   }, [csvBusy, documentId, model]);
 
   return (
-    <SheetGrid
-      model={model}
-      canEdit={false}
-      canComment={canComment}
-      names={names}
-      comments={comments}
-      activeCommentId={activeCommentId}
-      onOpenComment={onOpenComment}
-      onComment={onComment}
-      onExportCsv={documentId ? () => { void handleExportCsv(); } : undefined}
-      csvBusy={csvBusy}
-    />
+    <>
+      <SheetGrid
+        model={model}
+        canEdit={false}
+        canComment={canComment}
+        names={names}
+        comments={comments}
+        activeCommentId={activeCommentId}
+        onOpenComment={onOpenComment}
+        onComment={onComment}
+        onExportCsv={documentId ? () => { void handleExportCsv(); } : undefined}
+        csvBusy={csvBusy}
+        onExportExcel={excel.onExportExcel}
+      />
+      {excel.dialog}
+    </>
   );
 }

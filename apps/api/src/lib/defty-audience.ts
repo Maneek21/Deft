@@ -36,7 +36,7 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
-import { currentAgentOwnerSql } from './agent-owner-rule.js';
+import { agentOwnerSql } from './agent-owner-rule.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
@@ -155,7 +155,7 @@ const READER_JOINS = sql.raw(`LEFT JOIN users reader_user ON reader_user.id = re
 const COUNTS_ON_OPEN_TASK = sql`(reader_user.kind IS DISTINCT FROM 'agent' OR (
   SELECT bool_and(owner_user.id IS NOT NULL)
   FROM agent_employees connected
-  LEFT JOIN users owner_user ON owner_user.id = ${currentAgentOwnerSql({
+  LEFT JOIN users owner_user ON owner_user.id = ${agentOwnerSql({
       orgId: sql`connected.org_id`, ownerId: sql`connected.created_by`, overrides: sql`connected.heartbeat_overrides`,
     })}
     AND owner_user.kind = 'human' AND NOT owner_user.is_agent AND owner_user.email <> ${DEFTY_EMAIL}

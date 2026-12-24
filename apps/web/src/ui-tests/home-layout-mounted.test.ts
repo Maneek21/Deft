@@ -93,7 +93,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark' } = {}) {
+async function open(t: any, width: number, height: number, { saved = '', down = false, answers = {} as Record<string, unknown>, touch = width < 768, ready = 'No recent actions.', theme = 'light' as 'light' | 'dark', role = 'member' } = {}) {
   const session = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
   t.after(() => session.close());
   // Code handed to the page keeps the names esbuild gives its functions.
@@ -108,6 +108,7 @@ async function open(t: any, width: number, height: number, { saved = '', down = 
   await page.evaluate((data: any) => { (window as any).__deftTestData = data; }, { spaces: SPACES, people: PEOPLE });
   // While this is set the approvals queue answers with an error.
   await page.evaluate((value: boolean) => { (window as any).__deftDown = value; }, down);
+  await page.evaluate((value: string) => { (window as any).__deftTestUser = { role: value }; }, role);
   if (saved) await page.evaluate(([key, value]: string[]) => localStorage.setItem(key!, value!), [LAYOUT_KEY, saved]);
   // A test changes what the server answers through window.__deftHome.
   await page.evaluate((home: Record<string, unknown>) => { (window as any).__deftHome = home; }, { ...HOME, ...answers });
@@ -132,6 +133,27 @@ test('chat learns about a newly connected agent, a changed alias and removal wit
     await page.waitForFunction((rows: unknown[]) => (window as any).chat.orgMembersLoaded
       && JSON.stringify((window as any).chat.orgMembers) === JSON.stringify(rows), members);
   }
+  assert.deepEqual(errors, []);
+});
+test('the standup: a picture from another site is a link, asked for once it is pressed', async (t) => {
+  const summary = '## Done\n- Lights are up <img src="https://evil.test/1.png" alt="the lights">\n- <img src="//evil.test/2.png">';
+  const { page, errors } = await open(t, 1190, 820, { answers: { '/api/dashboard': { ...HOME['/api/dashboard'], standup: { summary, date: '2026-12-14T09:00:00.000Z', generator: 'agent', model: 'm' } } } });
+  const outside: string[] = [];
+  page.context().on('request', (request: any) => { if (!request.url().startsWith(`${ORIGIN}/`)) outside.push(request.url()); });
+  await page.context().route('https://evil.test/**', (route: any) => route.fulfill({ contentType: 'text/plain', body: '' }));
+  await page.getByRole('button', { name: /standup/i }).first().click();
+  const panel = page.getByRole('region', { name: 'Daily standup' }).or(page.getByRole('dialog', { name: 'Daily standup' }));
+  await panel.getByText('Lights are up').waitFor();
+  assert.equal(await panel.locator('img').count(), 0);
+  const link = panel.getByRole('link', { name: '[Image] the lights' });
+  assert.deepEqual([await link.getAttribute('href'), await link.getAttribute('target'), await link.getAttribute('rel')], ['https://evil.test/1.png', '_blank', 'noopener noreferrer']);
+  assert.equal(await link.evaluate((element: Element) => getComputedStyle(element).textDecorationLine), 'underline', 'it looks like a link');
+  await link.hover();
+  await link.focus();
+  assert.equal(outside.length, 0, 'no other site is asked');
+  const [opened] = await Promise.all([page.context().waitForEvent('page'), page.keyboard.press('Enter')]);
+  await opened.waitForLoadState();
+  assert.deepEqual(outside.filter((url) => !url.endsWith('/favicon.ico')), ['https://evil.test/1.png']);
   assert.deepEqual(errors, []);
 });
 const box = async (locator: any) => { const b = await locator.boundingBox(); assert.ok(b, 'it is on screen'); return b as { x: number; y: number; width: number; height: number }; };
@@ -647,5 +669,37 @@ for (const touch of [false, true]) test(`F7, 1280 px${touch ? ' by touch' : ''}:
   }
   assert.ok(seen >= 5, `Tab went through the rows: ${seen}`);
   assert.ok(await hidden(page, 'Needs you') > 1, 'the card is short: its rows scroll');
+  assert.deepEqual(errors, []);
+});
+
+const TEAM = [
+  { user_id: 'u1', name: 'Priyanka Venkataraman', overdue: 11, due_this_week: 11, active: 111 }, { user_id: 'u2', name: 'Leo Marchetti', overdue: 88, due_this_week: 88, active: 888 },
+  { user_id: 'u3', name: 'Tomas Lindqvist', overdue: 0, due_this_week: 3, active: 4 },
+];
+const TEAM_ANSWERS = {
+  '/api/manager/team-workload': { today: '2026-12-14', yesterday: '2026-12-13', week_end: '2026-12-21', people: TEAM },
+  '/api/manager/team-health': { snapshot: { created_at: '2026-12-14T06:00:00.000Z', team_data: { healthCards: [{ userId: 'u1', name: TEAM[0]!.name, status: 'red', activeTasks: 1 }, { userId: 'u2', name: TEAM[1]!.name, status: 'yellow', activeTasks: 1 }] } } },
+};
+for (const [width, height] of [[1440, 900], [1280, 800], [1190, 820], [390, 844]] as const) test(`${width} px: the Team card has room for the names at its smallest size, and its headings stay on one line`, async (t) => {
+  const saved = JSON.stringify({ version: 2, placements: [place('team', 0, 0, 3, 3), place('calendar', 3, 0, 4, 6), place('agent', 7, 0, 4, 4)] });
+  const { page, errors } = await open(t, width, height, { saved, answers: TEAM_ANSWERS, role: 'owner' });
+  const table = card(page, 'Team').getByRole('table', { name: 'Tasks of each person' });
+  await table.waitFor();
+  for (const { name, overdue } of TEAM) {
+    const shown = await table.getByRole('rowheader').getByText(name, { exact: true }).evaluate((el: Element) => [el.clientWidth, el.scrollWidth, el.scrollHeight - el.clientHeight]);
+    assert.ok(shown[1]! <= shown[0]! && shown[2]! <= 1, `${name} is whole: ${shown.join(' ')}`);
+    const row = table.getByRole('row').filter({ hasText: name });
+    assert.equal(await row.getByRole('cell').count(), 3);
+    if (overdue) assert.equal(await row.getByRole('link').first().innerText(), String(overdue));
+  }
+  for (const heading of ['Overdue', 'This week', 'Active']) {
+    assert.equal(await table.getByRole('columnheader', { name: heading }).evaluate((el: Element) => { const range = document.createRange(); range.selectNodeContents(el); return range.getClientRects().length; }), 1, heading);
+  }
+  assert.equal(await table.getByRole('link').first().evaluate((el: Element) => getComputedStyle(el).fontVariantNumeric), 'tabular-nums');
+  assert.ok(await body(page, 'Team').evaluate((el: Element) => el.scrollWidth <= el.clientWidth), 'nothing is cut off at the side');
+  if (width === 390) {
+    const target = await box(table.getByRole('link').first());
+    assert.ok(target.height >= 43.5 && target.width >= 43.5, JSON.stringify(target));
+  }
   assert.deepEqual(errors, []);
 });

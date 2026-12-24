@@ -34,6 +34,7 @@ import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from '../lib/task-dates.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { templateHiddenFromGuestSql, visibleTemplateSql } from '../lib/task-templates.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const teamRoutes = new Hono();
@@ -224,7 +225,7 @@ async function storedResource(orgId: string, type: ResourceType, id: string): Pr
   return documentId ? { type: 'document', id: documentId } : null;
 }
 
-/** `viewerId`, when given, must be able to open a document (lib/document-access.ts); a hidden one answers like a missing one. */
+/** `viewerId`, when given, must be able to see the resource; a hidden one answers like a missing one. */
 async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: string, viewerId?: string) {
   switch (type) {
     case 'space': {
@@ -270,7 +271,9 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: taskTemplates.id })
         .from(taskTemplates)
-        .where(and(eq(taskTemplates.id, id), eq(taskTemplates.is_deleted, false), or(eq(taskTemplates.org_id, orgId), isNull(taskTemplates.org_id))))
+        .where(and(eq(taskTemplates.id, id), viewerId
+          ? visibleTemplateSql(viewerId, orgId)
+          : and(eq(taskTemplates.is_deleted, false), or(eq(taskTemplates.org_id, orgId), isNull(taskTemplates.org_id)))))
         .limit(1);
       return Boolean(row);
     }
@@ -288,14 +291,17 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
 }
 
 /**
- * False for a linked project the viewer, as a guest, may not see
- * (lib/project-visibility.ts): it is left out of resource lists and counts,
- * as if it were not linked. True for every other resource and every
+ * False for a linked project or workspace task template the viewer, as a
+ * guest, may not see (lib/project-visibility.ts, lib/task-templates.ts): it
+ * is left out of resource lists and counts, as if it were not linked. True for every other resource and every
  * non-guest.
  */
 function teamResourceVisibleSql(viewerId: string, orgId: SQLWrapper | string) {
-  return sql`(${teamResources.resource_type} <> 'project'
-    OR NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, typeof orgId === 'string' ? sql`${orgId}` : orgId)})`;
+  const org = typeof orgId === 'string' ? sql`${orgId}` : orgId;
+  return sql`(CASE ${teamResources.resource_type}
+    WHEN 'project' THEN NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
+    WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, org)}
+    ELSE true END)`;
 }
 
 async function decorateResourcesForUser(
@@ -310,7 +316,15 @@ async function decorateResourcesForUser(
     .from(projects)
     .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleProjectSql(userId)}`)))
     .map((project) => project.id));
-  const resources = allResources.filter((resource) => resource.resource_type !== 'project' || !hiddenProjectIds.has(resource.resource_id));
+  // Nor is a workspace task template, which no guest may see.
+  const linkedTemplateIds = [...new Set(allResources.filter((resource) => resource.resource_type === 'task_template').map((resource) => resource.resource_id))];
+  const hiddenTemplateIds = new Set(linkedTemplateIds.length === 0 ? [] : (await db
+    .select({ id: taskTemplates.id })
+    .from(taskTemplates)
+    .where(and(inArray(taskTemplates.id, linkedTemplateIds), templateHiddenFromGuestSql(userId, taskTemplates.id, sql`${orgId}`))))
+    .map((template) => template.id));
+  const resources = allResources.filter((resource) => !(resource.resource_type === 'project' && hiddenProjectIds.has(resource.resource_id))
+    && !(resource.resource_type === 'task_template' && hiddenTemplateIds.has(resource.resource_id)));
   const spaceIds = resources
     .filter((resource) => resource.resource_type === 'space')
     .map((resource) => resource.resource_id);
@@ -659,7 +673,7 @@ teamRoutes.get('/', async (c) => {
       updated_at: teams.updated_at,
       member_count: sql<number>`(select count(*)::int from team_members where team_members.team_id = teams.id
         and ${personVisibleSql(viewer, sql`team_members.user_id`)})`,
-      // A linked project a guest may not see is not counted (lib/project-visibility.ts).
+      // A linked project or template a guest may not see is not counted.
       resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
         and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
       current_user_role: sql<string | null>`(

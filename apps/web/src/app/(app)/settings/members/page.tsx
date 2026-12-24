@@ -139,6 +139,8 @@ type ShareLink = {
 type OffboardingPreview = {
   /** A live, unfrozen personal drive with a document in it: the remover chooses to hand it on or freeze it. */
   personal_drive_with_documents?: boolean;
+  /** The links outside that outlive the membership: those that work, those that don't while their file or doc is in the trash or blocked, and whether links are on for the workspace. */
+  links_outside?: { kept: number; waiting: number; on: boolean };
   /** Active members who can't be given a drive (a paused agent, for one): never offered to receive it. */
   cannot_hold_drive_ids?: string[];
   revoke_now: {
@@ -203,6 +205,27 @@ function stoppingAgentsText(agents: Array<{ name: string; owner_only?: boolean }
 
 function counted(count: number, label: string) {
   return `${count} ${label}${count === 1 ? '' : 's'}`;
+}
+
+/** The links to people outside that stay when the person leaves; nothing when there are none. */
+function stayingLinksText(links: OffboardingPreview['links_outside']): string | null {
+  if (!links || links.kept + links.waiting === 0) return null;
+  const { kept, waiting, on } = links;
+  const said: string[] = [];
+  if (kept > 0) {
+    const one = kept === 1;
+    const does = on ? (one ? 'keeps working' : 'keep working') : (one ? 'stays' : 'stay');
+    said.push(`${counted(kept, 'link')} outside they made ${does} until ${one ? 'its' : 'their'} end date.`);
+  }
+  if (waiting > 0) {
+    const one = waiting === 1;
+    const what = kept > 0 ? `${waiting} more link${one ? '' : 's'}` : `${counted(waiting, 'link')} outside they made`;
+    said.push(`${what} ${one ? 'doesn’t' : 'don’t'} work now, because ${one ? 'its' : 'their'} file or doc is in the trash or blocked.`);
+    said.push(`${one ? 'It works' : 'They work'} again if that changes${on ? '' : ' and links outside are on again'}.`);
+  }
+  if (!on) said.push('No link works while links outside are off.');
+  said.push(`You can turn ${kept + waiting === 1 ? 'it' : 'them'} off in Settings, Links outside.`);
+  return said.join(' ');
 }
 
 /** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
@@ -393,7 +416,7 @@ export default function MembersPage() {
   const { user, org } = useAuth();
   const deftyUserId = org?.defty_user_id ?? null;
   const [members, setMembers] = useState<DirectoryMember[]>([]);
-  // The directory says paused and stopped; the agents' own list adds over budget.
+  // The directory says paused and stopped; the agents' own list adds what its program says.
   const agentStates = useAgentStates(members.some((member) => member.agent));
   // Only their owner changes the role of a personal agent, removes it or gives it work.
   const othersPersonalAgents = useOthersPersonalAgents(members.some((member) => member.agent));
@@ -1356,6 +1379,11 @@ export default function MembersPage() {
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
                                   Also revokes {counted(endingKeyCount(offboardingPreview), 'key')}, {counted(offboardingPreview.counts.active_oauth_grants, 'app grant')}, and {counted(offboardingPreview.counts.secondary_task_assignments, 'secondary task assignment')}.
                                 </div>
+                                {stayingLinksText(offboardingPreview.links_outside) && (
+                                  <p data-testid="offboarding-links" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--on-surface-variant)' }}>
+                                    {stayingLinksText(offboardingPreview.links_outside)}
+                                  </p>
+                                )}
                                 {(offboardingPreview.revoke_now.agents ?? []).length > 0 && (
                                   <p data-testid="offboarding-agents" className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--status-review-bg)', color: 'var(--status-review-fg)' }}>
                                     {stoppingAgentsText(offboardingPreview.revoke_now.agents!, user?.role === 'owner')}

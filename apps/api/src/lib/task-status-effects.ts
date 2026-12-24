@@ -24,6 +24,8 @@ export type TaskStatusEffects = {
   notice_id: string;
   /** The same request handed the task to this agent, which hears of both in the handover. Set at the release. */
   handed_over?: boolean;
+  /** The change started the task rules itself (lib/task-rules.ts). Absent on a job from before it did. */
+  rules_started?: true;
 };
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];

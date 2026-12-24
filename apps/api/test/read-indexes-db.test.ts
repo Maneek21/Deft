@@ -10,6 +10,7 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const EXPECTED = [
   "CREATE INDEX agent_action_org_created_idx ON public.agent_actions USING btree (org_id, created_at DESC, id DESC)",
   "CREATE INDEX message_top_level_org_space_created_idx ON public.messages USING btree (org_id, space_id, created_at DESC, id DESC) WHERE (parent_id IS NULL)",
+  "CREATE INDEX native_create_request_app_event_idx ON public.native_create_requests USING btree (org_id, resource_id) WHERE (operation = 'app-native:calendar.events.create.v1'::text)",
   "CREATE INDEX notification_unread_org_user_created_idx ON public.notifications USING btree (org_id, user_id, created_at DESC) WHERE (is_read = false)",
   "CREATE INDEX space_member_user_idx ON public.space_members USING btree (user_id)",
 ];
@@ -37,6 +38,7 @@ test('a fresh install has the valid read indexes', { skip: !url }, async () => {
 test('the upgrade builds the index on messages last, so chat waits for that one only', () => {
   const file = new URL('../../../packages/db/upgrades/0.3.0-preview.172-chat-and-action-read-indexes.sql', import.meta.url);
   const built = [...readFileSync(file, 'utf8').matchAll(/^CREATE INDEX (\w+)\s+ON public\.(\w+)/gm)].map((match) => match[1]);
-  assert.deepEqual([...built].sort(), NAMES);
+  // The one on what apps made is a file of its own (0.3.0-preview.172.22).
+  assert.deepEqual([...built].sort(), NAMES.filter((name) => name !== 'native_create_request_app_event_idx'));
   assert.equal(built.at(-1), 'message_top_level_org_space_created_idx');
 });

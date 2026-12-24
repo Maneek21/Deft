@@ -27,10 +27,13 @@
 // - anything else (a dropped network): `offline`, while the socket reconnects
 //   on its own with backoff.
 // `live` follows each completed sync.
+//
+// A document's page keeps its own changes until the server surely has them (collab-own-changes.ts); a spreadsheet's doesn't.
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
 import { api, refreshAccessToken } from './api';
+import { keepOwnChanges } from './collab-own-changes';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -120,7 +123,7 @@ export type DocumentProviderSeams = {
   tokenSyncMs?: number;
 };
 
-export function createDocumentProvider(i: { documentId: string; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
+export function createDocumentProvider(i: { documentId: string; kind?: 'document' | 'spreadsheet'; onStatus: (s: CollabStatus) => void; seams?: DocumentProviderSeams }): {
   provider: HocuspocusProvider; ydoc: Y.Doc; destroy(): void;
 } {
   const seams = i.seams ?? {};
@@ -165,6 +168,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     ...(seams.WebSocketPolyfill ? { WebSocketPolyfill: seams.WebSocketPolyfill } : {}),
   });
   const provider = new HocuspocusProvider({ websocketProvider: socket, name: `doc:${i.documentId}`, document: ydoc, token });
+  const forgetOwnChanges = i.kind === 'spreadsheet' ? null : keepOwnChanges(provider);
   provider.attach();
 
   /** Stops reconnecting; `connect()` starts again. */
@@ -220,6 +224,7 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
       destroyed = true;
       clearInterval(syncTimer);
       if (retryTimer) clearTimeout(retryTimer);
+      forgetOwnChanges?.();
       provider.destroy();
       socket.destroy();
       ydoc.destroy();

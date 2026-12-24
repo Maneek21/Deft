@@ -12,8 +12,8 @@ export type EditorConfigOptions = {
   placeholder?: string;
   /** Override heading levels — default [1, 2, 3] */
   headingLevels?: HeadingLevel[];
-  /** Disable specific StarterKit features. */
-  disable?: Array<'link' | 'underline' | 'codeBlock' | 'heading'>;
+  /** Disable specific StarterKit features, or the "/" menu. */
+  disable?: Array<'link' | 'underline' | 'codeBlock' | 'heading' | 'slashMenu'>;
   /** Chat-surface side-effect dispatcher (mute, remind, task, etc.). */
   onChatCommand?: ChatCommandHandler;
   /** Notified when the slash menu opens / closes (for host Enter-key gating). */
@@ -52,10 +52,10 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
     ...(['chat', 'task', 'task-comment', 'document'].includes(opts.surface)
       ? [NativeMention.configure({ onMenuStateChange: opts.onMenuStateChange, surface: opts.surface,
         broadcasts: opts.nativeMentionBroadcasts, onPersonTagged: opts.onPersonTagged, spaceId: opts.mentionSpaceId })] : []),
-    SlashMenu.configure({
+    ...(disable.has('slashMenu') ? [] : [SlashMenu.configure({
       surface: opts.surface,
       onChatCommand: opts.onChatCommand,
       onMenuStateChange: opts.onMenuStateChange,
-    }),
+    })]),
   ];
 }

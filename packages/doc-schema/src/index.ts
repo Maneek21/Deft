@@ -4,7 +4,7 @@
  * happy-dom, Yjs and node:crypto). The browser imports only the React-free,
  * DOM-free subpaths: `@deft/doc-schema/extensions` and `/nodes/*`, and the
  * import-free `/proposal-order` and `/templates-data` (the built-in template
- * definitions).
+ * definitions) and `/embeds`.
  */
 export { BLOCK_ID_TYPES, documentSchemaExtensions, getDocumentSchema } from './extensions';
 export {
@@ -13,11 +13,12 @@ export {
   applyJsonToYDoc,
   jsonToText,
   jsonToYDoc,
+  normalizeJson,
   removeFileImageSources,
   withoutFileImageSources,
   yDocToJson,
 } from './convert';
-export { htmlToJson, htmlToJsonForImport, jsonToHtml } from './html';
+export { htmlToJson, htmlToJsonForImport, jsonToHtml, openLockedHtmlWindow } from './html';
 export { jsonToMarkdown, markdownToJson, markdownToJsonForImport } from './markdown';
 export { BLOCK_ID_COMMENT, blockHash, ensureBlockIds, topLevelBlocks } from './blocks';
 export { BUILT_IN_TEMPLATES, templateJson, withFreshBlockIds, type BuiltInTemplateKey } from './templates';
@@ -27,3 +28,4 @@ export { NativeMention } from './nodes/native-mention';
 export { TableOfContents } from './nodes/table-of-contents';
 export { TaskView } from './nodes/task-view';
 export { Toggle, ToggleContent, ToggleSummary } from './nodes/toggle';
+export { embedFromAddress, embedFromRef, embedLinkParagraph, embedOfNode, embedPlainLink } from './embeds';

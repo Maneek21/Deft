@@ -7,6 +7,7 @@
  * surface mounts.
  */
 import {
+  AppWindow,
   CheckSquare,
   ChevronRight,
   Code,
@@ -198,6 +199,20 @@ const commands: SlashCommand[] = [
     icon: ChevronRight,
     run: ({ editor, range }) => {
       (editor.chain() as any).focus().deleteRange(range).setDetails().run();
+    },
+  },
+  {
+    // Documents only: the form is the document editor's (lib/editor/document-embeds.ts).
+    id: 'embed',
+    group: 'insert',
+    label: 'Embed',
+    description: 'Figma, YouTube or Loom',
+    keywords: ['figma', 'youtube', 'loom', 'video', 'prototype', 'iframe'],
+    surfaces: ['document'],
+    icon: AppWindow,
+    run: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).run();
+      (editor.commands as unknown as { openEmbedForm?: () => boolean }).openEmbedForm?.();
     },
   },
 ];

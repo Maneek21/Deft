@@ -29,11 +29,11 @@ test('004: the Reminders page says when reminders could not be loaded', () => {
 });
 
 test('005: sign-in recovery, signup and settings copy never call the workspace self-hosted', () => {
-  for (const path of ['app/forgot-password/page.tsx', 'app/signup/page.tsx', 'app/(app)/settings/page.tsx', 'lib/settings-navigation.ts']) {
+  for (const path of ['app/forgot-password/page.tsx', 'components/ask-admin-for-link.tsx', 'app/signup/page.tsx', 'app/(app)/settings/page.tsx', 'lib/settings-navigation.ts']) {
     const text = source(path).split('\n').filter((line) => !/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(line.trim())).join('\n');
     assert.doesNotMatch(text, /self-hosted Deft|Self-hosted Deft|self-hosted source/i, path);
   }
-  assert.match(source('app/forgot-password/page.tsx'), /Deft doesn.t send password emails/);
+  assert.match(source('components/ask-admin-for-link.tsx'), /Deft doesn.t send password emails/);
 });
 
 test('011: the Skills page has no link to a page that does not exist and no retired import hint', () => {
@@ -85,8 +85,16 @@ test('021: a calendar date in the URL is that local day, not UTC midnight', asyn
   assert.match(page, /Couldn.t load the calendar/);
 });
 
-test('021: My Tasks asks for "today" in the browser timezone', () => {
-  assert.match(source('app/(app)/tasks/page.tsx'), /params\.set\('tz',/);
+test('021: My Tasks asks for "today" in the browser timezone', async () => {
+  const { taskTableParams } = await import('../src/lib/task-table-query');
+  const { getUserTimezone } = await import('../src/lib/time');
+  const filters = { assigneeIds: [], priorities: [], status: [], labels: [], dueDate: 'today' as const, dateFrom: null, dateTo: null, projectId: null };
+  const params = taskTableParams({ mine: true, projectId: null, filters, layout: { sort: [], groupBy: null } });
+  assert.equal(params.get('due'), 'today');
+  assert.equal(params.get('tz'), getUserTimezone());
+  const page = source('app/(app)/tasks/page.tsx');
+  assert.match(page, /const params = taskTableParams\(/, 'the table asks with it');
+  assert.match(page, /\/api\/tasks\/table\?\$\{params\}/);
 });
 
 test('022: /setup sends people to the dashboard instead of a wizard with a dead invite button', () => {

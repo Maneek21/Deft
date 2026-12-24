@@ -60,7 +60,6 @@ const PROGRAM_LABELS = {
   stopped: ['Stopped', 'red'],
   posting_only: ['Post messages only', 'gray'],
   daily_limit: ['Daily limit reached', 'amber'],
-  over_budget: ['Over budget', 'amber'],
   signed_out: ['Signed out', 'amber'],
   not_installed: ['Not installed', 'amber'],
   offline: ['Offline', 'gray'],

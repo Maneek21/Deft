@@ -25,6 +25,7 @@ import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
+import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
@@ -188,11 +189,13 @@ uploadRoutes.post(
       throw error;
     }
 
+    if (taskId) await fileAddedToSignedTask(user.org_id, taskId).catch(() => console.warn('[upload] open screens were not told of a new task file'));
     return c.json({
       id: inserted!.id,
       name: inserted!.filename,
       type: inserted!.mime_type,
       size: inserted!.size_bytes,
+      created_at: inserted!.created_at,
       url: `/api/files/${inserted!.id}`,
       detected_type: inserted!.detected_mime_type,
       kind: inserted!.attachment_kind,

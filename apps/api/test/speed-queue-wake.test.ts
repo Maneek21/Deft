@@ -1413,7 +1413,7 @@ test('payload size: the largest notice for the real queues is far under the 8000
   const queues = readFileSync(new URL('../src/lib/queues.ts', import.meta.url), 'utf8');
   const block = queues.slice(queues.indexOf('export const QUEUE_NAMES'), queues.indexOf('} as const;'));
   const names = [...block.matchAll(/:\s*'([^']+)'/g)].map((m) => m[1]!);
-  assert.deepEqual(names.sort(), ['agent-jobs', 'scheduled-jobs', 'task-effects']);
+  assert.deepEqual(names.sort(), ['agent-jobs', 'scheduled-jobs', 'task-effects', 'web-sends']);
   const shapes = names.flatMap((queue) => [`${queue}:${'9'.repeat(15)}`, `${queue}:${'9'.repeat(15)}!`]);
   const largest = Math.max(...shapes.map((shape) => Buffer.byteLength(shape, 'utf8')));
   console.log(`[speed-queue-wake] largest notice payload: ${largest} bytes (limit 7999)`);
@@ -1498,6 +1498,8 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     // Takeover only completes employee deliveries. None are agent-reply jobs
     // that could release a same-space waiter. The sweep uses enqueue.
     'lib/agent-stopped-work.ts': ['none'],
+    // A newer webhook call replaces the data of the run that waits (no run time changes); a new run uses enqueue.
+    'lib/agent-schedules.ts': ['none'],
     'lib/chat-observation.ts': ['wake'],
     // outbox insert, completion of the outbox job (settles), reschedule, sent copy, reconcile.
     'lib/email-outbox-store.ts': ['wake', 'none', 'wake', 'wake', 'wake'],
@@ -1505,6 +1507,10 @@ test('writers: every job_queue write in the API sends a wake, or is listed with 
     'lib/task-status-effects.ts': ['wake', 'wake'],
     // the `applied` mark on its own running row (no run time changes).
     'workers/handlers/task-status-effects.ts': ['none'],
+    // insert with the change that starts a rule, then release of a held run.
+    'lib/task-rules.ts': ['wake', 'wake'],
+    // the `applied` mark on its own running row (no run time changes).
+    'workers/handlers/workflow-execute.ts': ['none'],
   };
   assert.deepEqual(found, expected);
 });

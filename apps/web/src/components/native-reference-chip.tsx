@@ -53,3 +53,12 @@ export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id:
     {anchor && createPortal(<UserProfileCard userId={id} anchorRect={anchor} onClose={() => setAnchor(null)} />, document.body)}
   </NativeReferenceLabel>;
 }
+
+/** The name alone, for a line that is itself a link: nothing to press, and the same answer to who may read it. */
+export function NativeReferenceName({ kind, id }: { kind: NativeMentionKind; id: string }) {
+  const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
+  const [resolved, setResolved] = useState<NativeReferenceAnswer | null>(null);
+  useEffect(() => watchNativeReference(ref, setResolved), [ref]);
+  const item = resolved?.key === nativeMentionSessionKey() ? resolved.item : null;
+  return <>{!item ? '@…' : item.state === 'available' ? `@${item.label}` : 'Unavailable reference'}</>;
+}

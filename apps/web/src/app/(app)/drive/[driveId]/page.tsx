@@ -41,8 +41,9 @@ import {
 import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
 import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { DriveFileDeleteDialog, DriveFileMoveDialog } from '@/components/drive/drive-file-dialogs';
+import { ShareOutsideDialog } from '@/components/drive/file-links';
 import {
-  downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
+  downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, LINKS_WORK_AGAIN, type DriveFileDto, type DriveFileTrashItem,
 } from '@/lib/drive-files';
 
 type DriveDetail = { id: string; name: string; icon: string | null; kind: string; role: MemberRole | null };
@@ -121,6 +122,8 @@ export default function DriveDetailPage() {
 
   const [folderName, setFolderName] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** Said after a change that went through. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
@@ -146,6 +149,7 @@ export default function DriveDetailPage() {
   const [pickFolder, setPickFolder] = useState<string | null>(null);
   /** The file whose Move or Delete dialog is open, from its row menu; and the one asked to be deleted forever, from Trash. */
   const [movingFile, setMovingFile] = useState<DriveFileDto | null>(null);
+  const [sharingFile, setSharingFile] = useState<DriveFileDto | null>(null);
   const [deletingFile, setDeletingFile] = useState<string | null>(null);
   const [purgingFile, setPurgingFile] = useState<string | null>(null);
   const nodes = useMemo(() => (tree.data ? buildDriveTree({ ...tree.data, files: driveFiles.data?.files ?? [] }) : []), [tree.data, driveFiles.data]);
@@ -178,6 +182,7 @@ export default function DriveDetailPage() {
     if (busy) return;
     setBusy(true);
     setMessage(null);
+    setNotice(null);
     const outcome = await write();
     if (!outcome.ok) setMessage(outcome.message ?? 'Something went wrong');
     setBusy(false);
@@ -207,7 +212,8 @@ export default function DriveDetailPage() {
 
   // Restore and delete re-read the drive whatever the answer: access may have changed under us.
   const restore = (id: string) => run(async () => {
-    const outcome = await driveWrite(() => api.post(`/api/documents/${encodeURIComponent(id)}/restore`), 'Could not restore that document');
+    const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.post(`/api/documents/${encodeURIComponent(id)}/restore`), 'Could not restore that document');
+    if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
     await refreshDrive();
     return outcome;
   });
@@ -236,9 +242,10 @@ export default function DriveDetailPage() {
   const moveFile = (target: { driveId: string; folderId: string | null }) => run(async () => {
     const file = movingFile;
     if (!file) return { ok: true };
-    const outcome = await driveWrite(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
+    const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.patch(driveFileKey(file.id), { drive_id: target.driveId, folder_id: target.folderId }),
       'Could not move the file');
     if (outcome.ok) setMovingFile(null);
+    if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
     await refreshFiles();
     if (target.driveId !== driveId) void mutateCache(driveFilesKey(target.driveId));
     return outcome;
@@ -250,7 +257,8 @@ export default function DriveDetailPage() {
     return outcome;
   });
   const restoreFile = (id: string) => run(async () => {
-    const outcome = await driveWrite(() => api.post(`${driveFileKey(id)}/restore`), 'Could not restore that file');
+    const outcome = await driveWrite<{ links_work_again?: boolean }>(() => api.post(`${driveFileKey(id)}/restore`), 'Could not restore that file');
+    if (outcome.ok && outcome.body.links_work_again) setNotice(LINKS_WORK_AGAIN);
     await refreshFiles();
     return outcome;
   });
@@ -359,6 +367,7 @@ export default function DriveDetailPage() {
         />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={segmentedTabId(`drive-panel-${tab}`, tab)} className="flex flex-col gap-4 pt-3">
           {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
+          {notice && <Callout tone="info" onClose={() => setNotice(null)}>{notice}</Callout>}
           {tab === 'documents' && (
             <DriveDropZone
               enabled={canUpload}
@@ -426,6 +435,7 @@ export default function DriveDetailPage() {
                       onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
                       onFileDownload={downloadFile}
                       onFileMove={canEdit ? (id) => setMovingFile(fileById(id)) : undefined}
+                      onFileShare={canEdit && fileCaps.linksOutside && user && user.role !== 'guest' ? (id) => setSharingFile(fileById(id)) : undefined}
                       onFileDelete={canEdit ? setDeletingFile : undefined}
                       onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
                       onDropInto={canUpload ? dropInto : undefined}
@@ -472,7 +482,7 @@ export default function DriveDetailPage() {
           documentId={moving}
           scope={sessionCacheScope}
           currentDriveId={driveId}
-          onMoved={() => { void refreshDrive(); }}
+          onMoved={(linksWorkAgain) => { setNotice(linksWorkAgain ? LINKS_WORK_AGAIN : null); void refreshDrive(); }}
           onClose={() => setMoving(null)}
         />
       )}
@@ -485,6 +495,7 @@ export default function DriveDetailPage() {
           onMove={(target) => { void moveFile(target); }} onClose={() => setMovingFile(null)}
         />
       )}
+      {sharingFile !== null && canEdit && <ShareOutsideDialog file={sharingFile} onClose={() => setSharingFile(null)} />}
       {deletingFile !== null && canEdit && (
         <DriveFileDeleteDialog busy={busy} onConfirm={() => { void trashFile(deletingFile); }} onClose={() => setDeletingFile(null)} />
       )}

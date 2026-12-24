@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { loadAiConfig } from '@/lib/ai-config-load';
 import { useAuth } from '@/lib/auth-context';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
+import { WebSearchSetting } from '@/components/web-search-setting';
 import { Database, Eye, EyeOff, KeyRound, Loader2, Mic, RotateCcw, Save, Server, SlidersHorizontal, Trash2 } from 'lucide-react';
 
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
@@ -85,7 +86,7 @@ export default function AISettingsPage() {
   const [cfg, setCfg] = useState<AIConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
-  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice'>('providers');
+  const [section, setSection] = useState<'providers' | 'models' | 'search' | 'voice' | 'web'>('providers');
 
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
@@ -240,6 +241,7 @@ export default function AISettingsPage() {
             { id: 'models', label: 'Model routing' },
             { id: 'search', label: 'Search' },
             { id: 'voice', label: 'Voice' },
+            { id: 'web', label: 'Web search' },
           ]}
           value={section}
           onChange={setSection}
@@ -306,6 +308,11 @@ export default function AISettingsPage() {
               : "Transcribes voice clips posted in chat. The default 'local' provider calls a self-hosted Whisper container — no audio leaves your infrastructure."}
           </p>
           <TranscriptionSection cfg={cfg} onSaved={refresh} />
+        </section>
+
+        <section hidden={section !== 'web'}>
+          <h3 className="deft-section-title mb-3 text-[var(--on-surface)]">Web search</h3>
+          {section === 'web' && <WebSearchSetting />}
         </section>
       </div>
     </div>

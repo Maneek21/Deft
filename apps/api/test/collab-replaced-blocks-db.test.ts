@@ -1,7 +1,7 @@
 /**
  * Text typed into a block that somebody else replaces (collab/replaced-blocks.ts),
  * through the live editing server and real providers: with a page offline on
- * either side, after a restart, with the credit for the text and for the
+ * either side, after a restart, at the end of the document, with the credit for the text and for the
  * people tagged in it, near the size limit, and when moving the text fails.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/collab-replaced-blocks-db.test.ts
@@ -50,7 +50,7 @@ function canonical(...content: JSONContent[]): JSONContent {
 const newDocument = (title: string, ...content: JSONContent[]) => fx.insertDocument({ driveId: fx.workspaceDriveId, title, json: canonical(...content) });
 
 async function open(t: { after(fn: () => void): void }, documentId: string, userId: string): Promise<CollabTestClient> {
-  const client = connectCollab({ url: srv.url, documentId, token: await tokenFor(userId, fx.orgId) });
+  const client = connectCollab({ url: srv.url, documentId, token: await tokenFor(userId, fx.orgId), asPage: true });
   t.after(() => client.destroy());
   await client.waitSynced();
   return client;
@@ -116,7 +116,7 @@ for (const lost of [false, true]) {
     await settled([a, b], ['heading#a Alpha typed online', 'paragraph#b Bravo']);
   });
 
-  test(`two people changing one block's kind leave it once (${how})`, { skip }, async (t) => {
+  test(`two people changing one block's kind leave both, and moved text once (${how})`, { skip }, async (t) => {
     const documentId = await newDocument('Both change', p('a', 'Alpha'), p('b', 'Bravo'));
     const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
     const offline = await away(b);
@@ -126,15 +126,40 @@ for (const lost of [false, true]) {
     changeKind(a, 'a', 'heading');
     await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
     await offline.back(lost);
-    await settled([a, b], ['codeBlock#a Ben Alpha Ana', 'paragraph#b Bravo']);
+    // Which one comes first is up to their Yjs clients.
+    await pollUntil(() => blocks(a).length === 3 && blocks(b).length === 3, 'both blocks');
+    assert.deepEqual([...blocks(a)].sort(), ['codeBlock#a Ben Alpha', 'heading#a Alpha Ana', 'paragraph#b Bravo']);
+    assert.deepEqual(blocks(b), blocks(a));
   });
 }
 
-test('a sentence typed offline finds its block after the server restarted', { skip }, async (t) => {
+test('text typed in the last block, whose element became the paragraph behind a heading, is there', { skip }, async (t) => {
+  for (const when of ['before', 'after', 'offline']) {
+    const documentId = await newDocument('Last block', p('a', 'Alpha'), p('b', 'test'));
+    const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
+    const offline = when === 'before' ? await away(a) : await away(b);
+    type(b, 'b', when === 'before' ? 0 : 4, 't');
+    a.ydoc.transact(() => {
+      const old = block(a.ydoc, 'b');
+      const made = new Y.XmlElement('heading');
+      made.setAttribute('id', 'b');
+      made.insert(0, [new Y.XmlText('test')]);
+      old.setAttribute('id', 'c');
+      (old.get(0) as Y.XmlText).delete(0, 4);
+      a.ydoc.getXmlFragment('default').insert(1, [made]);
+    });
+    await pollUntil(() => when === 'before' || !a.provider.hasUnsyncedChanges, 'sent');
+    await offline.back(when === 'offline');
+    await settled([a, b], ['paragraph#a Alpha', 'heading#b test', 'paragraph#c t']);
+  }
+});
+
+test('after a restart the server moves nothing that was replaced before, and everybody has the same', { skip }, async (t) => {
   const documentId = await newDocument('Restart', p('a', 'Alpha one'), p('b', 'Bravo'));
   const [a, b] = [await open(t, documentId, ana), await open(t, documentId, ben)];
   const offline = await away(b);
   type(b, 'a', 5, ' typed offline');
+  type(b, 'b', 5, '!');
   changeKind(a, 'a', 'heading');
   await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
   a.destroy();
@@ -142,10 +167,31 @@ test('a sentence typed offline finds its block after the server restarted', { sk
   srv.renew();
   await offline.back(true);
   const again = await open(t, documentId, ana);
-  await settled([again, b], ['heading#a Alpha typed offline one', 'paragraph#b Bravo']);
-  // And what is typed on from there.
+  await settled([again, b], ['heading#a Alpha one', 'paragraph#b Bravo!']);
+  // What is replaced from then on keeps its text.
   type(b, 'a', 0, 'The ');
-  await settled([again, b], ['heading#a The Alpha typed offline one', 'paragraph#b Bravo']);
+  changeKind(again, 'a', 'paragraph');
+  await settled([again, b], ['paragraph#a The Alpha one', 'paragraph#b Bravo!']);
+});
+
+test('words sent under the Yjs client id of somebody else are credited to who sent them', { skip }, async (t) => {
+  const documentId = await newDocument('Client ids', p('a', 'Alpha'), p('b', 'Bravo'));
+  collabTestSeams.derivedEveryMs = 300;
+  t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+  const events: DocumentStoredEvent[] = [];
+  t.after(onDocumentStored(async (e) => { if (e.documentId === documentId) events.push(e); }));
+  const [a, b, c] = [await open(t, documentId, ana), await open(t, documentId, ben), await open(t, documentId, cara)];
+  const offline = await away(a);
+  changeKind(a, 'a', 'heading');
+  type(b, 'b', 5, '!');
+  await settled([b, c], ['paragraph#a Alpha', 'paragraph#b Bravo!']);
+  c.ydoc.clientID = b.ydoc.clientID;
+  type(c, 'a', 5, ' cara');
+  await pollUntil(() => !c.provider.hasUnsyncedChanges, 'sent');
+  await offline.back(true);
+  await settled([a, b], ['heading#a Alpha cara', 'paragraph#b Bravo!']);
+  await pollUntil(() => events.some((e) => e.json.content?.[0]?.type === 'heading'), 'stored', 10_000);
+  assert.equal(events.find((e) => e.json.content?.[0]?.type === 'heading')!.blockCredits?.a?.last.userId, cara);
 });
 
 test('the text and the people tagged in it stay credited to whoever typed them', { skip }, async (t) => {
@@ -215,7 +261,7 @@ test('moved text counts in the size, and stays out when the document has no room
   bounded();
   // Now with room for the change, but not for its text a second time.
   offline = await away(b);
-  type(b, 'a', 0, 'y'.repeat(600));
+  (block(b.ydoc, 'a').get(0) as Y.XmlText).insert(0, 'y'.repeat(600));
   changeKind(a, 'a', 'paragraph');
   await pollUntil(() => !a.provider.hasUnsyncedChanges, 'sent');
   t.after(setCollabLimitsForTest({ docMaxBytes: size() + 400 }));

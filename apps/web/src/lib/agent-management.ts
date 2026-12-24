@@ -19,9 +19,21 @@ export function canManageAgent(management: AgentManagement | null | undefined): 
   return !management || !management.owner_only || management.can_manage;
 }
 
+/**
+ * The viewer owns this agent and may not manage agents: they see its numbers
+ * and nothing else of its usage page. The API decides the same for
+ * GET /api/agent-employees/:id/usage.
+ */
+export function ownsWithoutManaging(agent: { management?: AgentManagement | null; access_profile?: { owner_user_id?: string | null } | null }, viewerId?: string): boolean {
+  return agent.management?.can_manage === false && !agent.management.owner_only
+    && viewerId !== undefined && agent.access_profile?.owner_user_id === viewerId;
+}
+
 export type PersonalAgentFacts = {
   runtime_kind?: string | null;
   owner_left?: boolean;
+  /** A member's own Claude or Codex, connected in Personal AI connections. */
+  personal_agent?: string | null;
   /** For a personal agent: whether the viewer is its owner. Some answers give this instead of the owner's id. */
   viewer_can_use?: boolean;
   access_profile?: { owner_user_id?: string | null } | null;
@@ -34,6 +46,10 @@ export type PersonalAgentFacts = {
  */
 export function othersPersonalAgentNote(agent: PersonalAgentFacts, viewerId?: string): string | null {
   if (!ownAgentKind(agent.runtime_kind)) return null;
+  if (agent.personal_agent) {
+    if (agent.owner_left) return 'Its owner has left. You can delete it.';
+    return agent.access_profile?.owner_user_id === viewerId ? null : 'Only its owner can use it and see what it does.';
+  }
   if (agent.owner_left) return 'Its owner has left. Take over this agent to manage it.';
   const owner = agent.access_profile?.owner_user_id;
   const own = agent.viewer_can_use ?? (owner === undefined || owner === viewerId);

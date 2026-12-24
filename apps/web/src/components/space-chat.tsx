@@ -4,6 +4,7 @@ import { isThreadlessChannelMessageDestination, navigateMessageLink } from './me
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
 import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blocks';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { SentBySchedule } from '@/components/sent-by-schedule';
 import { AnchoredOverlay } from '@/components/overlay-primitives';
 
 import { decorateSpaceChatHtml, formatChatInline, isSafeChatHref } from '@/lib/chat-links';
@@ -17,6 +18,8 @@ import { tryChatWrite } from '@/lib/chat-write';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { createNoteInChat, deftyOpenProblem, openDeftyDmOutcome } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
+import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
+import { ForwardedAnswer } from './forwarded-answer';
 import { getSocket } from '@/lib/socket';
 import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, KnowledgeDotLine, MessageEndDot } from './knowledge-dot';
@@ -69,7 +72,7 @@ import { SpaceMembersPanel } from './space-members-panel';
 import { PinnedBar } from './pinned-messages';
 import { MenuKeys, moveInToolbar } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
-import { usePins } from '@/hooks/use-pins';
+import { usePins, type PinnedMessage } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
 import { KnowledgePanel } from './knowledge-panel';
 import { MobileActionSheet } from './mobile-action-sheet';
@@ -465,23 +468,29 @@ function parseFileMarkers(content: string): { text: string; files: FileAttachmen
 }
 
 /** Render message content — handles both HTML (from TipTap) and plain text */
-function renderContent(content: string, broadcasts: boolean, asTyped: boolean) {
+function renderContent(content: string, broadcasts: boolean, asTyped: boolean, ownPicturesOnly = false) {
   // First separate file markers
   const { text } = parseFileMarkers(content);
   if (!text) return null;
 
   // Detect if content is HTML (from TipTap editor)
   const isHtml = text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+  const forwarded = isHtml && ownPicturesOnly ? forwardedMarkdown(text) : null;
+  if (forwarded) {
+    return <ForwardedAnswer quotes={forwarded.quotes} label={renderContent(forwarded.label, false, false, true)}>
+      {renderContent(forwarded.answer, broadcasts, false, true)}
+    </ForwardedAnswer>;
+  }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} /></span>;
+    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
     const processed = decorateSpaceChatHtml(text, broadcasts);
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
-  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} /></div>;
+  return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly} /></div>;
 }
 
 /** Extract embedded files from message content markers */
@@ -527,6 +536,8 @@ function forgetIfRefused(spaceId: string, status: number) {
   if (historyRefused(status)) forgetRoomHistory(spaceId);
 }
 
+/** How many pages of earlier messages one press on a pinned message reads. */
+const PINNED_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
 
@@ -537,6 +548,8 @@ export function SpaceChat({
   spaceTopic,
   spaceDescription,
   highlightMessageId,
+  highlightIsReply = false,
+  highlightVisit = 0,
   threadLies = 'beside',
   onNoteRoom,
   threadNoteEmployeeIds = NO_NOTE_IDS,
@@ -547,6 +560,10 @@ export function SpaceChat({
   spaceTopic?: string | null;
   spaceDescription?: string | null;
   highlightMessageId?: string;
+  /** It is in the thread beside the channel, so the channel opens at its end. */
+  highlightIsReply?: boolean;
+  /** Another number goes to that message again. */
+  highlightVisit?: number;
   /** How the thread's panel stands with this conversation. */
   threadLies?: PanelLies;
   /**
@@ -580,7 +597,7 @@ export function SpaceChat({
     }
   }, [drawnMessages, messages, sendsHere]);
   const deftyUserId = org?.defty_user_id ?? null;
-  // Defty has no such state; a connected agent in the list may be paused, stopped or over budget.
+  // Defty has no such state; a connected agent in the list may be paused or stopped.
   const connectedAgentShown = messages.some((message) => {
     const sender = messageSender(message, deftyUserId);
     return sender.isAgent && !sender.isDefty;
@@ -1159,11 +1176,50 @@ export function SpaceChat({
     }
   }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
 
+  // A pinned message is often older than what is shown: earlier pages are read until it is there.
+  const goingToPin = useRef<string | null>(null);
+  const goToPinned = async (pin: PinnedMessage) => {
+    if (pin.parent_id) {
+      router.push(`/chat?${new URLSearchParams({ space: spaceId, message: pin.message_id, thread: pin.parent_id })}`);
+      return;
+    }
+    if (goingToPin.current === pin.message_id) return;
+    goingToPin.current = pin.message_id;
+    const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
+    const current = () => visit.isCurrent() && goingToPin.current === pin.message_id;
+    try {
+      for (let page = 0; ; page++) {
+        const row = document.querySelector(`[data-message-id="${CSS.escape(pin.message_id)}"]`);
+        if (row) {
+          listEnd.open(false);
+          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setHighlightedId(pin.message_id);
+          setTimeout(() => setHighlightedId((id) => (id === pin.message_id ? null : id)), 3000);
+          return;
+        }
+        const cursor = earlierCursorRef.current;
+        if (!cursor || page === PINNED_MAX_PAGES) {
+          sayFailed(cursor ? 'That message is further back. Select it again to keep looking.' : "Couldn't find that message. Try again.");
+          return;
+        }
+        await loadEarlierHistory();
+        // The page read is drawn before the message is looked for again.
+        await new Promise((drawn) => setTimeout(drawn, 50));
+        // Nothing was read: it failed, which has been said, or another read is on its way.
+        if (!current() || earlierCursorRef.current === cursor) return;
+      }
+    } finally {
+      visit.dispose();
+      if (goingToPin.current === pin.message_id) goingToPin.current = null;
+    }
+  };
+
+  const goToMessageId = highlightIsReply ? undefined : highlightMessageId;
   useEffect(() => {
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
     // A room opened a moment ago shows what it last showed while it is read. A link to one message waits for the read.
     const history = visitRoomHistory<Message>(sessionCacheScope, spaceId);
-    const kept = highlightMessageId ? [] : history.kept;
+    const kept = goToMessageId ? [] : history.kept;
     keptRef.current = { ids: new Set(kept.map((message) => message.id)) };
     if (kept.length > 0) listEnd.open(true);
     let answered = false;
@@ -1223,15 +1279,15 @@ export function SpaceChat({
     function positionInitialHistory() {
       answered = true;
       // Kept messages opened at their end already; a person who has scrolled since stays there.
-      if (kept.length === 0) listEnd.open(!highlightMessageId);
-      if (highlightMessageId) {
+      if (kept.length === 0) listEnd.open(!goToMessageId);
+      if (goToMessageId) {
         // Scroll to the highlighted message after render
         setTimeout(() => {
           if (cancelled || !visit.isCurrent()) return;
-          const el = document.querySelector(`[data-message-id="${highlightMessageId}"]`);
+          const el = document.querySelector(`[data-message-id="${goToMessageId}"]`);
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedId(highlightMessageId);
+            setHighlightedId(goToMessageId);
             // Clear highlight after animation
             setTimeout(() => {
               if (!cancelled && visit.isCurrent()) setHighlightedId(null);
@@ -1253,7 +1309,7 @@ export function SpaceChat({
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
-  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, highlightMessageId, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
+  }, [spaceId, sessionCacheScope, scrollToBottom, listEnd, goToMessageId, highlightVisit, trackReplacingRead, setEarlierCursor, takeKept, dropKept]);
 
   // Retry a failed history read without resetting the conversation: shown
   // messages (for example ones the socket delivered) and the draft stay, and
@@ -1860,6 +1916,7 @@ export function SpaceChat({
               dropPin(messageId);
               setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, is_pinned: false } : m)));
             }}
+            onGoTo={(pin) => { void goToPinned(pin); }}
             expanded={pinsOpen}
             onExpandedChange={setPinsOpen}
             toggleRef={pinsButtonRef}
@@ -2523,6 +2580,7 @@ const MessageRow = memo(function MessageRow({
     captureRecentDiscussion, setMessageReminder, continueAfterApproval, decide, refreshApprovals, reportInUse,
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
+  const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
   // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
   const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
@@ -2566,7 +2624,7 @@ const MessageRow = memo(function MessageRow({
           >
             {settledNote
               ? <span className="message-content">{settledNote}</span>
-              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false)}
+              : renderContent(localDeliveryTime(words, msgMeta), broadcasts, false, writtenByDefty)}
           </span>
         </div>
       )}
@@ -2839,12 +2897,13 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
                         <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
                         <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                         {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -2876,7 +2935,7 @@ const MessageRow = memo(function MessageRow({
                     const model = meta.model as string | null | undefined;
                     const tokensIn = meta.tokens_in as number | null | undefined;
                     const tokensOut = meta.tokens_out as number | null | undefined;
-                    if (!blocks && !citations && !model) return null;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
                     return (
                       <AgentMessageBlocks
                         blocks={blocks ?? null}
@@ -2885,6 +2944,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}
@@ -3009,12 +3069,13 @@ const MessageRow = memo(function MessageRow({
                     return (
                       <>
                         <div data-knowledge-words="" className={MESSAGE_TEXT} style={{ color: 'var(--on-surface)' }}>
-                          {renderContent(words, broadcasts, sender.kind === 'human')}
+                          {renderContent(words, broadcasts, sender.kind === 'human', writtenByDefty)}
                           {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                         </div>
                         {/* With a mouse the dot follows the last word; by touch on a wider screen, a line of its own. */}
                         <MessageEndDot mark={knowledgeMark} words={`${msg.edited_at ?? ''}:${words}`} />
                         <KnowledgeDotLine mark={knowledgeMark} />
+                        <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
                         {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
@@ -3046,7 +3107,7 @@ const MessageRow = memo(function MessageRow({
                     const model = meta.model as string | null | undefined;
                     const tokensIn = meta.tokens_in as number | null | undefined;
                     const tokensOut = meta.tokens_out as number | null | undefined;
-                    if (!blocks && !citations && !model) return null;
+                    if (!blocks && !citations && !model && !meta.web_search) return null;
                     return (
                       <AgentMessageBlocks
                         blocks={blocks ?? null}
@@ -3055,6 +3116,7 @@ const MessageRow = memo(function MessageRow({
                         tokens_in={tokensIn ?? null}
                         tokens_out={tokensOut ?? null}
                         document_edits={meta.document_edits}
+                        web_search={meta.web_search}
                       />
                     );
                   })()}

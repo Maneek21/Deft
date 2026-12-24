@@ -29,10 +29,11 @@ import { canReadSpace } from '../src/lib/space-membership.js';
 import { agentRoutes } from '../src/routes/agent.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import {
-  nativeNotificationAccessSql as wholeNoticeRule, visibleAttentionCondition as wholeAttentionRule,
+  nativeNotificationAccessSql as noticeRule170, visibleAttentionCondition as attentionRule170,
 } from './fixtures/attention-rule-170-reference.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import * as reference from './fixtures/query-planning-reference.js';
+import { signOffNoticeVisibleSql } from '../src/lib/task-sign-off-sql.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const skip = !safeTestDatabaseUrl();
@@ -224,6 +225,13 @@ async function seedNotices(): Promise<void> {
     await q('INSERT INTO notifications(id,org_id,user_id,type,title,link,metadata) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)',
       [id, orgOf(person), person, pick(types.filter((type) => known.has(type))), 'notice', link, metadata === null ? null : JSON.stringify(metadata)]);
   }
+  // Two answered sign-offs, the second of a task in the trash.
+  const trash = randomUUID(), signOffs = [randomUUID(), randomUUID()];
+  await q("INSERT INTO tasks(id,org_id,project_id,number,title,created_by,is_deleted) VALUES($1,$2,$3,4,'task',$4,true)", [trash, orgId, projects[0], people.owner]);
+  for (const [at, task] of [tasks[0], trash].entries()) {
+    await q(`INSERT INTO task_sign_offs(id,org_id,task_id,asked_by,person_id,version,status,closed_at) VALUES($1,$2,$3,$4,$4,'v','signed_off',now())`,
+      [signOffs[at], orgId, task, people.owner]);
+  }
   // One of each kind that is surely shown and one that is surely hidden, whatever the seed.
   const live = randomUUID();
   await q("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'hello')", [live, orgId, fx.spaces.team, people.member2]);
@@ -239,6 +247,7 @@ async function seedNotices(): Promise<void> {
     [people.member, 'mention', { message_id: live }], [people.member, 'mention', { message_id: randomUUID() }],
     [people.member, 'system', { document_id: documents[0] }], [people.member, 'system', { document_id: documents[2] }],
     [people.member, 'system', { drive_id: workspaceDriveId }], [people.member, 'system', { drive_id: privateDrive }],
+    [people.member, 'task_updated', { sign_off_id: signOffs[0] }], [people.member, 'task_updated', { sign_off_id: signOffs[1] }],
     [people.guest, 'system', { task_id: tasks[0] }], [people.guest, 'system', { task_id: tasks[4] }],
   ] as const) {
     const id = randomUUID();
@@ -247,6 +256,17 @@ async function seedNotices(): Promise<void> {
   }
 }
 
+/** The whole rule: release 170's, and since 172.11 the check of a sign-off that a notice names. */
+const wholeNoticeRule: typeof noticeRule170 = (reader, names, orgId, ...rest) => {
+  const signOff = sql`(${names}->>'sign_off_id')`;
+  return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}))`;
+};
+/** The same for an item that came from a notice. */
+const wholeAttentionRule: typeof attentionRule170 = (reader, scope) => {
+  const signOff = sql`(${attentionItems.metadata}->>'sign_off_id')`;
+  return sql<boolean>`(${attentionRule170(reader, scope)} AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${signOff} IS NULL
+    OR ${signOffNoticeVisibleSql(reader, signOff, sql`${attentionItems.org_id}`)}))`;
+};
 const recipient = sql`${notifications.user_id}`, metadata = sql`${notifications.metadata}`, org = sql`${notifications.org_id}`;
 const shownBy = async (rule: ReturnType<typeof wholeNoticeRule>, ids: readonly string[]) => new Set(
   (await db.select({ id: notifications.id }).from(notifications).where(and(inArray(notifications.id, [...ids]), rule))).map((row) => row.id));

@@ -89,6 +89,8 @@ pinRoutes.get('/:spaceId/pins', async (c) => {
     pinned_by: pinnedMessages.pinned_by,
     pinned_at: pinnedMessages.pinned_at,
     content: messages.content,
+    // A reply opens in its thread.
+    parent_id: messages.parent_id,
     user_id: messages.user_id,
     created_at: messages.created_at,
     author_name: users.name,

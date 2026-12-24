@@ -42,7 +42,7 @@ type Row = { key: string; node: DriveTreeNode; depth: number; path: string[] | n
 const nextNameSort = (sort: DriveSort): DriveSort => (sort === 'name-asc' ? 'name-desc' : sort === 'name-desc' ? 'drive' : 'name-asc');
 
 export function DriveTable({
-  title, nodes, names, kinds, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
+  title, nodes, names, kinds, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileShare, onFileDelete, onUploadInto, onDropInto,
   isStarred, onToggleStar,
 }: {
   /** The drive's label: the treegrid's accessible name. */
@@ -53,8 +53,8 @@ export function DriveTable({
   sort: DriveSort; onSort: (s: DriveSort) => void; query: string;
   /** For editors: the row menu's "Move…" and "Delete" (without them it shows Open and Copy link only). */
   onMove?: (id: string) => void; onDelete?: (id: string) => void;
-  /** A file row's menu: Download for everyone; Move… and Delete for editors. */
-  onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileDelete?: (id: string) => void;
+  /** A file row's menu: Download for everyone; Move…, Share outside and Delete for editors (sharing: not guests). */
+  onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileShare?: (id: string) => void; onFileDelete?: (id: string) => void;
   /** For editors while files in drives are on: a folder row's "Upload files here", and files dropped on a folder row. */
   onUploadInto?: (folderId: string) => void; onDropInto?: (folderId: string, transfer: DataTransfer) => void;
   /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
@@ -148,6 +148,7 @@ export function DriveTable({
     { label: 'Copy link', onSelect: () => copyLink(menu) },
     ...starItem(menu),
     ...(canEdit && onFileMove ? [{ label: 'Move…', onSelect: () => onFileMove(menu.id) }] : []),
+    ...(canEdit && onFileShare ? [{ label: 'Share outside', onSelect: () => onFileShare(menu.id) }] : []),
     ...(canEdit && onFileDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onFileDelete(menu.id) }] : []),
   ] : [
     { label: 'Open', onSelect: () => openDocument(menu.id) },

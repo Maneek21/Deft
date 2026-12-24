@@ -3,10 +3,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { NativeMentionKindSchema, nativeMentionTokensToHtml, type NativeMentionKind } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
-import { sanitizeHtml } from '@/lib/sanitize';
+import { sanitizeHtml, type SanitizeMode } from '@/lib/sanitize';
 import { NativeReferenceChip } from './native-reference-chip';
 
-export function NativeMentionContent({ html, mode }: { html: string; mode?: 'task-description' }) {
+export function NativeMentionContent({ html, mode }: { html: string; mode?: SanitizeMode }) {
   const root = useRef<HTMLSpanElement>(null);
   const [atoms, setAtoms] = useState<Array<{ element: HTMLElement; kind: NativeMentionKind; id: string }>>([]);
   const safe = useMemo(() => sanitizeHtml(nativeMentionTokensToHtml(html), undefined, mode), [html, mode]);

@@ -18,7 +18,7 @@ import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPub
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { enqueueChatObservation } from '../lib/chat-observation.js';
-import { agentAccessNotice, agentsNotInRoom } from '../lib/agent-access-hint.js';
+import { agentsNotInRoom, mentionNotice } from '../lib/agent-access-hint.js';
 import { enqueueAgentEmployeeMessageJobs, resolveAgentEmployeeMessageTargets } from '../lib/dispatch-agent-message.js';
 import { enqueueDeftyWake, finishDeftyWake, type DeftyWakeOutcome, normalizeChatMentions, planDeftyWake, resolveMentionedUserIds } from '../lib/defty-wake.js';
 import { emitMessageToSpaceViewers, projectMessagesForViewer } from '../lib/agent-message-run-details.js';
@@ -37,6 +37,7 @@ import {
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
+import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -189,6 +190,12 @@ function withoutForwardLabels(original: { content: string; metadata: unknown }):
   return original.content.replace(/<p><em>Forwarded from (?:(?!<\/p>).)*<\/em><\/p>/gs, '');
 }
 
+/** Whether a message's text is an answer of Defty, also one that was forwarded before. A forward of it is drawn as one. */
+function isAnswer(original: { by_defty: unknown; metadata: unknown }): boolean {
+  const metadata = original.metadata as { is_agent_reply?: unknown; forwarded_answer?: unknown } | null;
+  return original.by_defty === true || metadata?.is_agent_reply === true || metadata?.forwarded_answer === true;
+}
+
 // POST /forward — forward a message to another space (must be before /:spaceId)
 messageRoutes.post('/forward', async (c) => {
   try {
@@ -204,7 +211,9 @@ messageRoutes.post('/forward', async (c) => {
       user_id: messages.user_id,
       space_id: messages.space_id,
       metadata: messages.metadata,
+      by_defty: eq(users.email, DEFTY_EMAIL),
     }).from(messages)
+      .innerJoin(users, eq(users.id, messages.user_id))
       .where(and(eq(messages.id, message_id), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .limit(1);
 
@@ -224,7 +233,7 @@ messageRoutes.post('/forward', async (c) => {
 
     const forwarded = await db.transaction(tx => createNativeChatForward(tx, user, {
       space_id: target_space_id, content: forwardedContent,
-      metadata: { forwarded: true },
+      metadata: { forwarded: true, ...(isAnswer(original) ? { forwarded_answer: true } : {}) },
     }));
 
     const io = getIO();
@@ -617,7 +626,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     };
 
     // Only the sender reads this: it is in the answer to them, never in the message or its live event.
-    const accessNotice = await agentAccessNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? []);
+    const accessNotice = await mentionNotice(user.org_id, user.id, employeeWakeTargets.refusedUserIds ?? [], normalizedContent);
     const notInRoom = await agentsNotInRoom(user.org_id, user.id, employeeWakeTargets.absent);
     const answer = {
       ...messageWithUser, user_avatar: avatarFor(c, user.id, userData?.avatar_url), ...(accessNotice ? { agent_access_notice: accessNotice } : {}), ...(notInRoom.length > 0 ? { agents_not_in_room: notInRoom } : {}),

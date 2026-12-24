@@ -17,7 +17,7 @@ export const WEB_PAGE_PATTERNS: readonly string[] = [
   '/apps/:installationId/:experienceKey', '/apps/action-batches/:batchId', '/apps/connections/callback',
   '/apps/integration-preparations/:invocationId', '/apps/recovery/native-email/:accountId', '/apps/source/:sourceId',
   '/apps/source/attention/:sourceId', '/apps/source/native-email/:sourceId', '/apps/source/transfer/:sourceId',
-  '/calendar', '/chat', '/dashboard', '/email', '/email/connections/callback', '/forgot-password', '/inbox', '/invite',
+  '/calendar', '/chat', '/confirm-email', '/dashboard', '/email', '/email/connections/callback', '/forgot-password', '/inbox', '/invite',
   '/invite/:token', '/knowledge', '/library', '/license', '/login', '/modules', '/modules/:slug',
   '/modules/:slug/:collectionKey', '/modules/:slug/:collectionKey/:recordId', '/notes', '/oauth/authorize',
   '/private-app-resources/mcp/:appId', '/private-app-resources/shared', '/private-app-resources/shared/:grantId',
@@ -29,7 +29,7 @@ export const WEB_PAGE_PATTERNS: readonly string[] = [
   '/settings/apps/private-resources/operator/:bindingId', '/settings/calendar', '/settings/groups',
   '/settings/integrations', '/settings/library', '/settings/mcp-access', '/settings/members', '/settings/modules',
   '/settings/profile', '/settings/projects', '/settings/tags', '/settings/teams', '/settings/workflows', '/setup',
-  '/setup-ai', '/signup', '/skills', '/skills/:slug', '/tasks', '/two-step-setup', '/welcome',
+  '/setup-ai', '/signup', '/skills', '/skills/:slug', '/stop-emails', '/tasks', '/two-step-setup', '/welcome',
 ];
 
 const PATTERN_SEGMENTS = WEB_PAGE_PATTERNS.map((pattern) => pattern.split('/').slice(1).filter(Boolean));

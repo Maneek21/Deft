@@ -19,6 +19,7 @@
 //     model:    "text-embedding-3-small"
 //   }
 
+import { writeAiConfig } from './personal-agent-rule.js';
 import { eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { orgs } from '@deft/db/schema';
@@ -236,5 +237,5 @@ export async function setEmbedConfig(
   if (partial.model === null) delete next.embed.model;
   else if (typeof partial.model === 'string' && partial.model.trim()) next.embed.model = partial.model.trim();
 
-  await db.update(orgs).set({ ai_config: next }).where(eq(orgs.id, orgId));
+  await writeAiConfig(orgId, next, db);
 }

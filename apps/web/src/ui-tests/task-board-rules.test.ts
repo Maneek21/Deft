@@ -87,6 +87,9 @@ test('a prefix takes two to six letters, typed or pasted', () => {
   assert.equal(projectPrefixFrom('beacon'), 'BEACON');
   assert.equal(projectPrefixFrom('  Beacon launch '), 'BEACON', 'spaces around a pasted word cost no letters');
   assert.equal(projectPrefixFrom('q4'), 'Q4');
+  assert.equal(projectPrefixFrom('r&d-x'), 'RDX', 'only letters and digits');
+  assert.equal(projectPrefixFrom('été'), 'ETE');
+  assert.equal(projectPrefixFrom('((--'), '');
 });
 
 test('the line under the project name counts tasks and names the most pressing dates', () => {
@@ -99,4 +102,5 @@ test('the line under the project name counts tasks and names the most pressing d
   assert.equal(taskCountNote([task('2026-12-14'), task('2026-12-10')], 2, now), '2 tasks, 1 overdue');
   assert.equal(taskCountNote([task('2026-12-10', 'done'), task('2026-12-10', 'cancelled')], 2, now), '2 tasks', 'finished work is not late');
   assert.equal(taskCountNote([task('2026-12-10')], 340, now), '340 tasks', 'one page of many does not speak for the rest');
+  assert.equal(taskCountNote([task('2026-12-14')], 1, now, true), '1 task', 'a list filtered to dates already says which');
 });

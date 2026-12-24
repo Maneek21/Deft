@@ -52,7 +52,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     }],
   });
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
-  const tab = await browser.newPage();
+  const tab = await browser.newPage({ timezoneId: 'Asia/Calcutta' });
   tab.setDefaultTimeout(6000);
   const signupBodies: unknown[] = [];
   await tab.route('**/*', (route: any) => {
@@ -87,7 +87,7 @@ test('the mounted signup page sends the token from the setup link in the signup 
   try {
     await submit(f.tab);
     assert.deepEqual(f.signupBodies, [{
-      name: 'Ada', email: 'ada@example.test', password: 'a-long-password', org_name: 'Analytical', setup_token: 'a+b/c_-9',
+      name: 'Ada', email: 'ada@example.test', password: 'a-long-password', org_name: 'Analytical', timezone: 'Asia/Kolkata', setup_token: 'a+b/c_-9',
     }]);
     assert.equal(await f.tab.evaluate(() => window.location.href), 'http://127.0.0.1/signup');
   } finally {
@@ -95,12 +95,12 @@ test('the mounted signup page sends the token from the setup link in the signup 
   }
 });
 
-test('the mounted signup page without a setup link sends the body a self-hosted signup always sent', async () => {
+test('the mounted signup page without a setup link sends no setup token', async () => {
   const f = await mountSignup('');
   try {
     await submit(f.tab);
     assert.deepEqual(f.signupBodies, [{
-      name: 'Ada', email: 'ada@example.test', password: 'a-long-password', org_name: 'Analytical',
+      name: 'Ada', email: 'ada@example.test', password: 'a-long-password', org_name: 'Analytical', timezone: 'Asia/Kolkata',
     }]);
   } finally {
     await f.close();

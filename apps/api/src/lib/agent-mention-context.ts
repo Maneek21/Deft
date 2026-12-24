@@ -6,6 +6,7 @@ import { canActorInvokeEmployee } from './agent-access-policy.js';
 import { aliasesForAgent, humanMentionNames, type AgentMentionIdentity } from './agent-mention-normalization.js';
 import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
+import { isPersonalAgent, personalAgentsOnFor, PERSONAL_PROGRAMS } from './personal-agent-rule.js';
 import { readAgentHandleAliases } from './mention-handle-routing.js';
 import { plainHandles } from './conversation-text.js';
 import { peopleViewer } from './people-visibility.js';
@@ -49,14 +50,21 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
 
   const tokens = new Set(plainHandles(content));
   const activeEmployees: AgentMentionIdentity[] = [];
+  // @claude and @codex: the sender's own first, then a shared one they may use,
+  // else nobody, and the sender is told how to connect their own.
+  const connectsOwn = !viewer.guest && PERSONAL_PROGRAMS.some((handle) => tokens.has(handle)) && await personalAgentsOnFor(orgId, db);
   for (const agent of agentIdentities) {
     if (!agent.userId) continue;
-    const identity = {
+    const own = agent.ownerId === actorUserId;
+    const personal = isPersonalAgent(agent.heartbeatOverrides);
+    const identity: AgentMentionIdentity = {
       userId: agent.userId,
       name: agent.name,
       slug: agent.slug,
       handleAliases: readAgentHandleAliases(agent.heartbeatOverrides),
-      ownedBySender: agent.ownerId === actorUserId,
+      ownedBySender: own,
+      connectedAsOwn: personal && own,
+      ...(personal && !own ? { withoutHandles: PERSONAL_PROGRAMS } : {}),
     };
     if (!aliasesForAgent(identity).some((alias) => tokens.has(alias))) continue;
     const mayUse = await canActorInvokeEmployee(orgId, {
@@ -65,8 +73,8 @@ export async function loadOrgMentionCollisionContext(orgId: string, actorUserId:
     // A paused agent still answers to its handle for everyone allowed to
     // use it. Delivery can then explain why it cannot answer right now.
     if (agent.isActive === false && !mayUse) continue;
-    activeEmployees.push({ ...identity, mayUse });
+    activeEmployees.push({ ...identity, mayUse, ...(!mayUse && connectsOwn ? { withoutHandles: PERSONAL_PROGRAMS } : {}) });
   }
   const competingHumanNames = humanNames.flatMap((human) => humanMentionNames(human.name));
-  return { activeEmployees, competingHumanNames };
+  return { activeEmployees, competingHumanNames, connectsOwn };
 }

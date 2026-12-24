@@ -63,6 +63,8 @@ export type AttentionItem = {
   snoozed_until: string | null;
   created_at: string;
   approval: AttentionApproval | null;
+  /** Only on a guest's own notice of an event: where the meeting is, read just now. */
+  meeting?: { url: string } | { channel: { id: string; name: string | null } };
 };
 
 type AttentionResponse = {

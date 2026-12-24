@@ -1,13 +1,22 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import useSWR from 'swr';
 import { Loader2, Layers, FileStack, X, ChevronRight } from 'lucide-react';
 import { api } from '@/lib/api';
-import { read } from '@/lib/settings-request';
+import { useAuth } from '@/lib/auth-context';
+import { createNativeCreateIntent } from '@/lib/native-create-intent';
+import { read, send } from '@/lib/settings-request';
+import { appliedMessage, countTasks, isBuiltIn, taskCount, templateOrigin, type TaskTemplate } from '@/lib/task-templates';
+import { dateKeyInUserTimezone } from '@/lib/time';
+import { useApplyTemplate } from '@/lib/use-apply-template';
+import ConfirmDialog from '@/components/confirm-dialog';
 import { LoadFailed } from '@/components/load-failed';
 import { PageHeader } from '@/components/page-header';
 import { AppDialog } from '@/components/overlay-primitives';
+import { TemplateEditorDialog } from '@/components/template-editor-dialog';
+import { TemplateStart } from '@/components/template-start';
+import { TemplateTaskList } from '@/components/template-task-list';
 import { useToast } from '@/components/toast';
 
 const fetcher = async (url: string) => {
@@ -32,28 +41,11 @@ type Skill = {
   } | null;
 };
 
-type TemplateTask = {
-  title: string;
-  due_offset_days?: number;
-  description?: string;
-  status?: string;
-  priority?: string;
-};
-
-type Template = {
-  id: string;
-  name: string;
-  slug?: string;
-  source?: string;
-  org_id?: string | null;
-  description: string | null;
-  tasks: TemplateTask[];
-};
-
 type Project = {
   id: string;
   name: string;
   prefix?: string;
+  can_add_tasks?: boolean;
 };
 
 // ─── Skill Detail Modal ───────────────────────────────────────────────────────
@@ -234,222 +226,105 @@ function SkillDetailModal({ skill, onClose }: { skill: Skill; onClose: () => voi
 
 function TemplateDetailModal({
   template,
+  canDuplicate,
+  busy,
+  onEdit,
+  onDuplicate,
+  onDelete,
   onClose,
   onApplied,
 }: {
-  template: Template;
+  template: TaskTemplate;
+  canDuplicate: boolean;
+  busy: boolean;
+  onEdit: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
   onClose: () => void;
   onApplied: (msg: string) => void;
 }) {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  const [projectId, setProjectId] = useState('');
+  const [start, setStart] = useState(() => dateKeyInUserTimezone(new Date()));
   const [showPicker, setShowPicker] = useState(false);
   const [projectsFailed, setProjectsFailed] = useState<{ refused: boolean } | null>(null);
-  const [applying, setApplying] = useState(false);
-  const [applyError, setApplyError] = useState<string | null>(null);
+  const { apply, applying, error, clearError } = useApplyTemplate();
 
   const loadProjects = useCallback(async () => {
-    if (projects.length > 0) return;
-    setProjectsLoading(true);
+    setProjects(null);
     setProjectsFailed(null);
-    const answer = await read<typeof projects>(api.get('/api/projects'));
-    if (answer.ok) setProjects(Array.isArray(answer.data) ? answer.data : []);
+    const answer = await read<Project[]>(api.get('/api/projects'));
+    // A guest sees some projects they may not add tasks to.
+    if (answer.ok) setProjects(Array.isArray(answer.data) ? answer.data.filter((project) => project.can_add_tasks !== false) : []);
     else setProjectsFailed({ refused: answer.refused });
-    setProjectsLoading(false);
-  }, [projects.length]);
+  }, []);
 
-  async function applyToProject(projectId: string, projectName: string) {
-    setApplying(true);
-    setApplyError(null);
-    try {
-      const res = await api.post(`/api/projects/${projectId}/apply-template`, {
-        template_id: template.id,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: 'Failed to apply template' }));
-        throw new Error(body.error ?? 'Failed to apply template');
-      }
-      const body = await res.json() as { count: number };
-      onClose();
-      onApplied(`Template applied — ${body.count} task${body.count !== 1 ? 's' : ''} created in "${projectName}"`);
-    } catch (err) {
-      setApplyError((err as Error).message);
-    } finally {
-      setApplying(false);
-    }
+  async function submit() {
+    const project = projects?.find((one) => one.id === projectId);
+    if (!project || !start) return;
+    const applied = await apply(project.id, template, start);
+    if (!applied) return;
+    onClose();
+    onApplied(appliedMessage(template.name, applied, project.name));
   }
 
-  const tasks = template.tasks ?? [];
+  const close = () => { if (!applying) onClose(); };
 
   return (
     <AppDialog
-      onClose={onClose}
+      onClose={close}
       title={template.name}
-      width={520}
-      footer={
-        <>
-          {applyError && (
-            <p className="text-[12px] mb-2" style={{ color: 'var(--danger)' }}>
-              {applyError}
-            </p>
-          )}
-
-          {!showPicker ? (
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="deft-btn deft-btn-secondary deft-btn-sm"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPicker(true);
-                  void loadProjects();
-                }}
-                className="deft-btn deft-btn-primary deft-btn-sm"
-              >
-                Apply to project
-              </button>
-            </div>
-          ) : (
-            <div>
-              <div
-                className="text-[11px] font-semibold mb-2"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                Pick a project
-              </div>
-              {projectsLoading ? (
-                <div className="flex items-center gap-2 py-2">
-                  <Loader2 size={14} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
-                  <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                    Loading projects…
-                  </span>
-                </div>
-              ) : projectsFailed ? (
-                <LoadFailed what="projects" refused={projectsFailed.refused} onRetry={() => void loadProjects()} />
-              ) : projects.length === 0 ? (
-                <p className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
-                  No projects found.
-                </p>
-              ) : (
-                <div className="space-y-1 max-h-40 overflow-y-auto">
-                  {projects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={applying}
-                      onClick={() => applyToProject(p.id, p.name)}
-                      className="deft-list-row w-full text-left text-[13px] disabled:opacity-60"
-                    >
-                      {p.prefix && (
-                        <span
-                          className="text-[11px] font-medium mr-1.5"
-                          style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
-                        >
-                          [{p.prefix}]
-                        </span>
-                      )}
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="flex justify-end mt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPicker(false)}
-                  className="deft-btn deft-btn-ghost deft-btn-sm"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-        </>
-      }
+      width={560}
+      footer={!showPicker ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {template.can_manage && <button type="button" onClick={onEdit} disabled={busy} className="deft-btn deft-btn-secondary deft-btn-sm">Edit</button>}
+            {canDuplicate && <button type="button" onClick={onDuplicate} disabled={busy} aria-busy={busy} className="deft-btn deft-btn-secondary deft-btn-sm">Duplicate</button>}
+            {template.can_manage && <button type="button" onClick={onDelete} disabled={busy} className="deft-btn deft-btn-ghost deft-btn-sm text-[var(--danger)]">Delete</button>}
+          </div>
+          <button type="button" onClick={() => { setShowPicker(true); void loadProjects(); }} className="deft-btn deft-btn-primary deft-btn-sm ml-auto">
+            Apply to project
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {projectsFailed ? <LoadFailed what="projects" refused={projectsFailed.refused} onRetry={() => void loadProjects()} />
+            : !projects ? <p role="status" className="text-[13px] text-[var(--text-tertiary)]">Loading projects…</p>
+              : projects.length === 0 ? <p className="text-[13px] text-[var(--text-tertiary)]">There is no project you can add tasks to.</p>
+                : (
+                  <>
+                    <label className="block">
+                      <span className="deft-label mb-1 block">Project</span>
+                      <select value={projectId} disabled={applying} onChange={(event) => { setProjectId(event.target.value); clearError(); }} className="deft-input">
+                        <option value="">Choose a project</option>
+                        {projects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.prefix ? ` (${project.prefix})` : ''}</option>)}
+                      </select>
+                    </label>
+                    <TemplateStart template={template} start={start} disabled={applying} onChange={(day) => { setStart(day); clearError(); }} />
+                  </>
+                )}
+          {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowPicker(false)} disabled={applying} className="deft-btn deft-btn-secondary deft-btn-sm">Cancel</button>
+            <button type="button" onClick={() => void submit()} disabled={!projectId || !start || applying} aria-busy={applying} className="deft-btn deft-btn-primary deft-btn-sm">{applying ? 'Applying…' : 'Apply template'}</button>
+          </div>
+        </div>
+      )}
       headerActions={
-        <button onClick={onClose} aria-label="Close" className="deft-icon-button flex-shrink-0">
-          <X size={16} />
+        <button type="button" onClick={close} aria-label="Close" className="deft-icon-button flex-shrink-0">
+          <X size={16} aria-hidden="true" />
         </button>
       }
     >
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-              {template.source && (
-                <span
-                  className="deft-count text-[11px]"
-                >
-                  {template.source}
-                </span>
-              )}
-              <span
-                className="text-[11px]"
-                style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
-              >
-                {tasks.length} task{tasks.length !== 1 ? 's' : ''}
-              </span>
-          </div>
-        </div>
-        <div className="space-y-4 pt-3">
-          {template.description && (
-            <p className="text-[13px]" style={{ color: 'var(--foreground-secondary)' }}>
-              {template.description}
-            </p>
-          )}
-
-          {tasks.length > 0 && (
-            <div>
-              <div
-                className="text-[11px] font-semibold mb-2"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                Tasks
-              </div>
-              <ol className="space-y-1.5">
-                {tasks.map((t, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <span
-                      className="text-[11px] font-medium mt-0.5 shrink-0 text-right"
-                      style={{
-                        color: 'var(--text-tertiary)',
-                        fontFamily: 'var(--font-mono)',
-                        minWidth: '18px',
-                      }}
-                    >
-                      {i + 1}.
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <span className="text-[13px]" style={{ color: 'var(--foreground)' }}>
-                        {t.title}
-                      </span>
-                      {typeof t.due_offset_days === 'number' && (
-                        <span
-                          className="ml-2 text-[11px]"
-                          style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
-                        >
-                          +{t.due_offset_days}d
-                        </span>
-                      )}
-                      {t.description && (
-                        <div
-                          className="text-[11px] mt-0.5"
-                          style={{ color: 'var(--text-tertiary)' }}
-                        >
-                          {t.description}
-                        </div>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
-        </div>
-
+      <div className="space-y-4">
+        <p className="deft-num text-[12px] text-[var(--text-tertiary)]">{templateOrigin(template)} · {taskCount(countTasks(template.tasks))}</p>
+        {template.description && (
+          <p className="whitespace-pre-line text-[13px] text-[var(--foreground-secondary)]">
+            {template.description}
+          </p>
+        )}
+        <TemplateTaskList tasks={template.tasks} start={showPicker && start ? start : undefined} />
+      </div>
     </AppDialog>
   );
 }
@@ -459,7 +334,14 @@ function TemplateDetailModal({
 export default function LibraryPage() {
   const [tab] = useState<'skills' | 'templates'>('templates');
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
-  const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<TaskTemplate | null>(null);
+  const [deleting, setDeleting] = useState<TaskTemplate | null>(null);
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const duplicateIntent = useRef(createNativeCreateIntent('duplicate-template'));
+  const { user } = useAuth();
+  const isGuest = user?.role === 'guest';
   const toast = useToast();
 
   // /api/skills returns a plain array; /api/task-templates returns { templates: [...] }.
@@ -472,11 +354,39 @@ export default function LibraryPage() {
     : (skillsData?.skills ?? []);
 
   const { data: templatesData, error: templatesErr, mutate: reloadTemplates } = useSWR<{
-    templates: Template[];
+    templates: TaskTemplate[];
   }>('/api/task-templates', fetcher);
   // Someone who may no longer see the templates keeps none of them on screen.
   const templatesRefused = (templatesErr as { status?: number } | undefined)?.status === 403;
-  const templates: Template[] = templatesRefused ? [] : templatesData?.templates ?? [];
+  const templates: TaskTemplate[] = templatesRefused ? [] : templatesData?.templates ?? [];
+  const selectedTemplate = templates.find((template) => template.id === selectedId) ?? null;
+
+  /** One change at a time: a second press while it runs does nothing. */
+  async function once(work: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    try { await work(); } finally { running.current = false; setBusy(false); }
+  }
+
+  const duplicate = (template: TaskTemplate) => once(async () => {
+    const key = await duplicateIntent.current.keyFor({ id: template.id });
+    const answer = await read<{ template: TaskTemplate }>(api.post(`/api/task-templates/${template.id}/duplicate`, {}, { headers: { 'Idempotency-Key': key } }));
+    if (!answer.ok) { toast({ message: `“${template.name}” could not be duplicated. ${answer.reason}`, tone: 'error' }); return; }
+    duplicateIntent.current.acknowledgeSuccess(key);
+    await reloadTemplates();
+    setSelectedId(null);
+    setEditing(answer.data.template);
+  });
+
+  const remove = (template: TaskTemplate) => once(async () => {
+    const answer = await send(api.delete(`/api/task-templates/${template.id}`));
+    setDeleting(null);
+    if (!answer.ok) { toast({ message: `“${template.name}” could not be deleted. ${answer.reason}`, tone: 'error' }); return; }
+    setSelectedId(null);
+    await reloadTemplates();
+    toast({ message: `“${template.name}” deleted. Tasks made from it stay.` });
+  });
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -567,13 +477,13 @@ export default function LibraryPage() {
             className="deft-soft-card p-4 mb-3"
           >
             <div className="flex items-start gap-3">
-              <Layers size={16} strokeWidth={1.75} className="mt-0.5" style={{ color: 'var(--accent)' }} />
+              <Layers size={16} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent)' }} />
               <div>
                 <p className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>
                   Templates create normal tasks
                 </p>
                 <p className="text-[12px] leading-relaxed mt-1" style={{ color: 'var(--text-secondary)' }}>
-                  Apply a template to a project, then manage the created tasks through the regular board, list, and workflow surfaces.
+                  Apply one to a project and its tasks are created there.{!isGuest && ' To make your own, open a project in Tasks and choose Save as template from its menu.'}
                 </p>
               </div>
             </div>
@@ -596,45 +506,32 @@ export default function LibraryPage() {
               </p>
             </div>
           )}
-          {templates.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSelectedTemplate(t)}
-              className="deft-soft-card w-full text-left p-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  <div
-                    className="text-[13px] font-medium"
-                    style={{ color: 'var(--text-primary)' }}
+          {([['Your workspace', (t) => !isBuiltIn(t)], ['Built-in', isBuiltIn]] as Array<[string, (t: TaskTemplate) => boolean]>).map(([label, belongs]) => {
+            const group = templates.filter(belongs);
+            return group.length > 0 && (
+              <section key={label} aria-label={label} className="space-y-2 pt-1">
+                <h2 className="deft-label">{label}</h2>
+                {group.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedId(t.id)}
+                    className="deft-soft-card w-full p-4 text-left"
                   >
-                    {t.name}
-                  </div>
-                  <div
-                    className="text-[11px] font-semibold mt-0.5"
-                    style={{ color: 'var(--text-tertiary)' }}
-                  >
-                    {t.source ?? (t.org_id ? 'org' : 'bundled')}
-                  </div>
-                </div>
-                <span
-                  className="text-[11px] flex-shrink-0"
-                  style={{ color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}
-                >
-                  {(t.tasks ?? []).length} tasks
-                </span>
-              </div>
-              {t.description && (
-                <p
-                  className="mt-2 text-[12px]"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {t.description}
-                </p>
-              )}
-            </button>
-          ))}
+                    <span className="flex items-start justify-between gap-3">
+                      <span className="min-w-0 flex-1 text-[13px] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{t.name}</span>
+                      <span className="deft-num flex-shrink-0 text-[12px] text-[var(--text-tertiary)]">{taskCount(countTasks(t.tasks))}</span>
+                    </span>
+                    {t.description && (
+                      <span className="mt-1 line-clamp-3 text-[12px] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                        {t.description}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </section>
+            );
+          })}
         </div>
       )}
 
@@ -644,11 +541,36 @@ export default function LibraryPage() {
       )}
 
       {/* Template detail + apply modal */}
-      {selectedTemplate && (
+      {selectedTemplate && !editing && (
         <TemplateDetailModal
+          key={selectedTemplate.id}
           template={selectedTemplate}
-          onClose={() => setSelectedTemplate(null)}
+          canDuplicate={!isGuest && (isBuiltIn(selectedTemplate) || Boolean(selectedTemplate.can_manage))}
+          busy={busy}
+          onEdit={() => setEditing(selectedTemplate)}
+          onDuplicate={() => void duplicate(selectedTemplate)}
+          onDelete={() => setDeleting(selectedTemplate)}
+          onClose={() => setSelectedId(null)}
           onApplied={(msg) => toast({ message: msg })}
+        />
+      )}
+
+      {editing && (
+        <TemplateEditorDialog
+          template={editing}
+          onClose={() => { setEditing(null); void reloadTemplates(); }}
+          onSaved={(saved) => { setEditing(null); void reloadTemplates(); toast({ message: `“${saved.name}” saved.` }); }}
+        />
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title="Delete this template?"
+          message={`“${deleting.name}” will no longer be offered to anyone. Tasks made from it stay.`}
+          confirmLabel={busy ? 'Deleting…' : 'Delete template'}
+          danger
+          onConfirm={() => void remove(deleting)}
+          onCancel={() => { if (!busy) setDeleting(null); }}
         />
       )}
     </div>

@@ -3,21 +3,15 @@
 import { useState, useEffect } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { dateKeyInUserTimezone } from '@/lib/time';
+import { appliedMessage, countTasks, isBuiltIn, taskCount, type TaskTemplate } from '@/lib/task-templates';
+import { useApplyTemplate } from '@/lib/use-apply-template';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
-
-type TemplateTask = {
-  title: string;
-  due_offset_days?: number;
-};
-
-type Template = {
-  id: string;
-  slug: string;
-  name: string;
-  description: string | null;
-  tasks: TemplateTask[];
-};
+import { TemplateStart } from '@/components/template-start';
+import { TemplateTaskList } from '@/components/template-task-list';
+import { useToast } from '@/components/toast';
 
 export function TemplatePickerModal({
   projectId,
@@ -28,13 +22,15 @@ export function TemplatePickerModal({
   onClose: () => void;
   onApplied: (count: number) => void;
 }) {
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templates, setTemplates] = useState<TaskTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [start, setStart] = useState(() => dateKeyInUserTimezone(new Date()));
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
+  const { apply, applying, error, clearError } = useApplyTemplate();
+  const { user } = useAuth();
+  const toast = useToast();
 
   useEffect(() => {
     async function load() {
@@ -55,54 +51,51 @@ export function TemplatePickerModal({
   }, [reload]);
 
   const selected = templates.find((t) => t.id === selectedId) ?? null;
+  const close = () => { if (!applying) onClose(); };
 
-  async function apply() {
-    if (!selectedId) return;
-    setApplying(true);
-    setErrorMsg(null);
-    try {
-      const res = await api.post(`/api/projects/${projectId}/apply-template`, {
-        template_id: selectedId,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: 'Failed' }));
-        throw new Error(body.error ?? 'Failed to apply template');
-      }
-      const body = (await res.json()) as { count: number };
-      onApplied(body.count);
-    } catch (err) {
-      setErrorMsg((err as Error).message);
-    } finally {
-      setApplying(false);
-    }
+  async function submit() {
+    if (!selected || !start) return;
+    const applied = await apply(projectId, selected, start);
+    if (!applied) return;
+    toast({ message: appliedMessage(selected.name, applied) });
+    onApplied(applied.count);
   }
+
+  const groups = [
+    { label: 'Your workspace', items: templates.filter((template) => !isBuiltIn(template)) },
+    { label: 'Built-in', items: templates.filter(isBuiltIn) },
+  ].filter((group) => group.items.length > 0);
 
   return (
     <AppDialog
       title="Apply a template"
-      width={672}
-      onClose={onClose}
+      width={720}
+      onClose={close}
       headerActions={
-        <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button">
+        <button type="button" onClick={close} aria-label="Close" className="deft-icon-button">
           <X size={16} aria-hidden="true" />
         </button>
       }
       footer={
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
-            Cancel
-          </button>
-          <button type="button" onClick={apply} disabled={!selectedId || applying} aria-busy={applying} className="deft-btn deft-btn-primary">
-            {applying ? 'Applying…' : 'Apply template'}
-          </button>
+        <div className="flex flex-col gap-3">
+          {selected && <TemplateStart template={selected} start={start} disabled={applying} onChange={(day) => { setStart(day); clearError(); }} />}
+          {error && <p role="alert" className="text-[13px] leading-5 text-[var(--danger)]">{error}</p>}
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" onClick={close} disabled={applying} className="deft-btn deft-btn-secondary">
+              Cancel
+            </button>
+            <button type="button" onClick={() => void submit()} disabled={!selected || !start || applying} aria-busy={applying} className="deft-btn deft-btn-primary">
+              {applying ? 'Applying…' : 'Apply template'}
+            </button>
+          </div>
         </div>
       }
     >
       <div className="flex flex-col gap-3 md:min-h-[240px] md:flex-row md:gap-4">
         {/* Template list */}
-        <div className="flex-1 space-y-1">
+        <div className="min-w-0 flex-1 space-y-3">
           {loading && (
-            <p role="status" className="text-[13px]" style={{ color: 'var(--outline)' }}>
+            <p role="status" className="text-[13px] text-[var(--outline)]">
               Loading templates…
             </p>
           )}
@@ -112,71 +105,54 @@ export function TemplatePickerModal({
             </Callout>
           )}
           {!loading && !loadFailed && templates.length === 0 && (
-            <div className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <div className="text-[13px] text-[var(--on-surface-variant)]">
               <p>No templates available.</p>
-              <p className="mt-1 text-[12px]" style={{ color: 'var(--outline)' }}>Admins add them in Settings, under Task templates.</p>
+              {user?.role !== 'guest' && <p className="mt-1 text-[12px] text-[var(--outline)]">In Tasks, open a project’s menu and choose Save as template.</p>}
             </div>
           )}
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              aria-pressed={selectedId === tpl.id}
-              data-selected={selectedId === tpl.id ? 'true' : undefined}
-              className="deft-list-row block w-full text-left"
-              onClick={() => setSelectedId(tpl.id)}
-            >
-              <span className="block text-[14px] font-medium [overflow-wrap:anywhere]">
-                {tpl.name}
-              </span>
-              <span className="deft-label deft-num block">
-                {tpl.tasks.length} task{tpl.tasks.length !== 1 ? 's' : ''}
-              </span>
-            </button>
+          {groups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label} className="space-y-1">
+              <p aria-hidden="true" className="deft-label">{group.label}</p>
+              {group.items.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  aria-pressed={selectedId === tpl.id}
+                  data-selected={selectedId === tpl.id ? 'true' : undefined}
+                  disabled={applying}
+                  className="deft-list-row block w-full text-left"
+                  onClick={() => { setSelectedId(tpl.id); clearError(); }}
+                >
+                  <span className="block text-[14px] font-medium [overflow-wrap:anywhere]">
+                    {tpl.name}
+                  </span>
+                  <span className="deft-label deft-num block">
+                    {taskCount(countTasks(tpl.tasks))}
+                  </span>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
 
         {/* Preview panel */}
-        <div className="flex-1 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-3">
+        <div className="min-w-0 flex-1 rounded-[var(--radius-md)] bg-[var(--surface-container-low)] p-3">
           {selected ? (
             <>
               {selected.description && (
-                <p className="mb-3 text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
+                <p className="mb-3 whitespace-pre-line text-[13px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
                   {selected.description}
                 </p>
               )}
-              <ol className="space-y-1.5">
-                {selected.tasks.map((t, i) => (
-                  <li key={i} className="flex items-start gap-2">
-                    <span className="deft-num min-w-[18px] shrink-0 text-[12px] font-medium" style={{ color: 'var(--outline)' }}>
-                      {i + 1}.
-                    </span>
-                    <span className="text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>
-                      {t.title}
-                      {typeof t.due_offset_days === 'number' && (
-                        <span className="deft-num ml-1.5 text-[12px]" style={{ color: 'var(--outline)' }}>
-                          +{t.due_offset_days}d
-                        </span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ol>
+              <TemplateTaskList tasks={selected.tasks} start={start || undefined} />
             </>
           ) : (
-            <p className="text-[13px]" style={{ color: 'var(--outline)' }}>
+            <p className="text-[13px] text-[var(--outline)]">
               Select a template to preview its tasks.
             </p>
           )}
         </div>
       </div>
-
-      {/* Error */}
-      {errorMsg && (
-        <p className="mt-3 text-[13px]" style={{ color: 'var(--error)' }} role="alert">
-          {errorMsg}
-        </p>
-      )}
     </AppDialog>
   );
 }

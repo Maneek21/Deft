@@ -15,7 +15,14 @@ import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
  * event too but carries its own source fields (native-calendar-invitation-create.ts).
  * So only an event whose metadata holds nothing but the fields Deft writes
  * (DEFT_EVENT_FIELDS) is shared; anything else fails closed. */
-const DEFT_EVENT_FIELDS = sql.raw(`'start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay'`);
+export const DEFT_EVENT_FIELD_NAMES = ['start', 'end', 'location', 'attendees', 'hangoutLink', 'status', 'allDay', 'repeat'] as const;
+const DEFT_EVENT_FIELDS = sql.raw(DEFT_EVENT_FIELD_NAMES.map((name) => `'${name}'`).join(', '));
+
+/** An event made in Deft, not an accepted invitation: its metadata holds only the fields Deft writes. */
+export function isDeftMadeEvent(event: { source: string; metadata: unknown }): boolean {
+  return event.source === 'native' && event.metadata !== null && typeof event.metadata === 'object'
+    && Object.keys(event.metadata).every((name) => (DEFT_EVENT_FIELD_NAMES as readonly string[]).includes(name));
+}
 
 function ownerCondition(viewerUserId: string | typeof agentEmployees.user_id): SQL {
   return sql`(${events.user_id} = ${viewerUserId} OR EXISTS (

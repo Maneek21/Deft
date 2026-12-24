@@ -4,6 +4,7 @@ import { claimableChannelEventSql } from './agent-channel.js';
 import { isPostMessagesOnly } from './agent-posting-only.js';
 import { describeAgentRuntimeRecovery, isOwnAgent, type AgentRuntimeRecovery } from './agent-runtime-recovery.js';
 import { currentDailyUsage, nextDailyResetIso } from './agent-daily-limit.js';
+import { PERSONAL_AGENTS_OFF_MESSAGE, personalAgentRowSql, personalAgentsOnSql } from './personal-agent-rule.js';
 import { db } from './db.js';
 
 type Employee = Pick<typeof agentEmployees.$inferSelect,
@@ -26,7 +27,7 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
 
   const ids = programs.map(({ employee }) => employee.id);
   const limitedIds = programs.filter(({ employee }) => atLimit(employee) || overBudget(employee)).map(({ employee }) => employee.id);
-  const [keys, work, usage] = await Promise.all([
+  const [keys, work, usage, switchedOff] = await Promise.all([
     db.selectDistinct({
       id: agentChannelTokens.agent_employee_id,
       now: sql<number>`extract(epoch from now()) * 1000`.mapWith(Number),
@@ -47,7 +48,11 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
     // Midnight UTC governs availability even if the reset worker runs late.
     limitedIds.length === 0 ? [] : db.select({ id: agentEmployees.id, ...currentDailyUsage, at: nextDailyResetIso })
       .from(agentEmployees).where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, limitedIds))),
+    // Members' own agents while the workspace has them off.
+    db.select({ id: agentEmployees.id }).from(agentEmployees).where(and(
+      eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, ids), personalAgentRowSql, sql`not ${personalAgentsOnSql(orgId)}`)),
   ]);
+  const off = new Set(switchedOff.map(({ id }) => id));
   const budgets = new Map(usage.map(row => [row.id, row]));
   const active = new Set(keys.map(({ id }) => id));
   const now = keys[0] ? new Date(keys[0].now) : new Date();
@@ -70,6 +75,9 @@ export async function agentProgramStatuses(orgId: string, viewerId: string, rows
       connectionStatus: connection?.status, lastSeenAt: connection?.last_seen_at,
       busy: current?.busy, pendingDeliveries: current?.pending ?? 0, failedDeliveries: 0, now,
     });
+    if (off.has(employee.id) && !['removed', 'stopped'].includes(recovery.state)) {
+      Object.assign(recovery, { state: 'paused', title: `${employee.name} is paused`, detail: PERSONAL_AGENTS_OFF_MESSAGE } satisfies Partial<AgentRuntimeRecovery>);
+    }
     result.set(employee.id, { recovery, viewerCanUse, access: 'private', pending: current?.pending ?? 0 });
   }
   return result;

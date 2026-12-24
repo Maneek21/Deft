@@ -17,6 +17,7 @@ import {
 import { docFolderLinks, documents, documentShares, driveMembers, drives } from '@deft/db/documents';
 import { folderIdLinkVisibleSql, highestRoleSql, roleAtLeast, visibleDriveCondition, visibleDriveIdSql, visibleDocumentIdSql, type DocRole } from './document-access.js';
 import { endDriveAccessOnDepartureInTx } from './drives.js';
+import { lockSchedulesInTx, stopSchedulesInTx, type StoppedSchedule } from './agent-schedules.js';
 import { lockMembership, recordMembershipChange, recordPrivilege } from './membership-guard.js';
 import { visibleTaskSql } from './task-visibility.js';
 import { closeStoppedAgentWorkInTx, lockAffectedAgentsInTx, STOPPED_WORK_DETAIL, type StoppedAgentWork } from './agent-stopped-work.js';
@@ -88,8 +89,14 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     .where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.created_by, memberId), isNotNull(apiKeys.agent_employee_id), eq(apiKeys.is_active, true)));
   const pausedEmployeeIds = agents.map(agent => agent.id);
   await stopAgentsInTx(tx, orgId, pausedEmployeeIds, at);
+  await lockSchedulesInTx(tx, orgId, { ownerId: memberId, employeeIds: [...pausedEmployeeIds, ...agents.filter(agent => agent.user_id === memberId).map(agent => agent.id)] });
+  const stoppedSchedules = [
+    ...await stopSchedulesInTx(tx, orgId, 'owner_left', { employeeIds: [], ownerId: memberId }),
+    ...await stopSchedulesInTx(tx, orgId, 'agent_gone', { employeeIds: agents.filter(agent => agent.user_id === memberId).map(agent => agent.id) }),
+    ...await stopSchedulesInTx(tx, orgId, 'agent_owner', { employeeIds: pausedEmployeeIds }),
+  ];
   await rememberDepartedOwnerInTx(tx, orgId, memberId);
-  if (accounts.length === 0) return { pausedAccounts: [], pausedEmployeeIds };
+  if (accounts.length === 0) return { pausedAccounts: [], pausedEmployeeIds, stoppedSchedules };
   // A shared account follows the employee it points at. Keep a surviving
   // clone's document access live even before the other agent is taken over.
   const siblings = await tx.select({ userId: agentEmployees.user_id, id: agentEmployees.id }).from(agentEmployees)
@@ -100,7 +107,7 @@ export async function endAgentsOfDepartedInTx(tx: AgentManagementTx, orgId: stri
     await tx.update(users).set({ agent_employee_id: sibling.id })
       .where(and(eq(users.id, sibling.userId), inArray(users.agent_employee_id, pausedEmployeeIds)));
   }
-  return { pausedAccounts: accounts.filter(id => !siblings.some(sibling => sibling.userId === id)), pausedEmployeeIds };
+  return { pausedAccounts: accounts.filter(id => !siblings.some(sibling => sibling.userId === id)), pausedEmployeeIds, stoppedSchedules };
 }
 
 /**
@@ -326,7 +333,7 @@ async function takeOverAccount(
     await tx.update(agentMemory).set({ scope: 'archived' }).where(and(
       eq(agentMemory.org_id, orgId), eq(agentMemory.user_id, oldId), inArray(agentMemory.scope, ['user', 'conversation']),
     ));
-    documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId));
+    documentLosses.push(...await endDriveAccessOnDepartureInTx(tx, orgId, oldId, []));
     await tx.delete(documentShares).where(and(eq(documentShares.org_id, orgId), eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, oldId)));
     await tx.delete(driveMembers).where(and(eq(driveMembers.org_id, orgId), eq(driveMembers.principal_type, 'user'), eq(driveMembers.principal_id, oldId)));
   }
@@ -339,7 +346,7 @@ async function takeOverAccount(
   return { userId, left, documentLosses, kept: new Set(keep.map(({ seat }) => seat.space_id)) };
 }
 
-export type TakeOverResult = { taken: false } | { taken: true; name: string; roomsLeft: number; stopped: StoppedAgentWork; documentLosses: PendingAccessLoss[] };
+export type TakeOverResult = { taken: false } | { taken: true; name: string; roomsLeft: number; stopped: StoppedAgentWork; stoppedSchedules: StoppedSchedule[]; documentLosses: PendingAccessLoss[] };
 
 /**
  * Makes `actor`, an owner or admin the route has checked, the owner of an
@@ -380,6 +387,7 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
 
     const at = new Date();
     await stopAgentsInTx(tx, actor.orgId, [employeeId], at);
+    const stoppedSchedules = await stopSchedulesInTx(tx, actor.orgId, 'agent_owner', { employeeIds: [employeeId] });
     const stopped = await closeStoppedAgentWorkInTx(tx, {
       orgId: actor.orgId, employeeId, takeover: true, newOwnerId: actor.userId, approvalResolver,
     });
@@ -403,6 +411,6 @@ export async function takeOverAgent(actor: ManagementActor, employeeId: string):
       afterState: { owner_user_id: actor.userId, is_active: false },
       metadata: { rooms_left: left.length },
     }, tx);
-    return { taken: true, name: agent.name, roomsLeft: left.length, stopped, documentLosses };
+    return { taken: true, name: agent.name, roomsLeft: left.length, stopped, stoppedSchedules, documentLosses };
   });
 }
