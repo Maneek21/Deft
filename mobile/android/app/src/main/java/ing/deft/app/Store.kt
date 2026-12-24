@@ -84,6 +84,7 @@ class Store(context: Context) {
             // The Keystore key is gone (a restored phone, a reset lock): the record can never be read again.
             Log.w("Deft", "The push keys could not be read: ${error.javaClass.simpleName}")
             clearRecord()
+            pushChanged = true
             null
         }
     }

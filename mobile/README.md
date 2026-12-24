@@ -57,11 +57,12 @@ In the Apple developer account, `ing.deft.app` needs Push Notifications and Keyc
 
 `.github/workflows/phone-apps.yml` runs everything: unit tests on both platforms, then a journey through the app in the iOS simulator and an Android emulator against a real Deft (API, web app, Postgres). Pictures of each step and one video per platform are kept as artifacts for 14 days.
 
-The web app does not call `window.deftApp` yet, so `testing/page-shim.js` plays its part in the tests. Notifications are encrypted with the library the server uses, and delivered with `simctl push` (iPhone) or a broadcast only `adb` may send (Android, debug builds only).
+The web app does not call `window.deftApp` yet, so `testing/page-shim.js` plays its part in the tests. Notifications are encrypted with the library the server uses, and delivered with `simctl push` (iPhone) or a broadcast only `adb` may send (Android, debug builds only). The simulator does not start the notification extension for `simctl push`, so in the UI tests' build the app does the extension's reading itself, with the same function; the extension's own class runs in the unit tests.
 
 ## Not done
 
-- Nothing has run on a real phone, or through Apple's, Google's or the real relay's service.
+- Nothing has run on a real phone, or through Apple's, Google's or the real relay's service. The iPhone's notification extension has not yet been started by the system itself.
+- The camera, the microphone and choosing a file are built but have no test.
 - Saving files: a download goes to the phone's browser, which is not signed in to Deft. A `blob:` download does nothing.
 - Pages that finish on another site, such as connecting an outside account, continue in the browser and do not come back.
 - A call ends or goes silent when the app is in the background; there is no call notification.
