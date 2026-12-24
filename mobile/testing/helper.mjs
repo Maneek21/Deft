@@ -30,6 +30,7 @@ webpush.setVapidDetails('mailto:robin@example.org', vapid.publicKey, vapid.priva
 
 const seen = { devices: [], subscriptions: [], page: null, frame: null, deliveries: [] };
 let offline = false;
+let goTo = null; // where a test wants the page to go next
 
 const json = (response, status, body) => {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -68,6 +69,8 @@ async function testRoute(request, response, pathname) {
   if (pathname === '/__test/setup') return json(response, 200, { person: PERSON, applicationServerKey: vapid.publicKey });
   if (pathname === '/__test/seen') return json(response, 200, seen);
   if (pathname === '/__test/page') { seen.page = JSON.parse(await readBody(request)); return json(response, 200, {}); }
+  if (pathname === '/__test/go') { goTo = JSON.parse(await readBody(request)).path; return json(response, 200, {}); }
+  if (pathname === '/__test/next') { const path = goTo; goTo = null; return json(response, 200, { path }); }
   if (pathname === '/__test/frame') { seen.frame = JSON.parse(await readBody(request)); return json(response, 200, {}); }
   if (pathname === '/__test/subscription') { seen.subscriptions.push(JSON.parse(await readBody(request))); return json(response, 201, {}); }
   if (pathname === '/__test/offline') { offline = JSON.parse(await readBody(request)).offline === true; return json(response, 200, { offline }); }

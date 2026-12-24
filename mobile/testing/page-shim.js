@@ -94,9 +94,14 @@
     const text = JSON.stringify(now);
     if (text !== last) { last = text; void post('/__test/page', now); }
   };
+  const follow = async () => {
+    const answer = await fetch('/__test/next').then((reply) => reply.json()).catch(() => null);
+    if (answer?.path) location.href = answer.path;
+  };
   addEventListener('DOMContentLoaded', () => {
     void readState();
     if (window.deftApp) probeFrame();
     setInterval(report, 400);
+    setInterval(follow, 1000);
   });
 })();
