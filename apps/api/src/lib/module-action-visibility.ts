@@ -8,7 +8,7 @@ import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
-import { currentRoleReviewableActionSql } from './agent-action-review-gate.js';
+import { captureActionSql, currentRoleReviewableActionSql, employeeActionSql } from './agent-action-review-gate.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
 import { actionRequesterIdSql, actionReviewerSql, CAPTURE_ACTION_SOURCE } from './agent-action-requester.js';
@@ -16,6 +16,7 @@ import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-i
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import type { BoundRequester, RequesterRows } from './agent-action-requester.js';
+import type { ActionRuleScope } from './agent-action-rule-scope.js';
 
 /** The internal Defty action envelope has a different, established source contract. */
 export function canonicalDeftyActionSql(
@@ -47,8 +48,13 @@ export function canonicalDeftyActionSql(
  * action history. Captures carry their room in params
  * (`visibleCaptureActionSql`); employee actions follow their own source rule
  * (`currentAgentActionSourceAuthoritySql`).
+ *
+ * `scope` leaves out the lookups its rows do not need; a row that needs one is
+ * false then.
  */
-export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'history' | 'reviewer' = 'review'): SQL {
+export function sourceMessageRoomSql(
+  userId: string | SQL, rule: 'review' | 'history' | 'reviewer' = 'review', scope?: Pick<ActionRuleScope, 'deftyRooms' | 'plans'>,
+): SQL {
   // CASE keeps the order: rows without a room reference, captures and
   // employee actions never run the room lookups.
   // DFX3: a plan step, an employee's included, also needs `userId` to read
@@ -56,12 +62,17 @@ export function sourceMessageRoomSql(userId: string | SQL, rule: 'review' | 'his
   // and in the review gate (pending lists, Inbox, approval retries). A scalar
   // lookup per plan step, so rows without a plan pay nothing.
   return sql`((CASE
-    WHEN ${agentActions.conversation_id} IS NULL AND ${agentActions.message_id} IS NULL
-      AND (${agentActions.params}->>'source_message_id') IS NULL THEN true
+    WHEN NOT ${actionNamesRoomSql()} THEN true
     WHEN COALESCE(${agentActions.source} = 'defty_capture', false) THEN true
     WHEN ${agentActions.agent_employee_id} IS NOT NULL AND NOT ${canonicalDeftyActionSql()} THEN true
-    ELSE ${referencedRoomsReadableSql(userId, rule)}
-    END) AND ${actionPlanRoomsReadableSql(sql`${userId}`)})`;
+    ELSE ${scope && !scope.deftyRooms ? sql`false` : referencedRoomsReadableSql(userId, rule)}
+    END) AND ${scope && !scope.plans ? sql`${agentActions.plan_id} IS NULL` : actionPlanRoomsReadableSql(sql`${userId}`)})`;
+}
+
+/** The action's own row names the conversation or a message it came from. Never NULL. */
+export function actionNamesRoomSql(): SQL {
+  return sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
+    OR (${agentActions.params}->>'source_message_id') IS NOT NULL)`;
 }
 
 /**
@@ -206,10 +217,15 @@ export function visibleAgentActionSourceSql(options?: {
  *    room fails closed, its content may come from private notes or wiki), and
  *    every target it names by id is readable (`actionTargetsReadableSql`).
  *    An employee action's source is already required by its row rule.
+ *
+ * `scope` (agent-action-rule-scope.ts) leaves out what its rows do not need. A
+ * kind of action or target it does not name is hidden, except that the
+ * requester and the reviewer still read whatever the action touches.
  */
 export function actionContentVisibleSql(
   role: string | undefined,
   options?: { userId?: string | SQL; orgId?: string | SQL },
+  scope?: ActionRuleScope,
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
   const userId = options.userId;
@@ -217,17 +233,47 @@ export function actionContentVisibleSql(
     ? inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]) : sql`false`;
   const isCapture = sql`COALESCE(${agentActions.source} = 'defty_capture', false)`;
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
-  const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
-    OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
-  return sql<boolean>`COALESCE((
-    ${requesterOrReviewerSql(options)}
+  const namesRoom = sql`(${actionNamesRoomSql()} OR ${agentActions.plan_id} IS NOT NULL)`;
+  const noEmployees = scope && !scope.gate.employeeActions;
+  return sql<boolean>`COALESCE(${noEmployees ? sql`NOT ${employeeActionSql()} AND ` : sql``}(
+    ${requesterOrReviewerSql(options, noEmployees ? 'defty' : 'any')}
     OR (${specialApproval} AND ${personalAgentActionSql(options)})
     OR ((CASE
-        WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
-        WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
+        WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
+        WHEN ${isDefty} THEN ${scope && !scope.defty ? sql`false` : sql`${namesRoom} AND ${sourceMessageRoomSql(userId, 'history', scope)}`}
         ELSE true
-      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)})
+      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId, scope?.targets)})
   ), false)`;
+}
+
+/** The kinds of object an action can name (`actionTargetsReadableSql`). */
+export const ACTION_TARGETS = ['task', 'note', 'page', 'room', 'room_name', 'message'] as const;
+export type ActionTarget = (typeof ACTION_TARGETS)[number];
+
+type TargetKey = 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id';
+/** What an action's four JSON columns hold under `key`. Keys are constants of this file, written as SQL literals. */
+function namedIds(key: TargetKey): SQL {
+  const k = sql.raw(`'${key}'`);
+  return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
+    ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
+}
+const frozenWiki = (key: 'page_id' | 'slug') => sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+
+/**
+ * The action has something under a key of `target`, an id or not: whatever
+ * `->>` does not read as NULL (a number, an object and an empty text too).
+ * Never NULL.
+ */
+export function namedTargetSql(target: ActionTarget): SQL {
+  const held: Record<ActionTarget, () => SQL> = {
+    task: () => namedIds('task_id'),
+    note: () => namedIds('note_id'),
+    page: () => sql`${namedIds('page_id')}, ${frozenWiki('page_id')}, ${namedIds('slug')}, ${frozenWiki('slug')}`,
+    room: () => sql`${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')}`,
+    room_name: () => sql`${agentActions.params}->>'space_name'`,
+    message: () => sql`${namedIds('message_id')}, ${namedIds('parent_message_id')}`,
+  };
+  return sql`(COALESCE(${held[target]()}) IS NOT NULL)`;
 }
 
 /**
@@ -253,61 +299,61 @@ export function actionContentVisibleSql(
  *  - the rooms of named messages: `message_id` and `parent_message_id` in
  *    params, result or before/after state.
  * Any other reference that resolves to nothing in the workspace adds nothing.
+ *
+ * `named` (the targets of an `ActionRuleScope`) leaves out the lookups of the
+ * other kinds, and an action that names one of those is false.
  */
-function actionTargetsReadableSql(userId: string | SQL): SQL {
-  // Keys are constants of this function, written as SQL literals.
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') => {
-    const k = sql.raw(`'${key}'`);
-    return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
-    ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
-  };
-  const frozenWiki = (key: 'page_id' | 'slug') => sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+function actionTargetsReadableSql(userId: string | SQL, named?: ReadonlySet<ActionTarget>): SQL {
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
   const requestedRoom = normalized(sql`${agentActions.params}->>'space_name'`);
   // Documents and rooms are looked up by the ids named, never by reading all of them. Only a room's
   // name is compared with each room of the workspace, and only when there is a name.
-  return sql`(NOT EXISTS (SELECT 1 FROM tasks action_target_task
-      WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${ids('task_id')})
-        AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
-    AND (CASE WHEN COALESCE(${ids('note_id')}) IS NULL THEN true ELSE NOT EXISTS (SELECT 1 FROM ${notes}
-      WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
+  const readable: Record<ActionTarget, () => SQL> = {
+    task: () => sql`NOT EXISTS (SELECT 1 FROM tasks action_target_task
+      WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${namedIds('task_id')})
+        AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})`,
+    note: () => sql`(CASE WHEN COALESCE(${namedIds('note_id')}) IS NULL THEN true ELSE NOT EXISTS (SELECT 1 FROM ${notes}
+      WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${namedIds('note_id')})
         AND NOT COALESCE(${legacyNoteVisibleSql(userId)}, false))
     AND NOT EXISTS (SELECT 1 FROM documents action_target_document
       WHERE action_target_document.org_id = ${agentActions.org_id}
         AND action_target_document.id = ANY(ARRAY(
-          SELECT unnest(ARRAY[${ids('note_id')}])
+          SELECT unnest(ARRAY[${namedIds('note_id')}])
           UNION ALL
           SELECT action_target_map.target_id FROM note_document_map action_target_map
             WHERE action_target_map.org_id = ${agentActions.org_id} AND action_target_map.source_type = 'note'
-              AND action_target_map.source_id IN (${ids('note_id')})))
+              AND action_target_map.source_id IN (${namedIds('note_id')})))
         AND NOT COALESCE(${visibleDocumentIdSql(userId, sql.raw('action_target_document.org_id'), sql.raw('action_target_document.id'))}, false))
-    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY[${ids('note_id')}]) action_target_note(id)
+    AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY[${namedIds('note_id')}]) action_target_note(id)
       WHERE action_target_note.id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM ${notes} WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} = action_target_note.id)
         AND NOT EXISTS (SELECT 1 FROM documents action_named_document
           WHERE action_named_document.org_id = ${agentActions.org_id} AND action_named_document.id = action_target_note.id)
         AND NOT EXISTS (SELECT 1 FROM note_document_map action_named_map
           WHERE action_named_map.org_id = ${agentActions.org_id} AND action_named_map.source_type = 'note'
-            AND action_named_map.source_id = action_target_note.id)) END)
-    AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
+            AND action_named_map.source_id = action_target_note.id)) END)`,
+    page: () => sql`NOT EXISTS (SELECT 1 FROM ${wikiPages}
       WHERE ${wikiPages.org_id} = ${agentActions.org_id}
-        AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
-          OR ${wikiPages.slug} IN (${ids('slug')}, ${frozenWiki('slug')}))
-        AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
-    AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
+        AND (${wikiPages.id} IN (${namedIds('page_id')}, ${frozenWiki('page_id')})
+          OR ${wikiPages.slug} IN (${namedIds('slug')}, ${frozenWiki('slug')}))
+        AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))`,
+    room: () => sql`NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
-        AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
-    AND (CASE WHEN COALESCE(${requestedRoom}, '') = '' THEN true ELSE NOT EXISTS (SELECT 1 FROM spaces action_named_space
+        AND action_target_space.id IN (${namedIds('space_id')}, ${namedIds('resolved_space_id')}, ${namedIds('visibility_space_id')})
+        AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})`,
+    room_name: () => sql`(CASE WHEN COALESCE(${requestedRoom}, '') = '' THEN true ELSE NOT EXISTS (SELECT 1 FROM spaces action_named_space
       WHERE action_named_space.org_id = ${agentActions.org_id}
         AND strpos(${normalized(sql.raw('action_named_space.name'))}, (SELECT ${requestedRoom})) > 0
-        AND NOT ${readableRoom('action_named_space.id', 'action_named_space.org_id')}) END)
-    AND NOT EXISTS (SELECT 1 FROM messages action_target_message
+        AND NOT ${readableRoom('action_named_space.id', 'action_named_space.org_id')}) END)`,
+    message: () => sql`NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
-        AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
+        AND action_target_message.id IN (${namedIds('message_id')}, ${namedIds('parent_message_id')})
+        AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')})`,
+  };
+  return sql`(${sql.join(ACTION_TARGETS.map((target) => !named || named.has(target) ? readable[target]() : sql`NOT ${namedTargetSql(target)}`), sql`
+    AND `)})`;
 }
 
 /** The placeholder for redacted params, result and before/after state. */
@@ -402,29 +448,40 @@ export function visibleModuleActionSql(
     orgId?: string | SQL;
     agentEmployeeId?: string;
   },
+  scope?: ActionRuleScope,
 ): SQL {
   // Read at query time: a member or guest who lost a room a Defty action came
   // from (removed, or left) stops seeing it; owners/admins keep the history.
   // The review gate composes the first two parts with its own room rule.
   const room = role === 'owner' || role === 'admin' || !options?.userId
     ? sql`true`
-    : sourceMessageRoomSql(options.userId, 'history');
+    : sourceMessageRoomSql(options.userId, 'history', scope);
   // Pausing an employee must not make its proposals public to other room
   // readers. Only the actual reviewer can use the less restrictive source
   // check, including on a completed decision. Agent reads always use work.
-  const ordinary = visibleAgentActionSourceSql(options);
-  const source = options?.userId && !options.agentEmployeeId
-    ? sql`CASE WHEN EXISTS (
+  const ordinary = () => visibleAgentActionSourceSql({ ...options, noChannelEvents: scope?.gate.noChannelEvents });
+  const source = scope && !scope.gate.employeeActions ? sql`NOT ${employeeActionSql()}`
+    : !options?.userId || options.agentEmployeeId ? ordinary()
+      : scope && !scope.restricted ? sql`(NOT ${restrictedEmployeeActionSql()} AND ${ordinary()})`
+        : sql`CASE WHEN ${restrictedEmployeeActionSql()}
+      THEN ${currentRoleReviewableActionSql(options.userId, scope?.gate)}
+      ELSE ${ordinary()} END`;
+  return sql`${source} and ${moduleRoleAudienceSql(role, options, scope)} and ${room}`;
+}
+
+/**
+ * An outside agent's action that only its reviewer sees: the agent is stopped,
+ * deleted, unhealthy or may only post, or the action waits and the agent has
+ * no owner. Never NULL.
+ */
+export function restrictedEmployeeActionSql(): SQL {
+  return sql`(EXISTS (
         SELECT 1 FROM agent_employees
         WHERE agent_employees.org_id = ${agentActions.org_id} AND agent_employees.id = ${agentActions.agent_employee_id}
           AND (NOT agent_employees.is_active OR agent_employees.is_deleted OR agent_employees.unhealthy
             OR ${postingOnlyColumnSql(sql`agent_employees.disabled_tools`)}
             OR (${agentActions.approval_status} = 'pending' AND ${currentEmployeeOwnerSql(agentActions.org_id)} IS NULL))
-      ) AND NOT ${canonicalDeftyActionSql()}
-      THEN ${currentRoleReviewableActionSql(options.userId)}
-      ELSE ${ordinary} END`
-    : ordinary;
-  return sql`${source} and ${moduleRoleAudienceSql(role, options)} and ${room}`;
+      ) AND NOT ${canonicalDeftyActionSql()})`;
 }
 
 /**
@@ -454,8 +511,9 @@ type ModuleAudienceOptions = { userId?: string | SQL; orgId?: string | SQL; agen
 export function moduleRoleAudienceSql(
   role?: string,
   options?: ModuleAudienceOptions,
+  scope?: ActionRuleScope,
 ): SQL {
-  return sql`(${moduleRoleVisibilitySql(role, options)}) and (${privateDeftyActionAudienceSql(role, options)}) and ${personalAgentActionSql(options)}`;
+  return sql`(${moduleRoleVisibilitySql(role, options, scope)}) and (${privateDeftyActionAudienceSql(role, options)}) and ${personalAgentActionSql(options)}`;
 }
 
 /** What a member's own Claude or Codex did or proposes is read by its owner and by the agent itself, by no owner or admin. */
@@ -577,8 +635,10 @@ function requesterOrReviewerSql(
 function moduleRoleVisibilitySql(
   role?: string,
   options?: ModuleAudienceOptions,
+  scope?: ActionRuleScope,
 ): SQL {
-  if (role === 'guest') {
+  // A scope with no module write leaves out who else may see one.
+  if (role === 'guest' || (scope && !scope.moduleWrites && role !== 'owner' && role !== 'admin')) {
     return notInArray(agentActions.action, [...MODULE_GOVERNED_WRITE_ACTION_NAMES]);
   }
   if (role === 'owner' || role === 'admin') return sql`true`;

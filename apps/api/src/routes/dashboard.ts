@@ -5,7 +5,7 @@ import { unionAll } from 'drizzle-orm/pg-core';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { withActionReceipts } from '../lib/agent-action-receipts.js';
-import { withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { actionRowVersion, contentAnswersOf, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { actionContentVisibleSql, moduleActionCandidateSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
@@ -359,7 +359,7 @@ dashboardRoutes.get('/', async (c) => {
       // 8b. Recent/pending agent activity for the cockpit surface. This keeps
       // the dashboard useful even when the frontend only renders a subset.
       recentAgentActivity: async () => {
-        const rows = await db.select({
+        const listed = await db.select({
           id: agentActions.id,
           action: agentActions.action,
           source: agentActions.source,
@@ -373,6 +373,7 @@ dashboardRoutes.get('/', async (c) => {
           employee_name: agentEmployees.name,
           employee_slug: agentEmployees.slug,
           content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
+          row_version: actionRowVersion(),
         })
           .from(agentActions)
           .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -385,7 +386,8 @@ dashboardRoutes.get('/', async (c) => {
           ))
           .orderBy(desc(agentActions.created_at), desc(agentActions.id))
           .limit(12);
-        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent)));
+        const { rows, answers } = contentAnswersOf(listed);
+        const shown = await withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
         return shown;
       },
       recentDecisions: () => db.select({
@@ -735,7 +737,7 @@ dashboardRoutes.get('/my-insights', async (c) => {
 dashboardRoutes.get('/agent-activity', async (c) => {
   const user = c.get('user');
 
-  const activityRows = await db
+  const listed = await db
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -750,25 +752,29 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       error: agentActions.error,
       agent_employee_id: agentActions.agent_employee_id,
       content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
+      row_version: actionRowVersion(),
     })
     .from(agentActions)
     .where(
       and(
         eq(agentActions.org_id, user.org_id),
         inArray(agentActions.approval_status, ['approved', 'pending']),
+        // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+        moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
         visibleCaptureActionSql(user),
         visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
       ),
     )
     .orderBy(desc(agentActions.created_at))
     .limit(20);
+  const { rows: activityRows, answers } = contentAnswersOf(listed);
   // M7 fix round 3: a document draft's text only for the person who asked.
   const recentActions = activityRows.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
     return shown;
   });
 
-  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent));
+  const shownActions = await withApprovalReviewFacts(user, recentActions.map(redactActionContent), answers);
   return c.json(await withActionReceipts(user, await withViewerCanReview(user, shownActions)));
 });
 

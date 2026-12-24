@@ -1,6 +1,7 @@
 /**
  * Who sees an agent action and who reads its content, held row by row to the rules as they were before their targets
- * were looked up by id (fixtures/action-rules-reference.ts). A few thousand actions: every way an action can name an
+ * were looked up by id (fixtures/action-rules-reference.ts), and before a statement planned only the checks its rows
+ * need (lib/agent-action-rule-scope.ts). A few thousand actions: every way an action can name an
  * object, in each of its four JSON columns, by every kind of value, for every kind of agent; read by every kind of
  * person, in the workspace and out of it.
  *
@@ -16,6 +17,7 @@ import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
 import { actionContentVisibleSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
+import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from '../src/lib/agent-action-rule-scope.js';
 import { closeDb, db } from '../src/lib/db.js';
 import * as reference from './fixtures/action-rules-reference.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -107,6 +109,7 @@ before(async () => {
   if (skip) return;
   client = new pg.Client({ connectionString: url! });
   await client.connect();
+  await q('SET jit = off');
   await insert('orgs', [org, otherOrg].map((name) => ({ id: name, name, slug: name, ...made })));
   const persons = [...readers.map(({ name, kind }) => ({ name, agent: kind === 'agent' })), ...agents.filter((name) => name !== 'bot').map((name) => ({ name, agent: true })), { name: 'stranger', agent: false }];
   await insert('users', persons.map(({ name, agent }) => ({ id: id(name), email: `${id(name)}@example.test`, name, kind: agent ? 'agent' : 'human', is_agent: agent, ...made })));
@@ -172,7 +175,7 @@ before(async () => {
     ['page-named', 'page-twice', org, 'space', null, 'plan'], ['page-twice', 'page-odd', org, 'org', null, null], ['page-other', 'page-other', otherOrg, 'org', null, null],
   ] as const) await q("INSERT INTO wiki_pages(id,org_id,scope,type,title,slug,content,user_id,space_id) VALUES($1::text,$2,$3,(enum_range(NULL::wiki_page_type))[1],$1::text,$4,'x',$5,$6)", [id(pageId), inOrg, scope, id(slug), user && id(user), room && id(room)]);
   // Enough others that a lookup by id is the cheaper one.
-  await q("INSERT INTO documents(id,org_id,drive_id,title,content_json) SELECT $1::text||'-doc-'||n, $1, $2, 'd', '{}' FROM generate_series(1,1500) n", [org, id('drive-open')]);
+  await q("INSERT INTO documents(id,org_id,drive_id,title,content_json) SELECT $1::text||'-doc-'||n, $1, $2, 'd', '{}' FROM generate_series(1,500) n", [org, id('drive-open')]);
 
   // Each key, in each column, with each value; then actions that name several things, or nothing.
   for (const [key, values] of Object.entries(targets)) for (const column of COLUMNS) for (const value of [...values, ...none]) action({ [column]: { [key]: value } });
@@ -246,6 +249,59 @@ test('every reader sees the same actions as before', { skip }, async () => {
     const [then, now] = await Promise.all([answers(rule(reference.visibleModuleActionSql)), answers(rule(visibleModuleActionSql))]);
     assert.deepEqual(differing(now, then).slice(0, 3), [], reader.name);
   }
+});
+
+test('with the checks of some actions only, the rules answer as before on those and never show another', { skip }, async () => {
+  const visible = (reader: Reader, scope?: ActionRuleScope) => sql`${visibleCaptureActionSql({ id: id(reader.name), org_id: org })} AND ${visibleModuleActionSql(reader.role, optionsOf(reader), scope)}`;
+  const then = new Map<string, Record<'content' | 'visible', Map<string, boolean | null>>>();
+  for (const reader of readers) {
+    const [content, seen] = await Promise.all([answers(reference.actionContentVisibleSql(reader.role, optionsOf(reader))), answers(visible(reader))]);
+    then.set(reader.name, { content, visible: seen });
+  }
+  const names = (row: Action, key: string) => COLUMNS.some((column) => key in Object((row[column] ?? {}) as object));
+  const plain = (row: Action) => !Object.keys(targets).some((key) => names(row, key)) && !names(row, 'space_name') && !names(row, 'wiki_proposal_target');
+  const of = (...employees: Array<string | null>) => (row: Action) => employees.map((name) => name && id(name)).includes(row.agent_employee_id as string | null) && row.source !== 'defty_capture';
+  const sets: Array<[string, (row: Action) => boolean]> = [
+    ['Defty', of(null, 'deft')], ['Defty with no target', (row) => of(null, 'deft')(row) && plain(row)], ['Defty with no room', (row) => of(null, 'deft')(row) && !row.conversation_id && !row.message_id && !('source_message_id' in (row.params as object))],
+    ['a working agent', of('bot')], ['an agent without events', (row) => of('bot')(row) && !row.channel_event_id], ['stopped agents', of('paused', 'gone', 'unhealthy', 'posting')], ['ownerless', of('ownerless')], ['personal agents', of('mine', 'theirs')],
+    ['captures', (row) => row.source === 'defty_capture'], ['module writes', (row) => String(row.action).startsWith('module_')], ['no module writes', (row) => !String(row.action).startsWith('module_') && of('bot')(row)], ['plans', (row) => Boolean(row.plan_id)],
+    ...[...Object.keys(targets), 'space_name', 'wiki_proposal_target'].map((key): [string, (row: Action) => boolean] => [key, (row) => names(row, key)]),
+    ...Array.from({ length: 12 }, (_, n): [string, (row: Action) => boolean] => {
+      const some = new Set(Array.from({ length: 1 + n % 8 }, () => pick(actions).id));
+      return [`some ${n}`, (row) => some.has(row.id)];
+    }),
+  ];
+  const seen = { shown: 0, closed: 0 };
+  const parts = new Map<string, Set<boolean>>();
+  for (const [n, [name, belongs]] of sets.entries()) {
+    const chosen = new Set(actions.filter(belongs).map((row) => row.id));
+    assert.ok(chosen.size > 0, name);
+    for (const reader of [readers[n % readers.length]!, readers[(n * 3 + 1) % readers.length]!]) {
+      await db.transaction(async (tx) => {
+        const scope = await readActionRuleScope(tx, sql`FROM agent_actions WHERE agent_actions.id = ANY(ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify([...chosen])}::jsonb)))`);
+        assert.ok(scope);
+        if (name === 'Defty with no target') {
+          const long = (rule: SQL) => new PgDialect().sqlToQuery(rule).sql.length;
+          assert.ok(long(visible(reader, scope)) * 4 < long(visible(reader)), 'who sees them is a quarter of the whole rule at most');
+          assert.ok(long(actionContentVisibleSql(reader.role, optionsOf(reader), scope)) * 2 < long(actionContentVisibleSql(reader.role, optionsOf(reader))), 'and who reads them half of it');
+        }
+        const flags = { ...scope.gate, events: !scope.gate.noChannelEvents, defty: scope.defty, deftyRooms: scope.deftyRooms, plans: scope.plans, restricted: scope.restricted, moduleWrites: scope.moduleWrites };
+        for (const [flag, on] of Object.entries(flags)) if (flag !== 'noChannelEvents') parts.set(flag, (parts.get(flag) ?? new Set()).add(on === true));
+        const { rows } = await tx.execute(sql`SELECT agent_actions.id, (${actionContentVisibleSql(reader.role, optionsOf(reader), scope)}) AS content, COALESCE((${visible(reader, scope)}), false) AS visible
+          FROM agent_actions WHERE agent_actions.org_id = ${org}`);
+        for (const row of rows as Array<{ id: string; content: boolean; visible: boolean }>) for (const rule of ['content', 'visible'] as const) {
+          const whole = then.get(reader.name)![rule].get(row.id) === true;
+          if (chosen.has(row.id)) assert.equal(row[rule], whole, `${rule} of ${row.id} in "${name}" for ${reader.name}`);
+          else if (row[rule]) assert.ok(whole, `${rule} of ${row.id}, outside "${name}", for ${reader.name}`);
+          if (chosen.has(row.id) && whole) seen.shown += 1;
+          if (whole && !row[rule]) seen.closed += 1;
+        }
+      }, ONE_SNAPSHOT);
+    }
+  }
+  assert.ok(seen.shown > 1000 && seen.closed > 1000, JSON.stringify(seen));
+  for (const [flag, values] of parts) assert.equal(values.size, 2, `${flag} is read both ways`);
+  await db.transaction(async (tx) => assert.equal(await readActionRuleScope(tx, sql`FROM agent_actions WHERE agent_actions.id = 'nobody'`), null));
 });
 
 test('documents are looked up by the ids an action names, and room names are read only for a name', { skip }, async () => {

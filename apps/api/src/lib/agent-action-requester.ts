@@ -424,8 +424,8 @@ export function actionReviewerCandidateSql(userId: string, orgId: string, reques
 }
 
 /** Bind once per action for the candidate, review gate and optional team filter. */
-export function withActionRequesterSql(condition: (requester: BoundRequester) => SQL): SQL {
-  return sql`(SELECT ${condition(boundRequester('bound_requester'))} FROM ${bindRequesterSql('bound_requester')})`;
+export function withActionRequesterSql(condition: (requester: BoundRequester) => SQL, rows: RequesterRows = 'any'): SQL {
+  return sql`(SELECT ${condition(boundRequester('bound_requester'))} FROM ${bindRequesterSql('bound_requester', rows)})`;
 }
 
 /**

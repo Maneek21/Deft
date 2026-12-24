@@ -1,8 +1,9 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
-import { actionReviewerSql } from '../lib/agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql } from '../lib/agent-action-requester.js';
 import {canUndoAgentAction, visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
-import { readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { captureActionSql, readReviewGateScope, reviewableActionSql, reviewsActionSql } from '../lib/agent-action-review-gate.js';
+import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from '../lib/agent-action-rule-scope.js';
 import type { AppRunTransaction } from '../lib/app-run-repository.js';
 import { mayRunApprovedAction, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { reconcileApprovalReplyText } from '../lib/agent-approval-copy.js';
@@ -65,7 +66,8 @@ import {
 } from '../lib/agent-approval-resolver.js';
 import { checkUndo, dismissalSql, undoKindFor, undoKindOf, undoRefusalText, withActionReceipts } from '../lib/agent-action-receipts.js';
 import { actionsInRoomSql } from '../lib/agent-action-placement.js';
-import { approvalReviewFacts, isConnectedToolAction, proposerWithoutEmployee, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
+import { pendingApprovalSql, waitingApprovalSql } from '../lib/pending-approval-audience.js';
+import { actionRowVersion, approvalReviewFacts, contentAnswersOf, isConnectedToolAction, proposerWithoutEmployee, readActionContentAnswers, withApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
 import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
@@ -89,6 +91,7 @@ import { WIKI_PROPOSAL_REFUSALS, wikiProposalRefusal, wikiProposalRefusalCode } 
 import {
   actionContentVisibleSql,
   isModuleWriteActionName,
+  moduleActionCandidateSql,
   redactActionContent,
   redactReceiptContent,
   visibleModuleActionSql,
@@ -356,16 +359,16 @@ async function resolutionActor(
   return row?.approved_by_user_id ? { actorUserId: row.approved_by_user_id } : {};
 }
 
-function visibleActionSql(user: { id: string; org_id: string; role?: string }) {
+function visibleActionSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
   return and(
-    visibleCaptureActionSql(user),
-    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
+    scope && !scope.gate.captures ? sql`NOT ${captureActionSql()}` : visibleCaptureActionSql(user),
+    visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }, scope),
   );
 }
 
 /** D-003: whether the user sees an action's content (lib/module-action-visibility.ts). */
-function actionContentSql(user: { id: string; org_id: string; role?: string }) {
-  return actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id });
+function actionContentSql(user: { id: string; org_id: string; role?: string }, scope?: ActionRuleScope) {
+  return actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }, scope);
 }
 
 function actionParamString(params: unknown, key: string): string | null {
@@ -925,43 +928,42 @@ async function withReviewAuthority<T extends { id: string }>(
 // The UI uses the `proposer` field + `employee_name` to show a source badge.
 agentRoutes.get('/actions/pending', async (c) => {
   const user = c.get('user');
-  const requested = await db
-    .select({
-      id: agentActions.id,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      params: agentActions.params,
-      source: agentActions.source,
-      approval_tier: agentActions.approval_tier,
-      created_at: agentActions.created_at,
-      agent_employee_id: agentActions.agent_employee_id,
-      mcp_connection_id: agentActions.mcp_connection_id,
-      employee_name: agentEmployees.name,
-      employee_slug: agentEmployees.slug,
-      employee_avatar: agentEmployees.avatar_url,
-      content_visible: actionContentSql(user),
-    })
-    .from(agentActions)
-    .leftJoin(
-      agentEmployees,
-      and(
-        eq(agentActions.agent_employee_id, agentEmployees.id),
-        eq(agentEmployees.org_id, user.org_id),
-      ),
-    )
-    .where(
-      and(
-        eq(agentActions.org_id, user.org_id),
-        eq(agentActions.approval_status, 'pending'),
-        // Auto-tier rows are routing/queue entries (chat_mention, heartbeat,
-        // trigger, task assignment) that BYOA runtimes pull via MCP. Not
-        // user-actionable — exclude from approvals view.
-        inArray(agentActions.approval_tier, ['quick', 'full']),
-        reviewableActionSql(user),
-      ),
-    )
-    .orderBy(desc(agentActions.created_at))
-    .limit(50);
+  // Asked by every open page, so the rules are planned only for the kinds of action waiting here, and what a reader
+  // may read of them is asked only of those listed. All on one snapshot.
+  const { requested, answers } = await db.transaction(async (tx) => {
+    // Auto-tier rows are routing/queue entries (chat_mention, heartbeat,
+    // trigger, task assignment) that BYOA runtimes pull via MCP. Not
+    // user-actionable — excluded from approvals view (waitingApprovalSql).
+    const scope = await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${waitingApprovalSql(user.org_id)}`);
+    const listed = scope.empty ? [] : await tx
+      .select({
+        id: agentActions.id,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        params: agentActions.params,
+        source: agentActions.source,
+        approval_tier: agentActions.approval_tier,
+        created_at: agentActions.created_at,
+        agent_employee_id: agentActions.agent_employee_id,
+        mcp_connection_id: agentActions.mcp_connection_id,
+        employee_name: agentEmployees.name,
+        employee_slug: agentEmployees.slug,
+        employee_avatar: agentEmployees.avatar_url,
+      })
+      .from(agentActions)
+      .leftJoin(
+        agentEmployees,
+        and(
+          eq(agentActions.agent_employee_id, agentEmployees.id),
+          eq(agentEmployees.org_id, user.org_id),
+        ),
+      )
+      .where(pendingApprovalSql(user, undefined, scope))
+      .orderBy(desc(agentActions.created_at))
+      .limit(50);
+    const read = await readActionContentAnswers(tx, user, listed.map((row) => row.id));
+    return { requested: listed.map((row) => ({ ...row, content_visible: read.get(row.id)?.visible === true })), answers: read };
+  }, ONE_SNAPSHOT);
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
   const rows = requested.map((row) => {
     const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
@@ -971,7 +973,7 @@ agentRoutes.get('/actions/pending', async (c) => {
   // The pending queue is reviewer-gated (the gate's room check included), so
   // this redacts nothing in practice; it keeps the one rule on every list.
   const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(({ mcp_connection_id: _connection, ...row }) => redactActionContent(row));
-  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources)) });
+  return c.json({ actions: await withApprovalReviewFacts(user, await withReviewAuthority(user, rowsWithSources), answers) });
 });
 
 // P4-4 — Pending actions keyed by message, scoped to a space.
@@ -1092,45 +1094,51 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     OFFSET 0
   ) placed`;
   const settledInTime = since ? sql`placed.settled_at >= ${sql.param(new Date(since), agentActions.executed_at)}` : sql`placed.settled_at IS NOT NULL`;
-  // Most rooms have none, and the access rules below take long to plan: they are asked only when there is one.
+  // Most rooms have none, and the access rules below take long to plan: they are asked only when there is one, and
+  // only for the kinds of action there are.
   const settled = await db.execute(sql`SELECT 1 FROM ${settledInRoom} WHERE ${settledInTime} LIMIT 1`);
   if (settled.rows.length === 0) return c.json([]);
-  const rows = await db
-    .select({
-      id: agentActions.id,
-      message_id: sql<string>`placed.message_id`,
-      dismissed_by: sql<string | null>`placed.dismissed_by`,
-      user_id: agentActions.user_id,
-      action: agentActions.action,
-      params: agentActions.params,
-      result: agentActions.result,
-      error: agentActions.error,
-      source: agentActions.source,
-      approval_tier: agentActions.approval_tier,
-      approval_status: agentActions.approval_status,
-      created_at: agentActions.created_at,
-      executed_at: agentActions.executed_at,
-      agent_employee_id: agentActions.agent_employee_id,
-      employee_name: agentEmployees.name,
-      employee_slug: agentEmployees.slug,
-      employee_avatar: agentEmployees.avatar_url,
-      content_visible: actionContentSql(user),
-      // Whether this reader is one of its reviewers, so only they are sent back to its review.
-      viewer_can_approve: actionReviewerSql(sql`${user.id}`),
-    })
-    .from(agentActions)
-    .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
-    .leftJoin(agentEmployees, and(
-      eq(agentActions.agent_employee_id, agentEmployees.id),
-      eq(agentEmployees.org_id, user.org_id),
-    ))
-    .where(and(
-      eq(agentActions.org_id, user.org_id),
-      settledInTime,
-      visibleActionSql(user),
-    ))
-    .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
-    .limit(200);
+  const listed = await db.transaction(async (tx) => {
+    const scope = await readActionRuleScope(tx, sql`FROM ${settledInRoom} JOIN ${agentActions} ON ${agentActions.id} = placed.id WHERE ${settledInTime}`);
+    return !scope ? [] : tx
+      .select({
+        id: agentActions.id,
+        message_id: sql<string>`placed.message_id`,
+        dismissed_by: sql<string | null>`placed.dismissed_by`,
+        user_id: agentActions.user_id,
+        action: agentActions.action,
+        params: agentActions.params,
+        result: agentActions.result,
+        error: agentActions.error,
+        source: agentActions.source,
+        approval_tier: agentActions.approval_tier,
+        approval_status: agentActions.approval_status,
+        created_at: agentActions.created_at,
+        executed_at: agentActions.executed_at,
+        agent_employee_id: agentActions.agent_employee_id,
+        employee_name: agentEmployees.name,
+        employee_slug: agentEmployees.slug,
+        employee_avatar: agentEmployees.avatar_url,
+        content_visible: actionContentSql(user, scope),
+        row_version: actionRowVersion(),
+        // Whether this reader is one of its reviewers, so only they are sent back to its review.
+        viewer_can_approve: actionReviewerSql(sql`${user.id}`, undefined, actionRequesterIdSql(undefined, scope.gate.employeeActions ? 'any' : 'defty')),
+      })
+      .from(agentActions)
+      .innerJoin(settledInRoom, eq(agentActions.id, sql`placed.id`))
+      .leftJoin(agentEmployees, and(
+        eq(agentActions.agent_employee_id, agentEmployees.id),
+        eq(agentEmployees.org_id, user.org_id),
+      ))
+      .where(and(
+        eq(agentActions.org_id, user.org_id),
+        settledInTime,
+        visibleActionSql(user, scope),
+      ))
+      .orderBy(sql`placed.settled_at DESC`, desc(agentActions.id))
+      .limit(200);
+  }, ONE_SNAPSHOT);
+  const { rows, answers } = contentAnswersOf(listed);
 
   // The same hiding as the other lists: a draft's text only for the person who asked,
   // and D-003 last, so it always wins.
@@ -1145,7 +1153,7 @@ agentRoutes.get('/actions/settled-by-space', async (c) => {
     });
     return rest;
   });
-  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown)));
+  return c.json(await withActionReceipts(user, await withApprovalReviewFacts(user, shown, answers)));
 });
 
 // Block 3.8 — Agent trace export. Downloads the full tool-call tree
@@ -1264,10 +1272,12 @@ agentRoutes.get('/actions/recent', async (c) => {
 
   const visibilityConditions = [
     eq(agentActions.org_id, user.org_id),
+    // Wider than the rules below, which decide: it only spares hidden rows their lookups.
+    moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }),
     visibleActionSql(user),
   ];
 
-  const rows = await db
+  const listed = await db
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -1284,6 +1294,7 @@ agentRoutes.get('/actions/recent', async (c) => {
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
       content_visible: actionContentSql(user),
+      row_version: actionRowVersion(),
     })
     .from(agentActions)
     .leftJoin(agentEmployees, and(
@@ -1293,6 +1304,7 @@ agentRoutes.get('/actions/recent', async (c) => {
     .where(and(...visibilityConditions))
     .orderBy(desc(agentActions.created_at))
     .limit(limit);
+  const { rows, answers } = contentAnswersOf(listed);
 
   return c.json({
     actions: await withApprovalReviewFacts(user, rows.map((r) => {
@@ -1300,7 +1312,7 @@ agentRoutes.get('/actions/recent', async (c) => {
       // D-003 last, so it always wins: content the reader may not read is redacted.
       const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(r, user.id));
       return shown;
-    })),
+    }), answers),
   });
 });
 
@@ -2266,19 +2278,19 @@ agentRoutes.get('/actions', async (c) => {
   const rows = await db.execute(sql`
     SELECT agent_actions.*,
            EXISTS (SELECT 1 FROM action_receipts r WHERE r.action_id = agent_actions.id) AS has_receipt,
-           ${actionContentSql(user)} AS content_visible
+           ${actionContentSql(user)} AS content_visible, ${actionRowVersion()} AS row_version
     FROM agent_actions
     WHERE agent_actions.org_id = ${user.org_id}
-      AND ${visibleActionSql(user)}
+      AND ${and(moduleActionCandidateSql(user.role, { userId: user.id, orgId: user.org_id }), visibleActionSql(user))}
     ORDER BY agent_actions.created_at DESC
     LIMIT 100
   `);
-  const rawRows = ((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{
-    id: string; action: string; params?: unknown; user_id?: string | null; content_visible?: unknown;
-  }>;
+  const { rows: rawRows, answers } = contentAnswersOf(((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{
+    id: string; action: string; params?: unknown; user_id?: string | null; content_visible: unknown; row_version: unknown;
+  }>);
   // M7 fix round 3: a document draft's text only for the person who asked.
   // D-003 last, so it always wins: content the reader may not read is redacted.
-  return c.json(await withApprovalReviewFacts(user, rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id)))));
+  return c.json(await withApprovalReviewFacts(user, rawRows.map((row) => redactActionContent(documentTextParamsForViewer(row, user.id))), answers));
 });
 
 // One action as it is now, with its facts and its receipt, to the people the
