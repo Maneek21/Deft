@@ -170,6 +170,8 @@ class JourneyTest {
         openPage("/dashboard")
         find(By.text("Test other site"), 30).click()
         waitFor("another app in front") { device.currentPackageName.takeIf { it != null && it != APP } }
+        find(By.text("Another site"), 40)
+        Thread.sleep(1000)
         picture("12-another-site")
         device.pressHome()
         start()
@@ -219,6 +221,9 @@ class JourneyTest {
 
     @Test fun a12c_lookAtAFileInAnotherApp() {
         find(By.text("Test open file")).click()
+        // The phone has more than one app for it and asks which.
+        find(By.text("HTML Viewer")).click()
+        find(By.res("android", "button_once").enabled(true)).click()
         find(By.textContains("A note to look at."))
         assertNotEquals(APP, device.currentPackageName)
         picture("14c-in-another-app")
