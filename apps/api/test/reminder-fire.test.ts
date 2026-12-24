@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { db } from '../src/lib/db.js';
-import { jobQueue, reminders, notifications } from '@deft/db/schema';
+import { attentionDeliveries, attentionItems, jobQueue, reminders, notifications, users } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import {
   reminderFireHandler,
@@ -175,5 +175,52 @@ test('concurrent reminder rehydration leaves one deduplicated queue row', async 
   } finally {
     await db.delete(jobQueue).where(eq(jobQueue.dedupe_key, dedupeKey));
     await db.delete(reminders).where(eq(reminders.id, inserted.id));
+  }
+});
+
+test('a reminder is always in Notifications: Calendar notices off, Do Not Disturb on or quiet hours never drop it', async () => {
+  const [before] = await db.select({
+    notification_preferences: users.notification_preferences, status_text: users.status_text, status_expires_at: users.status_expires_at,
+  }).from(users).where(eq(users.id, USER_ID));
+  const made: string[] = [];
+  try {
+    await db.update(users).set({
+      notification_preferences: {
+        keywords: [], channels: { chat: true, tasks: true, approvals: true, calendar: false, agents: true },
+        push: { ...before!.notification_preferences?.push, enabled: true, quiet_hours: { enabled: true, start: '00:00', end: '23:59' } },
+      } as typeof users.$inferInsert.notification_preferences,
+      status_text: 'Do Not Disturb', status_expires_at: null,
+    }).where(eq(users.id, USER_ID));
+    const message = `check email ${crypto.randomUUID()}`;
+    const [inserted] = await db.insert(reminders).values({
+      org_id: ORG_ID, user_id: USER_ID, message, remind_at: new Date(Date.now() - 1_000),
+    }).returning();
+    made.push(inserted!.id);
+    await reminderFireHandler(fakeJob(inserted!.id));
+
+    const notices = await db.select().from(notifications).where(and(
+      eq(notifications.org_id, ORG_ID), eq(notifications.user_id, USER_ID),
+      sql`${notifications.metadata}->>'reminder_id' = ${inserted!.id}`,
+    ));
+    assert.deepEqual(notices.map((notice) => [notice.type, notice.title]), [['reminder', message]]);
+    const items = await db.select().from(attentionItems).where(and(
+      eq(attentionItems.org_id, ORG_ID), eq(attentionItems.user_id, USER_ID), eq(attentionItems.source_id, inserted!.id),
+    ));
+    assert.deepEqual(items.map((item) => [item.kind, item.lane, item.title]), [['reminder', 'needs_you', message]]);
+
+    // The switch goes on ruling the other calendar notices.
+    const { createNotificationIfAllowed } = await import('../src/lib/notification-policy.js');
+    assert.equal(await createNotificationIfAllowed(
+      { org_id: ORG_ID, user_id: USER_ID, type: 'system', title: 'Meeting prep' }, { channel: 'calendar' },
+    ), null);
+  } finally {
+    await db.update(users).set(before!).where(eq(users.id, USER_ID));
+    for (const id of made) {
+      const items = await db.select({ id: attentionItems.id }).from(attentionItems).where(eq(attentionItems.source_id, id));
+      for (const item of items) await db.delete(attentionDeliveries).where(eq(attentionDeliveries.attention_item_id, item.id));
+      await db.delete(attentionItems).where(eq(attentionItems.source_id, id));
+      await db.delete(notifications).where(sql`${notifications.metadata}->>'reminder_id' = ${id}`);
+      await db.delete(reminders).where(eq(reminders.id, id));
+    }
   }
 });

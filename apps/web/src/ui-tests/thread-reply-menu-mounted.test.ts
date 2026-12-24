@@ -1,0 +1,266 @@
+/**
+ * CI only (a browser). The menu of a reply in a thread does what the menu of a message in the room does: edit, delete
+ * with the same question, the first emoji, and the rest; by keyboard, with a mouse and on a phone. Struck-through words
+ * and `/remind` in the real chat page too. Only the network, socket and session are replaced; made-up people.
+ */
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { tapFaults } from '../../test/mounted/tap-area';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+let browser: any;
+let js = '';
+let css = '';
+before(async () => {
+  const result = await build({
+    stdin: { contents: `import './test/mounted/defty-chat-harness';
+import { createRoot } from 'react-dom/client';
+import { Toasts } from './src/components/toast';
+const column = document.createElement('div'); document.body.appendChild(column); createRoot(column).render(<Toasts />);`, resolveDir: web, loader: 'tsx' },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"test"' }, banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    alias: {
+      'next/navigation': path.join(web, 'test/mounted/next-navigation.tsx'),
+      '@/lib/api': path.join(web, 'test/mounted/deft-api.ts'),
+      '@/lib/socket': path.join(web, 'test/mounted/deft-socket.ts'),
+      '@/lib/auth-context': path.join(web, 'test/mounted/deft-auth.tsx'),
+      '@': path.join(web, 'src'),
+    },
+  });
+  js = result.outputFiles[0].text;
+  css = `${await appStyles(['src/components', 'src/app/(app)/chat'])}\n#root{height:100dvh}`;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(() => browser?.close());
+
+// The thread under m1: Priya (signed in) wrote r1, Lee wrote r2.
+const SERVER = `(() => {
+  const at = (s) => new Date(Date.UTC(2026, 9, 22, 10, 0, s)).toISOString();
+  const message = (id, user, name, content, s, more = {}) => ({ id, space_id: 's1', content, user_id: user, user_name: name, user_kind: 'human', user_avatar: null,
+    is_deleted: false, is_pinned: false, edited_at: null, created_at: at(s), reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [], ...more });
+  const root = message('m1', 'u-lee', 'Lee Moreau', '<p>Meet <s>Monday</s> Tuesday</p>', 0, { reply_count: 2, latest_reply_at: at(2) });
+  const replies = [
+    message('r1', 'u-priya', 'Priya Shah', '<p>I will <s>call</s> write</p>', 1, { parent_id: 'm1' }),
+    message('r2', 'u-lee', 'Lee Moreau', '<p>Thanks, see you there</p>', 2, { parent_id: 'm1' }),
+  ];
+  window.__answers = {};
+  window.__deftApiOverride = (method, path) => {
+    const own = window.__answers[method + ' ' + path];
+    if (own) return own;
+    if (method === 'GET' && path === '/api/messages/s1') return { body: { messages: [root] } };
+    if (method === 'GET' && path === '/api/messages/m1/thread') return { body: { parent: root, replies } };
+    return undefined;
+  };
+})();`;
+
+async function open({ phone = false, thread = true, theme = 'light' as 'light' | 'dark' } = {}) {
+  const context = await browser.newContext({ reducedMotion: 'reduce', viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, ...(phone ? { hasTouch: true, isMobile: true } : {}) });
+  await context.addInitScript('globalThis.__name = (value) => value;');
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error: Error) => errors.push(error.message));
+  await page.route('**/*', (route: any) => route.fulfill({ contentType: 'text/html', body: appHtml({ theme, css }) }));
+  await page.goto(`http://127.0.0.1/chat?space=s1${thread ? '&thread=m1' : ''}`);
+  await page.evaluate(SERVER);
+  await page.addScriptTag({ content: js });
+  await (thread ? reply(page, 'r2') : page.locator('[data-message-id="m1"]')).waitFor();
+  return { page, errors, close: () => context.close() };
+}
+
+const reply = (page: any, id: string) => page.locator(`[data-thread-reply="${id}"]`);
+const menuOf = (page: any) => page.getByRole('menu', { name: 'More message actions' });
+const openMenu = async (page: any, id: string) => {
+  await reply(page, id).getByRole('button', { name: 'More message actions' }).click();
+  await menuOf(page).waitFor();
+};
+const pick = (page: any, name: string) => menuOf(page).getByRole('menuitem', { name, exact: true }).click();
+const calls = (page: any, method: string): Promise<string[]> => page.evaluate((method: string) =>
+  (window as any).__deftApiCalls.filter((call: any) => call.method === method).map((call: any) => call.path), method);
+const deliver = (page: any, event: string, payload: unknown) => page.evaluate(([event, payload]: [string, unknown]) => (window as any).__deftDeliver(event, payload), [event, payload]);
+
+const ALL = ['React', 'Edit', 'Create task', 'Save for later', 'Copy link', 'Quote', 'Forward', 'Save to Knowledge', 'Remind me', 'Delete'];
+
+test('the writer has the whole menu; another person has it without Edit and Delete', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await openMenu(page, 'r1');
+    assert.deepEqual((await menuOf(page).getByRole('menuitem').allInnerTexts()).map((text: string) => text.trim()), ALL);
+    await page.keyboard.press('Escape');
+    await menuOf(page).waitFor({ state: 'detached' });
+    await openMenu(page, 'r2');
+    assert.deepEqual((await menuOf(page).getByRole('menuitem').allInnerTexts()).map((text: string) => text.trim()), ALL.filter((name) => name !== 'Edit' && name !== 'Delete'));
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const phone of [false, true]) {
+  test(`${phone ? 'phone' : 'laptop'}: edit saves the reply; Escape leaves the box and not the thread; a refusal keeps the text`, async () => {
+    const { page, errors, close } = await open({ phone });
+    try {
+      if (phone) { await openMenu(page, 'r1'); assert.deepEqual(await tapFaults(menuOf(page).getByRole('menuitem')), []); await page.keyboard.press('Escape'); }
+      await openMenu(page, 'r1');
+      await pick(page, 'Edit');
+      const box = reply(page, 'r1').getByRole('textbox', { name: 'Edit message' });
+      await box.waitFor();
+      assert.equal(await box.locator('s').innerText(), 'call');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.keyboard.press('Escape');
+      await box.waitFor({ state: 'detached' });
+      await reply(page, 'r1').waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'More message actions');
+
+      await openMenu(page, 'r1');
+      await pick(page, 'Edit');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Edit message');
+      await page.evaluate(() => { (window as any).__answers['PATCH /api/messages/r1'] = { status: 403, body: { error: 'Forbidden', code: 'FORBIDDEN' } }; });
+      await page.keyboard.type(' to them');
+      await page.keyboard.press('Enter');
+      await reply(page, 'r1').getByRole('alert').getByText('Forbidden').waitFor();
+      assert.match(await box.innerText(), /write to them/);
+      await page.evaluate(() => { delete (window as any).__answers['PATCH /api/messages/r1']; });
+      await reply(page, 'r1').getByRole('button', { name: 'Save message' }).click();
+      await box.waitFor({ state: 'detached' });
+      assert.deepEqual(await page.evaluate(() => (window as any).__deftLastPatch), { content: '<p>I will <s>call</s> write to them</p>' });
+      await deliver(page, 'message:edited', { id: 'r1', space_id: 's1', content: '<p>I will write to them</p>', edited_at: '2026-10-22T10:05:00.000Z' });
+      await reply(page, 'r1').getByText('I will write to them').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+
+  test(`${phone ? 'phone' : 'laptop'}: delete asks first, then the reply reads as deleted and is not counted; a refusal brings it back`, async () => {
+    const { page, errors, close } = await open({ phone });
+    try {
+      await page.getByText('2 replies', { exact: true }).waitFor();
+      await openMenu(page, 'r1');
+      await pick(page, 'Delete');
+      const dialog = page.getByRole('dialog', { name: 'Delete message' });
+      await dialog.getByText("Delete this message? This can't be undone.").waitFor();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      assert.deepEqual(await calls(page, 'DELETE'), []);
+
+      await page.evaluate(() => { (window as any).__answers['DELETE /api/messages/r1'] = { status: 500, body: {} }; });
+      await openMenu(page, 'r1');
+      await pick(page, 'Delete');
+      await dialog.getByRole('button', { name: 'Delete' }).click();
+      await page.getByText("Couldn't delete the message. Try again.").waitFor();
+      await reply(page, 'r1').locator('s').waitFor();
+
+      await page.evaluate(() => { delete (window as any).__answers['DELETE /api/messages/r1']; });
+      await openMenu(page, 'r1');
+      await pick(page, 'Delete');
+      await dialog.getByRole('button', { name: 'Delete' }).click();
+      await reply(page, 'r1').getByText('This message was deleted').waitFor();
+      await page.getByText('1 reply', { exact: true }).waitFor();
+      assert.equal(await reply(page, 'r1').getByRole('button', { name: 'More message actions' }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await close(); }
+  });
+}
+
+test('another person\'s edit and delete show live', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await deliver(page, 'message:edited', { id: 'r2', space_id: 's1', content: '<p>Thanks, see you <s>there</s> here</p>', edited_at: '2026-10-22T10:05:00.000Z' });
+    await reply(page, 'r2').locator('s').getByText('there').waitFor();
+    await deliver(page, 'message:deleted', { id: 'r2', space_id: 's1' });
+    await reply(page, 'r2').getByText('This message was deleted').waitFor();
+    await page.getByText('1 reply', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('by keyboard: the arrows reach React, the first emoji is sent, and the list closes', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await reply(page, 'r1').getByRole('button', { name: 'More message actions' }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'React');
+    await page.keyboard.press('Enter');
+    const search = page.getByRole('textbox', { name: 'Search emoji' });
+    await search.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search emoji');
+    await page.keyboard.type('smile');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await search.waitFor({ state: 'detached' });
+    assert.ok((await calls(page, 'POST')).includes('/api/messages/r1/reactions'));
+    const { emoji } = await page.evaluate(() => (window as any).__deftLastPost);
+    await deliver(page, 'reaction:added', { message_id: 'r1', emoji, user_id: 'u-priya' });
+    await reply(page, 'r1').getByRole('button', { name: emoji, pressed: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('the rest of the menu: quote goes with the next reply, remind, save, forward', async () => {
+  const { page, errors, close } = await open();
+  try {
+    await openMenu(page, 'r2');
+    await pick(page, 'Quote');
+    await page.getByRole('button', { name: 'Remove quote' }).waitFor();
+    await page.evaluate(() => { (window as any).__answers['POST /api/messages/s1'] = { body: { id: 'r3', space_id: 's1', parent_id: 'm1', content: '<p>Yes</p>', user_id: 'u-priya', user_name: 'Priya Shah', user_kind: 'human', is_deleted: false, edited_at: null, created_at: '2026-10-22T10:06:00.000Z' } }; });
+    const box = page.locator('.ProseMirror').last();
+    await box.click();
+    await page.keyboard.type('Yes');
+    await page.keyboard.press('Enter');
+    await reply(page, 'r3').waitFor();
+    const sent = await page.evaluate(() => (window as any).__deftLastPost);
+    assert.equal(sent.parent_id, 'm1');
+    assert.match(sent.content, /^<blockquote[^>]*><strong>Lee Moreau<\/strong><br\/>Thanks, see you there<\/blockquote><p>Yes<\/p>$/);
+    assert.equal(await page.getByRole('button', { name: 'Remove quote' }).count(), 0);
+
+    await openMenu(page, 'r2');
+    await pick(page, 'Remind me');
+    await pick(page, 'In 1 hour');
+    await page.getByText('Reminder set: in 1 hour').waitFor();
+    assert.equal((await page.evaluate(() => (window as any).__deftLastPost)).source_message_id, 'r2');
+
+    await openMenu(page, 'r2');
+    await pick(page, 'Save for later');
+    await page.waitForFunction(() => (window as any).__deftLastPost?.message_id === 'r2');
+    await openMenu(page, 'r2');
+    await menuOf(page).getByRole('menuitem', { name: 'Remove from saved' }).waitFor();
+    await pick(page, 'Forward');
+    await page.getByRole('dialog', { name: 'Forward to...' }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+for (const [phone, theme] of [[false, 'light'], [true, 'dark']] as const) {
+  test(`struck-through words are struck through in the room and the thread (${phone ? 'phone' : 'laptop'}, ${theme})`, async () => {
+    const { page, close } = await open({ phone, theme });
+    try {
+      const lines = await page.locator('.message-content s').evaluateAll((all: HTMLElement[]) => all.map((el) => [el.textContent, getComputedStyle(el).textDecorationLine]));
+      // The room (the message), and the thread (the same message, then the reply).
+      assert.deepEqual(lines, [['Monday', 'line-through'], ['Monday', 'line-through'], ['call', 'line-through']]);
+    } finally { await close(); }
+  });
+}
+
+test('/remind: words that are no time set nothing and stay in the box; a time is set and named', async () => {
+  const { page, errors, close } = await open({ thread: false });
+  try {
+    const box = page.locator('.ProseMirror').last();
+    await box.click();
+    await page.keyboard.type('/remind check email');
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').getByText('When? Try "/remind 30m check email" or "/remind tomorrow 9am check email".').waitFor();
+    assert.equal((await box.innerText()).trim(), '/remind check email');
+    assert.deepEqual((await calls(page, 'POST')).filter((path) => path === '/api/reminders' || path === '/api/messages/s1'), []);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('/remind tomorrow 9am check email');
+    await page.keyboard.press('Enter');
+    await page.getByText(/^Reminder set for \w+day, \w{3} \d+(, \d{4})? at 9:00 AM: "check email"$/).waitFor();
+    assert.equal((await box.innerText()).trim(), '');
+    assert.equal((await page.evaluate(() => (window as any).__deftLastPost)).content, 'check email');
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
