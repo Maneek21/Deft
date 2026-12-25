@@ -105,7 +105,7 @@ export function tabToSnapshot(tab: XlsxTab, hasHeader: boolean): SheetSnapshotV1
   for (const c of body) {
     cells[cellKey(rows[c.row - first]!, cols[c.col]!)] = c.value.t === 'text' ? escapeLiteralCell(c.value.v) : c.value.v;
   }
-  return { meta: { formatVersion: 1, frozenRows: 1, frozenCols: 0 }, rows, cols, colMeta, cells };
+  return { meta: { formatVersion: 1, frozenRows: hasHeader ? 0 : 1, frozenCols: 0 }, rows, cols, colMeta, cells };
 }
 
 export type XlsxLayoutPreview =

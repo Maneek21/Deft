@@ -63,6 +63,12 @@ test('dates: the 1904 calendar, times, durations, ISO dates and days before Marc
   assert.deepEqual(grid(last)[0], ['9999-12-31', 2957004]);
 });
 
+test('row 1 is fixed only when the first row stays in the sheet', async () => {
+  const file = oneTab(xlsxRow(1, num('A1', 1)) + xlsxRow(2, num('A2', 2)));
+  assert.equal((await load(file)).meta.frozenRows, 0);
+  assert.equal((await load(file, false)).meta.frozenRows, 1);
+});
+
 test('money and units written with letters are amounts, not dates', async () => {
   const s = await load(oneTab(xlsxRow(1, num('A1', 1500, 1), num('B1', 1500, 2), num('C1', 1500, 3)), { styles: ['USD #,##0.00', 'SEK 0', '#,##0 days'] }), false);
   assert.deepEqual(grid(s)[0], [1500, 1500, 1500]);

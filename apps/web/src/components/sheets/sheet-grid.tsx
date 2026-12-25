@@ -1598,8 +1598,8 @@ export function SheetGrid({
               activeFilter={model.filters.find((f) => f.colId === openColMenuId) ?? null}
               onClose={() => setOpenColMenuId(null)}
               onUpdateMeta={(patch) => model.updateColMeta(openColMenuId, patch)}
-              onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir, preserveHeaderRow: true })}
-              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, true); }}
+              onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir })}
+              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, snapshot.meta.frozenRows > 0); }}
               onSetFilter={model.setFilter}
               onClearFilter={() => model.removeFilter(openColMenuId)}
               onInsertLeft={() => model.insertCol(openColIdx)}

@@ -119,6 +119,23 @@ describe('sheet-view-model', () => {
     }
   });
 
+  it('keeps row 1 at the top of a sort or a filter only while the sheet keeps it fixed', () => {
+    const snap = createEmptySnapshot(3, 1);
+    const col = snap.cols[0]!;
+    ['Beacon', 'Alder', 'UptimeKite'].forEach((v, r) => { snap.cells[cellKey(snap.rows[r]!, col)] = v; });
+    const computed = evaluateSheet(snap);
+    const rows = (frozenRows: number) => {
+      const sheet = { ...snap, meta: { ...snap.meta, frozenRows } };
+      return [
+        computeVisibleRowIndices(sheet, computed, [], { colId: col, direction: 'desc' }),
+        computeVisibleRowIndices(sheet, computed, [{ colId: col, op: 'contains', value: 'kite' }], null),
+        computeVisibleRowIndices(sheet, computed, [], null),
+      ];
+    };
+    assert.deepEqual(rows(1), [[0, 2, 1], [0, 2], [0, 1, 2]]);
+    assert.deepEqual(rows(0), [[2, 0, 1], [2], [0, 1, 2]]);
+  });
+
   /** The values of a column under a heading that a filter shows. */
   const shown = (values: Array<string | number | null>, op: ColumnFilterOp, value: string, meta: Partial<ColumnMeta> = {}) => {
     const snap = createEmptySnapshot(values.length + 1, 1);

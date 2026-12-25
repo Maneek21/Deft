@@ -20,7 +20,7 @@ export type SortDirection = 'asc' | 'desc';
 export type SheetSortSpec = {
   colId: string;
   direction: SortDirection;
-  /** When true, row 0 is treated as a header and stays pinned at the top. */
+  /** Whether row 0 is a heading and stays at the top. Left out, it is one while the sheet keeps it fixed. */
   preserveHeaderRow?: boolean;
 };
 
@@ -196,7 +196,7 @@ export function computeVisibleRowIndices(
   sort: SheetSortSpec | null,
 ): number[] {
   const rowCount = snapshot.rows.length;
-  const preserveHeader = sort?.preserveHeaderRow ?? (filters.length > 0);
+  const preserveHeader = sort?.preserveHeaderRow ?? snapshot.meta.frozenRows > 0;
   const indices: number[] = [];
 
   for (let r = 0; r < rowCount; r += 1) {

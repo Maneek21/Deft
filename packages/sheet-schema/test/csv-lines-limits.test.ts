@@ -25,4 +25,10 @@ describe('parseCsvMatrix lines and limits', () => {
     assert.deepEqual(sheet.cols.map((id) => sheet.colMeta[id]!.name), ['Name', 'Total']);
     assert.deepEqual(Object.values(sheet.cells), ['Northwind', 42]);
   });
+
+  it('fixes row 1 only when the first line stays in the sheet', () => {
+    const csv = 'Service\nBeacon\nUptimeKite\n';
+    assert.equal(csvToSheetSnapshot(csv).meta.frozenRows, 0);
+    assert.equal(csvToSheetSnapshot(csv, { hasHeader: false }).meta.frozenRows, 1);
+  });
 });
