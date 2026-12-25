@@ -7,6 +7,8 @@ export const expected = [
   /404 .*\/api\/documents\//, /404 \(Not Found\) \/api\/documents\//,
   // The page of a contact asks for it once more while it is being archived.
   /404 .*\/api\/modules\/contacts\/records\//, /404 \(Not Found\) \/api\/modules\/contacts\/records\//,
+  // The save of the welcome tour that the story lets fail.
+  /500 .*\/api\/auth\/me$/, /500 \(Internal Server Error\) \/api\/auth\/me$/,
 ];
 
 const store = {};
@@ -107,7 +109,7 @@ export async function run({ api, open, visitor, photo, video, step, check, seen,
     await check(`START-122 A copy with no account starts with the workspace${screen.phone ? ', on a phone' : ''}`, async () => {
       const page = await visitor(screen);
       // This install has a workspace: the story answers as a new one does.
-      await page.route('**/api/auth/has-workspace', (route) => route.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': web }, body: '{"hasWorkspace":false}' }));
+      await page.route('**/api/auth/has-workspace', (route) => route.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': web }, body: '{"hasWorkspace":false,"open_signup":true}' }));
       await page.goto('/login');
       await page.getByRole('heading', { level: 1 }).waitFor();
       await page.waitForTimeout(500);
@@ -140,6 +142,19 @@ export async function run({ api, open, visitor, photo, video, step, check, seen,
       if (await field.inputValue() !== 'Asia/Kolkata') throw new Error(await field.inputValue());
     });
   }
+
+  await check('START-025 A profile that is not saved keeps the step, and the person can go on', async () => {
+    const page = await open('guest', { phone: true });
+    await page.route('**/api/auth/me', (route) => (route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 500, contentType: 'application/json', headers: { 'access-control-allow-origin': web }, body: '{"error":"Internal server error","code":"INTERNAL"}' }) : route.fallback()));
+    await page.goto('/welcome');
+    await page.getByRole('button', { name: "Let's go" }).click();
+    await page.getByRole('button', { name: 'Save and continue' }).click();
+    await seen(page, /were not saved/);
+    await photo(page, 'The welcome tour when the profile is not saved');
+    await page.getByRole('button', { name: 'Continue without saving' }).click();
+    await seen(page, 'How Deft is laid out');
+  });
 
   const security = async (page) => {
     await page.goto('/settings/profile');
