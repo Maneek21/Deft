@@ -54,7 +54,7 @@ async function eventsInRange(args: { from?: string; until?: string }, take: numb
   if (!from || !until || until.instant <= from.instant) return null;
   const visible = and(liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), eq(events.event_type, 'calendar_event'));
   const single = await db.select().from(events)
-    .where(and(visible, notRepeatingSql, or(eventsStartingInSql(from, until), eventsLastingIntoSql(from, zone.time_zone))))
+    .where(and(visible, notRepeatingSql, or(eventsStartingInSql(from, until, zone.time_zone), eventsLastingIntoSql(from, zone.time_zone))))
     .orderBy(asc(events.timestamp))
     .limit(take);
   // Each date of a repeating event is an entry of its own: event_date says which.
