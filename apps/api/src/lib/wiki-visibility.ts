@@ -41,8 +41,9 @@ type PageColumns = { org_id: SQLWrapper; id: SQLWrapper; origin_space_id: SQLWra
  * never without other text. The update says so in its fields; since 171 one
  * names origin_space_id only when it moves the page (space_id), and never
  * fills the origin message. One that did not record its room cites the
- * message the page names as its origin, and the page was not made from it,
- * nor from that room.
+ * message the page names as its origin, and the page was not made from it.
+ * A page made for the workspace from that same room, and never moved since,
+ * holds no other text through it.
  *
  * PostgreSQL plans this for every reader of every page, also where a member's
  * role already answers, and an EXISTS and all inside it twice. So this is one
@@ -62,7 +63,9 @@ function wikiPageHasNoTextFromSql(page: PageColumns, outside: (room: SQL) => SQL
     AND count(*) FILTER (WHERE ${updated} AND added.details->'changed_fields' ? 'origin_space_id'
       AND (NOT added.details->'changed_fields' ? 'space_id' OR (added.details->'changed_fields' ? 'origin_message_id' AND ${citesOrigin}))) = 0
     AND (count(*) FILTER (WHERE ${updated} AND NOT added.details ? 'source_space_id' AND ${citesOrigin}) = 0
-      OR count(*) FILTER (WHERE ${made} AND (${citesOrigin} OR added.room = ${page.origin_space_id})) > 0)
+      OR count(*) FILTER (WHERE ${made} AND ${citesOrigin}) > 0
+      OR (count(*) FILTER (WHERE ${made} AND added.room = ${page.origin_space_id}) > 0
+        AND count(*) FILTER (WHERE added.details->>'scope' <> 'org' OR added.details->'changed_fields' ?| ARRAY['scope', 'space_id']) = 0))
     FROM (SELECT entry.operation, entry.details, COALESCE(entry.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
         WHERE cited.id = entry.details->>'source_message_id' AND cited.org_id = entry.org_id)) AS room
       FROM wiki_ops_log entry WHERE entry.org_id = ${page.org_id} AND entry.page_id = ${page.id} OFFSET 0) added)`;

@@ -190,7 +190,11 @@ test('a page that an update gave its room is not read through that room', { skip
     ['save', [['create', { title: 'x' }], ['human_mcp_upsert_update', { source_message_id: cited }]], false],
     ['extract', [['update', { source_message_id: cited, appended_text: 'x' }]], false],
     ['made-from-it', [['human_mcp_upsert_create', { source_message_id: cited }], ['human_mcp_upsert_update', { source_message_id: cited, source_space_id: room }]], true],
-    ['made-from-its-room', [['human_mcp_upsert_create', { source_message_id: earlier }], ['human_mcp_upsert_update', { source_message_id: cited }]], true],
+    ['made-from-its-room', [['human_mcp_upsert_create', { scope: 'org', source_message_id: earlier }], ['human_mcp_upsert_update', { scope: 'org', source_message_id: cited }]], true],
+    ['captured-from-its-room', [['create', { source_message_id: earlier, source_space_id: room }], ['human_mcp_upsert_update', { scope: 'org', source_message_id: cited }]], true],
+    // In between, these were in a room the log does not name.
+    ['made-in-a-room', [['human_mcp_upsert_create', { scope: 'space', source_message_id: earlier }], ['human_mcp_upsert_update', { scope: 'space', source_message_id: cited }]], false],
+    ['moved-and-opened', [['human_mcp_upsert_create', { scope: 'org', source_message_id: earlier }], ['update', { changed_fields: ['scope', 'space_id'] }], ['human_mcp_upsert_update', { scope: 'space', source_message_id: cited }], ['update', { changed_fields: ['scope', 'space_id'] }]], false],
     ['made-from-another-room', [['human_mcp_upsert_create', { source_message_id: foreign }], ['human_mcp_upsert_update', { source_message_id: cited }]], false],
     ['opened-with-room', [['create', { title: 'x' }], ['update', { changed_fields: ['scope', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
     ['left-another-room', [['update', { changed_fields: ['scope', 'space_id', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
