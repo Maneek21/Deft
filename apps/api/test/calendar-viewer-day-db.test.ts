@@ -104,11 +104,37 @@ test('an ICS span overlaps a later query exactly once and ends before its exclus
   const all = ['bad date', 'bad end', 'long trip', 'native', 'no end', 'single', 'timed', 'trip'];
   assert.deepEqual((await day('2027-03-13')).events, all);
   assert.deepEqual((await day('2027-03-13', '2027-03-14')).events, all);
-  assert.deepEqual((await day('2027-03-14')).events, ['long trip', 'trip']);
+  assert.deepEqual((await day('2027-03-14')).events, ['long trip', 'native', 'timed', 'trip']);
   assert.deepEqual((await day('2027-03-15')).events, []);
   assert.deepEqual((await calendar(unset, '2027-03-14', '2027-03-14')).events, []);
   const { result } = await executeToolCall('check_calendar', { date: '2027-03-14' }, org, india);
-  assert.deepEqual((result as Array<{ title: string }>).map(row => row.title).sort(), ['long trip', 'trip']);
+  assert.deepEqual((result as Array<{ title: string }>).map(row => row.title).sort(), ['long trip', 'native', 'timed', 'trip']);
+});
+
+test('an event that began earlier is on each day it lasts into, on the viewer\'s clock', async () => {
+  // The clocks change in Los Angeles on 14 March 2038.
+  for (const [title, start, end, more] of [
+    ['over the clock change', '2038-03-13T18:00:00.000Z', '2038-03-16T17:00:00.000Z', {}],
+    ['ends at midnight', '2038-03-14T01:00:00.000Z', '2038-03-14T08:00:00.000Z', {}],
+    ['past midnight', '2038-03-14T07:00:00.000Z', '2038-03-14T09:00:00.000Z', {}],
+    ['end not a time', '2038-03-13T18:00:00.000Z', 'later', {}],
+    ['end before start', '2038-03-13T18:00:00.000Z', '2038-03-12T18:00:00.000Z', {}],
+    // Each night from 23:00 to 01:00, twice, and once a month for three days.
+    ['nightly', '2038-03-13T07:00:00.000Z', '2038-03-13T09:00:00.000Z', { repeat: { frequency: 'daily', timezone: 'America/Los_Angeles', until: null, count: 2, skipped: [] } }],
+    ['monthly fair', '2038-02-14T00:00:00.000Z', '2038-02-17T00:00:00.000Z', { allDay: true, repeat: { frequency: 'monthly', timezone: 'UTC', until: '2038-03-14', count: null, skipped: [] } }],
+  ] as const) {
+    await c.query(`INSERT INTO events(id,org_id,user_id,source,event_type,external_id,title,timestamp,metadata)
+      VALUES($1,$2,$3,'native','calendar_event',$1,$4,$5,$6)`, [randomUUID(), org, unset, title, start.replace('Z', ''), { start, end, ...more }]);
+  }
+  const day = async (date: string) => (await calendar(unset, date, date, 'America/Los_Angeles')).events;
+  assert.deepEqual(await day('2038-03-12'), ['nightly']);
+  assert.deepEqual(await day('2038-03-13'), ['end before start', 'end not a time', 'ends at midnight', 'nightly', 'nightly', 'over the clock change', 'past midnight']);
+  assert.deepEqual(await day('2038-03-14'), ['monthly fair', 'nightly', 'over the clock change', 'past midnight']);
+  assert.deepEqual(await day('2038-03-15'), ['monthly fair', 'over the clock change']);
+  assert.deepEqual(await day('2038-03-16'), ['monthly fair', 'over the clock change']);
+  assert.deepEqual(await day('2038-03-17'), []);
+  // The same hours in India: the event past midnight is all on the 14th there.
+  assert.deepEqual((await calendar(unset, '2038-03-13', '2038-03-13', 'Asia/Kolkata')).events.includes('past midnight'), false);
 });
 
 test('a person in India sees their own 10 December in a Los Angeles workspace', async () => {

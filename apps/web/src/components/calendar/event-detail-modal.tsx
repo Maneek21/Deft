@@ -4,8 +4,7 @@ import { useState, useContext, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { CalEvent, eventDayKey, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
-import { formatCalendarDateLong, formatEventTime, formatFullDateLong } from '@/lib/time';
+import { CalEvent, eventDaysLabel, eventTimeRange, getEventTint, getEventSourceLabel, isAllDayEvent } from '@/lib/calendar';
 import { AutomationText } from '@/components/automation-text';
 import { api } from '@/lib/api';
 import { AuthContext } from '@/lib/auth-context';
@@ -119,13 +118,11 @@ export function EventDetailModal({
   const tint = getEventTint(event.source);
   const sourceLabel = getEventSourceLabel(event);
   const meta = event.metadata || {};
-  const startTime = formatEventTime(meta.start || event.timestamp);
-  const endTime = meta.end ? formatEventTime(meta.end) : null;
   const allDay = isAllDayEvent(event);
   const meeting = meetingButton(event);
   const locationLink = webAddress(meta.location);
   const repeat = repeatOf(event);
-  const dateLabel = allDay ? formatCalendarDateLong(eventDayKey(event)) : formatFullDateLong(new Date(meta.start || event.timestamp));
+  const dateLabel = eventDaysLabel(event);
   const attendees: Array<{ email?: string; displayName?: string; responseStatus?: string }> = Array.isArray(meta.attendees) ? meta.attendees : [];
 
   // The viewer's own entry, by the address they sign in with, and the answer they gave here a moment ago.
@@ -245,7 +242,7 @@ export function EventDetailModal({
                 {dateLabel}
               </p>
               <p className="deft-num text-[12px] leading-4" style={{ color: 'var(--on-surface-variant)' }}>
-                {allDay ? 'All day' : `${startTime}${endTime ? ` – ${endTime}` : ''}`}
+                {allDay ? 'All day' : eventTimeRange(event)}
               </p>
             </div>
           </div>

@@ -42,16 +42,18 @@ test('missing, malformed and non-increasing ICS ends keep just the start date', 
   }
 });
 
-test('native all-day and timed events retain their single bucket', () => {
+test('native all-day and timed events span their days too', () => {
   const native = { ...trip, source: 'native', metadata: { allDay: true, end: trip.metadata.end } };
   const timed = { ...trip, id: 'timed', metadata: { all_day: false, end: trip.metadata.end } };
   const before = getUserTimezone();
   try {
     setUserTimezone('America/Los_Angeles');
     const buckets = bucketByDay({ tasks: [], events: [native, timed] }, march(12, 16));
+    // Midnight UTC is 4 PM the day before there, and 5 PM once the clocks have changed.
     assert.deepEqual(buckets.get('2027-03-12')?.events, [timed]);
-    assert.deepEqual(buckets.get('2027-03-13')?.events, [native]);
-    assert.equal(buckets.size, 2);
+    assert.deepEqual(buckets.get('2027-03-13')?.events, [native, timed]);
+    assert.deepEqual(buckets.get('2027-03-14')?.events, [native, timed]);
+    assert.equal(buckets.size, 3);
   } finally {
     setUserTimezone(before);
   }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, briefFor, daySummary, type ItemTint } from '@/lib/calendar';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, eventDayKey, isAllDayEvent, briefFor, daySummary, type ItemTint } from '@/lib/calendar';
 import { eventKey } from '@/lib/event-repeat';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
@@ -78,7 +78,7 @@ export function MonthView({
             const isToday = key === today;
             const isSelected = key === selectedDay;
             const bucket = buckets.get(key);
-            const items = getItems(bucket, briefs);
+            const items = getItems(key, bucket, briefs);
             const overflow = items.length > MAX_ITEMS ? items.length - MAX_ITEMS : 0;
             const dots = daySummary(bucket);
 
@@ -221,11 +221,12 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
 
 type FlatItem = { id: string; type: 'event' | 'task' | 'note' | 'reminder'; title: string; time?: string; hasBrief?: boolean; tint?: ItemTint; event?: CalEvent; task?: CalTask };
 
-function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
+function getItems(day: string, bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
   if (!bucket) return [];
   const items: FlatItem[] = [];
   for (const e of bucket.events) {
-    const time = isAllDayEvent(e) ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
+    // Its start, on the day it starts.
+    const time = isAllDayEvent(e) || eventDayKey(e) !== day ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
     items.push({ id: eventKey(e), type: 'event', title: e.title, time, hasBrief: Boolean(briefFor(briefs, e)), tint: getEventTint(e.source), event: e });
   }
   for (const t of bucket.tasks) {

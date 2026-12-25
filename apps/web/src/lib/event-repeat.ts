@@ -9,8 +9,9 @@ export const MAX_REPEAT_COUNT = 365;
 
 export const REPEAT_LABEL: Record<RepeatFrequency, string> = { daily: 'Every day', weekly: 'Every week', monthly: 'Every month' };
 
-/** "Jun 1, 2026", of a day rather than an instant. */
-export const shortDay = (day: string): string => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(day));
+/** "Jun 1, 2026" or, without the year, "Jun 1", of a day rather than an instant. */
+export const shortDay = (day: string, year = true): string =>
+  new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' as const } : {}), timeZone: 'UTC' }).format(new Date(day));
 
 /** The day (YYYY-MM-DD) an instant is on in a time zone. */
 export const dayInZone = (instant: string, timeZone: string): string =>

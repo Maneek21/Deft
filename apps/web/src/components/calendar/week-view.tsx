@@ -3,7 +3,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, isAllDayEvent, type ItemTint } from '@/lib/calendar';
+import { CalEvent, DayBucket, buildWeekDates, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
 
@@ -49,10 +49,9 @@ export function WeekView({
     if (bucket) {
       for (const e of bucket.events) {
         const tint = getEventTint(e.source);
-        if (isAllDayEvent(e)) {
-          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e });
-        } else if (e.metadata?.start) {
-          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata), tint, event: e });
+        // Also a day that an event of several days fills.
+        if (e.metadata?.start && eventTimeOnDay(e, key) !== 'All day') {
+          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata, key), tint, event: e });
         } else {
           allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e });
         }
@@ -196,9 +195,9 @@ export function WeekView({
                 // Folded into a "+N more" box.
                 if (!place) return null;
                 const start = formatEventTime(item.event.metadata.start);
-                const time = `${start}${item.event.metadata.end ? ` – ${formatEventTime(item.event.metadata.end)}` : ''}`;
+                const time = eventTimeRange(item.event);
                 const name = eventName(item.title, time, item.event.metadata);
-                const hasStart = item.durationMin >= START_TIME_FROM_MIN;
+                const hasStart = item.durationMin >= START_TIME_FROM_MIN && eventDayKey(item.event) === col.key;
                 const narrowLines = narrowTitleLines(place.height, hasStart ? 16 : 2);
                 return (
                   <button type="button" key={item.id} data-testid="week-event" aria-label={name} title={name}

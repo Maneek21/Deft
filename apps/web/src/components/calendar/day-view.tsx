@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, isAllDayEvent, plural, type ItemTint } from '@/lib/calendar';
+import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
@@ -63,10 +63,11 @@ export function DayView({
 
   if (bucket) {
     for (const e of bucket.events) {
-      if (isAllDayEvent(e) || !e.metadata?.start) {
+      // Also a day that an event of several days fills.
+      if (!e.metadata?.start || eventTimeOnDay(e, dateKey) === 'All day') {
         allDayEvents.push(e);
       } else {
-        timedEvents.push({ event: e, ...eventSpan(e.metadata) });
+        timedEvents.push({ event: e, ...eventSpan(e.metadata, dateKey) });
       }
     }
   }
@@ -203,14 +204,13 @@ export function DayView({
 
           {timedEvents.map(({ event: e, durationMin }, index) => {
             const startTime = formatEventTime(e.metadata.start);
-            const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
             const tint = getEventTint(e.source);
             const place = placements[index];
             // Folded into a "+N more" box (a group with more events than fit side by side).
             if (!place) return null;
-            const timeText = `${startTime}${endTime ? ` – ${endTime}` : ''}`;
+            const timeText = eventTimeRange(e);
             const name = eventName(e.title, timeText, e.metadata);
-            const shortStart = durationMin >= START_TIME_FROM_MIN ? shortTime(startTime) : null;
+            const shortStart = durationMin >= START_TIME_FROM_MIN && eventDayKey(e) === dateKey ? shortTime(startTime) : null;
             // A narrow box keeps 2 px above and below, so its title gets the lines.
             const narrowLines = narrowTitleLines(place.height, shortStart ? 18 : 4);
             // A wide box's side padding; a narrow one keeps 4 px beside its edge.
