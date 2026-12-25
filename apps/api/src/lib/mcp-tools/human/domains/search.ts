@@ -40,7 +40,7 @@ function retrievalResultToSearchResult(row: ContextResult): Record<string, unkno
       title: row.title,
       snippet,
       url: `/knowledge?slug=${encodeURIComponent(slug)}`,
-      ...(typeof row.metadata?.is_reversed === 'boolean' ? { is_reversed: row.metadata.is_reversed } : {}),
+      ...(row.source_type === 'decision' ? { is_reversed: row.metadata?.is_reversed === true } : {}),
       score: row.score,
       updated_at: null,
     };

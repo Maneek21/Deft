@@ -100,7 +100,7 @@ test('decisions found without a hit in the full text have what holds now first',
   // No page has all of these words, so the full text finds none and the words are counted.
   const hits = await retrieveContext({ query: 'ferry leaves harbour timetable', org_id: orgId, user_id: ana, types: ['decisions'], limit: 10, hybrid: false });
   assert.deepEqual(hits.map((hit) => [hit.source_id, hit.metadata?.retrieval, hit.metadata?.is_reversed]), [
-    [current.id, 'text_fallback', false], [old.id, 'text_fallback', true],
+    [current.id, 'text_fallback', undefined], [old.id, 'text_fallback', true],
   ]);
   assert.ok(hits[0]!.score > hits[1]!.score, 'also beside pages, notes and tasks');
 });
