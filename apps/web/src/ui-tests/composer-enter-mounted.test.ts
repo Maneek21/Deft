@@ -208,3 +208,15 @@ test('with no room above the message box the schedule menu has no height below n
   await page.locator('#root').evaluate((root) => { root.style.cssText = 'position:absolute;top:-790px;left:0;right:0'; window.dispatchEvent(new Event('resize')); });
   await page.waitForFunction(() => (document.querySelector('[aria-label="Schedule send"][role="dialog"]') as HTMLElement).style.maxHeight === '0px');
 });
+
+test('only a text taken out by hand is told, not one that is sent', async (t) => {
+  const { page, keys, sent } = await composer.open(t);
+  const emptied = () => page.evaluate(() => (window as any).emptied);
+  await keys.type('Hello');
+  await keys.press('Enter');
+  await keys.type('Hello');
+  assert.deepEqual([(await sent()).length, await emptied()], [1, 0]);
+  await keys.press('Control+a');
+  await keys.press('Backspace');
+  assert.equal(await emptied(), 1);
+});

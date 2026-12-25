@@ -24,7 +24,7 @@ export async function mountComposer() {
       import { RichComposer } from '@/components/rich-composer';
       import { nativeMentionsAvailable } from '@/lib/native-mentions';
       localStorage.setItem('deft-access-token', 'composer-test');
-      window.sent = []; window.commands = []; window.scheduled = [];
+      window.sent = []; window.commands = []; window.scheduled = []; window.emptied = 0;
       nativeMentionsAvailable();
       window.addEventListener('deft-native-mention-capability', () => { window.ready = true; });
       const none = () => {};
@@ -32,7 +32,7 @@ export async function mountComposer() {
         <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <RichComposer spaceId="room" placeholder="Message #launch" draftKey={null} pendingFiles={[]} onRemovePendingFile={none} onFileSelect={none}
             onSend={async (html, text, turn) => { await turn.come(); window.sent.push({ html, text }); }}
-            onScheduleSend={async (at, html) => { window.scheduled.push(html); }} onViewScheduled={none}
+            onScheduleSend={async (at, html) => { window.scheduled.push(html); }} onViewScheduled={none} onEmptied={() => { window.emptied += 1; }}
             onSlashCommand={(name, args) => { window.commands.push(name + ':' + args); }}
             onPaste={none} uploading={false} uploadProgress={0} />
         </div>);` },

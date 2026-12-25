@@ -111,7 +111,7 @@ const listeners = new Set<Listener>();
 let session = 0;
 /** What this page is sending, by room and id, also after its session: the answer may still come. */
 const underway = new Map<string, { key: string; kept: string | null }>();
-/** The kept ones this page knows of already. */
+/** The kept ones this page knows of already, in this session. */
 const known = new Set<string>();
 /** For what came back beside a box: the place of the message it went with. */
 const wentWith = new WeakMap<object, number>();
@@ -162,7 +162,7 @@ export type RoomOutbox<T extends Row> = {
 };
 
 /** Whether this page has it already, on its way or in the box. */
-export const knowsKept = (name: string) => known.has(name) || [...underway.values()].some(({ kept }) => kept === name);
+export const knowsKept = (name: string) => known.has(name);
 
 const inBox = ({ quote, files, documents }: Attached, state: Pick<RoomOutboxState<never>, 'quotes' | 'files' | 'documents'>) => (!quote || state.quotes.includes(quote))
   && files.every(({ id }) => state.files.some((file) => file.id === id)) && documents.every(({ id }) => state.documents.some((doc) => doc.id === id));
@@ -194,6 +194,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       row: message && { ...message.row, user_avatar: null }, known: [...send?.known ?? []], since: send?.since ?? 0,
     }) : null;
     underway.set(slot(id), { key, kept });
+    if (kept) known.add(kept);
     update((state) => {
       const quotes = attached.quote ? state.quotes.filter((quote) => quote !== attached.quote) : state.quotes;
       // What stays beside the box is newer than this message.
@@ -250,7 +251,6 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
       underway.delete(slot(id));
       if (held?.kept && key === null) dropSend(held.kept);
       const kept = held?.kept && key !== null && failSend(held.kept) ? held.kept : null;
-      if (kept) known.add(kept);
       const drawn = read().sends.find((one) => one.message.id === id);
       const send = drawn ?? read().scheduling.find((one) => one.id === id);
       if (!send) return;

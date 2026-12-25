@@ -326,12 +326,12 @@ export function RichComposer({
   useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
-  // Keep slash-command callback in a ref so the slash menu extension (baked
-  // into the editor at mount) always sees the latest handler from props.
   const onEmptiedRef = useRef(onEmptied);
   onEmptiedRef.current = onEmptied;
-  // Send takes the text out.
+  // True while Send takes the text out, not the person.
   const sendingTextRef = useRef(false);
+  // Keep slash-command callback in a ref so the slash menu extension (baked
+  // into the editor at mount) always sees the latest handler from props.
   const onSlashCommandRef = useRef(onSlashCommand);
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
