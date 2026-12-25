@@ -32,8 +32,9 @@ final class WebViewTests: XCTestCase {
         self.window = window
     }
 
+    /// Long, because a fresh simulator has needed 43 seconds to start WebKit's first page process.
     @discardableResult
-    private func wait<T>(_ what: @autoclosure () -> String, _ seconds: TimeInterval = 40, line: UInt = #line, _ look: () async throws -> T?) async throws -> T {
+    private func wait<T>(_ what: @autoclosure () -> String, _ seconds: TimeInterval = 120, line: UInt = #line, _ look: () async throws -> T?) async throws -> T {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             if let found = try await look() { return found }
@@ -214,6 +215,7 @@ final class WebViewTests: XCTestCase {
 
     func testAProcessThatEndsBeforeTheFirstPageStartsAgain() async throws {
         let server = try await TinyServer()
+        self.server = server
         let controller = WebViewController(origin: Origin(server.address)!)
         show(controller)
         controller.webViewWebContentProcessDidTerminate(controller.web)

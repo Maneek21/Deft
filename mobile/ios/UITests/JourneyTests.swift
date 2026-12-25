@@ -572,36 +572,37 @@ final class JourneyTests: XCTestCase {
     private func notification(_ part: String) -> XCUIElement { text(phone, part) }
 
     /// Taps the banner of the notification that `send` brings, and gives its text. A banner leaves by itself after some 5
-    /// seconds, and a slow machine can need longer for the tap. Then the notification is still in the notification centre,
-    /// and another one is sent. One that is gone from there was tapped: what the app did with it is for the step to check.
+    /// seconds, and a slow machine can need longer to see or to tap it. Then the notification is still in the notification
+    /// centre, and another one is sent. One that never came fails here. One that is gone from there was tapped: what the
+    /// app did with it is for the step to check.
     private func tapBanner(_ text: String, from title: String? = nil, picture name: String? = nil, leadsTo there: ([String: Any]) -> Bool, send: (String) -> Void) -> String {
         for attempt in 1...3 {
             let part = attempt == 1 ? text : "\(text) (\(attempt))"
             send(part)
             let banner = notification(part)
-            guard banner.waitForExistence(timeout: 40) else {
-                print("No banner for: \(part)")
-                continue
-            }
-            Thread.sleep(forTimeInterval: 0.7) // It slides in.
-            if attempt == 1, let title { find(notification(title)) }
-            if attempt == 1, let name { picture(name) }
-            if banner.exists {
-                // By its place: a tap on the element itself first waits for the app in front to be idle.
-                let place = banner.frame
-                phone.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
-            }
-            for _ in 1...24 {
-                if there(page()) { return part }
-                Thread.sleep(forTimeInterval: 0.5)
+            let seen = banner.waitForExistence(timeout: 40)
+            if seen {
+                Thread.sleep(forTimeInterval: 0.7) // It slides in.
+                if let title { find(notification(title)) }
+                if attempt == 1, let name { picture(name) }
+                if banner.exists {
+                    // By its place: a tap on the element itself first waits for the app in front to be idle.
+                    let place = banner.frame
+                    phone.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+                }
+                for _ in 1...24 {
+                    if there(page()) { return part }
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
             }
             XCUIDevice.shared.press(.home)
             openNotificationCentre()
             guard notification(part).waitForExistence(timeout: 5) else {
+                if !seen { XCTFail("neither a banner nor in the notification centre: \(part)") }
                 app.activate()
                 return part
             }
-            print("The banner left before the tap: \(part)")
+            print(seen ? "The banner left before the tap: \(part)" : "The banner left before it was seen: \(part)")
         }
         XCTFail("three banners, and none could be tapped: \(text)")
         return text
