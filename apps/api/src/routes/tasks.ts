@@ -75,7 +75,7 @@ import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange }
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
-import { blockersByTask } from '../lib/task-blockers.js';
+import { blockersByTask, tellLinkChanged } from '../lib/task-blockers.js';
 import { signOffsIfOpen } from '../lib/task-sign-offs.js';
 import { taskTimeIfOpen } from '../lib/task-time.js';
 
@@ -3032,7 +3032,7 @@ taskRoutes.post('/:id/dependencies', async (c) => {
     if (!rel) return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
 
     // The lists show what a task waits for.
-    if (type === 'blocks') emitOrgTaskEvent(user.org_id, 'task:updated', { id: target_task_id, changed_fields: ['blockers'] });
+    if (type === 'blocks') await tellLinkChanged(user.org_id, rel);
     return c.json(rel, 201);
   } catch (err) {
     console.error('Failed to create dependency:');
@@ -3065,7 +3065,7 @@ taskRoutes.delete('/:id/dependencies/:relationId', async (c) => {
       return c.json({ error: 'Dependency not found', code: 'NOT_FOUND' }, 404);
     }
 
-    if (link.type === 'blocks') emitOrgTaskEvent(user.org_id, 'task:updated', { id: link.target_task_id, changed_fields: ['blockers'] });
+    if (link.type === 'blocks') await tellLinkChanged(user.org_id, link);
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to delete dependency:');

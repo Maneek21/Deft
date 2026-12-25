@@ -31,6 +31,7 @@ import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { labelNamedSql } from './guest-names.js';
 import { peopleViewer } from './people-visibility.js';
 import { getIO } from '../socket.js';
+import { tellLinkChanged } from './task-blockers.js';
 import { logAuditEvent } from './audit.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 import {
@@ -3071,13 +3072,7 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: srcId,
-            dependency_added: { target: tgtId, type: normalizedType },
-          });
-        }
+        await tellLinkChanged(orgId, { source_task_id: srcId, target_task_id: tgtId, type: normalizedType }, 'dependency_added');
 
         await logAuditEvent({
           orgId,
@@ -3143,13 +3138,7 @@ export async function executeAction(
           })
           .where(eq(agentActions.id, actionId));
 
-        const io = getIO();
-        if (io) {
-          io.to(`org:${orgId}`).emit('task:updated', {
-            id: srcId,
-            dependency_removed: { target: tgtId, type: normalizedType },
-          });
-        }
+        await tellLinkChanged(orgId, { source_task_id: srcId, target_task_id: tgtId, type: normalizedType }, 'dependency_removed');
 
         await logAuditEvent({
           orgId,
