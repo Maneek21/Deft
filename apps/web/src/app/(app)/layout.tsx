@@ -19,6 +19,7 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
+import { onUncaughtUnsentWrite, UNSENT_WRITE_MESSAGE } from '@/lib/unsent-write';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
 import { isSpaceSectionsKey, withChannelIn, type SpaceSection } from '@/lib/space-sections';
@@ -201,6 +202,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
   const showToast = useToast();
+  // A change that did not reach the server never passes in silence, on any screen.
+  useEffect(() => onUncaughtUnsentWrite(window, () => showToast({ message: UNSENT_WRITE_MESSAGE, tone: 'error', once: 'unsent-write' })), [showToast]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
