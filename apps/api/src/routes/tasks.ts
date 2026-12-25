@@ -16,6 +16,7 @@ import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users,
 import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canChangeTaskAudience, canDeleteTask, taskAudienceChanged } from '../lib/task-permissions.js';
+import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -567,7 +568,7 @@ taskRoutes.patch('/bulk', async (c) => {
  * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
  */
 async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, userId: string): Promise<void> {
-  const kept = await db.transaction(async (tx) => {
+  const { gone, kept } = await db.transaction(async (tx) => {
     const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
       .returning({ id: tasks.id });
@@ -578,9 +579,9 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     if (activity.length > 0) {
       await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
     }
-    return subtasks.map(({ id }) => id);
+    return { gone: deleted.map(({ id }) => id), kept: subtasks.map(({ id }) => id) };
   });
-  for (const id of taskIds) emitOrgTaskEvent(orgId, 'task:deleted', { id });
+  for (const id of gone) emitOrgTaskEvent(orgId, 'task:deleted', { id });
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
 }
 
@@ -1559,11 +1560,25 @@ taskRoutes.post('/:id/comments', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    // Read again with the task held, so that it is not deleted or closed to this person before the comment is saved.
+    const holdOpenTask = async (tx: CoreDatabaseTransaction) => {
+      // The account before the task, as someone's removal holds them (membership-guard.ts).
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+      await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id))).for('share');
+      const [open] = await tx.select({ id: tasks.id }).from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
+      if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
+    };
     const { value: comment, replayed } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
-      replay: async (tx, id) => (await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1))[0],
+      replay: async (tx, id) => {
+        await holdOpenTask(tx);
+        const [found] = await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1);
+        return found;
+      },
       create: async (tx) => {
+        await holdOpenTask(tx);
         const [inserted] = await tx.insert(taskComments).values({
           org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
         }).returning();
