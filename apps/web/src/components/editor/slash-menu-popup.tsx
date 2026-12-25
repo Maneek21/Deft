@@ -42,6 +42,7 @@ export const SlashMenuPopup = forwardRef<SlashMenuRef, Props>(function SlashMenu
 
   useImperativeHandle(ref, () => ({
     onKeyDown: (event: KeyboardEvent) => {
+      if (items.length === 0) return false;
       if (event.key === 'ArrowUp') {
         setSelectedIndex(prev => (prev + items.length - 1) % items.length);
         return true;

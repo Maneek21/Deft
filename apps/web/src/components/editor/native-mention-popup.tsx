@@ -18,9 +18,10 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
     const handle = query && orgMembersLoaded && !loading && !error ? findUnboundAiHandle(query, orgMembers, items) : null;
     // What can be picked: an agent this person may not use is shown and passed over.
     const open = items.flatMap((item, i) => (item.ask_for_access ? [] : [i]));
-    const helpOnly = !!handle && !open.length;
+    // Nothing to pick, and none on its way: the keys stay with the editor.
+    const nothing = !loading && !open.length;
     // The chat composer sees Enter before the suggestion plugin does.
-    useLayoutEffect(() => { onTakesKeys?.(!helpOnly); }, [helpOnly, onTakesKeys]);
+    useLayoutEffect(() => { onTakesKeys?.(!nothing); }, [nothing, onTakesKeys]);
     const [index, setIndex] = useState(0);
     const place = Math.min(index, Math.max(0, open.length - 1));
     const selected = open[place] ?? -1;
@@ -28,7 +29,7 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
     // The arrow keys can reach a line the list has scrolled away.
     useEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
     useImperativeHandle(ref, () => ({ onKeyDown(event) {
-      if (event.isComposing || helpOnly) return false;
+      if (event.isComposing || nothing) return false;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         setIndex((place + (event.key === 'ArrowDown' ? 1 : -1) + open.length) % Math.max(1, open.length));

@@ -16,8 +16,8 @@ export type EditorConfigOptions = {
   disable?: Array<'link' | 'underline' | 'codeBlock' | 'heading' | 'slashMenu'>;
   /** Chat-surface side-effect dispatcher (mute, remind, task, etc.). */
   onChatCommand?: ChatCommandHandler;
-  /** Notified when the slash menu opens / closes (for host Enter-key gating). */
-  onMenuStateChange?: (open: boolean) => void;
+  /** Told whether the / or @ list is open with something to pick (for host Enter-key gating). */
+  onMenuStateChange?: (takesKeys: boolean) => void;
   /** False in a direct message or group DM: the @ list offers no @here or @all (M2). */
   nativeMentionBroadcasts?: boolean;
   /** Told each person the @ list inserts (M2: the note on who won't be told). */

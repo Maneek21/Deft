@@ -4,6 +4,7 @@ import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type 
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { newlineInCode } from '@tiptap/pm/commands';
 import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
@@ -12,6 +13,8 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { sentHtml } from '@/lib/editor/sent-html';
+import { onTouchKeyboard } from '@/lib/editor/touch-keyboard';
 import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
 
 registerChatCommands();
@@ -311,7 +314,7 @@ export function RichComposer({
   onSlashCommandRef.current = onSlashCommand;
   const slashOnlyRef = useRef(slashCommandsOnly);
   slashOnlyRef.current = slashCommandsOnly;
-  // True while the BlockSlashMenu popup is open — `editorProps.handleKeyDown`
+  // True while the / or @ popup has something to pick — `editorProps.handleKeyDown`
   // checks this to let Enter fall through to the Suggestion plugin so the
   // user's selected command actually fires.
   const slashMenuOpenRef = useRef(false);
@@ -400,25 +403,35 @@ export function RichComposer({
             return true;
           }
         }
-        // Don't send on Enter when autocomplete is open
-        if (event.key === 'Enter' && !event.shiftKey) {
-          // Slash menu (Suggestion plugin) handles Enter itself — don't
-          // swallow it, or the selected command never fires.
-          if (slashMenuOpenRef.current) {
-            return false;
-          }
-          if (autocompleteTakesKeysRef.current()) {
-            // # / @ autocomplete are React popups with document-level
-            // listeners — prevent ProseMirror's default but let the
-            // listener pick the highlighted option. Only while a popup is
-            // open AND has an option: after Escape, or with no matches,
-            // Enter sends.
+        // Enter sends, except where it means something else.
+        if (event.key === 'Enter') {
+          // It accepts a word of an input method.
+          if (event.isComposing || event.keyCode === 229) return true;
+          const chord = event.ctrlKey || event.metaKey;
+          const { $from } = view.state.selection;
+          const inCode = $from.parent.type.spec.code;
+          // The editor's own Shift+Enter would leave the code block.
+          if (event.shiftKey && !chord) return Boolean(inCode) && newlineInCode(view.state, view.dispatch);
+          if (!event.shiftKey) {
+            // The open / or @ list picks with Enter itself (Suggestion plugin).
+            if (slashMenuOpenRef.current) return false;
+            if (autocompleteTakesKeysRef.current()) {
+              // # / @ autocomplete are React popups with document-level
+              // listeners — prevent ProseMirror's default but let the
+              // listener pick the highlighted option. Only while a popup is
+              // open AND has an option: after Escape, or with no matches,
+              // Enter sends.
+              event.preventDefault();
+              return true;
+            }
+            // The next line of code, the next point (or the end of the list on an empty one), a new line on a phone.
+            // Ctrl or Cmd+Enter sends from there too.
+            const inList = Array.from({ length: $from.depth }, (_, depth) => $from.node(depth + 1)).some((node) => node.type.name === 'listItem');
+            if (!chord && (inCode || inList || onTouchKeyboard())) return false;
             event.preventDefault();
+            handleSend();
             return true;
           }
-          event.preventDefault();
-          handleSend();
-          return true;
         }
         // Don't handle arrow keys when autocomplete is open
         if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.shiftKey) {
@@ -554,7 +567,7 @@ export function RichComposer({
   const send = (isoTime?: string) => {
     if (!editor) return;
     const line = lineRef.current;
-    const html = editor.getHTML();
+    const html = sentHtml(editor.state);
     const text = editor.getText();
     const command = !isoTime && onSlashCommand ? commandIn(text, slashCommandsOnly) : null;
     const last = line.at(-1);
