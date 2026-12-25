@@ -16,7 +16,7 @@ import { readProjectList, type ListedProject as Project } from '@/lib/project-li
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
-import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
+import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten, personBoard } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
@@ -248,7 +248,7 @@ export default function TasksPage() {
     () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
     [isMyTasksView, projects, searchParams],
   );
-  const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const board = personId ? personBoard(personId) : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
   const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, paged));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {

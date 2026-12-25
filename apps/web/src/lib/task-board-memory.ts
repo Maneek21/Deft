@@ -7,8 +7,10 @@ import { onSessionEnd } from './session-local-data';
 // or change of a session empties it, and under another scope there is nothing to read.
 
 export const KEPT_BOARDS_MAX = 5;
-/** My Tasks has no project of its own. */
+/** My Tasks has no project of its own, and neither has the list of another person. */
 export const MY_TASKS_BOARD = 'my';
+const PERSON = 'person:';
+export const personBoard = (personId: string) => `${PERSON}${personId}`;
 
 type Memory = { scope: string; projects: unknown[]; boards: Map<string, unknown[]> };
 let memory: Memory | null = null;
@@ -19,7 +21,7 @@ onSessionEnd(() => { memory = null; });
 onProjectChange(({ id, action }) => {
   if (!memory || action === 'updated') return;
   memory.projects = memory.projects.filter((project) => (project as { id: string }).id !== id);
-  for (const board of [id, MY_TASKS_BOARD]) memory.boards.delete(board);
+  for (const board of memory.boards.keys()) if (board === id || board === MY_TASKS_BOARD || board.startsWith(PERSON)) memory.boards.delete(board);
 });
 
 /** Taken when a read begins: what was read before everything was forgotten is not kept afterwards. */

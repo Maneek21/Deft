@@ -150,10 +150,11 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false }: Options = {}) {
-  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
-  t.after(() => session.close());
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean; beside?: any };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false, beside }: Options = {}) {
+  // Another tab of the same browser, `beside` a page of it.
+  const session = beside?.context() ?? await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
+  if (!beside) t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -3887,4 +3888,25 @@ test('a saved view that hides the number or the title shows the table with both'
   for (const name of ['ID', 'Title']) assert.equal(await page.getByRole('columnheader', { name, exact: true }).count(), 1, name);
   await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('a project archived in one tab leaves the other tab too, and archiving the last one leaves an empty page', async (t) => {
+  const { page, errors } = await open(t, { projects: [PROJECT, BEACON], tasks: [...TASKS, HALL] });
+  const { page: other, errors: otherErrors } = await open(t, { projects: [PROJECT, BEACON], tasks: [...TASKS, HALL], beside: page });
+  await card(page, 't4').waitFor();
+  await card(other, 't4').waitFor();
+  for (const tab of [page, other]) await tab.evaluate((left: unknown) => { (window as any).__deftTestData.projects = [left]; }, BEACON);
+  await page.evaluate(() => (window as any).__deftProjectChange({ id: 'p1', action: 'archived' }));
+  for (const tab of [page, other]) {
+    await card(tab, 'b1').waitFor();
+    assert.equal(await tab.getByText(PROJECT.name).count(), 0);
+  }
+  for (const tab of [page, other]) await tab.evaluate(() => { (window as any).__deftTestData.projects = []; });
+  await other.evaluate(() => (window as any).__deftProjectChange({ id: 'p2', action: 'archived' }));
+  for (const tab of [page, other]) {
+    await tab.getByRole('button', { name: 'Import tasks from CSV' }).waitFor();
+    assert.equal(await tab.locator('[data-task-card]').count(), 0);
+    assert.equal(await tab.getByText(NOT_HERE).count(), 0);
+  }
+  assert.deepEqual([errors, otherErrors], [[], []]);
 });
