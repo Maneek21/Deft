@@ -107,6 +107,8 @@ const DEFAULT_STATUS_OPTIONS = TASK_STATUS_COLUMNS.map((s) => ({ value: s.id, la
 
 const PRIORITY_ORDER = { p0: 0, p1: 1, p2: 2, p3: 3 };
 const PAGE_SIZE = 50;
+/** How long one click on a title waits for a second. */
+const DOUBLE_CLICK_MS = 300;
 
 /** The key column, as wide as a six-letter prefix with three digits; the title is frozen beside it. */
 const KEY_WIDTH = 104;
@@ -199,6 +201,9 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
     setInlineDropdown((open) => (open?.taskId === taskId && open.field === field ? null : { taskId, field }));
   };
   const [editingTitle, setEditingTitle] = useState<{ taskId: string; value: string } | null>(null);
+  /** The one click on a title that waits for a second. */
+  const titleClick = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(titleClick.current), []);
   const [savingCells, setSavingCells] = useState<Set<string>>(new Set());
   const [savedCells, setSavedCells] = useState<Set<string>>(new Set());
   const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
@@ -597,7 +602,13 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       disabled={savingCells.has(`${task.id}:title`)}
                       type="button"
                       className="min-h-7 w-full truncate rounded-[var(--radius-sm)] px-1 text-left font-medium"
-                      onClick={() => setEditingTitle({ taskId: task.id, value: task.title })}
+                      onClick={(event) => {
+                        window.clearTimeout(titleClick.current);
+                        const edit = () => setEditingTitle({ taskId: task.id, value: task.title });
+                        // The keyboard clicks once; the mouse may click again, which opens the task.
+                        if (event.detail === 0) edit();
+                        else if (event.detail === 1) titleClick.current = window.setTimeout(edit, DOUBLE_CLICK_MS);
+                      }}
                       onDoubleClick={() => onTaskClick(task)}
                       title="Edit title; double-click for task details"
                     >

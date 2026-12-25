@@ -3632,3 +3632,26 @@ test('a card says what its task waits for and that it repeats, and follows the t
     assert.deepEqual(errors, []);
   }
 });
+
+test('in the table a double click on a title opens the task, and one click, Enter or Space edits the title', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', keeps: true });
+  const title = page.getByRole('button', { name: 'Saddle stitch and trim', exact: true });
+  const field = page.getByLabel('Title for FEST-4');
+  await title.dblclick({ delay: 40 });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await field.count(), 0, 'the first of two clicks does not edit');
+  await panelOf(page).getByRole('button', { name: /^Close/ }).first().click();
+  await title.click();
+  await field.fill('Stitch and trim');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Stitch and trim', exact: true }).waitFor();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+  for (const key of ['Enter', 'Space']) {
+    await page.getByRole('button', { name: 'Print run on Press 2', exact: true }).focus();
+    await page.keyboard.press(key);
+    assert.equal(await page.getByLabel('Title for FEST-3').count(), 1, `${key} edits at once`);
+    await page.keyboard.press('Escape');
+  }
+  assert.deepEqual(errors, []);
+});
