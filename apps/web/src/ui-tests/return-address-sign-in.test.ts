@@ -93,3 +93,13 @@ test('a browser that refuses storage is signed out and sent to sign in', async (
   await run(() => auth().logout({ revokeServer: false }));
   assert.deepEqual(went, ['/login']);
 });
+
+test('a browser that refuses storage goes to sign in when the server asks for it', async (t) => {
+  const { run } = await tab(t, '/tasks?task=OPS-42', { refused: true });
+  const answers = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{}', { status: 401 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = answers; });
+  let status = 0;
+  await run(async () => { status = (await api.get('/api/tasks')).status; });
+  assert.equal(status, 401);
+});

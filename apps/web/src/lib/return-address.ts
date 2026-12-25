@@ -65,8 +65,8 @@ export function startPage(): void {
   settled = false;
 }
 
-/** `owner`: whose address it is, or null when it is anyone's. */
-function storeReturnAddress(address: string, owner: string | null): void {
+/** Keeps the address to open after signing in. `owner`: whose it is, or null when it is anyone's. */
+export function keepReturnAddress(address: string, owner: string | null = null): void {
   try {
     sessionStorage.setItem(ADDRESS_KEY, address);
     if (owner) sessionStorage.setItem(OWNER_KEY, `${owner} ${address}`);
@@ -86,7 +86,7 @@ function currentAddress(): string | null {
 export function rememberReturnAddress(owner: string | null): void {
   settled = true;
   const address = currentAddress();
-  if (address) storeReturnAddress(address, owner);
+  if (address) keepReturnAddress(address, owner);
   else forgetReturnAddress();
 }
 
@@ -100,7 +100,7 @@ export function rememberLinkAddress(refused: string | null = null): void {
   const entry = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
   if (entry?.type === 'back_forward') return;
   const address = currentAddress();
-  if (address) storeReturnAddress(address, refused);
+  if (address) keepReturnAddress(address, refused);
 }
 
 export function forgetReturnAddress(): void {

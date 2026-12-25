@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { keepReturnAddress } from '@/lib/return-address';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
@@ -140,7 +141,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         // setup and drops any older setup token, so the new one is stored after it.
         const signedOut = logout({ revokeServer: false, destination: '/two-step-setup' });
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/welcome');
+        keepReturnAddress('/welcome');
         await signedOut;
         return;
       }
