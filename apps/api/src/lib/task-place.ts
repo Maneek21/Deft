@@ -1,20 +1,29 @@
 import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
-import { placeTask, type PlacedTask } from '@deft/shared';
-import { tasks } from '@deft/db/schema';
+import { nextPlace, placeTask, type PlacedTask } from '@deft/shared';
+import { projects, tasks } from '@deft/db/schema';
 import type { db } from './db.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 /** Tasks from before each had a place of its own share place 0. They get one when a card is dropped between two of them. */
 
 /**
- * The place of a new task: after every task of its project. For an insert in the transaction that reserved its number,
- * so two new tasks do not get the same one.
+ * The place of a new task: after every task of its project, by the rule of nextPlace. For an insert in the transaction
+ * that reserved its number, so two new tasks do not get the same one.
  */
 export function newTaskPlaceSql(orgId: string, projectId: string): SQL<number> {
-  return sql<number>`(SELECT COALESCE(MAX(placed.sort_order), 0) + 1 FROM tasks placed WHERE placed.org_id = ${orgId} AND placed.project_id = ${projectId})`;
+  return sql<number>`(SELECT CASE WHEN (last.place + 1)::real > last.place THEN last.place + 1 ELSE LEAST(last.place + ABS(last.place) * POWER(2, -22), 3.4e38) END::real
+    FROM (SELECT COALESCE(MAX(placed.sort_order), 0)::float8 AS place FROM tasks placed WHERE placed.org_id = ${orgId} AND placed.project_id = ${projectId}) last)`;
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** The places of `count` new tasks of one project, in their order. For the same transaction as newTaskPlaceSql. */
+export async function newTaskPlaces(tx: Pick<Tx, 'select'>, orgId: string, projectId: string, count: number): Promise<number[]> {
+  const [first] = await tx.select({ place: newTaskPlaceSql(orgId, projectId) }).from(projects).where(and(eq(projects.id, projectId), eq(projects.org_id, orgId)));
+  const places = [first!.place];
+  while (places.length < count) places.push(nextPlace(places.at(-1)!));
+  return places;
+}
 
 /**
  * Where a task goes that is dropped after another one in the column of `status`, and which tasks move on to make room.
