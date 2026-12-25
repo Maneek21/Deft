@@ -35,6 +35,7 @@ import { keepOnlyChatDraftsFor } from '@/lib/chat-drafts';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { deliver } from '@/lib/socket';
 import { forgetBoards, keptBoard } from '@/lib/task-board-memory';
+import { announceProjectChange } from '@/lib/project-changes';
 import { Toasts } from '@/components/toast';
 import TasksPage from ${JSON.stringify(path.join(web, 'src/app/(app)/tasks/page.tsx'))};
 setActiveSessionCacheScope('mounted-session');
@@ -51,6 +52,7 @@ window.__deftTasks = (shown) => root.render(createElement(SWRConfig, { value: { 
   createElement(Toasts)));
 window.__deftSessionEnds = () => { clearSessionLocalData(); };
 window.__deftForgetBoards = forgetBoards;
+window.__deftProjectChange = announceProjectChange;
 window.__deftKept = (board) => keptBoard(window.__deftSessionScope ?? 'mounted-session', board);
 // Another session on the same page.
 window.__deftSession = (scope) => { window.__deftSessionScope = scope; setActiveSessionCacheScope(scope); window.__deftTasks(true); };
@@ -3769,5 +3771,22 @@ test('typing over a date of the filter uses no date on the way, and a menu that 
   await page.mouse.click(5, 5);
   await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2028-10-12')));
   assert.deepEqual(await asked(), ['2026-12-26', '2027-11-15', '2028-10-12']);
+  assert.deepEqual(errors, []);
+});
+
+test('a project archived while another page was open is not shown when Tasks opens again', async (t) => {
+  const { page, errors } = await open(t, { projects: [PROJECT, BEACON], tasks: [...TASKS, HALL] });
+  await card(page, 't4').waitFor();
+  await comeBack(page, () => page.evaluate((left: unknown) => {
+    (window as any).__deftTestData.projects = [left];
+    (window as any).__deftProjectChange({ id: 'p1', action: 'archived' });
+    window.history.replaceState(null, '', '/tasks');
+  }, BEACON));
+  // The server has not answered yet.
+  assert.equal(await page.getByText(PROJECT.name).count(), 0);
+  assert.equal(await card(page, 't4').count(), 0);
+  await h1(page, 'Beacon').waitFor();
+  await answer(page);
+  await card(page, 'b1').waitFor();
   assert.deepEqual(errors, []);
 });

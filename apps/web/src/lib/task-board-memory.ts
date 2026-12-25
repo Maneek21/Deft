@@ -1,3 +1,4 @@
+import { onProjectChange } from './project-changes';
 import { getActiveSessionCacheScope } from './session-cache';
 import { onSessionEnd } from './session-local-data';
 
@@ -14,6 +15,12 @@ let memory: Memory | null = null;
 let generation = 0;
 const forgotten = new Set<() => void>();
 onSessionEnd(() => { memory = null; });
+// Archived or deleted here, also while no Tasks page is open: the next one does not begin with it.
+onProjectChange(({ id, action }) => {
+  if (!memory || action === 'updated') return;
+  memory.projects = memory.projects.filter((project) => (project as { id: string }).id !== id);
+  for (const board of [id, MY_TASKS_BOARD]) memory.boards.delete(board);
+});
 
 /** Taken when a read begins: what was read before everything was forgotten is not kept afterwards. */
 export const boardsGeneration = () => generation;
