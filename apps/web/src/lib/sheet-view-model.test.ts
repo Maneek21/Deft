@@ -172,4 +172,20 @@ describe('sheet-view-model', () => {
     assert.deepEqual(shown(['007', 'East', 7], 'equals', '7', { type: 'text' }), [7]);
     assert.deepEqual(shown(['007', 'East'], 'equals', 'east'), ['East']);
   });
+
+  it('shows every row while "greater than" or "less than" has no value yet, as "contains" does', () => {
+    const values = [-5, null, 3, 'text'];
+    for (const op of ['gt', 'lt', 'contains'] as const) assert.deepEqual(shown(values, op, ''), values, op);
+    for (const op of ['gt', 'lt'] as const) assert.deepEqual(shown(values, op, ' '), values, op);
+  });
+
+  it('reads an amount of money in the filter as the cell would', () => {
+    const money: Partial<ColumnMeta> = { type: 'currency', format: { currency: 'CAD' } };
+    const values = [-250, -100, 40, 100];
+    assert.deepEqual(shown(values, 'gt', 'CA$40', money), [100]);
+    assert.deepEqual(shown(values, 'equals', 'CA$100', money), [100]);
+    assert.deepEqual(shown(values, 'lt', 'A$100', { type: 'currency', format: { currency: 'AUD' } }), [-250, -100, 40]);
+    assert.deepEqual(shown(values, 'lt', '-$100', { type: 'currency' }), [-250]);
+    assert.deepEqual(shown(values, 'equals', '-$100', { type: 'number' }), [-100]);
+  });
 });

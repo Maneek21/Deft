@@ -187,8 +187,8 @@ export function parseUserInputToRaw(input: string, col?: ColumnMeta): CellRawVal
     const lower = trimmed.toLowerCase();
     if (type === 'auto' && lower === 'true') return true;
     if (type === 'auto' && lower === 'false') return false;
-    // Strip optional leading currency symbol & thousands commas for numeric input
-    const cleaned = trimmed.replace(/^([$€£₹¥]|CA\$|A\$)/, '').replace(/,/g, '');
+    // Strip optional leading currency symbol, also behind a sign, & thousands commas for numeric input
+    const cleaned = trimmed.replace(/^([+-]?)(?:[$€£₹¥]|CA\$|A\$)/, '$1').replace(/,/g, '');
     if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(cleaned)) {
       const n = Number(cleaned);
       if (Number.isFinite(n)) return n;
