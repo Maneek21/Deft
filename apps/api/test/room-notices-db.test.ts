@@ -89,6 +89,35 @@ async function addRoom(type: string, people: string[], name = 'yard') {
   return id;
 }
 
+/** The words of every statement sent while `run` runs. */
+async function asking(run: () => Promise<unknown>, before?: (text: string) => Promise<unknown> | undefined): Promise<string[]> {
+  const asked: string[] = [];
+  const query = pg.Client.prototype.query;
+  (pg.Client.prototype as any).query = function (this: unknown, first: any, ...rest: any[]) {
+    const text = String(typeof first === 'string' ? first : first.text).replace(/\s+/g, ' ').trim();
+    asked.push(text);
+    const wait = before?.(text);
+    return wait ? wait.then(() => (query as any).call(this, first, ...rest)) : (query as any).call(this, first, ...rest);
+  };
+  try { await run(); } finally { pg.Client.prototype.query = query; }
+  return asked;
+}
+/** The statements that count messages of a room. */
+const counting = (asked: string[]) => asked.filter((text) => /count\(\*\).* FROM messages m/i.test(text));
+/** What the entry should say, from the messages themselves: those not read and not their own, from the one it opened with. */
+const unread = async (user: string, where = room) => (await q(`SELECT count(*)::int AS n FROM messages m JOIN space_members sm ON sm.space_id=m.space_id AND sm.user_id=$2
+  JOIN attention_items ai ON ai.user_id=$2 AND ai.dedupe_key='room:'||m.space_id JOIN messages first ON first.id=ai.metadata->>'room_since'
+  WHERE m.space_id=$1 AND NOT m.is_deleted AND m.parent_id IS NULL AND m.user_id<>$2 AND m.created_at>COALESCE(sm.last_read_at,'-infinity') AND m.created_at>=first.created_at`, [where, user])).rows[0].n;
+/** An entry that counts `many` messages: the first and the last told, the others only stored. */
+async function longEntry(many: number) {
+  const first = await tell(ada, 'first');
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content,created_at) SELECT gen_random_uuid()::text,$1,$2,$3,'n '||n, clock_timestamp() FROM generate_series(1,$4::int) n", [org, room, ada, many - 2]);
+  const between = (await q("SELECT id FROM messages WHERE space_id=$1 AND content LIKE 'n %' ORDER BY created_at, id", [room])).rows.map((row) => row.id as string);
+  const last = await tell(ada, 'last');
+  for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(many)(last));
+  return { first, between, last };
+}
+
 before(async () => {
   if (skip) return;
   pool = new pg.Pool({ connectionString: url, max: 6 });
@@ -206,8 +235,15 @@ test('200 messages to 25 people: no row is added for whoever has the entry', { s
   t.diagnostic(`alert job: ${((performance.now() - started) / ids.length).toFixed(1)} ms a message`);
   assert.deepEqual(await counts(), before);
   assert.deepEqual(await shows(ben), shape(200)(ids.at(-1)!));
-  await read(ben);
-  await read(cara);
+  emitted.length = 0;
+  assert.equal((await followUps()).length, 199);
+  assert.deepEqual(await counts(), before);
+  assert.deepEqual(await shows(ben), shape(200)(ids.at(-1)!));
+  assert.deepEqual(heard('attention:new', ben).map((item) => item.event_count), [200], 'only the last one still is what the entry shows');
+  assert.equal((await deliveries()).length, 200, 'each message has its browser alert');
+  for (const user of everyone) await read(user);
+  for (const user of everyone.slice(1)) assert.equal((await entry(user)).state, 'resolved');
+  assert.equal((await q('SELECT count(*)::int AS n FROM notifications WHERE org_id=$1 AND NOT is_read', [org])).rows[0].n, 0);
   const { events } = await counts();
   await tell(ada, 'again');
   await read(ben);
@@ -415,6 +451,190 @@ test('the newest message deleted: the newest one still unread shows, or the entr
   assert.equal((await notice(ben))[0].is_read, true);
 });
 
+test('above 100, a deleted message takes one from the number of whoever counted it, without counting', { skip }, async () => {
+  const before = await tell(ada, 'before');
+  for (const user of [ben, cara]) await read(user);
+  // Ada has no entry: hers would be a short one, which is counted anew.
+  await q('UPDATE space_members SET is_muted=true WHERE space_id=$1 AND user_id=$2', [room, ada]);
+  const { between, last } = await longEntry(130);
+  const own = await post(cara, 'from Cara');
+  const all = await post(ada, '@all look');
+  await settle();
+  const end = await tell(ada, 'end');
+  assert.deepEqual([(await entry(ben)).event_count, (await entry(cara)).event_count], [132, 131]);
+  const gone = async (user: string, id: string, numbers: [number, number]) => {
+    assert.deepEqual(counting(await asking(() => call(user, 'DELETE', `/api/messages/${id}`))), []);
+    assert.deepEqual([await shows(ben), await shows(cara)], [shape(numbers[0])(end), shape(numbers[1])(end)]);
+  };
+  await gone(ada, between[5]!, [131, 130]);
+  await gone(cara, own, [130, 130]);
+  await gone(ada, all, [130, 130]);
+  await gone(ada, before, [130, 130]);
+  await gone(ada, last, [129, 129]);
+  assert.deepEqual([await unread(ben), await unread(cara)], [129, 129]);
+  // Deleted twice at once, it is taken once.
+  await Promise.all([1, 2].map(() => app.request(`/api/messages/${between[6]}`, { method: 'DELETE', headers: { 'x-user': ada } })));
+  assert.deepEqual(await shows(ben), shape(128)(end));
+  // One already read is not counted: read up to an earlier message counts anew, whatever the number.
+  await read(ben, between[19]);
+  assert.deepEqual(await shows(ben), shape(await unread(ben))(end));
+  const left = (await entry(ben)).event_count;
+  assert.ok(left > 100);
+  await call(ada, 'DELETE', `/api/messages/${between[10]}`);
+  assert.deepEqual(await shows(ben), shape(left)(end));
+  assert.deepEqual(await shows(cara), shape(127)(end));
+});
+
+test('above 100, the newest message deleted: the one before shows, one less, without counting', { skip }, async () => {
+  const { between, last } = await longEntry(120);
+  emitted.length = 0;
+  assert.deepEqual(counting(await asking(() => call(ada, 'DELETE', `/api/messages/${last}`))), []);
+  for (const user of [ben, cara]) {
+    assert.deepEqual(await shows(user), shape(119)(between.at(-1)!));
+    assert.equal(await unread(user), 119);
+    assert.deepEqual([(await notice(user))[0].body, (await notice(user))[0].metadata.message_id], ['n 118', between.at(-1)]);
+    assert.deepEqual(heard('attention:updated', user).map((item) => [item.body, item.event_count]), [['n 118', 119]]);
+  }
+});
+
+test('"Own this" and "Later" count one less for a deleted message, never below one', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  const two = await tell(ada, 'two');
+  const three = await tell(ada, 'three');
+  await call(ben, 'POST', `/api/attention/${(await entry(ben)).id}/acknowledge`, {});
+  await call(cara, 'POST', `/api/attention/${(await entry(cara)).id}/snooze`, { until: new Date(Date.now() + 3_600_000).toISOString() });
+  await read(cara, one);
+  await call(ada, 'DELETE', `/api/messages/${one}`);
+  assert.deepEqual([await shows(ben), await shows(cara)], [shape(2, 'acknowledged')(three), shape(3, 'snoozed')(three)], 'Cara had read it');
+  await call(ada, 'DELETE', `/api/messages/${two}`);
+  assert.deepEqual([await shows(ben), await shows(cara)], [shape(1, 'acknowledged')(three), shape(2, 'snoozed')(three)]);
+  await q('UPDATE attention_items SET event_count=1 WHERE user_id=$1', [cara]);
+  const four = await tell(cara, 'four');
+  await q("UPDATE attention_items SET state='acknowledged', event_count=1 WHERE user_id=$1", [ben]);
+  await call(ada, 'DELETE', `/api/messages/${three}`);
+  assert.deepEqual(await shows(ben), shape(1, 'acknowledged')(four));
+});
+
+test('above 100, a late message is counted once, without counting the others', { skip }, async () => {
+  const late = await post(ada, 'late');
+  await q("UPDATE job_queue SET run_at=now()+interval '1 hour' WHERE data->>'messageId'=$1", [late]);
+  const { first, last } = await longEntry(120);
+  // Before the first one the entry counts.
+  assert.deepEqual(counting(await asking(() => runAlerts(late))), []);
+  assert.deepEqual(await shows(ben), shape(121)(last));
+  assert.equal((await entry(ben)).metadata.room_since, late);
+  assert.ok(first);
+
+  // Counted with the one after it, before its own job ran.
+  const early = await post(ada, 'early');
+  await q("UPDATE job_queue SET run_at=now()+interval '1 hour' WHERE data->>'messageId'=$1", [early]);
+  const next = await tell(ada, 'next');
+  assert.deepEqual(await shows(ben), shape(123)(next));
+  assert.deepEqual(counting(await asking(() => runAlerts(early))), []);
+  assert.deepEqual(await shows(ben), shape(123)(next));
+  assert.equal(await unread(ben), 123);
+
+  // Saved only after the later one was on the entry.
+  const saved = randomUUID();
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content,created_at) SELECT $1,org_id,space_id,user_id,'slow',created_at - interval '1 microsecond' FROM messages WHERE id=$2", [saved, next]);
+  const { sendMessageAlerts } = await import('../src/lib/message-alerts.js');
+  await sendMessageAlerts({ orgId: org, spaceId: room, messageId: saved, mentionedUserIds: [], nativeRecipientIds: [] });
+  for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(124)(next));
+  assert.equal(await unread(ben), 124);
+  assert.equal(heard('notification:new', ben).filter((row) => row.metadata.message_id === saved).length, 1);
+});
+
+test('the next message counts nothing for whoever is shown the one before it', { skip }, async () => {
+  await tell(ada, 'one');
+  await tell(ada, 'two');
+  const three = await post(ada, 'three');
+  assert.deepEqual(counting(await asking(() => runAlerts(three))), []);
+  assert.deepEqual(await shows(ben), shape(3)(three));
+  // Ben's own message lies between: his entry looks, and counts it not.
+  await tell(ben, 'mine');
+  const four = await tell(ada, 'four');
+  assert.deepEqual([await shows(ben), await shows(cara)], [shape(4)(four), shape(5)(four)]);
+});
+
+test('a message shown because a newer one was deleted still tells and alerts once when its own job runs', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  const [two, three] = [await post(ada, 'two'), await post(ada, 'three')];
+  await runAlerts(three);
+  await followUps();
+  await call(ada, 'DELETE', `/api/messages/${three}`);
+  assert.deepEqual(await shows(ben), shape(2)(two));
+  await call(cara, 'POST', `/api/attention/${(await entry(cara)).id}/resolve`, {});
+  await sendAlerts();
+  emitted.length = pushes.length = 0;
+  await runAlerts(two);
+  await followUps();
+  await runAlerts(two, true);
+  await followUps();
+  for (const user of [ben, cara]) assert.deepEqual(heard('notification:new', user).map((row) => row.body), ['two']);
+  assert.deepEqual(await shows(ben), shape(2)(two));
+  assert.equal((await entry(cara)).state, 'resolved');
+  await sendAlerts();
+  assert.deepEqual(pushes.map((push) => push.body), ['two']);
+  const four = await tell(ada, 'four');
+  assert.deepEqual(await shows(ben), shape(3)(four));
+  assert.ok(one);
+});
+
+test('the follow-up of a message its only reader has read already shows and alerts nothing', { skip }, async () => {
+  const one = await post(ada, 'one', direct);
+  await read(ben, undefined, direct);
+  await runAlerts(one);
+  const [job] = await followUps();
+  assert.deepEqual([job.data.roomMessage.versions, job.data.notificationIds], [{}, []]);
+  assert.deepEqual(await entries(ben, direct), []);
+  assert.deepEqual([heard('notification:new', ben).length, heard('attention:new', ben).length, (await deliveries()).length], [1, 0, 0]);
+});
+
+test('a newer message on the notice is not marked read with the one before it', { skip }, async () => {
+  await tell(ada, 'one');
+  const [first] = heard('notification:new', ben);
+  let newer = false;
+  await asking(() => call(ben, 'PATCH', `/api/notifications/${encodeURIComponent(first.id)}/read`, undefined, 404), (text) => {
+    if (newer || !text.startsWith('update "notifications"')) return undefined;
+    newer = true;
+    return tell(ada, 'two');
+  });
+  assert.ok(newer);
+  assert.deepEqual([(await notice(ben))[0].body, (await notice(ben))[0].is_read], ['two', false]);
+});
+
+test('an edit holds the people first, once, then their entries, then their notices', { skip }, async () => {
+  const one = await tell(ada, `<@${cara}|Cara> one`);
+  const asked = await asking(() => call(ada, 'PATCH', `/api/messages/${one}`, { content: `<@${cara}|Cara> two` }));
+  const at = (words: RegExp) => asked.flatMap((text, index) => words.test(text) ? [index] : []);
+  const [people, items, notices] = [at(/from "users".*for no key update/), at(/^update "attention_items"/), at(/^update "notifications"/)];
+  assert.equal(people.length, 1);
+  assert.match(asked[people[0]!]!, /order by "users"."id"/);
+  assert.ok(items.length > 0 && notices.length > 0);
+  assert.ok(people[0]! < Math.min(...items) && Math.max(...items) < Math.min(...notices), asked.join('\n'));
+  assert.equal((await entry(ben)).body, '@Cara two');
+  assert.deepEqual((await q("SELECT ai.body, n.body AS notice FROM attention_items ai JOIN notifications n ON 'notification:'||n.id=ai.source_event_id WHERE ai.user_id=$1 AND ai.dedupe_key=$2", [cara, `mention:${one}`])).rows,
+    [{ body: '@Cara two', notice: '@Cara two' }]);
+});
+
+test('an edit reaches someone whose entry comes to show the message while it waits for them', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await tell(ada, 'two');
+  const holder = await pool.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE', [ben]);
+    const edited = call(ada, 'PATCH', `/api/messages/${one}`, { content: 'one, corrected' });
+    await Promise.race([edited, new Promise((resolve) => setTimeout(resolve, 400))]);
+    await holder.query("UPDATE attention_items SET source_id=$2, body='one' WHERE user_id=$1", [ben, one]);
+    await holder.query("UPDATE notifications SET body='one', metadata=metadata||jsonb_build_object('message_id',$2::text) WHERE user_id=$1", [ben, one]);
+    await holder.query('COMMIT');
+    await edited;
+  } finally { holder.release(); }
+  assert.deepEqual([(await entry(ben)).body, (await notice(ben))[0].body], ['one, corrected', 'one, corrected']);
+  assert.equal((await entry(cara)).body, 'two');
+});
+
 test('an edit reaches the entry that shows the message, and tells nobody again', { skip }, async () => {
   const one = await tell(ada, 'one');
   const two = await tell(ada, 'two');
@@ -577,6 +797,17 @@ test('entries from before the update show until the room is read, then close in 
   assert.equal((await q("SELECT count(*)::int AS n FROM attention_items WHERE user_id=$1 AND state='open_unseen'", [cara])).rows[0].n, 4, 'nobody else\'s');
   await call(ben, 'GET', '/api/attention');
   assert.deepEqual(await states(), { acknowledged: 1, resolved: 249 });
+});
+
+test('with many earlier entries of one room, a read of another still asks one query', { skip }, async () => {
+  await q("INSERT INTO messages(id,org_id,space_id,user_id,content,created_at) SELECT gen_random_uuid()::text,$1,$2,$3,'old', now()-interval '1 hour'+n*interval '1 second' FROM generate_series(1,150) n", [org, room, ada]);
+  await earlierEntries(ben, (await q('SELECT id FROM messages WHERE space_id=$1', [room])).rows.map((row) => row.id));
+  const { roomRead } = await import('../src/lib/room-notices.js');
+  await q('UPDATE space_members SET last_read_at=now() WHERE user_id=$1', [ben]);
+  assert.equal((await asking(() => roomRead({ orgId: org, userId: ben, spaceId: direct }))).length, 1);
+  const asked = await asking(() => roomRead({ orgId: org, userId: ben, spaceId: room }));
+  assert.deepEqual(asked.filter((text) => /^SELECT ai\.id.*ORDER BY/i.test(text)), [], 'a page is taken without sorting them');
+  assert.equal((await q("SELECT count(*)::int AS n FROM attention_items WHERE user_id=$1 AND state='resolved'", [ben])).rows[0].n, 150);
 });
 
 test('what the previous version does with a notice of a room leaves its entry as it is', { skip }, async () => {
