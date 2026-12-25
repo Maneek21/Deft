@@ -186,16 +186,14 @@ final class JourneyTests: XCTestCase {
         openPage("/dashboard")
         findOnPage("Nothing due today.") // Whoever leaves while it loads comes back to a page that asks to try again.
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        tap(app.webViews.buttons["Test other site"]) { browser.state == .runningForeground }
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
+        tap(app.webViews.buttons["Test other site"], opens: browser)
         find(text(browser, "Another site"), 60)
         Thread.sleep(forTimeInterval: 3)
         picture("12-another-site")
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
         // From a frame it takes the person's own tap.
-        tap(app.webViews.links["Test frame link"]) { browser.state == .runningForeground }
-        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue)")
+        tap(app.webViews.links["Test frame link"], opens: browser)
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
     }
@@ -629,11 +627,22 @@ final class JourneyTests: XCTestCase {
                 if done() { return }
                 Thread.sleep(forTimeInterval: 0.5)
             }
-            // What was tapped is gone, or another app is in front: it did do something, and the step checks what.
-            guard attempt < 3, app.state == .runningForeground, element.exists, element.isHittable else { return }
+            // What was tapped is gone: it did do something, and the step checks what.
+            guard attempt < 3, element.exists, element.isHittable else { return }
             print("Nothing came of the tap on \(element)")
             element.tap()
         }
+    }
+
+    /// The same for a tap that brings another app to the front. Until that is there only its own state is asked: Deft is in
+    /// the background by then, and an app there does not answer.
+    private func tap(_ element: XCUIElement, opens other: XCUIApplication, line: UInt = #line) {
+        find(element, 30, line: line).tap()
+        if other.wait(for: .runningForeground, timeout: 60) { return }
+        print("Nothing came of the tap on \(element)")
+        app.activate()
+        find(element, 30, line: line).tap()
+        XCTAssertTrue(other.wait(for: .runningForeground, timeout: 60), "\(other) did not come to the front: \(other.state.rawValue)", line: line)
     }
 
     private func connect(_ address: String) {
