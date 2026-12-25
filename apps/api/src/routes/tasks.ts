@@ -1544,21 +1544,24 @@ taskRoutes.post('/:id/comments', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    const comment = await db.transaction(async tx => {
-      const [inserted] = await tx.insert(taskComments).values({
-        org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
-      }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-        { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
-      return inserted;
-    });
-
-    // Create activity log entry
-    await db.insert(taskActivity).values({
-      org_id: user.org_id,
-      task_id: taskId,
-      user_id: user.id,
-      action: 'commented',
+    const { value: comment, replayed } = await nativeCreate({
+      orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
+      key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
+      replay: async (tx, id) => (await tx.select().from(taskComments).where(and(eq(taskComments.id, id), eq(taskComments.org_id, user.org_id), eq(taskComments.task_id, taskId), eq(taskComments.user_id, user.id), eq(taskComments.is_deleted, false))).limit(1))[0],
+      create: async (tx) => {
+        const [inserted] = await tx.insert(taskComments).values({
+          org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
+        }).returning();
+        await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+          { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
+        await tx.insert(taskActivity).values({
+          org_id: user.org_id,
+          task_id: taskId,
+          user_id: user.id,
+          action: 'commented',
+        });
+        return inserted!;
+      },
     });
 
     // Get user info for response
@@ -1567,6 +1570,22 @@ taskRoutes.post('/:id/comments', async (c) => {
       avatar_url: users.avatar_url,
       kind: users.kind,
     }).from(users).where(eq(users.id, user.id)).limit(1);
+
+    const answer = {
+      ...comment,
+      user_name: userData?.name ?? null,
+      user_avatar: userData?.avatar_url ?? null,
+      user_kind: userData?.kind ?? null,
+    };
+    // Sent again because its first answer was lost: everyone has been told of it already.
+    if (replayed) {
+      const agentUserIds = await extractMentionedAgentUserIds({
+        orgId: user.org_id, content: parsed.data.content, actorUserId: user.id,
+        extraUserIds: await resolveMentions(parsed.data.content, user.org_id, user.id),
+      });
+      const accessNotice = await mentionNotice(user.org_id, user.id, agentUserIds, parsed.data.content);
+      return c.json({ ...answer, ...(accessNotice ? { agent_access_notice: accessNotice } : {}) }, 201);
+    }
 
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
@@ -1625,7 +1644,7 @@ taskRoutes.post('/:id/comments', async (c) => {
     const mentionDispatch = await publishTaskCommentMentionsForEmployees({
       orgId: user.org_id,
       task,
-      commentId: comment!.id,
+      commentId: comment.id,
       content: parsed.data.content,
       mentionedUserIds: mentionedAgentUserIds,
       actorUserId: user.id,
@@ -1641,12 +1660,12 @@ taskRoutes.post('/:id/comments', async (c) => {
       task,
       actorUserId: user.id,
       kind: 'task.commented',
-      idempotencyKey: `comment:${comment!.id}`,
+      idempotencyKey: `comment:${comment.id}`,
       projectPrefix: commentProjectPrefix,
       skipEmployeeIds: mentionDispatch.publishedEmployeeIds,
       skipUserIds: mentionDispatch.publishedUserIds,
       payload: {
-        comment_id: comment!.id,
+        comment_id: comment.id,
         commenter_id: user.id,
         commenter_name: userData?.name ?? null,
         content: parsed.data.content,
@@ -1656,14 +1675,12 @@ taskRoutes.post('/:id/comments', async (c) => {
     // Only the person who wrote it reads this.
     const accessNotice = await mentionNotice(user.org_id, user.id, mentionedAgentUserIds, parsed.data.content);
     return c.json({
-      ...comment,
-      user_name: userData?.name ?? null,
-      user_avatar: userData?.avatar_url ?? null,
-      user_kind: userData?.kind ?? null,
+      ...answer,
       ...(accessNotice ? { agent_access_notice: accessNotice } : {}),
     }, 201);
   } catch (err) {
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
+    if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to create task comment:');
     return c.json({ error: 'Failed to create comment', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -2430,7 +2447,7 @@ taskRoutes.patch('/:id', async (c) => {
       if (parsed.data.assignee_id !== undefined && keepsAssignee) {
         return c.json(await withoutHiddenParent(existingTask, user.org_id, user.id));
       }
-      return c.json({ error: 'No fields to update', code: 'VALIDATION_ERROR' }, 400);
+      return c.json({ error: 'No fields to update', code: 'NO_CHANGE' }, 400);
     }
 
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
