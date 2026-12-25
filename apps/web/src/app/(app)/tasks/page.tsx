@@ -77,6 +77,7 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { onTaskSaved, savedParts, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -1125,6 +1126,15 @@ export default function TasksPage() {
     // As it is now: the answer may come after another task was opened, or this one closed.
     setSelectedTask((open) => (open?.id === updatedTask.id ? { ...open, ...updatedTask } : open));
   };
+  // What an open task saved, also one that is closed by now.
+  const showSave = (save: TaskSave) => {
+    marks.changed(save.id);
+    setTasks((prev) => prev.map((t) => (t.id === save.id ? { ...t, ...listRow(savedParts(t.labels, save)) } : t)));
+    setSelectedTask((open) => (open?.id === save.id ? { ...open, ...savedParts(open.labels, save) } : open));
+  };
+  const showSaveRef = useRef(showSave);
+  showSaveRef.current = showSave;
+  useEffect(() => onTaskSaved((save) => showSaveRef.current(save)), []);
 
   // Fix 1: sync filter changes to URL
   const handleFiltersChange = useCallback((next: Filters) => {
@@ -1236,16 +1246,20 @@ export default function TasksPage() {
     toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
   };
 
+  /** Tasks whose question before deleting is on its way. */
+  const asking = useRef(new Set<string>());
+  /** Tasks whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDeleteTask = async (taskId: string) => {
+    if (asking.current.has(taskId) || deleting.current.has(taskId)) return;
+    asking.current.add(taskId);
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
     // Read now: someone may have added one since the list was read.
     const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
-    if (deleting.current.has(taskId)) return;
+    asking.current.delete(taskId);
     setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
-  /** Tasks whose delete is on its way or done: a second one would only be refused. */
-  const deleting = useRef(new Set<string>());
   const runPendingDelete = async () => {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;

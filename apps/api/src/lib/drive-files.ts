@@ -28,7 +28,7 @@
 // Audit: every write records its audit_log row in its own transaction, so
 // it never commits without one. Downloads are logged by the route.
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, notExists, sql, type SQL } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers, users } from '@deft/db/schema';
@@ -398,7 +398,11 @@ export async function unstarDriveFile(actor: DriveActor, fileId: string): Promis
     eq(driveFileFavorites.drive_file_id, fileId)));
 }
 
-/** A drive's trash: files deleted in the last DRIVE_FILE_TRASH_DAYS, newest first; null unless the caller can edit the drive. */
+/**
+ * A drive's trash: files deleted in the last DRIVE_FILE_TRASH_DAYS, newest
+ * first; null unless the caller can edit the drive. One deleted together
+ * with its folder is in the folder's row (lib/documents.ts driveFolderTrash).
+ */
 export async function listDriveFileTrash(reader: Reader, actor: DriveActor, driveId: string) {
   const access = await driveAccess(reader, actor, driveId);
   if (!access || !roleAtLeast(access.role, 'edit')) return null;
@@ -408,7 +412,10 @@ export async function listDriveFileTrash(reader: Reader, actor: DriveActor, driv
   }).from(driveFiles)
     .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
     .where(and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.drive_id, access.drive.id), eq(driveFiles.is_deleted, true),
-      gte(driveFiles.deleted_at, trashCutoff())))
+      gte(driveFiles.deleted_at, trashCutoff()),
+      notExists(reader.select({ id: docFolders.id }).from(docFolders).where(and(
+        eq(docFolders.org_id, actor.org_id), eq(docFolders.id, driveFiles.folder_id), eq(docFolders.is_deleted, true), eq(docFolders.deleted_at, driveFiles.deleted_at),
+      )))))
     .orderBy(desc(driveFiles.deleted_at), asc(driveFiles.id));
   return { rows, canDeleteForever: roleAtLeast(access.role, 'full') };
 }
@@ -745,11 +752,21 @@ async function deleteDriveFileRowsInTx(tx: Tx, orgId: string, fileId: string): P
   return versions.map((row) => row.storage_key);
 }
 
+/**
+ * Deletes the stored bytes of `key` unless a `files` row names them: a write
+ * can commit and still be answered as failed, and then its row needs them.
+ * Throws, with the bytes kept, when that can't be read.
+ */
+export async function discardUnrecordedFile(orgId: string, key: string): Promise<void> {
+  const [recorded] = await db.select({ id: files.id }).from(files).where(and(eq(files.org_id, orgId), eq(files.storage_key, key))).limit(1);
+  if (!recorded) await localFileStore.delete(key);
+}
+
 /** Deletes stored bytes after the rows are gone; a failure leaves an orphan an operator can clean, never a row without bytes. */
-async function deleteStoredBytes(keys: string[]): Promise<number> {
+async function deleteStoredBytes(orgId: string, keys: string[]): Promise<number> {
   let failed = 0;
   for (const key of keys) {
-    try { await localFileStore.delete(key); } catch { failed += 1; }
+    try { await discardUnrecordedFile(orgId, key); } catch { failed += 1; }
   }
   if (failed > 0) console.warn(`[drive-files] ${logNumber(failed)} stored file(s) need cleanup retry`);
   return failed;
@@ -763,7 +780,7 @@ export async function deleteDriveFileForever(actor: DriveActor, fileId: string):
     await audit(tx, actor, 'drive_file.delete', file.id, { drive_id: file.drive_id, name: file.name, versions: removed.length });
     return removed;
   });
-  await deleteStoredBytes(keys);
+  await deleteStoredBytes(actor.org_id, keys);
 }
 
 /** Due for the retention sweep: in a trash longer than DRIVE_FILE_TRASH_DAYS, or in a drive deleted that long ago. */
@@ -800,7 +817,7 @@ export async function purgeExpiredDriveFileTrash(limit = 200): Promise<number> {
         });
         return removed;
       });
-      if (keys) { purged += 1; await deleteStoredBytes(keys); }
+      if (keys) { purged += 1; await deleteStoredBytes(item.org_id, keys); }
     } catch {
       console.warn('[drive-files] a trash purge failed; it is retried on the next sweep');
     }

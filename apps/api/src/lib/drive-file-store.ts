@@ -178,8 +178,8 @@ export type StreamedSizeLimit = {
  * more is refused as soon as it arrives, fewer at the end. It answers once
  * the bytes and the file's entry in the folder are on disk. On any failure
  * nothing is left under `key`.
- * The caller removes the stored file (discardDriveFile) when the database
- * write that records it fails.
+ * The caller removes the stored file when it is not recorded in the
+ * database (discardUnrecordedFile, lib/drive-files.ts).
  */
 export async function writeDriveFileStream(
   key: string, body: ReadableStream<Uint8Array>, expected: number | StreamedSizeLimit, signal?: AbortSignal,
@@ -248,7 +248,7 @@ export async function writeDriveFileStream(
   }
 }
 
-/** Removes a stored drive file whose database write failed. */
+/** Removes stored bytes that no database write has tried to record; after one has, discardUnrecordedFile (lib/drive-files.ts). */
 export async function discardDriveFile(key: string): Promise<void> {
   await unlink(pathFor(key)).catch(() => undefined);
 }
@@ -295,6 +295,13 @@ export const DELIVERY_STALL_MS = 60_000;
 /** No download runs longer than this (50 MiB at about 0.25 Mbit/s). */
 export const MAX_DELIVERY_MS = 30 * 60_000;
 
+/** Why a download was ended early, for the server's log: one line. Where in the code it happened says nothing here. */
+function endedEarly(why: string): Error {
+  const error = new Error(why);
+  error.stack = `${error.name}: ${why}`;
+  return error;
+}
+
 /**
  * `source` as a response body that calls `release` exactly once, whichever
  * comes first: every byte delivered, the client cancelling, a read failing,
@@ -313,7 +320,7 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   let stall: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let out: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const onAbort = () => fail(new Error('The client went away'));
+  const onAbort = () => fail(endedEarly('The client went away'));
   const finish = () => {
     if (finished) return;
     finished = true;
@@ -331,13 +338,13 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   };
   const arm = () => {
     clearTimeout(stall);
-    stall = setTimeout(() => fail(new Error('The download stopped being read')), limits.stallMs);
+    stall = setTimeout(() => fail(endedEarly('The download stopped being read')), limits.stallMs);
     stall.unref?.();
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
       out = controller;
-      deadline = setTimeout(() => fail(new Error('The download took too long')), limits.maxMs);
+      deadline = setTimeout(() => fail(endedEarly('The download took too long')), limits.maxMs);
       deadline.unref?.();
       arm();
       if (options.signal?.aborted) onAbort();

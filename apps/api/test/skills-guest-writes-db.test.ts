@@ -1,6 +1,7 @@
 /**
  * Organisation skills are written by the workspace's people, never its
- * guests: a guest cannot create, edit or delete one. Owners, admins and
+ * guests: a guest cannot create, edit or delete one, and reads only those of
+ * the agents in their rooms (guest-skills-emoji-db.test.ts). Owners, admins and
  * members keep the access they had (the docs set no narrower rule).
  */
 import { after, before, test } from 'node:test';
@@ -88,4 +89,31 @@ test('a guest cannot edit or delete an organisation skill', async () => {
 
   const memberEdit = await call(MEMBER_ID, 'PATCH', `/${skill.id}`, { description: 'after' });
   assert.equal(memberEdit.status, 200);
+});
+
+test('a guest reads the bundled skills, never the text of an organisation skill that no agent in their rooms has', async () => {
+  const bundledId = randomUUID();
+  const bundledSlug = `bundled-${bundledId.slice(0, 8)}`;
+  await db.execute(sql`INSERT INTO skills (id, org_id, slug, name, source) VALUES (${bundledId}, NULL, ${bundledSlug}, 'Bundled skill', 'bundled')`);
+  try {
+    const created = await call(MEMBER_ID, 'POST', '', { name: 'Team skill', slug: 'team-skill', description: 'how the team works' });
+    assert.equal(created.status, 201);
+    const { id } = await created.json() as { id: string };
+
+    for (const path of [`/${id}`, '/team-skill', `/${id}/stats`, '/team-skill/stats']) {
+      const guest = await call(GUEST_ID, 'GET', path);
+      assert.equal(guest.status, 404, path);
+      assert.doesNotMatch(await guest.text(), /how the team works/);
+      assert.equal((await call(MEMBER_ID, 'GET', path)).status, 200, path);
+    }
+    const slugs = async (user: string, query = '') => (await (await call(user, 'GET', query)).json() as Array<{ slug: string }>).map((skill) => skill.slug);
+    const forGuest = await slugs(GUEST_ID);
+    assert.ok(forGuest.includes(bundledSlug));
+    assert.ok(!forGuest.includes('team-skill'));
+    assert.deepEqual(await slugs(GUEST_ID, '?source=org'), []);
+    assert.ok((await slugs(MEMBER_ID)).includes('team-skill'));
+    assert.equal((await call(GUEST_ID, 'GET', `/${bundledSlug}`)).status, 200);
+  } finally {
+    await db.execute(sql`DELETE FROM skills WHERE id = ${bundledId}`);
+  }
 });

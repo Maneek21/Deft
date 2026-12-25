@@ -9,7 +9,7 @@ import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.
 import { db } from '../lib/db.js';
 import { avatarInRows, withAvatars } from '../lib/avatar-address.js';
 import { reviewableApprovalCountsByEmployee } from '../lib/pending-approval-audience.js';
-import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
+import { nativeCreate, nativeCreateKey, nativeCreateRequestHash, NativeCreateError } from '../lib/native-create.js';
 import { accessHints, agentAccessLine, agentAccessNotice, mentionNotice, personalAgentLine, taskDispatchNotice, type TaskDispatchNotice } from '../lib/agent-access-hint.js';
 import { PERSONAL_AGENT_REFUSAL } from '../lib/agent-management.js';
 import { projects, tasks, taskComments, taskActivity, taskLabels, labels, users, messages, taskRelationships, files, taskAttachments, savedViews, taskWatchers, taskAssignees, taskReactions, wikiPages, wikiCitations, orgMembers, agentEmployees, agentActions, agentChannelDeliveryAttempts, agentChannelEvents, agentCooperativeLog, spaces } from '@deft/db/schema';
@@ -283,6 +283,9 @@ async function resolveMentions(content: string | null | undefined, orgId: string
   return plainMentionIds(plain, members).filter((id) => id !== authorId);
 }
 
+/** One id for one notice of a comment, so that a comment sent again adds only the notices that are not there yet. */
+const commentNoticeId = (commentId: string, whom: string) => nativeCreateRequestHash(['task_comment_notice', commentId, whom]);
+
 /**
  * Task 6.4 — create `mention` notifications for each resolved user + emit the
  * socket event so their notification panel updates live. Silently no-ops when
@@ -297,8 +300,10 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
+  /** The comment that is told about: each person is told of it once. */
+  commentId?: string;
 }): Promise<string[]> {
-  const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
+  const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface, commentId } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
   if (mentionedIds.length === 0) return [];
 
@@ -314,6 +319,7 @@ async function dispatchMentionNotifications(params: {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId), visibleTaskSql(userId))).limit(1);
       if (!seen) continue;
       const notification = await createNotificationIfAllowed({
+        ...(commentId ? { id: commentNoticeId(commentId, `mention:${userId}`) } : {}),
         org_id: orgId,
         user_id: userId,
         type: 'mention',
@@ -321,7 +327,7 @@ async function dispatchMentionNotifications(params: {
         body: snippet,
         link,
         metadata: { task_id: taskId, surface },
-      }, { channel: 'tasks', isMention: true });
+      }, { channel: 'tasks', isMention: true, onConflictDoNothing: true });
       if (notification) {
         await emitVisibleNotification(notification);
       }
@@ -571,7 +577,7 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
   const { gone, kept } = await db.transaction(async (tx) => {
     const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
-      .returning({ id: tasks.id });
+      .returning({ id: tasks.id, project_id: tasks.project_id });
     const subtasks = await tx.update(tasks).set({ parent_task_id: null, updated_at: new Date() })
       .where(and(inArray(tasks.parent_task_id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
       .returning({ id: tasks.id });
@@ -579,9 +585,9 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     if (activity.length > 0) {
       await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
     }
-    return { gone: deleted.map(({ id }) => id), kept: subtasks.map(({ id }) => id) };
+    return { gone: deleted, kept: subtasks.map(({ id }) => id) };
   });
-  for (const id of gone) emitOrgTaskEvent(orgId, 'task:deleted', { id });
+  for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
 }
 
@@ -1569,7 +1575,7 @@ taskRoutes.post('/:id/comments', async (c) => {
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), visibleTaskSql(user.id))).limit(1);
       if (!open) throw new NativeCreateError('Task not found', 'NOT_FOUND', 404);
     };
-    const { value: comment, replayed } = await nativeCreate({
+    const { value: comment } = await nativeCreate({
       orgId: user.org_id, userId: user.id, operation: `task_comment:${taskId}`,
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => {
@@ -1607,15 +1613,8 @@ taskRoutes.post('/:id/comments', async (c) => {
       user_avatar: userData?.avatar_url ?? null,
       user_kind: userData?.kind ?? null,
     };
-    // Sent again because its first answer was lost: everyone has been told of it already.
-    if (replayed) {
-      const agentUserIds = await extractMentionedAgentUserIds({
-        orgId: user.org_id, content: parsed.data.content, actorUserId: user.id,
-        extraUserIds: await resolveMentions(parsed.data.content, user.org_id, user.id),
-      });
-      const accessNotice = await mentionNotice(user.org_id, user.id, agentUserIds, parsed.data.content);
-      return c.json({ ...answer, ...(accessNotice ? { agent_access_notice: accessNotice } : {}) }, 201);
-    }
+    // Also when it is sent again because its first answer was lost: the server may have stopped before it told everyone.
+    // Each notice below is written once for this comment, so nobody is told twice.
 
     // Notify task assignee about the comment (if not the commenter) and
     // dispatch `mention` notifications for any @-mentions in the body.
@@ -1635,6 +1634,7 @@ taskRoutes.post('/:id/comments', async (c) => {
 
       if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
         const notification = await createNotificationIfAllowed({
+          id: commentNoticeId(comment.id, 'assignee'),
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,
           type: 'task_updated',
@@ -1642,7 +1642,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           body: storedMessagePreview(parsed.data.content) || null,
           link: `/tasks?task=${taskId_str}`,
           metadata: { task_id: taskId },
-        }, { channel: 'tasks' });
+        }, { channel: 'tasks', onConflictDoNothing: true });
         if (notification) {
           await emitVisibleNotification(notification);
         }
@@ -1659,6 +1659,7 @@ taskRoutes.post('/:id/comments', async (c) => {
           taskPrefix: prefix,
           taskNumber: number,
           surface: 'comment',
+          commentId: comment.id,
         });
       }
     } catch (err) {

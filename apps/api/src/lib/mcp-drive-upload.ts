@@ -18,6 +18,7 @@ import {
   addDriveFileVersion,
   cleanDriveFileName,
   createDriveFile,
+  discardUnrecordedFile,
   driveFileProcessing,
   driveFileStorageKey,
   precheckNewVersion,
@@ -120,7 +121,8 @@ export type McpDriveUploadDeps = {
   driveFileProcessing: typeof driveFileProcessing;
   processAttachmentHead: typeof processAttachmentHead;
   writeDriveFileStream: typeof writeDriveFileStream;
-  discardDriveFile: typeof discardDriveFile;
+  /** With `orgId`, only bytes that no record of that workspace names. */
+  discardDriveFile: (key: string, orgId?: string) => Promise<void>;
   now: () => number;
   signingSecret: () => string;
   apiBaseUrl: () => string;
@@ -162,7 +164,7 @@ function defaultDeps(): McpDriveUploadDeps {
     driveFileProcessing,
     processAttachmentHead,
     writeDriveFileStream,
-    discardDriveFile,
+    discardDriveFile: (key, orgId) => (orgId === undefined ? discardDriveFile(key) : discardUnrecordedFile(orgId, key)),
     now: () => Date.now(),
     signingSecret: () => env.ENCRYPTION_KEY,
     apiBaseUrl: publicApiBase,
@@ -693,7 +695,7 @@ export function createMcpDriveUploadService(
       } catch (error) {
         ticket.stagedUpload = null;
         ticket.state = 'failed';
-        await deps.discardDriveFile(staged.storageKey).catch(() => undefined);
+        await deps.discardDriveFile(staged.storageKey, ticket.orgId).catch(() => undefined);
         throw error;
       }
     },

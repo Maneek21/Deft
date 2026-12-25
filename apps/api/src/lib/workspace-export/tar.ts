@@ -1,8 +1,9 @@
 import { constants, createReadStream, createWriteStream, type WriteStream } from 'node:fs';
-import { copyFile, link, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, link, open, readdir, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { finished } from 'node:stream/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { syncDirectory } from '../sync-directory.js';
 import { assertArchivePath } from './writer.js';
 
 /**
@@ -86,15 +87,17 @@ async function listFiles(root: string, prefix = ''): Promise<string[]> {
 
 /**
  * Writes `folder` into `tarPath` under the top-level directory `topName`.
- * The tar appears only when complete, and never replaces an existing file.
+ * The tar appears only when complete, and never replaces an existing file. This
+ * returns once the tar and its entry in the folder are on disk.
  */
 export async function packTar(folder: string, tarPath: string, topName: string, mtime = Math.floor(Date.now() / 1000)): Promise<void> {
   assertArchivePath(topName);
   if (topName.includes('/')) throw new Error(`Invalid archive path: ${JSON.stringify(topName)}`);
   // A staging name of this run's own, so a failure never removes another export's staging file.
   const partial = `${tarPath}.${randomUUID()}.partial`;
-  const out = createWriteStream(partial, { flags: 'wx' });
+  const out = createWriteStream(partial, { flags: 'wx', flush: true });
   let created = false;
+  let published = false;
   out.once('open', () => { created = true; });
   out.on('error', () => undefined);
   try {
@@ -116,16 +119,24 @@ export async function packTar(folder: string, tarPath: string, topName: string, 
     // Publish without ever replacing a file that appeared in the meantime.
     try {
       await link(partial, tarPath);
+      published = true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw error;
       await copyFile(partial, tarPath, constants.COPYFILE_EXCL);
+      published = true;
+      const copy = await open(tarPath, 'r+');
+      try { await copy.sync(); } finally { await copy.close(); }
     }
     await rm(partial, { force: true });
+    created = false;
+    await syncDirectory(dirname(tarPath));
   } catch (error) {
     out.destroy();
     await finished(out).catch(() => undefined);
-    if (created) await rm(partial, { force: true });
+    // What cannot be removed does not hide why it failed.
+    if (created) await rm(partial, { force: true }).catch(() => undefined);
+    if (published) await rm(tarPath, { force: true }).catch(() => undefined);
     throw error;
   }
 }

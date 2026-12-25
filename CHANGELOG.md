@@ -10,6 +10,31 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.5] — 2026-12-25 (prerelease)
+
+A small update for workspaces with guests: a Knowledge page keeps to the room it came from, and skills stay with your team. If you invite guests, install it.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **From 171.4, no database upgrade is needed.** From an older version, run `pnpm db:upgrade` before starting the new app, as the 171.4 notes describe.
+- **Going back:** 171.4 runs on the same database.
+
+### Knowledge
+
+- A decision saved from a discussion is added to an existing workspace page only when that page came from the same room, or from no room. Otherwise it gets a page of its own.
+- A guest reads a workspace page only when all its text comes from rooms they are in. A page that already holds text from another room no longer opens for them, nor do its earlier versions. Your team still sees every page.
+- Some other pages from earlier versions may close for guests too: those your own AI app updated, and those that got their room from a later update. The page's history does not say which room all their text came from. A closed page stays closed. To share it with guests again, make a new page in a room they are in.
+- A suggested change that has waited since an earlier version is refused when its page came from another room.
+- A page that leaves a room for the whole workspace now always keeps that room as the one it came from, also when it was made from a message in another room. Pages that left a room before this update stay as they are; if you invite guests, check which of those they can open.
+- Guests see which fields of a page changed and when, but not the suggestions people or agents wrote into its activity.
+- When your own AI app saves a workspace page by title, it updates a page of the same room, or of no room. To change any other page, it names that page's slug. A save that names one room and cites a message of another is refused; it gives one of them.
+- The activity list loads faster in workspaces with many pages.
+
+### Skills
+
+- Guests see Deft's built-in skills only, not the skills your team wrote.
+
 ## [0.3.0-preview.171.4] — 2026-12-25 (prerelease)
 
 A small update: you stay signed in when the connection drops, what people see follows their current access, and ending an agent's key ends it everywhere.

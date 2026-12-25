@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { sendTaskChange } from '@/lib/task-change';
+import { taskChangeSent, tellTaskSaved } from '@/lib/task-saves';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
@@ -17,7 +18,6 @@ type Label = {
 type Props = {
   taskId: string;
   appliedLabels: Label[];
-  onLabelsChange: (labels: Label[]) => void;
 };
 
 const PALETTE = ['#DC2626', '#F59E0B', '#10B981', '#3B82F6', '#8B5CF6', '#EC4899', '#14B8A6', '#6366F1'];
@@ -28,7 +28,7 @@ function colorFor(name: string): string {
   return PALETTE[Math.abs(h) % PALETTE.length];
 }
 
-export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
+export function LabelPicker({ taskId, appliedLabels }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [allLabels, setAllLabels] = useState<Label[]>([]);
@@ -62,18 +62,14 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   const exactExists = allLabels.some(l => l.name.toLowerCase() === trimmed.toLowerCase());
   const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
-  // As they are when an answer comes, or when "Try again" is pressed much later.
-  const shown = useRef({ taskId, appliedLabels, onLabelsChange });
-  shown.current = { taskId, appliedLabels, onLabelsChange };
-
   /** Adds or takes off one label. Answers why not, or null. A label that is so already is no refusal. */
   const change = async (label: Label, on: boolean): Promise<string | null> => {
     const path = `/api/tasks/${taskId}/labels`;
+    const sent = taskChangeSent();
     const answer = await sendTaskChange(() => (on ? api.post(path, { label_id: label.id }) : api.delete(`${path}/${label.id}`)));
     const already = !answer.ok && (on ? answer.code === 'CONFLICT' : answer.error === 'Label not attached to task');
     if (!answer.ok && !already) return answer.reason;
-    const now = shown.current;
-    if (now.taskId === taskId) now.onLabelsChange([...now.appliedLabels.filter(l => l.id !== label.id), ...(on ? [label] : [])]);
+    tellTaskSaved({ id: taskId, sent, label: { ...label, on } });
     return null;
   };
   const changeLabel = async (label: Label, on: boolean) => {
