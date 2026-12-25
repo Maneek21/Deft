@@ -94,3 +94,35 @@ test('a trip of three days is on each of them in Month and Week, and its window 
   assert.equal(await week.page.locator('[data-all-day="2026-03-11"]').getByRole('button', { name: 'Trip to Porto' }).count(), 1);
   await week.done();
 });
+
+const address = (page: any) => page.evaluate(() => window.location.search);
+const openView = async (page: any, name: string, search: string) => {
+  await page.getByRole('tab', { name, exact: true }).click();
+  await page.waitForFunction((wanted: string) => window.location.search === wanted, search).catch(async () => assert.equal(await address(page), search));
+};
+
+test('Week and Day open on the day that was looked at', async () => {
+  const february = await calendar('view=month&date=2026-02-01');
+  await openView(february.page, 'Week', '?view=week&date=2026-02-01');
+  await openView(february.page, 'Month', '?view=month&date=2026-02-01');
+  // The chosen day, from Month and from Week.
+  await february.page.locator('[role="tabpanel"] .cursor-pointer').filter({ hasText: /^17$/ }).click();
+  await openView(february.page, 'Week', '?view=week&date=2026-02-17');
+  await openView(february.page, 'Day', '?view=day&date=2026-02-17');
+  // Back through Month, the same day; Week and Day keep the day between them.
+  await openView(february.page, 'Month', '?view=month&date=2026-02-01');
+  await openView(february.page, 'Day', '?view=day&date=2026-02-17');
+  await february.page.getByRole('button', { name: 'Next calendar period' }).click();
+  await openView(february.page, 'Week', '?view=week&date=2026-02-18');
+  await february.page.getByRole('button', { name: 'Wed 18' }).click();
+  await openView(february.page, 'Day', '?view=day&date=2026-02-18');
+  await february.done();
+
+  const march = await calendar('view=month&date=2026-03-01');
+  await openView(march.page, 'Day', '?view=day&date=2026-03-20');
+  await openView(march.page, 'Month', '?view=month&date=2026-03-01');
+  // A day of the next month at the end of the grid.
+  await march.page.locator('[data-outside]').filter({ hasText: /^2$/ }).click();
+  await openView(march.page, 'Day', '?view=day&date=2026-04-02');
+  await march.done();
+});
