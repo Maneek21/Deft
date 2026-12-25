@@ -450,3 +450,43 @@ test('Ctrl or Command with Enter sends a comment once, Enter adds a line, and a 
     await browser.close();
   }
 });
+
+test('a version of a sheet that comes without its values shows TODAY() as the date in the workspace', async () => {
+  // A zone with another date than UTC, at any hour.
+  const zone = new Date().getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati';
+  const date = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1000, height: 800 } });
+    const sheet = {
+      meta: { formatVersion: 1, frozenRows: 0, frozenCols: 0 }, rows: ['r000001'], cols: ['c000001'],
+      colMeta: { c000001: { name: 'A', type: 'auto', width: 160 } }, cells: { 'r000001:c000001': '=TEXT(TODAY(),"YYYY-MM-DD")' },
+    };
+    const computed = { formatVersion: 1, computedAt: '2020-02-03T00:00:00Z', hasVolatile: false, values: {} };
+    const version = { id: 'v1', kind: 'named', name: 'Kept', title: null, created_by: null, agent_user_id: null, created_at: '2026-12-01T10:00:00Z', size_bytes: 10 };
+    await tab.route(`${ORIGIN}/api/**`, (route: any) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname.endsWith('/versions/v1')) return route.fulfill({ json: { version: { ...version, content_json: { format: 'sheet.v1', sheet } } } });
+      if (pathname.endsWith('/versions')) return route.fulfill({ json: { versions: [version], next_before: null } });
+      return route.fulfill({ json: { sheet: { snapshot: { ...sheet, cells: {} }, computed } } });
+    });
+    await show(tab, appHtml({ theme: 'light', css: await appStyles(['src/components/documents', 'src/components/sheets']) }));
+    await tab.addScriptTag({ content: await bundleOf(`
+import { createRoot } from 'react-dom/client';
+import { DocumentHistoryPanel } from './src/components/documents/document-history-panel';
+createRoot(document.getElementById('root')).render(<DocumentHistoryPanel documentId="d1" scope="s1" names={new Map()} isSpreadsheet timeZone=${JSON.stringify(zone)} />);`) });
+    const before = date();
+    await tab.getByRole('button', { name: 'View Kept' }).click();
+    await tab.getByText(before).first().waitFor({ timeout: 5000 }).catch(() => {});
+    const changes = await tab.getByRole('tabpanel').innerText();
+    await tab.getByRole('tab', { name: 'Full text' }).click();
+    const cell = tab.locator('[data-cell="0:0"]');
+    await cell.waitFor();
+    const shown = await cell.innerText();
+    if (before !== date()) return; // midnight came in between
+    assert.ok(changes.includes(before), changes);
+    assert.equal(shown.trim(), before);
+  } finally {
+    await browser.close();
+  }
+});

@@ -197,7 +197,8 @@ export function documentMarkdownQuery(ctx: ExportContext): SQL {
 /** spreadsheets/<id>.csv (render.ts): each exported spreadsheet's snapshot and computed values. */
 export function documentSpreadsheetCsvQuery(ctx: ExportContext): SQL {
   return sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
-    SELECT export_document.id, export_sheet.snapshot_json, export_sheet.computed_json
+    SELECT export_document.id, export_sheet.snapshot_json, export_sheet.computed_json,
+      (SELECT timezone FROM orgs WHERE id = ${ctx.orgId}) AS time_zone
     FROM documents export_document
     JOIN document_spreadsheets export_sheet
       ON export_sheet.document_id = export_document.id AND export_sheet.org_id = export_document.org_id

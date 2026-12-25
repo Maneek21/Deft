@@ -5,6 +5,7 @@ import { documents, documentSpreadsheets } from '@deft/db/documents';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from './db.js';
 import { runSheetJob } from './sheet-worker-runner.js';
+import { getOrgTimezone } from './task-dates.js';
 
 /**
  * `computed`, or when it was cut off by the clock, the finished values of
@@ -44,7 +45,8 @@ export async function finishStoredValues(orgId: string, documentId: string): Pro
   const [row] = await db.select({ snapshotJson: sql<string>`${documentSpreadsheets.snapshot_json}::text`, valuesOf: documentSpreadsheets.computed_revision })
     .from(documentSpreadsheets).where(unfinished).limit(1);
   if (!row) return;
-  const { result } = await runSheetJob<'values'>(Infinity, () => ({ kind: 'values', source: { snapshotJson: row.snapshotJson } }));
+  const timeZone = await getOrgTimezone(orgId);
+  const { result } = await runSheetJob<'values'>(Infinity, () => ({ kind: 'values', timeZone, source: { snapshotJson: row.snapshotJson } }));
   if (result.computed.incomplete === 'time') return;
   await db.transaction(async (tx) => {
     // The one lock order (collab/persistence.ts): the document, then its sheet.

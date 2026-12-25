@@ -329,6 +329,8 @@ type DocSlot = DeriveSchedule & {
   name: string;
   orgId: string | null;
   kind: DocumentKind;
+  /** For a spreadsheet: the workspace's, read with the sheet. */
+  timeZone?: string;
   loaded: boolean;
   loading: Promise<void> | null;
   unloading: boolean;
@@ -1200,7 +1202,7 @@ function createCollabServer(): CollabServer {
     let derived: DerivedContent | null = null;
     if (due) {
       try {
-        derived = deriveContentForKind(document, slot.kind);
+        derived = deriveContentForKind(document, slot.kind, slot.timeZone);
       } catch {
         slot.deriveFailedAt = counter;
         console.error('[collab] a live document holds content outside the schema; its stored text was not updated');
@@ -1538,7 +1540,7 @@ function createCollabServer(): CollabServer {
         // Stored by a store of ydoc_state alone: derived straight away.
         const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
-          kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
+          kind: row.kind, timeZone: row.timeZone, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
         });
@@ -1806,7 +1808,7 @@ function createCollabServer(): CollabServer {
     }
     let derived: DerivedContent;
     try {
-      derived = deriveContentForKind(doc, row.kind);
+      derived = deriveContentForKind(doc, row.kind, row.timeZone);
     } catch (error) {
       if (
         error instanceof SheetValidationError

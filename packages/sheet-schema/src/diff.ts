@@ -112,12 +112,14 @@ export function diffSheetSnapshots(
     toComputed?: SheetComputedV1;
     maxChanges?: number;
     maxDurationMs?: number;
+    /** The workspace's, for the TODAY() and NOW() of values worked out here. */
+    timeZone?: string;
     /** Optional predicate applied BEFORE the `maxChanges` cap (e.g. `agents_only=1`). */
     filterCellKey?: (key: string) => boolean;
   } = {},
 ): SheetSnapshotDiff {
   const maxChanges = opts.maxChanges ?? MAX_SHEET_DIFF_CELLS;
-  const evalOpts = { maxDurationMs: opts.maxDurationMs ?? SHEET_LIMITS.maxServerEvalMs };
+  const evalOpts = { timeZone: opts.timeZone, maxDurationMs: opts.maxDurationMs ?? SHEET_LIMITS.maxServerEvalMs };
   const fromComp = opts.fromComputed ?? evaluateSheet(from, evalOpts);
   const toComp = opts.toComputed ?? evaluateSheet(to, evalOpts);
 

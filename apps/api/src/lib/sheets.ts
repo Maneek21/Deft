@@ -497,10 +497,11 @@ async function importFileIntoSheet(i: {
 }, file: CsvFile | XlsxFile, bytes: number, holdsSlot = false): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
   const mode = i.mode ?? 'replace';
   const format: ImportFormat = file.type === 'csv' ? 'CSV' : 'Excel';
+  const timeZone = await getOrgTimezone(i.orgId);
   let from!: SheetBase;
   const { result } = await runSheetJob<'import'>(bytes, async () => {
     from = await readSheetBase(i.orgId, i.documentId);
-    return { kind: 'import', source: from.source, file, mode };
+    return { kind: 'import', timeZone, source: from.source, file, mode };
   }, { signal: i.signal, holdsSlot }).catch(rethrowJobError);
   // Access lost meanwhile refuses the import; the writer checks it once more.
   if (holdsSlot || bytes > SMALL_SHEET_BYTES) await requireSheetImportAccess(i, format);
@@ -617,6 +618,7 @@ export async function importXlsxIntoSheet(i: XlsxUpload & {
 }
 
 /** A new sheet's content from CSV text, for createDocumentInTx (`sheetContent`). */
-export async function readCsvAsNewSheet(file: Omit<CsvFile, 'type'>, signal?: AbortSignal): Promise<NewSheet> {
-  return (await runSheetJob<'create'>(file.csv.length, () => ({ kind: 'create', file: { type: 'csv', ...file } }), { signal }).catch(rethrowJobError)).result;
+export async function readCsvAsNewSheet(orgId: string, file: Omit<CsvFile, 'type'>, signal?: AbortSignal): Promise<NewSheet> {
+  const timeZone = await getOrgTimezone(orgId);
+  return (await runSheetJob<'create'>(file.csv.length, () => ({ kind: 'create', timeZone, file: { type: 'csv', ...file } }), { signal }).catch(rethrowJobError)).result;
 }

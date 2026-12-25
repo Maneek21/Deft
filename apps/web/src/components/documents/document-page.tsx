@@ -1031,6 +1031,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
               names={names}
               liveContent={showsLiveEditor ? liveContent : null}
               isSpreadsheet={isSpreadsheet}
+              timeZone={document.time_zone}
               comments={{
                 role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
                 activeId: activeComment, onActivate: setActiveComment,
