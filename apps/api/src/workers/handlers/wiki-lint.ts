@@ -73,6 +73,9 @@ const RESTORE_LIMIT = 500;
  * already deleted too, so a page changed after its note stays deleted. The removal set
  * updated_at just before its note; the 5 seconds allow for the clocks of app and database.
  * updated_at was written in UTC, the note's created_at in the time zone of the session.
+ *
+ * A starting entry (upgrade 171.4) does not count as the latest: it says which version the
+ * readers of a page start with, not that somebody touched the page.
  */
 async function restoreRemovedPages(orgId: string): Promise<number> {
   return db.transaction(async (tx) => {
@@ -92,6 +95,7 @@ async function restoreRemovedPages(orgId: string): Promise<number> {
           FROM wiki_ops_log log
           WHERE log.org_id = ${orgId}
             AND log.page_id IN (SELECT id FROM wiki_pages WHERE org_id = ${orgId} AND is_deleted = true)
+            AND (log.operation = 'update' AND log.performed_by = 'system' AND log.details->'changed_fields' @> '["scope"]'::jsonb) IS NOT TRUE
         ) entry
         ORDER BY entry.page_id, entry.created_at DESC, entry.removal
       ), removed AS (

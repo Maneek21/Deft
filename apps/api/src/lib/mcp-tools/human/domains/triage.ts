@@ -1,3 +1,4 @@
+import { withContentVisible } from '../../../action-content.js';
 import { and, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { messageAuthorForAgentsSql } from '../../../message-author-for-agents.js';
@@ -5,6 +6,7 @@ import { documentTextParamsForViewer } from '../../../document-draft-params.js';
 import { nativeNotificationAccessSql } from '../../../native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../../../reply-notification-text.js';
 import { withoutHiddenRequesters } from '../../../access-request-notice-people.js';
+import { withoutUnreadablePreps } from '../../../meeting-prep-access.js';
 import { withMentionNames } from '../../../mention-preview-text.js';
 import { agentActions, attentionItems, notifications, orgMembers, orgs, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -28,7 +30,6 @@ import {
   type AttentionState,
 } from '../../../attention.js';
 import {
-  actionContentVisibleSql,
   redactActionContent,
   visibleModuleActionScopeSql,
   visibleModuleAttentionScopeSql,
@@ -96,7 +97,6 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       approval_status: agentActions.approval_status,
       employee_state: proposingEmployeeState(ctx),
       created_at: agentActions.created_at,
-      content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
     }).from(agentActions).where(and(
       eq(agentActions.org_id, ctx.org_id),
       eq(agentActions.approval_status, 'pending'),
@@ -105,7 +105,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
     )).orderBy(desc(agentActions.created_at)).limit(limit);
     // M7 fix round 4: a document draft's text only for the person who asked (a fallback reviewer sees its size), as approval_list.
     // D-003 last, so it always wins: content the reviewer may not read is redacted (redactActionContent).
-    digest.pending_approvals = approvals.map((row) => {
+    digest.pending_approvals = (await withContentVisible(contentViewer(ctx), approvals)).map((row) => {
       const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, ctx.user_id));
       return shown;
     });
@@ -442,7 +442,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult((await withMentionNames(await withoutHiddenRequesters(rows))).map(withoutUnverifiableReplyText));
+  return textResult((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters(rows)))).map(withoutUnverifiableReplyText));
 }
 
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -450,7 +450,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
-  return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!)) : errorResult('Notification not found');
+  return row ? textResult(withoutUnverifiableReplyText((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters([row]))))[0]!)) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -467,7 +467,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
-  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutHiddenRequesters([row])))[0]!) }) : errorResult('Notification not found');
+  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withMentionNames(await withoutUnreadablePreps(await withoutHiddenRequesters([row]))))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -501,18 +501,16 @@ function proposingEmployeeState(ctx: HumanToolContext) {
     WHERE agent_employees.org_id = agent_actions.org_id AND agent_employees.id = agent_actions.agent_employee_id)`;
 }
 
+function approvalColumns(ctx: HumanToolContext) {
+  return { ...getTableColumns(agentActions), employee_state: proposingEmployeeState(ctx) };
+}
+
 /**
- * An approval row with `content_visible` (D-003, lib/module-action-visibility.ts).
+ * The reader of `content_visible` (D-003, lib/module-action-visibility.ts).
  * These reads are reviewer-gated, the gate's room check included, so the rule
  * redacts nothing for a reviewer; it keeps every action read on the one rule.
  */
-function approvalColumns(ctx: HumanToolContext) {
-  return {
-    ...getTableColumns(agentActions),
-    employee_state: proposingEmployeeState(ctx),
-    content_visible: actionContentVisibleSql(ctx.role, { userId: ctx.user_id, orgId: ctx.org_id }),
-  };
-}
+const contentViewer = (ctx: HumanToolContext) => ({ id: ctx.user_id, org_id: ctx.org_id, role: ctx.role });
 
 async function ownApproval(
   ctx: HumanToolContext,
@@ -645,13 +643,14 @@ export async function humanApprovalList(args: { status?: string; limit?: number 
     status === 'pending' ? inArray(agentActions.approval_tier, ['quick', 'full']) : undefined)).orderBy(desc(agentActions.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
   // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size),
   // then D-003's redaction of content the reviewer may not read, which always wins.
-  return textResult(rows.map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' })));
+  return textResult((await withContentVisible(contentViewer(ctx), rows)).map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' })));
 }
 
 export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.action_id) return errorResult('action_id is required');
-  const row = await ownApproval(ctx, args.action_id);
+  const own = await ownApproval(ctx, args.action_id);
+  const [row] = await withContentVisible(contentViewer(ctx), own ? [own] : []);
   return row ? textResult({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' }) : errorResult('Approval not found');
 }
 

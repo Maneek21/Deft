@@ -227,6 +227,64 @@ test('a download the reader gives up on is not a server error: nothing is logged
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
 });
 
+test('a request for the headers alone answers those of the download, and holds no place', { skip: !url && SKIP }, async () => {
+  const file = await uploaded(who.member, await privateDrive('Headers'), 'plan.txt');
+  const path = `/api/drive-files/${file.id}/content`;
+  const head = (headers: Record<string, string>) => app.request(path, { method: 'HEAD', headers });
+  const full = await download(who.viewer, file.id);
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), TEXT);
+  for (let i = 0; i < 20; i += 1) {
+    const res = await head(auth(who.member));
+    assert.equal(res.status, 200, `request ${i + 1}`);
+    assert.equal(res.body, null);
+    assert.deepEqual([...res.headers], [...full.headers]);
+  }
+  for (const person of [who.viewer, who.member]) {
+    const res = await download(person, file.id);
+    assert.equal(res.status, 200);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), TEXT);
+  }
+  for (const person of [who.member2, who.guest, who.outsider]) assert.equal((await head(auth(person))).status, 404);
+  assert.equal((await head({})).status, 401);
+});
+
+test('one person at the limit of open downloads waits; somebody else still downloads', { skip: !url && SKIP }, async () => {
+  const file = await uploaded(who.member, await privateDrive('Shared fairly'), 'plan.txt');
+  const start = async () => {
+    const res = await download(who.viewer, file.id);
+    assert.equal(res.status, 200);
+    return res;
+  };
+  const refused = async () => {
+    const res = await download(who.viewer, file.id);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('Retry-After'), '1');
+    assert.deepEqual(await res.json(), { error: 'The file is busy. Try again in a moment.', code: 'FILE_BUSY' });
+  };
+  const open: Response[] = [];
+  try {
+    for (let i = 0; i < 8; i += 1) open.push(await start());
+    await refused();
+    const other = await download(who.member, file.id);
+    assert.equal(other.status, 200);
+    assert.deepEqual(Buffer.from(await other.arrayBuffer()), TEXT);
+    // Read to the end, then cancelled: each gives one place back.
+    for (const end of [(res: Response) => res.arrayBuffer(), (res: Response) => res.body!.cancel()]) {
+      await end(open.shift()!);
+      open.push(await start());
+      await refused();
+    }
+    // A file that is not there takes no place for longer than its answer.
+    await open.shift()!.body!.cancel();
+    for (let i = 0; i < 3; i += 1) assert.equal((await download(who.viewer, randomUUID())).status, 404);
+    open.push(await start());
+  } finally {
+    for (const res of open) await res.body!.cancel().catch(() => undefined);
+  }
+  const all = await Promise.all(Array.from({ length: 8 }, start));
+  for (const res of all) await res.arrayBuffer();
+});
+
 test('only the reader leaving is a closed request; any other error is a 500 even after the reader left', () => {
   const left = new AbortController();
   left.abort();

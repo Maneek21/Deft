@@ -20,7 +20,7 @@ Capture a team discussion into knowledge, ask Defty to propose a task using that
 
 ## Quick start with Docker
 
-This example pins the [v0.3.0-preview.170 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.170). For preview.171, use the Compose files, environment template and image digest from [the matching release](https://github.com/Maneek21/Deft/releases) together. See the [upgrade notes](docs/self-hosting.md#upgrading) for changes to guest and agent access.
+This example pins the [v0.3.0-preview.171.3 release](https://github.com/Maneek21/Deft/releases/tag/v0.3.0-preview.171.3). For another version, use the Compose files, environment template and image digest from [its own release](https://github.com/Maneek21/Deft/releases) together. See the [upgrade notes](docs/self-hosting.md#upgrading) for changes to guest and agent access.
 
 The prebuilt image targets **Linux amd64** and needs Docker Desktop or Docker Engine with Compose v2. An AI provider is optional. No source build, Node.js, or pnpm is needed for this path.
 
@@ -36,10 +36,10 @@ openssl rand -hex 32  # ENCRYPTION_KEY
 
 Paste each independently generated secret into its corresponding `.env` variable. All four are required for Docker, including local evaluation. Keep the encryption key with your backups. Leave AI keys empty and `OLLAMA_URL` commented unless you intend to configure a provider.
 
-Set `DEFT_IMAGE` in `.env` to the image digest for your release. This example is for **preview.170 only**.
+Set `DEFT_IMAGE` in `.env` to the image digest for your release. This example is for **preview.171.3 only**.
 
 ```dotenv
-DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:0cf3fd8754ba674f885978a31709653ba72a99b52dfa7b4996499e764c3a7d00
+DEFT_IMAGE=ghcr.io/maneek21/deft@sha256:8b2ed0e3d4e0a7965cf66f523cd4abadf27686a7eab2ac9131ca58b49c2f7859
 ```
 
 Then run, from that directory:
@@ -111,7 +111,7 @@ Modules add domain records, relationships, and native views. Apps package Module
 
 The bundled **Contacts** module is the first example of this model. The goal is not to turn Deft's core into every application a company might need, but to let new capabilities live on the same shared substrate instead of becoming another disconnected system.
 
-See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.171 uses the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
+See [Deft, App Kit and domain App boundaries](docs/app-boundaries.md) for authoring contracts, permissions and execution limits. The Apps developer preview exposes generic Protocol 7 forms, external Runtime and source contracts. [Standalone Email](https://github.com/Maneek21/deft-email) is the reference implementation. Host v0.3.0-preview.171.3 uses the Apps-enabled browser profile and Author Kit 0.1.0-alpha.43. Follow the [connected App author guide](docs/connected-app-author-guide.md) and the `compatibility.json` attached to the Email release you install, which names the Host version it requires. Use an explicitly Apps-enabled preview image; enabling runtime variables cannot turn on browser features omitted at build time. This is an operator-managed developer preview, not a production Gmail replacement.
 
 ## Product surfaces
 

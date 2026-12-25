@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
+import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -538,8 +539,8 @@ export function RichComposer({
     const { key, place } = message;
     const back = lineRef.current.splice(lineRef.current.indexOf(message), message.alone ? 1 : Infinity);
     const docs = back.map((one) => one.doc);
-    if (place.over) { /* What a session left running puts nothing in the box of the next. */ }
-    else if (!mountedRef.current) giveBack(key, docs, why, place.at);
+    if (place.over && !draftWaitsForItsPerson(key)) { /* What a session left running puts nothing in the box of the next. */ }
+    else if (!mountedRef.current) giveBack(key, docs, why, place);
     else {
       receive(joinTexts(docs), why, place.at);
       for (const id of back.flatMap((one) => one.untold)) personTaggedRef.current(id);

@@ -224,17 +224,12 @@ export async function createNotificationIfAllowed(
   return notification ?? null;
 }
 
-/**
- * Apply one shared policy context to many recipients with a single policy
- * read and a single insert. This is the hot path for messages in large rooms.
- */
-export async function createNotificationsIfAllowed(
+/** Of `values`, those whose recipients' policy allows them, read once for all: as they are to be stored. */
+export async function allowedNotifications(
   values: NotificationInsert[],
   options: NotificationPolicyOptions = {},
-): Promise<Array<typeof notifications.$inferSelect>> {
+): Promise<NotificationInsert[]> {
   if (values.length === 0) return [];
-  const traceEnabled = process.env.DEFT_CAPACITY_TRACE === '1';
-  const startedAt = performance.now();
   const first = values[0]!;
 
   const inferredChannel = options.channel === undefined
@@ -258,7 +253,6 @@ export async function createNotificationsIfAllowed(
         : eq(spaceMembers.user_id, sqlNeverMatches()),
     )
     .where(inArray(users.id, userIds));
-  const policyReadAt = performance.now();
   const recipientById = new Map(recipients.map((recipient) => [recipient.id, recipient]));
   const evaluatedAt = new Date().toISOString();
 
@@ -268,7 +262,7 @@ export async function createNotificationsIfAllowed(
   for (const value of values) {
     if (noticeMayNameTask(value.metadata, value.link) && await noticeHidesTaskFrom(value)) hidesTask.add(value);
   }
-  const allowed = values.flatMap((value) => {
+  return values.flatMap((value) => {
     if (hidesTask.has(value)) return [];
     const recipient = recipientById.get(value.user_id);
     if (!recipient) return [];
@@ -293,6 +287,21 @@ export async function createNotificationsIfAllowed(
       },
     }];
   });
+}
+
+/**
+ * Apply one shared policy context to many recipients with a single policy
+ * read and a single insert.
+ */
+export async function createNotificationsIfAllowed(
+  values: NotificationInsert[],
+  options: NotificationPolicyOptions = {},
+): Promise<Array<typeof notifications.$inferSelect>> {
+  if (values.length === 0) return [];
+  const traceEnabled = process.env.DEFT_CAPACITY_TRACE === '1';
+  const startedAt = performance.now();
+  const allowed = await allowedNotifications(values, options);
+  const policyReadAt = performance.now();
 
   if (allowed.length === 0) {
     if (traceEnabled) {

@@ -53,6 +53,9 @@ const mention = (name: (typeof names)[number]) => `<@${P[name]}|${name}>`;
 const notices = async (messageId: string) => (await q(`SELECT n.id, n.type, n.title, n.body, u.name FROM notifications n JOIN users u ON u.id=n.user_id
   WHERE n.org_id=$1 AND n.link LIKE '%message=' || $2 || '%' ORDER BY u.name`, [org, messageId])).rows as Array<{ id: string; type: string; title: string; body: string; name: string }>;
 const toldAs = async (messageId: string) => (await notices(messageId)).map((notice) => `${notice.name}:${notice.type}`);
+/** Who was told live of a message: a room keeps one notice for all its plain messages, which names the newest. */
+const heardAs = (messageId: string) => emitted.filter((one) => one.event === 'notification:new' && one.payload.link.includes(`message=${messageId}`))
+  .map((one) => `${names.find((name) => P[name] === one.payload.user_id)}:${one.payload.type}`).sort();
 const jobOf = async (messageId: string) => (await q("SELECT id, data, status, attempts, org_id FROM job_queue WHERE name='message-alerts' AND data->>'messageId'=$1", [messageId])).rows;
 async function runAlerts(messageId: string, retry = false) {
   const { sendMessageAlerts } = await import('../src/lib/message-alerts.js');
@@ -228,7 +231,9 @@ test('people are checked when the job runs: gone, deactivated, or in the room on
   await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, P.Eli]);
   emitted.length = 0;
   await settleMessageAlerts(org);
-  assert.deepEqual(await toldAs(id), ['Dev:message']);
+  assert.deepEqual(heardAs(id), ['Dev:message']);
+  assert.deepEqual(heardAs(plain), ['Dev:message']);
+  assert.deepEqual(await toldAs(id), [], 'the room has one notice, of its newest message');
   assert.deepEqual(await toldAs(plain), ['Dev:message']);
   assert.deepEqual([...new Set(emitted.map((one) => one.room))], [`org-user:${org}:${P.Dev}`]);
 });
@@ -415,7 +420,8 @@ test('someone in the room without a membership of the workspace is not told; an 
     const plain = await post(P.Ada, 'the crates are here');
     const tagged = await post(P.Ada, `${mention('Eli')} the crates are here`);
     await settleMessageAlerts(org);
-    assert.deepEqual(await toldAs(plain), ['Ben:message', 'Cara:message', 'Dev:message']);
+    assert.deepEqual(heardAs(plain), ['Ben:message', 'Cara:message', 'Dev:message']);
+    assert.deepEqual(heardAs(tagged), ['Ben:message', 'Cara:message', 'Dev:message']);
     assert.deepEqual(await toldAs(tagged), ['Ben:message', 'Cara:message', 'Dev:message']);
   } finally {
     await q("UPDATE users SET kind='human', is_agent=false WHERE id=$1", [P.Dev]);

@@ -12,7 +12,7 @@ const quote = (content: string) => ({ userName: 'Mia', content });
 const box = (id: string, scope?: string) => { const { quotes, files, documents } = room(id, scope).read(); return { quotes: quotes.map((one) => one.content), files: files.map((one) => one.id), documents: documents.map((one) => one.id) }; };
 const NOTHING = { quotes: [], files: [], documents: [] };
 
-beforeEach(clearSessionLocalData);
+beforeEach(() => clearSessionLocalData());
 
 test('what goes with a message leaves its own room\'s box, and comes back before what was added since', () => {
   const [first, plan, spec] = [quote('First'), file('plan'), { id: 'spec', title: 'Spec' }];

@@ -1,6 +1,7 @@
 /**
  * Who sees an agent action, and who reads its content, as the rules were at 9e51fe2f, before targets were looked up by id
- * and before a statement planned only the checks its rows need. Copied from src/lib/module-action-visibility.ts. Do not
+ * and before a statement planned only the checks its rows need; with the time of the present readers of a Knowledge page
+ * as release 171.4 added it (`actionSinceWikiReadersSql`). Copied from src/lib/module-action-visibility.ts. Do not
  * edit: action-rules-db.test.ts holds the current rules to these answers, row by row.
  */
 import { and, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
@@ -11,9 +12,9 @@ import { visibleDocumentIdSql } from '../../src/lib/document-access-sql.js';
 import { legacyNoteVisibleSql } from '../../src/lib/legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from '../../src/lib/pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from '../../src/lib/task-visibility.js';
-import { visibleWikiPageCondition } from '../../src/lib/wiki-visibility.js';
+import { sinceWikiReadersChangedSql, visibleWikiPageCondition } from '../../src/lib/wiki-visibility.js';
 import { currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql, type SourcePurpose } from '../../src/lib/agent-channel-authority.js';
-import { currentRoleReviewableActionSql } from '../../src/lib/agent-action-review-gate.js';
+import { currentRoleReviewableActionSql, reviewsActionSql } from '../../src/lib/agent-action-review-gate.js';
 import { currentEmployeeOwnerSql } from '../../src/lib/agent-owner-rule.js';
 import { postingOnlyColumnSql } from '../../src/lib/agent-posting-only.js';
 import { actionRequesterIdSql, actionReviewerSql } from '../../src/lib/agent-action-requester.js';
@@ -113,8 +114,26 @@ export function actionContentVisibleSql(
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
         ELSE true
-      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)})
+      END) AND ${personalAgentActionSql(options)} AND ${actionTargetsReadableSql(userId)}
+      AND (${actionSinceWikiReadersSql(options.orgId ?? sql`${agentActions.org_id}`)} OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(userId)})))
   ), false)`;
+}
+
+function namedInAction(key: string): SQL[] {
+  const k = sql.raw(`'${key}'`);
+  return [agentActions.params, agentActions.result, agentActions.before_state, agentActions.after_state].map((field) => sql`${field}->>${k}`);
+}
+
+function frozenWikiTarget(key: 'page_id' | 'slug'): SQL {
+  return sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+}
+
+function actionSinceWikiReadersSql(orgId: string | SQL, writtenAt: SQLWrapper = sql`LEAST(${agentActions.created_at},
+  (SELECT worded.created_at FROM agent_plans worded WHERE worded.id = ${agentActions.plan_id} AND worded.org_id = ${agentActions.org_id}))`): SQL {
+  const pageIds = [...['page_id', 'wiki_page_id', 'knowledge_id', 'decision_id'].flatMap(namedInAction), frozenWikiTarget('page_id'), sql`${agentActions.params}->'_approval_guard'->>'page_id'`];
+  const slugs = [...namedInAction('slug'), frozenWikiTarget('slug')];
+  return sql`(CASE WHEN COALESCE(${sql.join([...pageIds, ...slugs], sql`, `)}) IS NULL THEN true
+    ELSE ${sinceWikiReadersChangedSql(orgId, writtenAt, pageIds, slugs)} END)`;
 }
 
 function actionTargetsReadableSql(userId: string | SQL): SQL {
