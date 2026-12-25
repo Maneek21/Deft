@@ -188,7 +188,7 @@ import {
   MAX_FRAME_BYTES, MIN_RESERVED_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, hasSizeWarning, lockDocumentState, markSizeWarning, readDocumentState, readStoredSize, readTimeZone, runStoredListeners, SIZE_WARNING_BYTES, SYSTEM_ORIGIN,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -329,7 +329,7 @@ type DocSlot = DeriveSchedule & {
   name: string;
   orgId: string | null;
   kind: DocumentKind;
-  /** For a spreadsheet: the workspace's, read with the sheet. */
+  /** For a spreadsheet: the workspace's, read with the sheet and again before its values are stored. */
   timeZone?: string;
   loaded: boolean;
   loading: Promise<void> | null;
@@ -1197,6 +1197,13 @@ function createCollabServer(): CollabServer {
       if (mode !== 'final' || !slot.derivedDirty) return 'ok';
       testState.underivedFinals += 1;
       return 'underived';
+    }
+    if (due && slot.kind === 'spreadsheet') {
+      try {
+        slot.timeZone = (await readTimeZone(slot.orgId!)) ?? slot.timeZone;
+      } catch {
+        console.error('[collab] the time zone of a workspace could not be read; its sheet is stored in the one read before');
+      }
     }
     const counter = slot.changeCounter;
     let derived: DerivedContent | null = null;
