@@ -211,6 +211,24 @@ test('a page that an update gave its room is not read through that room', { skip
   }
 });
 
+test('a page saved in a room from a message of another room is opened to guests of both rooms only', { skip }, async () => {
+  const cited = (await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, 'The client asks for the Lantern dates.'])).rows[0].id;
+  const page = saved(await humanWikiUpsert({ title: 'Lantern dates', content: 'Our own notes on the Lantern dates.', scope: 'space', space_id: staffRoom, source_message_id: cited } as any, personalTool(fx.people.member)));
+  const { employeeId } = await ensureDeftyEmployee(fx.orgId);
+  const opened = await executeWikiUpdate({ page_id: page.id, patch: { scope: 'org' } } as any, { org_id: fx.orgId, employee_id: employeeId } as any, { skipReceipt: true });
+  assert.ok(!opened.isError, JSON.stringify(opened.content));
+  const reads = async () => (await fx.request(fx.people.guest, 'GET', `/api/wiki/${page.slug}`)).status;
+  assert.equal(await reads(), 404, 'a guest of the message\'s room');
+  await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), staffRoom, fx.people.guest]);
+  assert.equal(await reads(), 200, 'a guest of both rooms');
+  await fx.removeSpaceMember(fx.spaces.team, fx.people.guest);
+  assert.equal(await reads(), 404, 'a guest of the page\'s room alone: its text came from both');
+  await fx.removeSpaceMember(staffRoom, fx.people.guest);
+  await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, fx.people.guest]);
+  assert.equal((await fx.request(fx.people.member, 'GET', `/api/wiki/${page.slug}`)).status, 200);
+});
+
 test('a guest reads what changed on a page, not the text somebody wrote into its activity', { skip }, async () => {
   const id = randomUUID();
   await fx.client.query("INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, origin_space_id, created_via) VALUES ($1, $2, 'org', 'fact', 'Activity', $3, 'Text.', $4, 'human')", [id, fx.orgId, `activity-${id.slice(0, 8)}`, fx.spaces.team]);

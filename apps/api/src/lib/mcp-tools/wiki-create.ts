@@ -887,13 +887,18 @@ export async function executeWikiUpdate(
           // A page leaving its room keeps that room as where it came from
           // (as memory_update's promotion does), also when it was made from
           // a message of another room: that room's guests did not read it
-          // here. When a page moves into a different room, clear any prior
+          // here, and the message is no longer its origin (its citation
+          // stays). When a page moves into a different room, clear any prior
           // room's origin and source message so the old room's guests cannot
           // later inherit the new room's content; a source message never
           // fills an empty origin (below).
           if (spaceId === null && existingPage.space_id && existingPage.origin_space_id !== existingPage.space_id) {
             update.origin_space_id = existingPage.space_id;
             changedFields.push('origin_space_id');
+            if (existingPage.origin_space_id && existingPage.origin_message_id) {
+              update.origin_message_id = null;
+              changedFields.push('origin_message_id');
+            }
           } else if (spaceId !== null) {
             if (existingPage.origin_space_id && existingPage.origin_space_id !== spaceId) {
               update.origin_space_id = null;

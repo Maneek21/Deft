@@ -145,6 +145,23 @@ test('a room page made private leaves the room: its author reads it, the room\'s
   assert.deepEqual(await readers(target.id), ['author']);
 });
 
+test('a room page made from a message of its own room keeps that message when it is opened', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { memoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
+  const made = { scope: 'space', spaceId: room, originSpaceId: room, originMessageId: roomMessageId } as const;
+  const byUpdate = await page({ ...made, author: people.author });
+  const updated = await update(byUpdate.slug, { scope: 'org' });
+  assert.ok(!updated.isError, text(updated));
+  const byPromotion = await page({ ...made, author: scout.user, employee: scout.employee });
+  const promoted = await memoryUpdate({ caller_employee_slug: ctx().employee_slug, slug: byPromotion.slug, patch: { scope: 'org' } }, ctx());
+  assert.ok(!promoted.isError, text(promoted));
+  for (const target of [byUpdate, byPromotion]) {
+    assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: room, version: 2 });
+    assert.equal(await originMessageId(target.id), roomMessageId);
+    assert.equal(await canUserRead(target.id, roomGuest), true, 'its room\'s guest still reads it');
+  }
+});
+
 test('a room page opened to the workspace has no room any more, and keeps where it came from', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { memoryUpdate } = await import('../src/lib/mcp-tools/memory-update.js');
@@ -178,6 +195,7 @@ test('a page made in a room from a message of another room is that room\'s when 
   }
   for (const [target, version] of [[byUpdate, 2], [byPromotion, 2], [throughPrivate, 3]] as const) {
     assert.deepEqual(await row(target.id), { scope: 'org', space_id: null, origin_space_id: otherRoom, version });
+    assert.equal(await originMessageId(target.id), null, 'a message of another room is not its origin');
     assert.deepEqual(await readers(target.id), ['author', 'member', 'outsider']);
     assert.equal(await canUserRead(target.id, roomGuest), false);
   }
