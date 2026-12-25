@@ -14,9 +14,9 @@
 //  3. The workspace trust level is Conservative: suggest. A level that is
 //     neither Standard nor Autonomous counts as Conservative.
 //  4. The drive requires suggestions (`agent_suggest_only`): suggest.
-//  4a. A guest can open the document (owner, 25 Dec): suggest. Defty's own
-//     edits only: for an agent employee's and a person's own call the caller
-//     passes false. Neither the request nor the asker's words get past it.
+//  4a. A guest can open the document (owner, 25 Dec): suggest. The edits of
+//     Defty and of agent employees: for a person's own call the caller passes
+//     false. Neither the request nor the asker's words get past it.
 //  5. The request (owner, 25 Nov; controller ruling on M5, 27 Nov). The
 //     model's `mode` argument (`requestOverride`) can only lower a landing:
 //     - the model asks 'suggest': a suggestion (`request_suggest`), even when
@@ -98,7 +98,7 @@ export type EditLandingInput = {
   askerMessageText: string | null;
   /** Another active human has the document open (otherHumansOpen). */
   otherHumansOpen: boolean;
-  /** Defty's own edit, and a guest can open the document (guestCanOpenDocument): anything but false suggests. */
+  /** An agent's edit (Defty's or an employee's), and a guest can open the document (guestCanOpenDocument): anything but false suggests. */
   guestCanOpen: boolean;
 };
 

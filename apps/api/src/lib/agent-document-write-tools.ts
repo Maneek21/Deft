@@ -26,7 +26,7 @@
 //   the trust level (the workspace's, orgs.trust_level; for an agent
 //   employee, the lower of that and its own), the asker's role, the drive,
 //   the asker's setting, whether another person has the document open,
-//   whether a guest can open it (Defty's own edits only), the model's `mode`
+//   whether a guest can open it (not for a person's own call), the model's `mode`
 //   (requestOverride: it can only lower the landing) and the asker's own
 //   triggering message (askerMessageText, passed by the caller: never
 //   document text, a tool result or the model's arguments);
@@ -172,13 +172,13 @@ export function chatEditLanding(input: EditLandingInput, params: unknown): ChatE
 
 /**
  * Rule 4a's answer for the landing: whether a guest can open the document,
- * asked for Defty's own edits only. An agent employee's edit and a person's
- * own call land as they did; a caller that names neither is Defty.
+ * asked for the edits of Defty and of every agent employee. A person's own
+ * call lands as their own setting says.
  */
-async function guestCanOpenForDefty(
-  i: { orgId: string; agentEmployeeId?: string | null; agentUserId?: string | null; personOwnCall?: boolean }, documentId: string, reader?: Tx,
+async function guestCanOpenForAgent(
+  i: { orgId: string; personOwnCall?: boolean }, documentId: string, reader?: Tx,
 ): Promise<boolean> {
-  if (i.agentEmployeeId || i.agentUserId || i.personOwnCall === true) return false;
+  if (i.personOwnCall === true) return false;
   return guestCanOpenDocument(i.orgId, documentId, reader);
 }
 
@@ -443,7 +443,7 @@ export async function decideDocumentEdit(i: {
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
-    guestCanOpenForDefty(i, call.documentId),
+    guestCanOpenForAgent(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -528,7 +528,7 @@ export async function decideSheetEdit(i: {
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
-    guestCanOpenForDefty(i, call.documentId),
+    guestCanOpenForAgent(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -608,7 +608,7 @@ export function _setBeforeDirectEditWriteHookForTest(hook: ((documentId: string)
  * row locked, after the writer's checks): the workspace's trust and, for an
  * employee, the lower of that and its own, read now; the asker's role,
  * setting and the drive, read now; whether another person is in the document;
- * whether a guest can open it (Defty's own edits); and the same request (the
+ * whether a guest can open it (not for a person's own call); and the same request (the
  * model's mode, the asker's own message, the call). A downgrade that
  * committed before this read leaves the edit a suggestion; one that commits
  * after it orders after the edit.
@@ -620,7 +620,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   agentUserId?: string | null;
   /** M8: lowers the trust read (the employee's credential). */
   trustCeiling?: TrustLevel | null;
-  /** M8: a person's own call. With neither this nor an employee, the edit is Defty's (rule 4a). */
+  /** M8: a person's own call. Any other is an agent's, which rule 4a holds to suggestions. */
   personOwnCall?: boolean;
   /** M8: the employee's work item still authorizes the edit (read in this transaction); false refuses as unprompted. */
   stillAuthorized?: ((tx: Tx) => Promise<boolean>) | null;
@@ -657,7 +657,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     requestOverride: i.requestOverride,
     askerMessageText: i.askerMessageText,
     otherHumansOpen: await otherHumansOpen({ orgId: i.orgId, documentId: i.documentId, askerId: i.askerId }, tx),
-    guestCanOpen: await guestCanOpenForDefty(i, i.documentId, tx),
+    guestCanOpen: await guestCanOpenForAgent(i, i.documentId, tx),
   }, i.params);
 }
 
