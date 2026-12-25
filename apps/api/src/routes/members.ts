@@ -36,7 +36,7 @@ import { env } from '../lib/env.js';
 import { employeeOwnerSql } from '../lib/agent-owner-rule.js';
 import { canUserInvokeAgent, isOnlyForItsOwner, readAgentAccessPolicy } from '../lib/agent-access-policy.js';
 import { answersOnly, askForAccess } from '../lib/agent-access-hint.js';
-import { generalGuestsFor, keepGeneralGuests } from '../lib/general-guests.js';
+import { generalGuestsFor, generalRoomOf, keepGeneralGuests } from '../lib/general-guests.js';
 import { isPersonalProgram } from '../lib/agent-personal-program.js';
 import { readAgentHandleAliases } from '../lib/mention-handle-routing.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
@@ -53,6 +53,7 @@ import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
+import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, type StoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 import { tellSchedulesStopped, type StoppedSchedule } from '../lib/agent-schedules.js';
@@ -358,7 +359,7 @@ type Reassigned = { replacement_user_id: string | null; primary_open_tasks: numb
 /** The membership was gone or already inactive under the removal's locks (a removal that raced another). */
 class MemberAlreadyRemovedError extends Error {}
 
-/** How many times a removal transaction runs when PostgreSQL picks it as a deadlock victim. */
+/** How many times a removal or a role change runs when PostgreSQL picks it as a deadlock victim. */
 const REMOVAL_ATTEMPTS = 3;
 
 /** SQLSTATE 40P01 (deadlock_detected), on the error or a cause drizzle wraps it in. */
@@ -368,6 +369,22 @@ function isDeadlock(error: unknown): boolean {
     current = (current as { cause?: unknown }).cause;
   }
   return false;
+}
+
+/** Waits before the transaction runs again as a deadlock victim. Any other error, or the last attempt's, is thrown. */
+async function waitAfterDeadlock(error: unknown, attempt: number): Promise<void> {
+  if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
+  await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
+}
+
+async function againAfterDeadlock<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      await waitAfterDeadlock(error, attempt);
+    }
+  }
 }
 
 /**
@@ -417,8 +434,7 @@ async function revokeMemberWorkspaceAccess(
         return endWorkspaceAccess(tx, orgId, memberId, revokedAt, linksThatStay, closedActions, documentLosses, stoppedWork);
       });
     } catch (error) {
-      if (attempt >= REMOVAL_ATTEMPTS || !isDeadlock(error)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 40)));
+      await waitAfterDeadlock(error, attempt);
       continue;
     }
     // Committed: these run once, outside the retry, each step on its own.
@@ -604,6 +620,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     visiblePrimaryTaskCountRows,
     linksThatStay,
     linksOn,
+    generalRoom,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -732,6 +749,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
       .where(and(openPrimaryTask, visibleTaskSql(viewerId))),
     stayingLinks(db, orgId, memberId),
     fileLinksEnabled(db, orgId),
+    generalRoomOf(db, orgId, memberId),
   ]);
   const hiddenSpaces: Record<string, number> = {};
   for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
@@ -744,6 +762,8 @@ async function buildOffboardingPreview(orgId: string, memberId: string, viewerId
     // or doc is out of the trash, or no longer blocked, and whether links are on for the workspace now.
     links_outside: { kept: linksThatStay.filter((link) => link.ready).length, waiting: linksThatStay.filter((link) => link.ready === false).length, on: linksOn },
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
+    // For a change to guest, not for a removal: the room they leave with their role.
+    leaves_as_guest: generalRoom?.name ?? null,
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,
@@ -1992,7 +2012,8 @@ memberRoutes.patch('/:id', async (c) => {
     let closedOnRoleChange: string[] = [];
     let documentLoss: PendingAccessLoss | null = null;
     let stoppedWork: StoppedAgentWork | null = null;
-    const changed = await withSeatRetry(() => db.transaction(async (tx) => {
+    const changed = await withSeatRetry(() => againAfterDeadlock(() => db.transaction(async (tx) => {
+      closedOnRoleChange = [];
       documentLoss = null;
       stoppedWork = null;
       // DFX2: the person's room-access lock first (lib/room-access-lock.ts);
@@ -2049,6 +2070,10 @@ memberRoutes.patch('/:id', async (c) => {
       const { pausedAccounts, pausedEmployeeIds, stoppedSchedules } = becomingGuest
         ? await endAgentsOfDepartedInTx(tx, currentUser.org_id, memberId, new Date(), true)
         : { pausedAccounts: [], pausedEmployeeIds: [], stoppedSchedules: [] };
+      // A guest joins no default room, so the general one goes with the role.
+      // What they had through it ends below with everything else.
+      const leftRoomId = becomingGuest ? (await generalRoomOf(tx, currentUser.org_id, memberId))?.id : undefined;
+      if (leftRoomId) await takeSeatInTx(tx, { orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId });
       // As on removal, lock agents before requests, then proposals. A guest
       // loses unjoined public rooms and open drives. An admin made a member
       // loses full access on open drives.
@@ -2064,8 +2089,8 @@ memberRoutes.patch('/:id', async (c) => {
         await endMemberFileLinksInTx(tx, currentUser.org_id, memberId, 'maker_became_guest');
         await endMemberExportsInTx(tx, currentUser.org_id, memberId, 'became_guest');
       }
-      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, notice };
-    }), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
+      return { previousRole: targetMembership.role, role: parsed.data.role, kind: targetMembership.kind, pausedEmployeeIds, stoppedSchedules, leftRoomId, notice };
+    })), (result) => ('seatRefusal' in result && result.seatRefusal ? result.seatRefusal : null));
 
     if ('failure' in changed) {
       if (changed.failure === 'NOT_FOUND') return c.json({ error: 'Member not found', code: 'NOT_FOUND' }, 404);
@@ -2087,6 +2112,10 @@ memberRoutes.patch('/:id', async (c) => {
     if (changed.role === 'guest') await kickMemberExports();
     for (const id of changed.pausedEmployeeIds) await refreshDeliveryLines(currentUser.org_id, id);
     await tellSchedulesStopped(changed.stoppedSchedules);
+    const leftRoomId = changed.leftRoomId;
+    if (leftRoomId && !(await afterCommitStep(() => evictActiveHuddleParticipants({
+      orgId: currentUser.org_id, spaceId: leftRoomId, userId: memberId, reason: 'space_membership_revoked',
+    })))) console.error('[members] closing the general room after a role change failed');
     if (changed.role !== changed.previousRole) {
       // One that fails holds up none of the notices below.
       const huddlesEnded = await afterCommitStep(() => evictActiveHuddleParticipants({

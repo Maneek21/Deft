@@ -1,4 +1,3 @@
-import { personalAgentRowSql } from '../lib/personal-agent-rule.js';
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
@@ -14,7 +13,7 @@ import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
 import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
-import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
+import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, lockAffectedAgentsInTx } from '../lib/agent-stopped-work.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
@@ -65,16 +64,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     if (allowed && !(await allowed(tx))) return null;
     // The agents before the room, which the delete locks: a schedule's work takes them in this order (lib/agent-schedules.ts).
     await lockAffectedAgentsInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId });
-    const removed = await tx.delete(spaceMembers)
-      .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
-      .returning();
-    // Their own Claude and Codex sit only where they do, and leave with them.
-    const ownAgents = removed.length ? (await tx.delete(spaceMembers).where(and(
-      eq(spaceMembers.space_id, spaceId),
-      inArray(spaceMembers.user_id, tx.select({ id: agentEmployees.user_id }).from(agentEmployees)
-        .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, userId), personalAgentRowSql))),
-    )).returning({ id: spaceMembers.user_id })).map((seat) => seat.id) : [];
-    await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
+    const { removed, ownAgents } = await takeSeatInTx(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
     const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId }) : null;
@@ -762,15 +752,20 @@ spaceRoutes.post('/:id/members', async (c) => {
     }
 
     const member = await db.transaction(async (tx) => {
-      // The person who adds may leave at this moment. Their removal takes the
-      // same lock, and takes their own Claude or Codex with them, so read
-      // their seat again under it.
-      await lockRoomAccessChange(tx, user.org_id, user.id);
+      // The person who adds may leave at this moment, and the one they add may
+      // become a guest or leave. All of it takes the same lock, so read the
+      // adder's seat (their own Claude or Codex goes with it) and the other's
+      // membership again under it.
+      for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
+      const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).limit(1);
+      if (!target) return undefined;
       const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).returning();
-      if (targetMember.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
+      if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
       return added!;
     });
+    if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
     // W2-LIFE-003: the added person's open screens show the room at once.

@@ -9,6 +9,8 @@
  *   - adding the person back sends them `space:member_joined`, the event a
  *     self-join already sends, so the room returns without a reload; the other
  *     members get no new event;
+ *   - a member made a guest hears it for the general room, which they leave,
+ *     before their connections are closed for the new role;
  *   - archiving keeps announcing `space:deleted` `{ id }` (the client treats it
  *     the same way).
  *
@@ -31,9 +33,9 @@ const { io: connectSocket } = createRequire(new URL('../../web/package.json', im
 const url = safeTestDatabaseUrl();
 const ORG = randomUUID();
 const OTHER_ORG = randomUUID();
-const U = { creator: randomUUID(), guest: randomUUID(), member: randomUUID(), leaver: randomUUID() };
-const roles: Record<string, 'member' | 'guest'> = { [U.creator]: 'member', [U.guest]: 'guest', [U.member]: 'member', [U.leaver]: 'member' };
-const S = { priv: randomUUID(), other: randomUUID(), doomed: randomUUID() };
+const U = { creator: randomUUID(), guest: randomUUID(), member: randomUUID(), leaver: randomUUID(), owner: randomUUID(), demoted: randomUUID() };
+const roles: Record<string, 'owner' | 'member' | 'guest'> = { [U.owner]: 'owner', [U.demoted]: 'member', [U.creator]: 'member', [U.guest]: 'guest', [U.member]: 'member', [U.leaver]: 'member' };
+const S = { priv: randomUUID(), other: randomUUID(), doomed: randomUUID(), general: randomUUID() };
 const CANARY = `CANARY-ROOM-${randomUUID().slice(0, 8)}`;
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
@@ -45,6 +47,7 @@ async function call(actor: string, method: string, path: string, body?: unknown)
     await next();
   });
   app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
+  app.route('/api/members', (await import('../src/routes/members.js')).memberRoutes);
   const response = await app.request(path, body === undefined
     ? { method }
     : { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
@@ -77,6 +80,8 @@ before(async () => {
     for (const member of members) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, member]);
     await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [randomUUID(), ORG, id, U.creator, `${CANARY} message`]);
   }
+  await q("INSERT INTO spaces(id,org_id,name,type,is_default,created_by) VALUES($1,$2,'general','public',true,$3)", [S.general, ORG, U.owner]);
+  for (const member of [U.owner, U.demoted, U.member]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.general, member]);
 });
 
 after(async () => {
@@ -191,6 +196,23 @@ test('W2-LIFE-003: leaving a room sends space:access_lost to the leaver only', a
     await new Promise((r) => setTimeout(r, 150));
     assert.deepEqual(named(leaver.events, 'space:access_lost'), [{ space_id: S.other }]);
     assert.deepEqual(named(member.events, 'space:access_lost'), []);
+  } finally {
+    await realtime.close();
+  }
+});
+
+test('a member made a guest hears that the general room is gone, on every tab, before the connection closes', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  try {
+    const tabs = [await realtime.open(U.demoted), await realtime.open(U.demoted, ORG, 'b')];
+    const member = await realtime.open(U.member);
+    const changed = await call(U.owner, 'PATCH', `/api/members/${U.demoted}`, { role: 'guest' });
+    assert.equal(changed.status, 200, changed.text);
+    await waitFor(() => tabs.every((tab) => !tab.socket.connected), 'closed for the new role');
+    for (const tab of tabs) assert.deepEqual(named(tab.events, 'space:access_lost'), [{ space_id: S.general }]);
+    assert.deepEqual(named(member.events, 'space:access_lost'), []);
+    assert.equal((await call(U.demoted, 'GET', `/api/spaces/${S.general}`)).status, 403);
   } finally {
     await realtime.close();
   }
