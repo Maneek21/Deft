@@ -192,6 +192,22 @@ describe('search_decisions + search_knowledge migrate to retrieveContext', () =>
     );
   });
 
+  test('1b. search_decisions: only the tag makes a decision reversed, with a query and in the listing', async () => {
+    try {
+      for (const [confidence, tags, reversed] of [[0.2, null, false], [0.2, ['infra'], false], [0.2, ['reversed'], true], [1, ['reversed'], true]] as const) {
+        await withClient((c) => c.query('UPDATE wiki_pages SET confidence = $2, tags = $3 WHERE id = $1', [DECISION_ID, confidence, tags]));
+        for (const query of ['Where should we host our deployments?', '']) {
+          const { result } = await executeToolCall('search_decisions', { query }, ORG_ID, USER_ID);
+          const found = result.find((r: any) => r.id === DECISION_ID);
+          assert.ok(found, `found with "${query}"`);
+          assert.equal(found.is_reversed, reversed, `confidence ${confidence}, tags ${JSON.stringify(tags)}, query "${query}"`);
+        }
+      }
+    } finally {
+      await withClient((c) => c.query('UPDATE wiki_pages SET confidence = 1, tags = NULL WHERE id = $1', [DECISION_ID]));
+    }
+  });
+
   test('2. search_decisions: empty query returns all decisions (listing fallback)', async () => {
     const { result } = await executeToolCall(
       'search_decisions',

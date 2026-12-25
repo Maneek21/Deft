@@ -10,6 +10,111 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)
+
+A small update: Knowledge pages stay where they are, projects and drives get their settings, and AI apps read times as you mean them.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+- **Do you use GPT-4o, GPT-4o mini, GPT-4.1 or GPT-4.1 mini?** OpenAI retires them on 14 January 2027. If you chose one of them yourself in Settings, AI, choose another before that day. Deft's own defaults no longer use them.
+
+### Chat and reminders
+
+- Struck-through words in a message stay struck through in rooms, threads and forwarded messages.
+- A reply in a thread has the menu of a message in the room: edit, delete, react, create a task, save, copy link, quote, forward and remind.
+- `/remind` reads durations, "tomorrow" and clock times in your profile's time zone, keeps all your words and names the day and time it set. When it does not understand the time, it sets nothing, keeps your text and says what works.
+- A reminder you set always appears in Notifications. The Calendar switch rules meeting notices; Do Not Disturb and quiet hours hold back only the pop-up, sound and browser alert.
+
+### Knowledge
+
+- The nightly check writes notes and never changes or removes a page. Pages it removed before come back once, with their version, date and readers as they were, and Activity says so. A page that somebody deleted, or changed since, stays as it is.
+- An old page or one with low confidence stays and is noted for review, at most once in 90 days. A decision shows as reversed only when somebody reversed it.
+
+### Tasks, projects and drives
+
+- **Pasting tasks:** every pasted line becomes a task, in the order of the list, up to 200 at once. The window shows the number before you create them; lines that fail stay in their project's box to try again. The rest is made even when you close the window or leave the page, and a notice says how it ended.
+- **Project settings:** rename a project, choose its lead, archive or delete it from the menu at its name or in the side menu. Archived and deleted projects are restored in one place, which a member who leads a project now finds in Settings too.
+- **Drive settings:** rename or delete a drive from its page or the side menu, for people with full access.
+
+### Spreadsheets
+
+- Pasting into a spreadsheet adds the rows and columns it needs, and one undo takes it all back. A paste that cannot fit writes nothing and says how many rows and columns are too many.
+- Typing Chinese, Japanese, Korean, emoji or accented letters on a chosen spreadsheet cell starts the cell with exactly what you typed.
+
+### People
+
+- Saving your profile sends only what you changed. Your status, its end time and Do Not Disturb stay as they are, and so does what you set in another window. A new status replaces the old one completely, with its end time.
+- Owners and admins see on the People page which guests can read #general, and remove them one by one or keep them all. Owners also get one notification about it. When the person who made the room has left the workspace, any owner can remove guests from it.
+
+### AI and AI apps
+
+- A picture from another site in an answer of Defty is shown as a link to it, and opens in a new tab when you press it. Pictures that people post look as before.
+- **Calendar times from AI apps.** A time without an offset is read in the time zone of your profile, then the workspace's, then UTC. The answer repeats the local time and its zone, and the tools say that they cannot invite people. Agents' `events_query` reads such times in the workspace's zone.
+- **Connecting an AI app.** The page names the workspace and the person it connects, and lists the permissions that can change something apart from those that only read, with a count.
+- With only an OpenRouter key, the small AI jobs (summaries, sorting, finding tasks, digests) use GPT-6 Luna and GPT-6.2 Sol instead of GPT-4o mini and GPT-4o.
+
+## [0.3.0-preview.171.2] — 2026-12-24 (prerelease)
+
+A small update that makes Deft lighter to run, so a busy team fits on a small server.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### Less work for the server
+
+- A connected agent that waits for work asks the database for much less. Before, every waiting agent made it prepare a full search about once a second.
+- The number on the Inbox is read again only when it can have changed. Before, every open tab read it again for each message in a room.
+
+## [0.3.0-preview.171.1] — 2026-12-24 (prerelease)
+
+A small update for the first day of a new team, with fixes for problems found while testing 171.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **No database upgrade.** The schema head stays `0.3.0-preview.170.1`.
+- **Guests you already invited keep the channels they are in.** If they should not read #general, remove them from it.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### People and teams
+
+- Guests start with no channels. Before, a guest you invited was added to #general and every other default channel and could read them. Now they see only the channels someone adds them to. When you make a guest a member, they join the default channels.
+- You can sign in whatever the capital letters in your email address. Inviting someone with different capitals finds the account they already have.
+- You can use any photo of yourself up to 20 MB as your avatar. Larger photos are cropped to a small square. Before, saving failed for photos over about 48 KB.
+- Changing one setting of a team leaves its other settings as they were.
+
+### Chat
+
+- The unread numbers beside Chat, each room and each direct message follow new messages without a reload.
+- The cursor stays in the message box after you send. What you type while a message is on its way becomes the next one.
+- A message that your own AI app posts for you reaches other people at once, with the same notices and unread numbers as one you typed.
+- An open conversation with a file in it stays in place when a notice stands above it.
+
+### Tasks and dates
+
+- A task description stays editable when a line starts or ends with a space, and after an AI action.
+- The person who added a file to a task can remove it. Workspace owners and admins can remove any.
+- A date typed into a sheet, the task table or the due date filter is kept as typed. A date left half typed changes nothing.
+- A request to Defty that names its own task no longer gets a card for a task from Defty's previous answer.
+
+### Knowledge, documents and sheets
+
+- When someone else saved a Knowledge page you are editing, your save no longer replaces theirs. Your draft stays, and you can read the new version or save yours anyway.
+- An agent's edit to a document keeps what people typed after the agent read it. When both changed the same words, the agent reads the document again first.
+- When an agent asked in a comment cannot open the document, the writer is told so.
+- A sheet scrolls freely away from the selected cell, and stays in place when others add or delete rows and columns.
+
+### Calendar and settings
+
+- A repeating event in a connected calendar shows on every date, from about a month back to about a year ahead.
+- Policies & audit opens again after Defty has made a document.
+
 ## [0.3.0-preview.171] — 2026-12-23 (prerelease)
 
 You can now reach your own Claude Code or Codex in Deft by typing `@claude` or `@codex`. Connecting your personal AI app takes fewer steps.

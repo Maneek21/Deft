@@ -151,7 +151,7 @@ test('every permission the server offers has its own box, a name added later inc
 
 test('the access page: a long app name wraps in the notice, and "Cannot" is said in words', () => {
   const page = source('app/oauth/authorize/page.tsx');
-  assert.match(page, /\[overflow-wrap:anywhere\][^"]*">\s*<strong[^>]*>\{preview\.client\.client_name\}/);
+  assert.match(page, /\[overflow-wrap:anywhere\][^"]*">\s*<strong[^>]*><bdi>\{appName\}<\/bdi>/);
   assert.match(page, /function Cannot\b[^]*?aria-hidden="true"[^]*?<span className="sr-only">Cannot: <\/span>/);
   assert.match(page, /function Can\b[^\n]*\n[^\n]*aria-hidden="true"/);
 });
@@ -160,7 +160,7 @@ test('a new message is announced, and words that are always there are not', () =
   for (const file of FILES) {
     for (const [, attributes, body] of source(file).matchAll(/<AuthAlert\b([^>]*)>([^]*?)<\/AuthAlert>/g)) {
       const where = `${file}: ${body!.trim()}`;
-      if (/\{(?:error|err|postError|passwordError)\}/.test(body!)) assert.match(attributes!, /role="alert"/, where);
+      if (/\{(?:error|err|postError|passwordError|sessionChanged)\}/.test(body!)) assert.match(attributes!, /role="alert"/, where);
       else if (/tone="done"/.test(attributes!)) assert.match(attributes!, /role="status"/, where);
       else assert.doesNotMatch(attributes!, /role=/, where);
     }

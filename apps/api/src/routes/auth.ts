@@ -758,43 +758,45 @@ authRoutes.patch('/me', async (c) => {
       return c.json({ error, code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const updates: Record<string, string | string[] | boolean | null | UserNotificationPreferences> = {};
-    const [existingProfile] = await db
-      .select({ notification_preferences: users.notification_preferences })
-      .from(users)
-      .where(eq(users.id, payload.id))
-      .limit(1);
-    if (parsed.data.name !== undefined) updates.name = parsed.data.name;
-    if (parsed.data.title !== undefined) updates.title = parsed.data.title || null;
-    if (parsed.data.profile_summary !== undefined) updates.profile_summary = parsed.data.profile_summary || null;
-    if (parsed.data.expertise_tags !== undefined) updates.expertise_tags = cleanStringArray(parsed.data.expertise_tags) ?? [];
-    if (parsed.data.timezone !== undefined) updates.timezone = parsed.data.timezone;
-    if (parsed.data.avatar_url !== undefined) updates.avatar_url = parsed.data.avatar_url;
-    if (parsed.data.notification_preferences !== undefined) {
-      const normalized = normalizeNotificationPreferences(
-        parsed.data.notification_preferences,
-        parsed.data.notification_keywords,
-        existingProfile?.notification_preferences,
-      );
-      updates.notification_preferences = normalized;
-      updates.notification_keywords = normalized.keywords;
-    } else if (parsed.data.notification_keywords !== undefined) {
-      const keywords = cleanStringArray(parsed.data.notification_keywords) ?? [];
-      updates.notification_keywords = keywords;
-      updates.notification_preferences = normalizeNotificationPreferences(
-        undefined,
-        keywords,
-        existingProfile?.notification_preferences,
-      );
-    }
-    if (parsed.data.show_read_receipts !== undefined) updates.show_read_receipts = parsed.data.show_read_receipts;
+    // Under the row's lock: two windows saving different notification choices keep both.
+    const updated = await db.transaction(async (tx) => {
+      const updates: Record<string, string | string[] | boolean | null | UserNotificationPreferences> = {};
+      const [existingProfile] = await tx
+        .select({ notification_preferences: users.notification_preferences })
+        .from(users)
+        .where(eq(users.id, payload.id))
+        .limit(1)
+        .for('no key update');
+      if (parsed.data.name !== undefined) updates.name = parsed.data.name;
+      if (parsed.data.title !== undefined) updates.title = parsed.data.title || null;
+      if (parsed.data.profile_summary !== undefined) updates.profile_summary = parsed.data.profile_summary || null;
+      if (parsed.data.expertise_tags !== undefined) updates.expertise_tags = cleanStringArray(parsed.data.expertise_tags) ?? [];
+      if (parsed.data.timezone !== undefined) updates.timezone = parsed.data.timezone;
+      if (parsed.data.avatar_url !== undefined) updates.avatar_url = parsed.data.avatar_url;
+      if (parsed.data.notification_preferences !== undefined) {
+        const normalized = normalizeNotificationPreferences(
+          parsed.data.notification_preferences,
+          parsed.data.notification_keywords,
+          existingProfile?.notification_preferences,
+        );
+        updates.notification_preferences = normalized;
+        updates.notification_keywords = normalized.keywords;
+      } else if (parsed.data.notification_keywords !== undefined) {
+        const keywords = cleanStringArray(parsed.data.notification_keywords) ?? [];
+        updates.notification_keywords = keywords;
+        updates.notification_preferences = normalizeNotificationPreferences(
+          undefined,
+          keywords,
+          existingProfile?.notification_preferences,
+        );
+      }
+      if (parsed.data.show_read_receipts !== undefined) updates.show_read_receipts = parsed.data.show_read_receipts;
 
-    if (Object.keys(updates).length === 0) {
-      return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
-    }
+      if (Object.keys(updates).length === 0) {
+        return null;
+      }
 
-    const [updated] = await db.transaction(async (tx) => {
-      const changed = await tx.update(users).set(updates).where(eq(users.id, payload.id)).returning({
+      const [row] = await tx.update(users).set(updates).where(eq(users.id, payload.id)).returning({
         id: users.id,
         name: users.name,
         email: users.email,
@@ -811,10 +813,11 @@ authRoutes.patch('/me', async (c) => {
         show_read_receipts: users.show_read_receipts,
       });
       if (updates.timezone !== undefined) await reschedulePersonZone(payload.id, tx);
-      return changed;
+      return row!;
     });
+    if (!updated) return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
 
-    if (updates.name !== undefined) await renamePersonalAgents(payload.id);
+    if (parsed.data.name !== undefined) await renamePersonalAgents(payload.id);
 
     return c.json({ success: true, user: { ...updated, role: membership.role } });
   } catch (err) {

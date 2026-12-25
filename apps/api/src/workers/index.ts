@@ -1056,6 +1056,10 @@ async function runRetentionMaintenance(): Promise<void> {
       .then(async () => { if (noteImagesLinked) reportAttachmentSweep(await sweepExpiredStagedAttachments()); })
       .catch((err) => console.warn('[workers] retention sweep failed:')));
   }
+  // In the background: owners hear once about guests in the general room (lib/general-guests.ts).
+  void trackBackground(import('../lib/general-guests.js')
+    .then((mod) => mod.notifyOwnersOfGeneralGuests())
+    .catch(() => console.warn('[workers] general room guests notice failed')));
   const [pruned, attachments] = await Promise.all([
     pruneFinishedJobs(JOB_RETENTION_MS),
     noteImagesLinked ? sweepExpiredStagedAttachments() : Promise.resolve(null),

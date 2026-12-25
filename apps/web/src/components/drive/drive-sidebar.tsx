@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { ChevronRight, FileText, Folder, FolderOpen, Home, Plus, Star, Users } from 'lucide-react';
+import { ChevronRight, FileText, Folder, FolderOpen, Home, Plus, Settings, Star, Users } from 'lucide-react';
 import { api } from '@/lib/api';
 import { DRIVES_KEY, driveTreeKey, ensureMyDrive, fetchJson } from '@/lib/drive-actions';
 import { buildDriveTree, driveLabel, SIDEBAR_BRANCH_LIMIT, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
@@ -11,8 +11,10 @@ import { DRIVES } from '@/lib/document-copy';
 import { driveFilesKey, type DriveFileDto } from '@/lib/drive-files';
 import { useDriveFavorites } from './drive-favorites';
 import { DriveFileIcon } from './drive-file-icon';
+import { DriveSettingsDialog } from './drive-settings-dialog';
 import { useDriveFilesCapabilities } from './drive-upload';
 import { NewDriveDialog } from './new-drive-dialog';
+import { OverflowMenu } from '../overflow-menu';
 
 export { DRIVES_KEY, driveTreeKey };
 
@@ -87,7 +89,7 @@ export function branchFiles(
   };
 }
 
-function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void }) {
+function DriveBranch({ drive, label, pathname, onNav, onSettings }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void; onSettings: (drive: DriveListItem) => void }) {
   const href = `/drive/${drive.id}`;
   const active = pathname === href;
   const [open, setOpen] = useState(pathname.startsWith(href));
@@ -116,6 +118,14 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           {drive.icon ? <span className="shrink-0 leading-none">{drive.icon}</span> : <FolderOpen size={14} strokeWidth={1.5} />}
           <span className="truncate flex-1">{label}</span>
         </Link>
+        {/* Full access: who may rename and delete it (routes/drives.ts). */}
+        {drive.role === 'full' && (
+          <OverflowMenu
+            className="flex-shrink-0"
+            label={`More for ${label}`}
+            items={[{ label: 'Drive settings', icon: <Settings size={14} />, onClick: () => onSettings(drive) }]}
+          />
+        )}
       </div>
       {open && (
         <div className="pl-3">
@@ -179,6 +189,8 @@ function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void
 export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
+  /** Held here and not by the drive's row, so the window stays when the drive leaves the list. */
+  const [settingsDrive, setSettingsDrive] = useState<DriveListItem | null>(null);
   const [mineFailed, setMineFailed] = useState(false);
   const asked = useRef(false);
   const { mine, others } = sidebarDrives(data?.drives ?? []);
@@ -201,8 +213,8 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
       {error && !data && <p role="alert" className={note}>Could not load your drives.</p>}
       {!data && !error && <p className={note}>Loading drives...</p>}
       {mineFailed && !mine && <p role="alert" className={note}>Could not open My drive.</p>}
-      {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} />}
-      {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} />)}
+      {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />}
+      {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} onSettings={setSettingsDrive} />)}
       {!isGuest && (
         <button
           type="button"
@@ -214,6 +226,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
           <span className="truncate flex-1">New drive</span>
         </button>
       )}
+      {settingsDrive && <DriveSettingsDialog drive={settingsDrive} onClose={() => setSettingsDrive(null)} onRemoved={onNav} />}
       {creating && <NewDriveDialog onClose={() => setCreating(false)} onCreated={() => { void mutate(); }} />}
     </div>
   );

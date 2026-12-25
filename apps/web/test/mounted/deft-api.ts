@@ -17,10 +17,11 @@ import {
 
 type Route = { status?: number; body: unknown };
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(headers),
     json: async () => body,
     text: async () => JSON.stringify(body),
   } as Response;
@@ -61,16 +62,16 @@ async function call(method: string, path: string, once?: boolean): Promise<Respo
   if (override === 'network-error') throw new TypeError('Failed to fetch');
   // A whole answer, for a test that reads its headers or its bytes.
   if ((override as unknown) instanceof Response) return override as unknown as Response;
-  const found = override ?? route(bare, method);
-  return jsonResponse(found.body, found.status ?? 200);
+  const found: Route & { headers?: Record<string, string> } = override ?? route(bare, method);
+  return jsonResponse(found.body, found.status ?? 200, found.headers);
 }
 
 export const api = {
   fetch: async (path: string, options: RequestInit & { once?: boolean } = {}) => call((options.method ?? 'GET').toUpperCase(), path, options.once),
   get: async (path: string) => call('GET', path),
-  post: async (path: string, body?: unknown, options?: { headers?: Record<string, string>; requestTimeoutMs?: number }) => {
+  post: async (path: string, body?: unknown, options?: { headers?: HeadersInit; requestTimeoutMs?: number }) => {
     window.__deftLastPost = body;
-    window.__deftLastPostKey = options?.headers?.['Idempotency-Key'];
+    window.__deftLastPostKey = (options?.headers as Record<string, string> | undefined)?.['Idempotency-Key'];
     const answer = call('POST', path);
     const limit = options?.requestTimeoutMs;
     // As the browser gives up on a request that has a limit.
@@ -85,7 +86,7 @@ export const api = {
     window.__deftUploads = [...(window.__deftUploads ?? []), { path, name: file?.name, fields: options?.fields, headers: options?.headers }];
     return call('POST', path);
   },
-  getAccessToken: () => 'mounted-test-token',
+  getAccessToken: () => window.__deftAccessToken ?? 'mounted-test-token',
   setTokens: () => {},
   clearTokens: () => {},
   dispose: () => {},
@@ -102,8 +103,10 @@ declare global {
     __deftUploads?: Array<{ path: string; name?: string; fields?: Record<string, string>; headers?: Record<string, string> }>;
     /** What the last POST sent. */
     __deftLastPost?: unknown;
-    /** The Idempotency-Key it was sent under. */
+    /** The Idempotency-Key it was sent with. */
     __deftLastPostKey?: string;
+    /** The session's token, for a page that reads who it is for. */
+    __deftAccessToken?: string;
     __deftApiOverride?: (method: string, path: string, fullPath: string) =>
       Route | 'network-error' | undefined | Promise<Route | 'network-error' | undefined>;
   }

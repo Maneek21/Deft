@@ -260,7 +260,7 @@ export const toolSchemas: ToolSchema[] = [
     name: 'platform_context',
     description:
       'Returns the dynamic platform context for the calling employee: today\'s ' +
-      'date, org + role info, teammates, active projects, and relevant wiki ' +
+      'date (date) in the time zone tools read local times in (time_zone), org + role info, teammates, active projects, and relevant wiki ' +
       'snippets. Call this first on every turn — it is the source of truth for ' +
       'who you are, what day it is, and what you know. ' +
       'The response also includes context_packets that separate company, channel, and employee memory. ' +
@@ -618,11 +618,11 @@ export const toolSchemas: ToolSchema[] = [
         },
         since: {
           type: 'string',
-          description: 'ISO8601 timestamp — only return events at/after this time.',
+          description: 'ISO8601 timestamp — only return events at/after this time. Without an offset: in the workspace time zone (platform_context time_zone).',
         },
         until: {
           type: 'string',
-          description: 'ISO8601 timestamp — only return events at/before this time.',
+          description: 'ISO8601 timestamp — only return events at/before this time. Without an offset: in the workspace time zone.',
         },
         limit: { type: 'integer', minimum: 1, maximum: 200 },
       },

@@ -230,7 +230,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       LIMIT ${Math.min(limit, 20)}
     `);
     const now = Date.now();
-    const repeating = await repeatingEvents(db, liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), new Date(now - 2 * 3_600_000), new Date(now + 7 * 86_400_000));
+    const repeating = await repeatingEvents(db, liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), () => ({ from: new Date(now - 2 * 3_600_000), to: new Date(now + 7 * 86_400_000) }));
     digest.upcoming_events = await withMeetingChannels({ orgId: ctx.org_id, userId: ctx.user_id }, [...((eventRows as any).rows ?? []), ...repeating.map((event) =>
       rawRow(event, ['id', 'title', 'body', 'source', 'event_type', 'timestamp', 'url', 'metadata']))]
       .sort((a, b) => rawTime(a) - rawTime(b)).slice(0, Math.min(limit, 20)));

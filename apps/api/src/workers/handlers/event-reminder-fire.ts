@@ -12,7 +12,7 @@ function whenText({ start, allDay, timezone }: ReminderDate): string {
   }).format(start);
 }
 
-/** Sends one reminder on an event as any reminder arrives (reminder-fire.ts), and queues the next. */
+/** Sends one reminder on an event as any reminder arrives (reminder-fire.ts), also with calendar notices off, and queues the next. */
 export async function eventReminderFireHandler(job: JobData): Promise<void> {
   const { eventReminderId, remindAt } = (job.data ?? {}) as { eventReminderId?: unknown; remindAt?: unknown };
   if (typeof eventReminderId !== 'string' || typeof remindAt !== 'string') return;
@@ -25,7 +25,7 @@ export async function eventReminderFireHandler(job: JobData): Promise<void> {
     link: `/calendar?view=day&date=${calendarDayInZone(date.timezone, 0, date.start)}`,
     // notification_reminder_unique: one notice for each date and choice.
     metadata: { reminder_id: `${reminder.id}:${date.stored.toISOString()}:${reminder.minutes_before}` },
-  }, { channel: 'calendar', onConflictDoNothing: true }, tx));
+  }, { channel: 'calendar', bypassUserPreferences: true, onConflictDoNothing: true }, tx));
   if (!notification) return;
   await syncNotificationToAttention(notification).catch(() => console.warn('[event-reminder] Attention write failed'));
   emitToUser(notification.org_id, notification.user_id, 'notification:new', notification);
