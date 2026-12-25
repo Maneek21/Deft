@@ -7,6 +7,7 @@ import { orgMembers, userGroups, userGroupMembers, users } from '@deft/db/schema
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
+import { groupNamedSql } from '../lib/guest-names.js';
 
 export const groupRoutes = new Hono();
 
@@ -77,7 +78,7 @@ groupRoutes.get('/', async (c) => {
       eq(orgMembers.is_active, true),
       personVisibleSql(viewer, orgMembers.user_id),
     ))
-    .where(eq(userGroups.org_id, user.org_id))
+    .where(and(eq(userGroups.org_id, user.org_id), groupNamedSql(viewer)))
     .groupBy(userGroups.id);
 
   return c.json(groups);
@@ -87,6 +88,7 @@ groupRoutes.get('/', async (c) => {
 groupRoutes.get('/:id', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
+  const viewer = await peopleViewer(user.org_id, user.id);
 
   const [group] = await db
     .select({
@@ -100,7 +102,7 @@ groupRoutes.get('/:id', async (c) => {
       updated_at: userGroups.updated_at,
     })
     .from(userGroups)
-    .where(and(eq(userGroups.id, id), eq(userGroups.org_id, user.org_id)))
+    .where(and(eq(userGroups.id, id), eq(userGroups.org_id, user.org_id), groupNamedSql(viewer)))
     .limit(1);
 
   if (!group) {
@@ -109,7 +111,6 @@ groupRoutes.get('/:id', async (c) => {
 
   // A guest sees only the members who share a space with them, without
   // their email addresses (lib/people-visibility.ts).
-  const viewer = await peopleViewer(user.org_id, user.id);
   const rows = await db
     .select({
       user_id: userGroupMembers.user_id,

@@ -6,7 +6,7 @@
  */
 import { db } from './db.js';
 import { taskRelationships, tasks } from '@deft/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 
 /**
  * BFS over the blocks graph to detect whether adding an edge fromId -> toId
@@ -51,4 +51,22 @@ export async function detectBlocksCycle(
     }
   }
   return false;
+}
+
+/**
+ * Links two tasks. Null when they have a link of that kind already: the table
+ * allows it twice, so the first task's row is held while this looks.
+ */
+export async function addTaskLink(link: Pick<typeof taskRelationships.$inferInsert, 'source_task_id' | 'target_task_id' | 'type'>) {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${link.source_task_id} FOR NO KEY UPDATE`);
+    const [there] = await tx.select({ id: taskRelationships.id }).from(taskRelationships).where(and(
+      eq(taskRelationships.source_task_id, link.source_task_id),
+      eq(taskRelationships.target_task_id, link.target_task_id),
+      eq(taskRelationships.type, link.type),
+    )).limit(1);
+    if (there) return null;
+    const [added] = await tx.insert(taskRelationships).values(link).returning();
+    return added!;
+  });
 }

@@ -1,7 +1,8 @@
 /**
  * Guests in the workspace's general room (its default space). A guest joins no
- * default space by themselves, so owners and admins decide once about each one
- * who is there: take them out with the room's own route, or keep them. Whoever
+ * default space by themselves, and a member who becomes a guest leaves the
+ * general room (routes/members.ts). Owners and admins decide once about each
+ * one who is there all the same: take them out with the room's own route, or keep them. Whoever
  * made the room takes people out of it; when the workspace no longer has that
  * person, its owners may take guests out (ownerMayRemoveGuest). Only people
  * count, as makers, as guests and as those who decide: not agents or system
@@ -39,6 +40,17 @@ async function generalRoom(reader: Reader, orgId: string) {
   const [room] = await reader.select({ id: spaces.id, name: spaces.name, created_by: spaces.created_by })
     .from(spaces)
     .where(and(eq(spaces.org_id, orgId), isGeneralRoom))
+    .limit(1);
+  return room ?? null;
+}
+
+/** The general room, when this person is in it: they leave it as a guest. */
+export async function generalRoomOf(reader: Reader, orgId: string, userId: string) {
+  const [room] = await reader.select({ id: spaces.id, name: spaces.name })
+    .from(spaceMembers)
+    .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+    .innerJoin(users, and(eq(users.id, spaceMembers.user_id), eq(users.kind, 'human')))
+    .where(and(eq(spaceMembers.user_id, userId), eq(spaces.org_id, orgId), isGeneralRoom))
     .limit(1);
   return room ?? null;
 }

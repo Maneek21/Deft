@@ -878,7 +878,8 @@ export async function executeTaskUpdate(
         const lockQuery = tx.select().from(tasks)
           .where(and(eq(tasks.id, args.task_id), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
         const [before] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
           : await lockQuery;
         if (!before || before.is_deleted) return { row: null, updated: null };
         // An edit that was being saved while this waited for the row.
@@ -939,6 +940,10 @@ export async function executeTaskUpdate(
         }
         const saved = await write(tx);
         if (!saved[0]) return { row: null, updated: null };
+        // Finishing a repeating task and making the next one: both, or neither.
+        if (statusActuallyChanged) {
+          await spawnNextRecurringTaskIfNeeded({ task: saved[0], nextStatus: committedNextStatus, actorUserId: shadowUserId, finishedBy: giver }, tx);
+        }
         await startTaskRules(tx, {
           orgId: ctx.org_id, actorUserId: shadowUserId,
           changes: [
@@ -1010,13 +1015,6 @@ export async function executeTaskUpdate(
     }
 
     if (updatedRow && statusActuallyChanged && committedNextStatus) {
-      await spawnNextRecurringTaskIfNeeded({
-        task: updatedRow,
-        nextStatus: committedNextStatus,
-        actorUserId: shadowUserId,
-        finishedBy: giver,
-      });
-
       try {
         const { emitOrgTaskEvent } = await import('../../socket.js');
         emitOrgTaskEvent(ctx.org_id, 'task:updated', {

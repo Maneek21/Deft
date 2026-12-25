@@ -436,6 +436,15 @@ test('on a phone the open menu lies over the note at the bottom, so the person\'
   assert.deepEqual(await reached(), [true, true]);
 });
 
+test('on a phone the menu closes when Settings is chosen from the person\'s own menu', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true });
+  await page.getByRole('button', { name: 'Open navigation' }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Navigation' });
+  await drawer.getByRole('button', { name: 'More options' }).tap();
+  await page.getByRole('menuitem', { name: 'Settings', exact: true }).tap();
+  await drawer.waitFor({ state: 'detached' });
+});
+
 test('a page that names itself gets one line at the top of the panel; other pages get none', async (t) => {
   const named = await open(t, { at: '/settings/apps', context: 'Settings · Apps' });
   const line = named.page.getByText('Settings · Apps', { exact: true });
@@ -524,5 +533,42 @@ test('the number of tasks beside a project follows tasks that are made and delet
     for (let n = 0; n < 80; n += 1) w.__deftDeliver('task:created', { id: `t${n}`, project_id: 'p1' });
   });
   await row.getByText('80', { exact: true }).waitFor();
+  assert.equal(await reads(), asked + 1);
+});
+
+test('the numbers beside the projects are read again only for a project in the list, and once when a tab in the background is shown', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1' });
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__made = 5;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => bare === '/api/projects'
+      ? { body: [{ id: 'p1', name: 'Book fair', prefix: 'FAIR', color: null, total_tasks: w.__made, done_tasks: 0, can_post_update: false, newest_update: null }] } : before(method, bare, full);
+    w.__deftDeliver('task:deleted', { id: 'x' });
+  });
+  const row = page.getByRole('button', { name: /Book fair/ }).first();
+  await row.getByText('5', { exact: true }).waitFor();
+  const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path === '/api/projects').length);
+  const deliver = (task: object) => page.evaluate((one: object) => (window as any).__deftDeliver('task:created', one), task);
+  const show = (shown: boolean) => page.evaluate((on: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: !on });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, shown);
+  const asked = await reads();
+  await deliver({ id: 't1', project_id: 'not-listed' });
+  await page.waitForTimeout(1300);
+  assert.equal(await reads(), asked, 'a project that is not in the list');
+
+  await page.evaluate(() => { (window as any).__made = 9; });
+  await show(false);
+  for (const id of ['t2', 't3']) {
+    await deliver({ id, project_id: 'p1' });
+    await page.waitForTimeout(1300);
+  }
+  assert.equal(await reads(), asked, 'nobody looks at it');
+  await show(true);
+  await row.getByText('9', { exact: true }).waitFor();
+  await show(false);
+  await show(true);
+  await page.waitForTimeout(1300);
   assert.equal(await reads(), asked + 1);
 });

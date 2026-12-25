@@ -105,10 +105,17 @@ export default function TagsPage() {
     setCreating(false);
   };
 
+  /** Tags whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDelete = async (tagId: string) => {
     setTagToDelete(null);
+    if (deleting.current.has(tagId)) return;
+    deleting.current.add(tagId);
     const deleted = await send(api.delete(`/api/tags/${tagId}`));
-    if (!deleted.ok) return failed('Could not delete the tag.', deleted.reason);
+    if (!deleted.ok) {
+      deleting.current.delete(tagId);
+      return failed('Could not delete the tag.', deleted.reason);
+    }
     setTags(prev => prev.filter(t => t.id !== tagId));
     if (selectedTag?.id === tagId) { setSelectedTag(null); setEntities([]); }
   };
@@ -243,7 +250,7 @@ export default function TagsPage() {
                         style={{ color: 'var(--muted)' }}>{tag.count}</span>
                     </button>
                     {canDeleteTags && (
-                      <button type="button" onClick={() => setTagToDelete(tag)}
+                      <button type="button" onClick={() => { if (!deleting.current.has(tag.id)) setTagToDelete(tag); }}
                         aria-label={`Delete tag ${tag.name}`}
                         className="deft-icon-button flex-shrink-0"
                         style={{ color: 'var(--muted)' }}>

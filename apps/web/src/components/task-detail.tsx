@@ -300,7 +300,8 @@ type Props = {
   /** Called when the task is on the screen, or why it is not. */
   onShown?: () => void;
   onClose: () => void;
-  onUpdated: (task: Task) => void;
+  /** What is new of a task, also of one that is no longer the open one. */
+  onUpdated: (task: Pick<Task, 'id'> & Partial<Task>) => void;
   onDuplicate?: (taskId: string) => void;
   /** False when they may not add a task to this one's project: no copy and no subtask. */
   canAddTasks?: boolean;
@@ -469,10 +470,6 @@ function formatRuntimeContact(value?: string | null): string {
   return `${Math.floor(elapsedHours / 24)}d ago`;
 }
 
-function shortDate(value: string): string {
-  return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
 function formatPriorityLabel(priority: string): string {
   const map: Record<string, string> = {
     p0: 'P0 (Critical)', p1: 'P1 (High)', p2: 'P2 (Medium)', p3: 'P3 (Low)',
@@ -480,14 +477,12 @@ function formatPriorityLabel(priority: string): string {
   return map[priority] || priority;
 }
 
-function formatFieldName(field: string): string {
-  const map: Record<string, string> = {
-    status: 'Status', priority: 'Priority', assignee_id: 'Assignee',
-    title: 'Title', description: 'Description', due_date: 'Due date', start_date: 'Start date',
-    estimation: 'Size', recurrence: 'Repeats', labels: 'Labels', parent_task_id: 'Parent task',
-  };
-  return map[field] || field;
-}
+/** The fields the history can name. `assignee` and `label` are the same two as Defty writes them, with a name for the value. */
+const FIELD_NAMES: Record<string, string> = {
+  status: 'Status', priority: 'Priority', assignee_id: 'Assignee', assignee: 'Assignee',
+  title: 'Title', description: 'Description', due_date: 'Due date', start_date: 'Start date',
+  estimation: 'Size', recurrence: 'Repeats', labels: 'Labels', label: 'Labels', parent_task_id: 'Parent task',
+};
 
 /** A value chosen for a field, as the field itself writes it. */
 function fieldChoiceText(field: string, value: string): string {
@@ -502,9 +497,16 @@ type Named = { id: string; name: string };
 function formatActivityValue(field: string, value: string | null, people: Named[], labels: Named[]): string {
   if (!value) return 'none';
   if (field === 'assignee_id') return people.find((one) => one.id === value)?.name ?? 'someone else';
+  if (field === 'assignee') return people.find((one) => one.id === value || one.name === value)?.name ?? 'someone else';
   if (field === 'labels') return value.split(',').map((id) => labels.find((one) => one.id === id)?.name ?? 'another label').join(', ');
   if (field === 'parent_task_id') return 'another task';
-  return field === 'title' ? value : fieldChoiceText(field, value);
+  return field === 'title' || field === 'label' ? value : fieldChoiceText(field, value);
+}
+
+/** A value chosen for a custom field, as people read it. */
+function customChoiceText(type: string, value: unknown, people: Named[]): string {
+  if (type === 'user') return people.find((one) => one.id === value)?.name ?? 'someone else';
+  return type === 'date' ? formatDueDate(String(value)) ?? String(value) : String(value);
 }
 
 /**
@@ -528,14 +530,26 @@ function CustomFieldRow({
   const labelCell = <FieldLabel>{field.label}</FieldLabel>;
   const input = { className: 'deft-input min-h-8 px-2 text-[13px]', 'aria-label': field.label };
 
+  // What is typed, until its save is answered. After that the field shows what is saved, also when that is the old value.
+  const [draft, setDraft] = useState<string | null>(null);
+  const typed = (read: (text: string) => unknown = (text) => text || null) => ({
+    value: draft ?? String(value ?? ''),
+    onChange: (e: { target: { value: string } }) => setDraft(e.target.value),
+    onBlur: async () => {
+      if (draft === null) return;
+      const next = read(draft);
+      if (next !== (value ?? null)) await onChange(next);
+      setDraft((now) => (now === draft ? null : now));
+    },
+  });
+
   let inputCell: React.ReactNode;
 
   switch (field.type) {
     case 'textarea':
       inputCell = (
         <textarea
-          defaultValue={value ?? ''}
-          onBlur={(e) => onChange(e.target.value || null)}
+          {...typed()}
           rows={3}
           {...input}
           placeholder="—"
@@ -572,16 +586,7 @@ function CustomFieldRow({
       inputCell = (
         <input
           type="number"
-          defaultValue={value ?? ''}
-          onBlur={(e) => {
-            const raw = e.target.value;
-            if (raw === '') {
-              onChange(null);
-            } else {
-              const n = Number(raw);
-              if (!Number.isNaN(n)) onChange(n);
-            }
-          }}
+          {...typed((text) => (text === '' ? null : Number(text)))}
           {...input}
           placeholder={field.type === 'currency' ? '0' : '—'}
         />
@@ -591,8 +596,7 @@ function CustomFieldRow({
       inputCell = (
         <input
           type="url"
-          defaultValue={value ?? ''}
-          onBlur={(e) => onChange(e.target.value || null)}
+          {...typed()}
           {...input}
           placeholder="https://…"
         />
@@ -618,8 +622,7 @@ function CustomFieldRow({
       inputCell = (
         <input
           type="text"
-          defaultValue={value ?? ''}
-          onBlur={(e) => onChange(e.target.value || null)}
+          {...typed()}
           {...input}
           placeholder="—"
         />
@@ -1185,12 +1188,24 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       noteChange.current();
     },
   });
-  /** What a change answered. Too late, it neither brings back a task that has gone nor undoes a newer read. */
-  const applyChange = (changed: Task) => {
-    if (!stillOpen()) return;
-    setTask(changed);
-    onUpdated(changed);
-    noteChange.current();
+  /** The task as it is drawn now, for an answer that comes, or is asked for again, much later. */
+  const shownTask = useRef(task);
+  shownTask.current = task;
+  /** Whether this task is the one on the screen now, and was not opened again since `opening`, when that is given. */
+  const isOpen = (id: string, opening = access.current.opening) => panelOpen.current && activeTaskId.current === id
+    && !access.current.refused && access.current.opening === opening;
+  /**
+   * What a change of a task answered. The list hears of it in any case. The panel shows it, and reads the task again,
+   * only while this task is open: it does not bring back one that has gone. `opening` is the one the change was sent
+   * in: a task that was opened again since has been read later.
+   */
+  const applyChange = (id: string, changed: Partial<Task>, opening?: number) => {
+    onUpdated({ id, ...changed });
+    if (!isOpen(id, opening)) return;
+    setTask((current) => (current?.id === id ? { ...current, ...changed } : current));
+    if (shownTask.current?.id === id) noteChange.current();
+    // Opened again, and its read may have begun before the change.
+    else void loadTaskRef.current(true).catch(() => {});
   };
   /** The mark of the sign-off as it was read a moment ago, for the task here and its card or row. */
   const showMark = (mark: SignOffMark | null) => {
@@ -1614,26 +1629,31 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   useEffect(() => {
     if (activeTab === 'activity') loadActivity();
   }, [activeTab, loadActivity, changes]);
-  const historyNamesLabels = activity.some((line) => line.field === 'labels');
+  /** The labels the history of this task names that were looked up already, also those that are gone. */
+  const askedLabels = useRef(new Set<string>());
+  useEffect(() => { askedLabels.current = new Set(); }, [taskId]);
   useEffect(() => {
-    if (!historyNamesLabels) return;
-    api.get('/api/tasks/labels').then(async (res) => { if (res.ok) setLabelNames(await res.json()); }).catch(() => {});
-  }, [historyNamesLabels, activity]);
+    const asked = askedLabels.current;
+    const added = activity.flatMap((line) => (line.field === 'labels' ? `${line.old_value ?? ''},${line.new_value ?? ''}`.split(',') : []))
+      .filter((id) => id && !asked.has(id));
+    if (added.length === 0) return;
+    for (const id of added) asked.add(id);
+    const failed = () => { for (const id of added) asked.delete(id); };
+    api.get('/api/tasks/labels').then(async (res) => { if (res.ok) setLabelNames(await res.json()); else failed(); }).catch(failed);
+  }, [activity]);
 
-  /** The task as it is drawn now, for an answer that comes, or is asked for again, much later. */
-  const shownTask = useRef(task);
-  shownTask.current = task;
   /** One change of a task's fields. What the server answers is shown; a refusal is the caller's to say. */
   const changeTask = async (id: string, change: Record<string, unknown>, joined: (answer: any) => Partial<Task> = () => ({})) => {
+    const { opening } = access.current;
     const answer = await sendTaskChange(() => api.patch(`/api/tasks/${id}`, change, { keepalive: JSON.stringify(change).length < 10_000 }));
-    const shown = shownTask.current;
     if (answer.ok) {
       // The answer has no joined fields (project prefix, names, labels): those stay.
-      if (shown?.id === id) applyChange({ ...shown, ...answer.data, ...joined(answer.data) });
+      applyChange(id, { ...answer.data, ...joined(answer.data) }, opening);
       return null;
     }
     if (!answer.unchanged) return answer;
-    if (shown?.id === id) void readNow();
+    onUpdated({ id, ...change, ...joined(null) });
+    if (isOpen(id, opening)) void loadTaskRef.current(true).catch(() => {});
     return null;
   };
 
@@ -1687,11 +1707,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   const handleFieldUpdate = (field: string, value: string | null) => {
-    if (field !== 'assignee_id') return saveField(formatFieldName(field), value === null ? null : fieldChoiceText(field, value), { [field]: value });
+    if (field !== 'assignee_id') return saveField(FIELD_NAMES[field] ?? field, value === null ? null : fieldChoiceText(field, value), { [field]: value });
     const member = members.find(m => m.id === value);
     const agent = agentEmployees.find(e => e.user_id === value);
     return saveField('Assignee', member?.name || agent?.name || null, { assignee_id: value }, (answer) => {
-      setAgentHandoffMessage(typeof answer?.agent_dispatch_notice?.message === 'string' ? answer.agent_dispatch_notice.message : null);
+      if (task && isOpen(task.id)) setAgentHandoffMessage(typeof answer?.agent_dispatch_notice?.message === 'string' ? answer.agent_dispatch_notice.message : null);
       return {
         assignee_name: member?.name || agent?.name || null,
         assignee_avatar: member?.avatar_url || agent?.avatar_url || null,
@@ -2111,7 +2131,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 <div className="relative flex min-w-0 items-center gap-1">
                   <button
                     type="button"
-                    aria-label={task.start_date ? `Start date, ${shortDate(task.start_date)}` : 'Set start date'}
+                    aria-label={task.start_date ? `Start date, ${formatDueDate(task.start_date)}` : 'Set start date'}
                     className={`${FIELD_BUTTON} deft-num -ml-2 ${task.start_date ? '' : 'text-[var(--outline)]'}`}
                     onClick={() => {
                       startDateInputRef.current?.showPicker?.();
@@ -2119,13 +2139,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                     }}
                   >
                     {task.start_date
-                      ? shortDate(task.start_date)
+                      ? formatDueDate(task.start_date)
                       : 'Set start date'}
                   </button>
                   <input
                     ref={startDateInputRef}
                     type="date"
-                    value={task.start_date ? new Date(task.start_date).toISOString().split('T')[0] : ''}
+                    value={dueDateKey(task.start_date) ?? ''}
                     onChange={(e) => handleFieldUpdate('start_date', e.target.value || null)}
                     className="w-0 h-0 opacity-0 absolute"
                     tabIndex={-1}
@@ -2166,13 +2186,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                 <LabelPicker
                   taskId={taskId}
                   appliedLabels={task.labels}
-                  onLabelsChange={(labels) => applyChange({ ...task, labels })}
+                  onLabelsChange={(labels) => applyChange(taskId, { labels })}
                 />
 
                 {/* Task 4.11 — Custom fields from resolved skill config */}
                 {(resolvedConfig?.custom_fields ?? []).map((field) => {
                   const value = task.metadata?.[field.id];
-                  const handleChange = (newVal: any) => saveField(field.label, newVal === null ? null : String(newVal), { metadata: { [field.id]: newVal } });
+                  const handleChange = (newVal: any) => saveField(field.label, newVal === null ? null : customChoiceText(field.type, newVal, namedIds), { metadata: { [field.id]: newVal } });
                   return (
                     <CustomFieldRow
                       key={field.id}
@@ -2924,6 +2944,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   const isAgentProgress = a.action === 'agent_progress';
                   // A change of many adds or removes one label, and says nothing of the others.
                   const oneLabel = a.action === 'label_added' ? `added the label ${newLabel}` : a.action === 'label_removed' ? `removed the label ${oldLabel}` : null;
+                  const summary = oneLabel ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field);
+                  const fieldName = FIELD_NAMES[a.field];
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
                   return (
                   <div key={a.id} className="flex items-start gap-2.5 text-[13px] leading-5 [overflow-wrap:anywhere]">
@@ -2947,9 +2969,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                             </span>
                           </>
                         ) : (
-                          <>{oneLabel ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
+                          <>{summary ?? (fieldName ? `changed ${fieldName}` : 'updated this task')}</>
                         )}
-                        {!!a.field && !oneLabel && !isDescription && !isAgentHandoff && !isAgentProgress && (
+                        {summary === null && fieldName && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>
                             {': '}
                             <span className="text-[var(--outline)] line-through">

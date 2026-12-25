@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
-import { useAuth } from '@/lib/auth-context';
+import { signedInUserId, useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
@@ -18,6 +18,7 @@ import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
+import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
@@ -208,7 +209,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!loading && !user) {
       // Mid-setup (a recovery-code sign-in, or an owner or admin who must
       // enrol): back to setup. A dead token there offers sign-in.
-      router.push(signedOutDestination());
+      const destination = signedOutDestination();
+      // An unfinished setup already knows where it ends.
+      if (destination === '/login') rememberLinkAddress(signedInUserId());
+      router.push(destination);
     }
   }, [user, loading, router]);
 

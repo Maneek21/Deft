@@ -3,10 +3,13 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { and, eq, inArray } from 'drizzle-orm';
+import pg from 'pg';
 import { orgMembers, orgs, projects, taskActivity, tasks, users } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
+import { setupSocket } from '../src/socket.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 
@@ -85,4 +88,46 @@ test('a task that may not be deleted keeps its subtasks where they are', async (
   const child = await make('Part of it', { parent_task_id: parent });
   assert.equal((await app.request(`/tasks/${parent}`, { method: 'DELETE', headers: { 'x-test-user': colleague } })).status, 403);
   assert.equal((await row(child)).parent_task_id, parent);
+});
+
+test('a subtask of a subtask stays under it when the task above both is deleted', async () => {
+  const top = await make('Top'), middle = await make('Middle', { parent_task_id: top });
+  const lowest = await make('Lowest', { parent_task_id: middle });
+  assert.equal((await app.request(`/tasks/${top}`, { method: 'DELETE' })).status, 200);
+  assert.deepEqual([(await row(middle)).parent_task_id, (await row(lowest)).parent_task_id], [null, middle]);
+  assert.deepEqual([await history(middle), await history(lowest)], [['parent_deleted'], []]);
+  const shown = await listed();
+  assert.deepEqual([top, middle, lowest].map((id) => shown.includes(id)), [false, true, false], 'it is listed in the task it belongs to');
+});
+
+test('a task deleted twice at the same moment is told once', async () => {
+  const told: string[] = [];
+  const server = createServer();
+  const sockets = setupSocket(server);
+  const emit = sockets.sockets.adapter.broadcast;
+  sockets.sockets.adapter.broadcast = function (packet, options) {
+    const [event, payload] = packet.data as [string, { id: string }];
+    if (event === 'task:deleted') told.push(payload.id);
+    return emit.call(this, packet, options);
+  };
+  const first = await make('Deleted twice'), second = await make('Deleted once');
+  const other = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query('SELECT id FROM tasks WHERE id = $1 FOR UPDATE', [first]);
+    const alone = app.request(`/tasks/${first}`, { method: 'DELETE' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const together = app.request('/tasks/bulk-delete', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ task_ids: [first, second] }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await other.query('COMMIT');
+    assert.deepEqual([(await alone).status, (await together).status], [200, 200]);
+  } finally {
+    await other.end();
+    await new Promise<void>((resolve) => { void sockets.close(() => resolve()); });
+  }
+  assert.deepEqual(told.sort(), [first, second].sort());
+  assert.deepEqual(await history(first), ['deleted']);
 });

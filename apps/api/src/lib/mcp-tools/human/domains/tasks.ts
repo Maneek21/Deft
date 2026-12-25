@@ -511,7 +511,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
         const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-          ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+          ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
           : await lockQuery;
         if (!locked || locked.is_deleted) return { task: undefined, wrote: false };
         previousStatus = locked.status;
@@ -559,6 +560,8 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
           .returning();
         if (!updated) return { task: undefined, wrote: false };
+        // Finishing a repeating task and making the next one: both, or neither.
+        if (statusChanged) await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: committedNextStatus, actorUserId: ctx.user_id }, tx);
         await startTaskRules(tx, {
           orgId: ctx.org_id, actorUserId: ctx.user_id,
           changes: [
@@ -621,13 +624,6 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         ? await (activityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string; action?: string }>> }).returning({ id: taskActivity.id, action: taskActivity.action })
         : (await activityInsert, []);
       statusActivityId = insertedRows.find((row) => row?.action === 'status_changed')?.id ?? null;
-    }
-    if (statusChanged && committedNextStatus) {
-      await spawnNextRecurringTaskIfNeeded({
-        task,
-        nextStatus: committedNextStatus,
-        actorUserId: ctx.user_id,
-      });
     }
     const notice = assigneeChanged && task.assignee_id
       ? await dispatchAssignment({
@@ -698,7 +694,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)));
       const [locked] = typeof (lockQuery as { for?: unknown }).for === 'function'
-        ? await (lockQuery as { for: (mode: 'update') => Promise<Array<typeof tasks.$inferSelect>> }).for('update')
+        // As in task_update above.
+        ? await (lockQuery as { for: (mode: 'no key update') => Promise<Array<typeof tasks.$inferSelect>> }).for('no key update')
         : await lockQuery;
       if (!locked || locked.is_deleted) return { kind: 'not_found' };
       if (locked.status === status) return { kind: 'unchanged', task: locked };
@@ -715,6 +712,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
         .where(and(eq(tasks.id, taskId), eq(tasks.org_id, ctx.org_id), eq(tasks.is_deleted, false)))
         .returning();
       if (!updated) return { kind: 'not_found' };
+      // Finishing a repeating task and making the next one: both, or neither.
+      await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: status, actorUserId: ctx.user_id }, tx);
       await startTaskRules(tx, {
         orgId: ctx.org_id, actorUserId: ctx.user_id, changes: [{ taskId, start: 'task.status_changed', status }],
       });
@@ -749,11 +748,6 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       ? await (transitionActivityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string }>> }).returning({ id: taskActivity.id })
       : (await transitionActivityInsert, []);
     const transitionActivityId = insertedTransitionActivity[0]?.id ?? null;
-    await spawnNextRecurringTaskIfNeeded({
-      task,
-      nextStatus: status,
-      actorUserId: ctx.user_id,
-    });
     await publishTaskChannelEventForAssignee({
       orgId: ctx.org_id,
       task,

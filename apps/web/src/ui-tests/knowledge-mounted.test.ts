@@ -439,6 +439,24 @@ test('the channel panel: a row leaves only when the server agreed, and nothing s
   assert.deepEqual(errors, []);
 });
 
+test('the channel panel: an entry that is being deleted is not deleted twice', async (t) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { page, calls } = await open(t, '/panel', { answers: (method) => (method === 'DELETE' ? { wait: held, body: {} } : undefined) });
+  await page.getByText(ENTRY.title).click();
+  const asked = page.getByRole('dialog', { name: 'Delete this entry?' });
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await asked.getByRole('button', { name: 'Delete entry' }).click();
+  await asked.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.waitForTimeout(200);
+  assert.equal(await asked.count(), 0);
+  release();
+  await page.waitForTimeout(200);
+  assert.equal(calls.filter((call: string) => call.startsWith('DELETE ')).length, 1);
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'could not be deleted' }).count(), 0);
+});
+
 test('Skills: a fork that fails says so by its button; a skill opens without its numbers; a refused delete stands by Delete', async (t) => {
   const list = await open(t, '/skills', { answers: (method) => (method === 'POST' ? { abort: true } : undefined) });
   await list.page.getByRole('button', { name: 'Fork' }).click();

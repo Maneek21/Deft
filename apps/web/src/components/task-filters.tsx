@@ -286,14 +286,21 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
     setSavedViews((current) => current.map((view) => view.id === updated.id ? updated : view));
   };
 
+  /** Views whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDeleteView = async (id: string) => {
     setViewToDelete(null);
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
     const deleted = await send(api.delete(`/api/tasks/saved-views/${id}`));
     if (deleted.ok) {
       setSavedViews(prev => prev.filter(v => v.id !== id));
       if (activeSavedViewId === id) setActiveSavedViewId(null);
       setViewError(null);
-    } else toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error' });
+    } else {
+      deleting.current.delete(id);
+      toast({ message: `The view was not deleted. ${deleted.reason}`, tone: 'error' });
+    }
   };
 
   const hasActive =
@@ -474,7 +481,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                 {v.is_shared && <span className="flex-shrink-0 text-[12px] text-[var(--outline)]">Shared</span>}
               </button>
               {v.user_id === user?.id && (
-                <button type="button" onClick={() => { close(); setViewToDelete(v); }} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
+                <button type="button" onClick={() => { close(); if (!deleting.current.has(v.id)) setViewToDelete(v); }} className="deft-icon-button" aria-label={`Delete ${v.name}`} title={`Delete ${v.name}`}>
                   <X size={14} aria-hidden="true" />
                 </button>
               )}

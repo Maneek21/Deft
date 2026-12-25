@@ -38,6 +38,7 @@ import { agentEmployees, tasks, projects, teams, wikiPages } from '@deft/db/sche
 import { db } from './db.js';
 import { agentOwnerSql } from './agent-owner-rule.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
+import { guestTeamSql } from './guest-names.js';
 import { taskAliasColumns, visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { documentViewersQuery, visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
@@ -392,12 +393,18 @@ export function personVisibleToAudienceSql(audience: DeftyAudience | null | unde
     OR ${personId} IN (${sharedSpacePeopleSql({ orgId: held.orgId, userId: READER })})`);
 }
 
-/** True for a team every reader can see: an org-visible one, or one they lead, belong to or administer. */
+/**
+ * True for a team every reader can see: an org-visible one, or one they lead,
+ * belong to or administer. A guest reads an org-visible one only when it is of
+ * their own rooms (guest-names.ts).
+ */
 export function teamVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return sql`(${teams.visibility} = 'org' OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
+  return sql`((${teams.visibility} = 'org' AND ${everyReader(held.narrowReaderIds,
+    sql`${fullWorkspaceViewSql(READER, sql`${held.orgId}`)} OR ${guestTeamSql(READER)}`)})
+    OR ${everyReader(held.readerIds, sql`${teams.lead_user_id} = ${READER}
     OR EXISTS (SELECT 1 FROM team_members audience_team_member
       WHERE audience_team_member.team_id = ${teams.id} AND audience_team_member.user_id = ${READER})
     OR EXISTS (SELECT 1 FROM org_members audience_team_admin WHERE audience_team_admin.org_id = ${held.orgId}

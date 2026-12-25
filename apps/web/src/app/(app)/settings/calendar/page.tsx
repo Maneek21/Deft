@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
@@ -483,7 +483,7 @@ function AddSubscriptionForm({
       className="deft-soft-card mb-3 p-4 space-y-3"
     >
       {err && (
-        <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>
+        <div role="alert" className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>
           {err}
         </div>
       )}
@@ -645,13 +645,18 @@ function SubscriptionRow({
     }
   };
 
+  /** Its removal is on its way or done: a second one does nothing. */
+  const removing = useRef(false);
   const remove = async () => {
     setAsking(false);
+    if (removing.current) return;
+    removing.current = true;
     setErr('');
     // A 404 means the row was already gone, which is the same outcome.
     const status = await api.delete(`/api/ics/subscriptions/${sub.id}`).then((r) => r.status, () => 0);
-    if ((status >= 200 && status < 300) || status === 404) onRemove(sub.id);
-    else setErr(status === 403 ? 'You don’t have access to remove this calendar.' : 'Could not remove this calendar. Try again.');
+    if ((status >= 200 && status < 300) || status === 404) return onRemove(sub.id);
+    removing.current = false;
+    setErr(status === 403 ? 'You don’t have access to remove this calendar.' : 'Could not remove this calendar. Try again.');
   };
 
   const toggleActive = async () => {
@@ -762,7 +767,7 @@ function SubscriptionRow({
           </button>
           <button
             type="button"
-            onClick={() => setAsking(true)}
+            onClick={() => { if (!removing.current) setAsking(true); }}
             title="Remove subscription"
             className="deft-icon-button"
           >

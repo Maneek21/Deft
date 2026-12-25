@@ -488,6 +488,8 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const projects = useProjectList(sessionCacheScope).projects ?? [];
+  const listed = useRef(projects);
+  listed.current = projects;
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
@@ -504,13 +506,25 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const recount = createCoalescedRefetch(() => { readProjectListAgain(sessionCacheScope).catch(() => {}); }, 1000, 5000);
-    socket.on('task:created', recount.schedule);
-    socket.on('task:deleted', recount.schedule);
+    // Nobody sees the numbers of a tab in the background: they are read once when it is shown again.
+    let missed = false;
+    const recount = createCoalescedRefetch(() => {
+      missed = document.hidden;
+      if (!missed) readProjectListAgain(sessionCacheScope).catch(() => {});
+    }, 1000, 5000);
+    const onTask = (task?: { project_id?: string }) => {
+      const id = task?.project_id;
+      if (!id || listed.current.some((project) => project.id === id)) recount.schedule();
+    };
+    const onShown = () => { if (missed && !document.hidden) recount.schedule(); };
+    socket.on('task:created', onTask);
+    socket.on('task:deleted', onTask);
+    document.addEventListener('visibilitychange', onShown);
     return () => {
       recount.cancel();
-      socket.off('task:created', recount.schedule);
-      socket.off('task:deleted', recount.schedule);
+      socket.off('task:created', onTask);
+      socket.off('task:deleted', onTask);
+      document.removeEventListener('visibilitychange', onShown);
     };
   }, [sessionCacheScope]);
 
@@ -893,7 +907,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => router.push('/settings'),
+      onSelect: () => { handleNav(); router.push('/settings'); },
     },
     {
       label: 'Log out',

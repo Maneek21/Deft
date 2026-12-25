@@ -26,6 +26,8 @@ type Writing = {
   saved: string;
   /** The last title that was not saved, until it is, or is given up. */
   failed: { title: string; reason: string } | null;
+  /** The box was emptied since: a title that was not saved is given up. */
+  emptied: boolean;
 };
 
 /**
@@ -42,7 +44,7 @@ export function useTaskTitle(options: Options) {
   const [problem, setProblem] = useState<string | null>(null);
   const writing = useRef<Writing>(null!);
   if (!writing.current || writing.current.taskId !== taskId) {
-    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, failed: null };
+    writing.current = { taskId, waiting: null, timer: undefined, sending: false, before: null, changed: false, saved, failed: null, emptied: false };
   }
   const now = writing.current;
   if (!now.sending) now.saved = saved;
@@ -64,6 +66,7 @@ export function useTaskTitle(options: Options) {
       if (refusal === null || refusal.unsure) one.changed = title !== one.before;
     }
     one.sending = false;
+    if (one.emptied) one.failed = null;
     if (!open()) return sayLeft(one);
     setSaving(false);
     setProblem(one.failed?.reason ?? null);
@@ -113,6 +116,7 @@ export function useTaskTitle(options: Options) {
       if (problem === null && !now.sending) {
         now.before = now.saved;
         now.changed = false;
+        now.emptied = false;
         setValue(now.saved);
       }
       setEditing(true);
@@ -123,7 +127,12 @@ export function useTaskTitle(options: Options) {
       clearTimeout(now.timer);
       // An empty title is never saved.
       now.waiting = next.trim() || null;
+      now.emptied = now.waiting === null;
       if (now.waiting !== null) now.timer = setTimeout(() => void send(now), SAVE_AFTER_MS);
+      else {
+        now.failed = null;
+        setProblem(null);
+      }
     },
     finish() {
       setEditing(false);
@@ -136,6 +145,7 @@ export function useTaskTitle(options: Options) {
       const gaveUp = problem !== null && value.trim() === now.before;
       now.waiting = !gaveUp && (now.changed || now.sending) ? now.before : null;
       now.failed = null;
+      now.emptied = false;
       setValue(now.before ?? now.saved);
       setProblem(null);
       setEditing(false);
