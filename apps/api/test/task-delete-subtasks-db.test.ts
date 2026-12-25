@@ -100,14 +100,14 @@ test('a subtask of a subtask stays under it when the task above both is deleted'
   assert.deepEqual([top, middle, lowest].map((id) => shown.includes(id)), [false, true, false], 'it is listed in the task it belongs to');
 });
 
-test('a task deleted twice at the same moment is told once', async () => {
-  const told: string[] = [];
+test('a task deleted twice at the same moment is told once, with its project', async () => {
+  const told: string[] = [], places: unknown[] = [];
   const server = createServer();
   const sockets = setupSocket(server);
   const emit = sockets.sockets.adapter.broadcast;
   sockets.sockets.adapter.broadcast = function (packet, options) {
-    const [event, payload] = packet.data as [string, { id: string }];
-    if (event === 'task:deleted') told.push(payload.id);
+    const [event, payload] = packet.data as [string, { id: string; project_id?: string }];
+    if (event === 'task:deleted') { told.push(payload.id); places.push(payload.project_id); }
     return emit.call(this, packet, options);
   };
   const first = await make('Deleted twice'), second = await make('Deleted once');
@@ -129,5 +129,6 @@ test('a task deleted twice at the same moment is told once', async () => {
     await new Promise<void>((resolve) => { void sockets.close(() => resolve()); });
   }
   assert.deepEqual(told.sort(), [first, second].sort());
+  assert.deepEqual(places, [project, project]);
   assert.deepEqual(await history(first), ['deleted']);
 });

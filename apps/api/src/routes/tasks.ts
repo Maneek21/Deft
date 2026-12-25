@@ -577,7 +577,7 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
   const { gone, kept } = await db.transaction(async (tx) => {
     const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
       .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
-      .returning({ id: tasks.id });
+      .returning({ id: tasks.id, project_id: tasks.project_id });
     const subtasks = await tx.update(tasks).set({ parent_task_id: null, updated_at: new Date() })
       .where(and(inArray(tasks.parent_task_id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
       .returning({ id: tasks.id });
@@ -585,9 +585,9 @@ async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, user
     if (activity.length > 0) {
       await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
     }
-    return { gone: deleted.map(({ id }) => id), kept: subtasks.map(({ id }) => id) };
+    return { gone: deleted, kept: subtasks.map(({ id }) => id) };
   });
-  for (const id of gone) emitOrgTaskEvent(orgId, 'task:deleted', { id });
+  for (const task of gone) emitOrgTaskEvent(orgId, 'task:deleted', task);
   if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
 }
 
