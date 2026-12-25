@@ -762,7 +762,8 @@ messageRoutes.delete('/:id', async (c) => {
   const { deleted, closedProposals } = await db.transaction(async (tx) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      // Of two deletes at once, only one takes the message from the Inbox entries that count it.
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
@@ -772,7 +773,7 @@ messageRoutes.delete('/:id', async (c) => {
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
-  if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id });
+  if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
   if (io) {
