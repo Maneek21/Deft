@@ -34,7 +34,7 @@ import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/documents';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
-import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
+import { removeNullCharacters, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { finishStoredValuesSoon } from '../lib/sheet-values.js';
 import { writeBackBlockIds } from './block-ids.js';
@@ -251,6 +251,7 @@ export async function lockDocumentState(tx: Tx, documentId: string, orgId: strin
 export function applyRowToDoc(doc: Y.Doc, row: DocumentStateRow): void {
   if (row.state) {
     Y.applyUpdate(doc, row.state);
+    if (row.kind === 'spreadsheet') removeNullCharacters(doc, SYSTEM_ORIGIN);
     return;
   }
   if (row.kind === 'spreadsheet') {

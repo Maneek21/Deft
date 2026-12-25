@@ -13,6 +13,7 @@ import {
   generateColId,
   generateRowId,
   planRowSort,
+  removeNullCharacters,
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   SheetValidationError,
@@ -99,7 +100,8 @@ export type SheetJobResults = {
 // ---------------------------------------------------------------------------
 // Reading and calculating
 
-function openSource(source: SheetSource): { doc: Y.Doc; snapshot: SheetSnapshotV1 } {
+/** `asStored` sees the state exactly as it is stored, before U+0000 is taken out of it. */
+function openSource(source: SheetSource, asStored?: (doc: Y.Doc) => void): { doc: Y.Doc; snapshot: SheetSnapshotV1 } {
   try {
     let doc: Y.Doc;
     if ('state' in source) {
@@ -108,6 +110,8 @@ function openSource(source: SheetSource): { doc: Y.Doc; snapshot: SheetSnapshotV
     } else {
       doc = snapshotToYDoc(JSON.parse(source.snapshotJson) as SheetSnapshotV1);
     }
+    asStored?.(doc);
+    removeNullCharacters(doc);
     return { doc, snapshot: yDocToSnapshot(doc) };
   } catch {
     throw new SheetUnreadable();
@@ -164,11 +168,15 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
 function prepareChange(
   source: SheetSource, limits: SheetJobLimits, change: (doc: Y.Doc, before: SheetSnapshotV1) => void, expectedState?: string,
 ): PreparedSheetChange {
-  const { doc, snapshot: before } = openSource(source);
-  // Before the size warning below makes it another state.
-  if (expectedState !== undefined && !sheetStateMatches(doc, expectedState)) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
-  const base = Y.encodeSnapshot(Y.snapshot(doc));
-  const vector = Y.encodeStateVector(doc);
+  let expected = true;
+  let base!: Uint8Array;
+  let vector!: Uint8Array;
+  const { doc, snapshot: before } = openSource(source, (stored) => {
+    expected = expectedState === undefined || sheetStateMatches(stored, expectedState);
+    base = Y.encodeSnapshot(Y.snapshot(stored));
+    vector = Y.encodeStateVector(stored);
+  });
+  if (!expected) throw new SheetJobRefusal(409, 'REVISION_CHANGED', '');
   markSizeWarning(doc, encodedStateBytes(doc));
   const beforeBytes = encodedStateBytes(doc);
   change(doc, before);

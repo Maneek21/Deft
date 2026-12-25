@@ -25,6 +25,7 @@ import {
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
   SheetEvaluator,
+  withoutNullCharacters,
   yDocToSnapshot,
   type CellRawValue,
   type ColumnFormat,
@@ -54,7 +55,7 @@ const DATE_FORMAT_SET = new Set<string>(DATE_FORMATS);
 /** Sanitizes a ColumnMeta patch so every Yjs write strictly conforms to server `assertStrictColumnMeta`. */
 export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<ColumnMeta>): ColumnMeta {
   const nextType = patch.type ?? existing.type;
-  const rawName = (patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
+  const rawName = withoutNullCharacters(patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
   const rawFormat = patch.format !== undefined ? patch.format : existing.format;
   let cleanFormat: ColumnFormat | undefined;
   if (rawFormat && typeof rawFormat === 'object') {
@@ -82,7 +83,7 @@ export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<Col
     for (const item of sourceOpts) {
       if (cleanOptions.length >= SHEET_LIMITS.maxSelectOptions) break;
       const id = item.id.trim().slice(0, 64);
-      const label = item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars);
+      const label = withoutNullCharacters(item.label).trim().slice(0, SHEET_LIMITS.maxLabelChars);
       if (!id || !label || seen.has(id)) continue;
       seen.add(id);
       cleanOptions.push({
@@ -650,7 +651,7 @@ export function useSheetModel(args: {
 
   const setCellInputIfUnchanged = useCallback(
     (rowId: string, colId: string, input: string, was: CellRawValue | null) => {
-      const parsed = parseUserInputToRaw(input, snapshot.colMeta[colId]);
+      const parsed = parseUserInputToRaw(withoutNullCharacters(input), snapshot.colMeta[colId]);
       const finalVal = typeof parsed === 'string' && parsed.startsWith('=')
         ? a1ToCanonical(parsed, snapshot.rows, snapshot.cols)
         : parsed;

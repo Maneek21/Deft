@@ -181,3 +181,14 @@ test('a person\'s tool list serves the same ops schema as an employee\'s, and ea
   first.items = null;
   assert.notEqual(opsOf(employeeTool()).items, null, 'changing one served copy does not change the next');
 });
+
+test('an operation with U+0000 in any text is refused, and says why', () => {
+  for (const op of [
+    { op: 'set_cells', cells: [{ cell: 'A1', raw: 'North\0wind' }] },
+    { op: 'set_column', col: 'A', name: 'Na\0me' },
+    { op: 'insert_cols', columns: [{ type: 'select', options: [{ id: 'a', label: 'Op\0en' }] }] },
+  ]) {
+    assert.throws(() => parseSheetEditOps([op]), (error: { code?: string; message?: string }) => error.code === 'INVALID_OPS' && /U\+0000/.test(error.message ?? ''));
+  }
+  assert.equal(parseSheetEditOps([{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'a\\u0000b' }] }]).length, 1);
+});

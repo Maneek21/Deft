@@ -23,6 +23,7 @@ import {
   letterToColIndex,
   evaluateSheet,
   formatA1Ref,
+  holdsNullCharacter,
   parseA1Ref,
   parseCellKey,
   rewriteDeletedRangeEndpoints,
@@ -196,6 +197,9 @@ export function parseSheetEditOps(value: unknown): SheetEditOp[] {
   const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
     throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
+  }
+  if (holdsNullCharacter(parsed.data)) {
+    throw new SheetEditRefused('INVALID_OPS', 'Text in a spreadsheet can\'t hold the character U+0000');
   }
   let totalSetCells = 0;
   for (const op of parsed.data) {

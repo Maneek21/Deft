@@ -208,4 +208,15 @@ describe('sheet-clipboard', () => {
     assert.ok(!both.ok);
     assert.equal(both.message, 'Nothing was pasted: 2 rows do not fit below the rows shown, and 1 column does not fit. Reset the view to see every row in its own order, then paste again. A sheet has at most 50 columns. Copy fewer cells, or paste further left.');
   });
+
+  it('pastes text and copied cells without U+0000', () => {
+    const snap = createEmptySnapshot(3, 3);
+    const paste = (text: string, internal: Parameters<typeof buildPastePlan>[0]['internal'] = null) => {
+      const plan = buildPastePlan({ snapshot: snap, visibleRowIndices: [0, 1, 2], targetVisibleRow: 0, targetCol: 0, text, internal });
+      assert.ok(plan.ok);
+      return Object.values(plan.updates);
+    };
+    assert.deepEqual(paste('North\0wind\t4\x002\t\0'), ['Northwind', 42, null]);
+    assert.deepEqual(paste('', { v: 1, originRow: 0, originCol: 0, sourceRowIndices: [0], matrix: [['a\0b', 7]] }), ['ab', 7]);
+  });
 });

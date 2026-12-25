@@ -973,3 +973,22 @@ test('a change by someone else that is drawn just as typing begins never gets in
   assert.equal(await at(0, 0), 'A-0001');
   assert.deepEqual(errors, []);
 });
+
+test('typed and pasted text is saved without U+0000', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  await keyboard.press('Enter');
+  await page.locator('[data-cell="0:0"] input').evaluate((input: HTMLInputElement) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'North\0wind');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), 'Northwind');
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'South\0wind');
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await at(1, 0), 'Southwind');
+  assert.deepEqual(errors, []);
+});

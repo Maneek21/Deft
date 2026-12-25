@@ -263,23 +263,94 @@ test('a sheet stays live when one database write is refused, and its stored copi
   });
 });
 
-test('a sheet with a character the database cannot store stays live and keeps its changes', async (t) => {
+test('the character U+0000 is refused in a live change, and nobody else sees it', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'One odd character');
+    const col = sheet.client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).get(0);
+    const token = await tokenFor(fx!.people.admin, fx!.orgId);
+    for (const write of [
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.cells).set(sheet.a1, 'North\0wind'),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Na\0me', type: 'auto', width: 120 }),
+      (doc: Y.Doc) => doc.getMap(SHEET_YDOC_KEYS.colMeta).set(col, { name: 'Name', type: 'select', width: 120, options: [{ id: 'a', label: 'Op\0en' }] }),
+    ]) {
+      const other = connectCollab({ url: srv!.url, documentId: sheet.id, token });
+      try {
+        await other.waitSynced();
+        write(other.ydoc);
+        assert.equal((await other.waitClosed(3000)).code, 4413);
+      } finally {
+        other.destroy();
+      }
+    }
+    assert.equal(sheet.cells.get(sheet.a1), undefined);
+    assert.equal(sheet.client.ydoc.getMap<{ name: string }>(SHEET_YDOC_KEYS.colMeta).get(col)?.name, 'A');
+    sheet.cells.set(sheet.b1, 'Later');
+    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
+    assert.equal(sheet.client.closes.length, 0);
+  });
+});
+
+/** A sheet nobody has open whose stored state holds U+0000 in A2, B2 and the name of column A, as an earlier version could leave it. */
+async function sheetStoredWithNullCharacter(title: string) {
+  const created = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  const { document: { id } } = (await created.json()) as { document: { id: string } };
+  const doc = snapshotToYDoc(createEmptySnapshot(6, 3));
+  const rows = doc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+  const cols = doc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  const cells = doc.getMap(SHEET_YDOC_KEYS.cells);
+  cells.set(cellKey(rows[1]!, cols[0]!), 'South\0wind');
+  cells.set(cellKey(rows[1]!, cols[1]!), '\0');
+  cells.set(cellKey(rows[2]!, cols[0]!), 'East');
+  doc.getMap(SHEET_YDOC_KEYS.colMeta).set(cols[0]!, { name: 'Wi\0nd', type: 'auto', width: 120 });
+  await writeStore(db, { documentId: id, orgId: fx!.orgId, kind: 'spreadsheet', state: Y.encodeStateAsUpdate(doc), derived: null, editedBy: null, editedAt: null });
+  doc.destroy();
+  return { id, a2: cellKey(rows[1]!, cols[0]!), b2: cellKey(rows[1]!, cols[1]!), a3: cellKey(rows[2]!, cols[0]!), rows, cols };
+}
+
+test('a sheet stored with U+0000 is read, opened, changed and sorted without it', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
   await withSheetsFlag('true', async () => {
     collabTestSeams.derivedEveryMs = 100;
     t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
-    const sheet = await openSheetFor(t, 'One odd character');
-    sheet.cells.set(sheet.a1, 'North\0wind');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.a1) === 'North\0wind', 'the live state is stored', 10_000);
-    sheet.cells.set(sheet.b1, 'Later');
-    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
-    const read = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`);
-    assert.equal(read.status, 200);
-    assert.equal(((await read.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot.cells[sheet.b1], 'Later');
-    assert.equal(sheet.client.closes.length, 0);
-    // Without the character the copies follow.
-    sheet.cells.set(sheet.a1, 'Northwind');
-    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.a1] === 'Northwind', 'the copies are stored', 45_000);
+    const read = async (id: string) => {
+      const response = await fx!.request(fx!.people.member, 'GET', `/api/documents/${id}/sheet`);
+      assert.equal(response.status, 200);
+      return ((await response.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot;
+    };
+
+    const sorted = await sheetStoredWithNullCharacter('Sorted while closed');
+    assert.equal((await read(sorted.id)).cells[sorted.a2], 'Southwind');
+    const sort = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sorted.id}/sheet/sort`, { col_id: sorted.cols[0], direction: 'asc', preserve_header_row: true });
+    assert.equal(sort.status, 200);
+    const after = await read(sorted.id);
+    assert.deepEqual([after.rows[1], after.rows[2]], [sorted.rows[2], sorted.rows[1]]);
+    assert.equal(after.colMeta[sorted.cols[0]!]!.name, 'Wind');
+
+    const changed = await sheetStoredWithNullCharacter('Changed while closed');
+    await writeDocument({
+      documentId: changed.id, orgId: fx!.orgId, actor: { kind: 'user', userId: fx!.people.member }, reason: 'import',
+      mutate: (ydoc) => {
+        const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        assert.equal(cells.get(changed.a2), 'Southwind', 'what was read is what the sheet holds');
+        cells.set(changed.a3, 'West');
+      },
+    });
+    assert.deepEqual((await read(changed.id)).cells, { [changed.a2]: 'Southwind', [changed.a3]: 'West' });
+
+    const opened = await sheetStoredWithNullCharacter('Opened');
+    const client = connectCollab({ url: srv!.url, documentId: opened.id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+    t.after(() => client.destroy());
+    await client.waitSynced();
+    const cells = client.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+    assert.equal(cells.get(opened.a2), 'Southwind');
+    assert.equal(cells.has(opened.b2), false);
+    cells.set(opened.a3, 'North');
+    await pollUntil(async () => {
+      const { rows: [row] } = await fx!.client.query('SELECT snapshot_json FROM document_spreadsheets WHERE document_id = $1', [opened.id]);
+      return row.snapshot_json.cells[opened.a3] === 'North' && row.snapshot_json.cells[opened.a2] === 'Southwind';
+    }, 'the stored copies follow', 20_000);
+    assert.equal(client.closes.length, 0);
   });
 });
 

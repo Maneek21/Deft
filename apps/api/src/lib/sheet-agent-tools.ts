@@ -447,7 +447,7 @@ export function buildInitialSpreadsheetFromToolParams(params: Record<string, unk
     validateSheetSnapshot(snapshot);
   } catch (error) {
     if (error instanceof SheetValidationError) {
-      return { ok: false, error: error.message, code: 'SHEET_LIMIT_EXCEEDED' };
+      return { ok: false, error: error.message, code: error.code === 'INVALID_SHEET' ? 'VALIDATION_ERROR' : 'SHEET_LIMIT_EXCEEDED' };
     }
     throw error;
   }

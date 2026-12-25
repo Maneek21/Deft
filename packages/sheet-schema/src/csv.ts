@@ -4,6 +4,7 @@ import { formatComputedValue, parseIsoDateToSerial, parseUserInputToRaw } from '
 import { a1ToCanonicalBelowHeader } from './formula/refs.js';
 import { cellKey, columnIndexToLetter, generateColId, generateRowId } from './ids.js';
 import { SHEET_LIMITS } from './limits.js';
+import { withoutNullCharacters } from './ydoc.js';
 import type {
   CellRawValue,
   ColumnMeta,
@@ -205,7 +206,7 @@ function inferColumnMeta(name: string, samples: readonly string[]): ColumnMeta {
 
 /** Builds a validated `SheetSnapshotV1` from CSV text (never evaluates untrusted formulas unless `importFormulas: true`). */
 export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}): SheetSnapshotV1 {
-  const matrix = parseCsvMatrix(rawCsv, { delimiter: opts.delimiter });
+  const matrix = parseCsvMatrix(withoutNullCharacters(rawCsv), { delimiter: opts.delimiter });
   const hasHeader = opts.hasHeader ?? true;
   const importFormulas = opts.importFormulas ?? false;
 

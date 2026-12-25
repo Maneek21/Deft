@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { CsvLimitError, parseCsvMatrix } from '../src/index.js';
+import { CsvLimitError, csvToSheetSnapshot, parseCsvMatrix } from '../src/index.js';
 
 describe('parseCsvMatrix lines and limits', () => {
   it('says which line each row starts on, over quoted line breaks, blank lines and every line ending', () => {
@@ -18,5 +18,11 @@ describe('parseCsvMatrix lines and limits', () => {
     assert.throws(() => parseCsvMatrix('x'.repeat(6_001), { limits }), (error: CsvLimitError) => error.code === 'PAYLOAD_TOO_LARGE');
     assert.throws(() => parseCsvMatrix('1,2,3,4', { limits }), /3 columns/);
     assert.throws(() => parseCsvMatrix('1\n2\n3\n4', { limits }), /2 rows/);
+  });
+
+  it('reads a file with U+0000 in it as a sheet without the character', () => {
+    const sheet = csvToSheetSnapshot('Na\0me,Total\nNorth\0wind,4\x002\n');
+    assert.deepEqual(sheet.cols.map((id) => sheet.colMeta[id]!.name), ['Name', 'Total']);
+    assert.deepEqual(Object.values(sheet.cells), ['Northwind', 42]);
   });
 });

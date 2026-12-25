@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import { documents, documentSpreadsheets } from '@deft/db/documents';
 import {
   evaluateSheet,
+  removeNullCharacters,
   SHEET_LIMITS,
   yDocSheetAxes,
   yDocToSnapshot,
@@ -138,6 +139,7 @@ export async function readCurrentSheet(
     const doc = new Y.Doc();
     try {
       Y.applyUpdate(doc, new Uint8Array(row.ydoc_state));
+      removeNullCharacters(doc);
       const snapshot = yDocToSnapshot(doc);
       const computed = evaluateSheet(snapshot, { now, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return {
