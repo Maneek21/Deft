@@ -1650,6 +1650,8 @@ export async function transitionAttentionItem(params: {
       resolution: terminal ? params.resolution ?? null : null,
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
+      // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })

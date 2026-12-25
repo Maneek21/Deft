@@ -642,6 +642,7 @@ test('an edit reaches the entry that shows the message, and tells nobody again',
   await call(ada, 'PATCH', `/api/messages/${two}`, { content: 'two, corrected' });
   await call(ada, 'PATCH', `/api/messages/${one}`, { content: 'one, corrected' });
   await settle();
+  for (const user of [ben, cara]) assert.deepEqual(heard('attention:updated', user).map((item) => item.body), ['two, corrected'], 'open lists show the new words');
   assert.deepEqual([(await entry(ben)).body, (await notice(ben))[0].body], ['two, corrected', 'two, corrected']);
   assert.deepEqual(await shows(ben), shape(2)(two));
   assert.equal(heard('notification:new', ben).length, 0);
@@ -889,4 +890,110 @@ test('the worker finishes the follow-up of a message everybody has read, and the
   await runAlerts(one, true);
   assert.equal(heard('notification:new', ben).length, 1);
   assert.deepEqual([await entries(ben, direct), pushes], [[], []]);
+});
+
+const until = (ms: number) => new Date(Date.now() + ms).toISOString();
+const act = async (user: string, action: string, body: unknown = {}) => call(user, 'POST', `/api/attention/${(await entry(user)).id}/${action}`, body);
+
+test('"Own this" and "Later" come back once the messages after them are read', { skip }, async () => {
+  await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  const later = until(3_600_000);
+  await act(cara, 'snooze', { until: later });
+  const before = [await entry(ben), await entry(cara)];
+  emitted.length = 0;
+  const two = await tell(ada, 'two');
+  const three = await tell(ada, 'three');
+  for (const user of [ben, cara]) {
+    assert.deepEqual(await shows(user), shape(3)(three));
+    assert.deepEqual(live(user).map(([id]) => id), [two, three], 'each comes as new');
+  }
+  assert.equal((await deliveries()).length, 3);
+  // Read up to the second: one is left, and the entry stays new.
+  await read(ben, two);
+  assert.deepEqual(await shows(ben), shape(1)(three));
+  emitted.length = 0;
+  for (const user of [ben, cara]) await read(user);
+  const after = [await entry(ben), await entry(cara)];
+  assert.deepEqual(after.map((row) => [row.source_id, row.state, row.resolved_at, row.metadata.room_chosen]), [[three, 'acknowledged', null, undefined], [three, 'snoozed', null, undefined]]);
+  assert.deepEqual(after.map((row) => [row.acknowledged_at, row.snoozed_until]), before.map((row) => [row.acknowledged_at, row.snoozed_until]));
+  assert.ok(after.every((row) => row.seen_at !== null));
+  assert.equal(before[1].snoozed_until !== null, true);
+  for (const [user, state] of [[ben, 'acknowledged'], [cara, 'snoozed']] as const) {
+    assert.deepEqual(heard('attention:updated', user).map((item) => item.state), [state]);
+    assert.equal((await notice(user))[0].is_read, true);
+  }
+  // And again, after one more message; only what is unread is counted.
+  const four = await tell(ada, 'four');
+  for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(1)(four));
+  for (const user of [ben, cara]) await read(user);
+  assert.deepEqual([(await entry(ben)).state, (await entry(cara)).state], ['acknowledged', 'snoozed']);
+});
+
+test('"Later" whose time has passed closes when the room is read', { skip }, async () => {
+  await tell(ada, 'one');
+  await act(ben, 'snooze', { until: until(3_600_000) });
+  await tell(ada, 'two');
+  await q(`UPDATE attention_items SET metadata=jsonb_set(metadata,'{room_chosen,until}','"2020-01-01T00:00:00"') WHERE user_id=$1`, [ben]);
+  await read(ben);
+  assert.equal((await entry(ben)).state, 'resolved');
+});
+
+test('"Own this" or "Later" pressed again takes the place of the one before, and clearing closes for good', { skip }, async () => {
+  await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  await act(cara, 'snooze', { until: until(3_600_000) });
+  await tell(ada, 'two');
+  await act(ben, 'snooze', { until: until(7_200_000) });
+  await act(cara, 'acknowledge');
+  assert.deepEqual([(await entry(ben)).metadata.room_chosen, (await entry(cara)).metadata.room_chosen], [undefined, undefined]);
+  await tell(ada, 'three');
+  for (const user of [ben, cara]) await read(user);
+  const [mine, hers] = [await entry(ben), await entry(cara)];
+  assert.deepEqual([mine.state, hers.state, hers.snoozed_until], ['snoozed', 'acknowledged', null]);
+  assert.ok(mine.snoozed_until.getTime() > hers.updated_at.getTime() + 5_000_000);
+
+  await tell(ada, 'four');
+  await act(cara, 'resolve');
+  await read(cara);
+  assert.equal((await entry(cara)).state, 'resolved');
+  const five = await tell(ada, 'five');
+  assert.deepEqual(await shows(cara), [five, 1, 'open_unseen']);
+  await read(cara);
+  assert.equal((await entry(cara)).state, 'resolved', 'a plain entry again');
+});
+
+test('the messages after "Own this" deleted: what was owned shows again', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  await read(ben);
+  const two = await tell(ada, 'two');
+  emitted.length = 0;
+  await call(ada, 'DELETE', `/api/messages/${two}`);
+  assert.deepEqual(await shows(ben), shape(1, 'acknowledged')(one));
+  assert.deepEqual([(await entry(ben)).body, (await notice(ben))[0].body, (await notice(ben))[0].is_read], ['one', 'one', true]);
+  assert.deepEqual(heard('attention:updated', ben).map((item) => [item.state, item.body]), [['acknowledged', 'one']]);
+  await call(ada, 'DELETE', `/api/messages/${one}`);
+  assert.equal((await entry(ben)).state, 'resolved');
+});
+
+test('a late message from before the entry was cleared brings none of the cleared ones back', { skip }, async () => {
+  const wait = async (words: string) => { const id = await post(ada, words); await q("UPDATE job_queue SET run_at=now()+interval '1 hour' WHERE data->>'messageId'=$1", [id]); return id; };
+  const late = await wait('late');
+  const two = await tell(ada, 'two');
+  const between = await wait('between');
+  for (const user of [ben, cara]) await act(user, 'resolve');
+  await tell(ada, 'three');
+  const four = await tell(ada, 'four');
+  await runAlerts(late);
+  assert.deepEqual(await shows(ben), shape(2)(four));
+  assert.equal(heard('notification:new', ben).at(-1).body, 'late', 'they are told of it');
+  await runAlerts(between);
+  assert.deepEqual(await shows(ben), shape(3)(four), 'one from after the cleared one counts');
+  await call(ada, 'DELETE', `/api/messages/${four}`);
+  await call(ada, 'DELETE', `/api/messages/${(await entry(ben)).source_id}`);
+  assert.deepEqual(await shows(ben), shape(1)(between));
+  await call(ada, 'DELETE', `/api/messages/${between}`);
+  assert.equal((await entry(ben)).state, 'resolved');
+  assert.ok(two);
 });

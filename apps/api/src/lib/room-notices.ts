@@ -16,8 +16,9 @@ import { scheduleAttentionDeliveries } from './web-push.js';
  * A person has one Inbox entry per room (a channel, a group chat, a direct
  * chat) for its plain messages: one attention item, one notice, one event
  * row, however many messages come. It shows the newest message and how many
- * more they have not read, and closes when they read the room. Mentions,
- * keyword alerts and threads keep entries of their own.
+ * more they have not read, and closes when they read the room; one they had
+ * put "Own this" or "Later" on goes back to that instead. Mentions, keyword
+ * alerts and threads keep entries of their own.
  *
  * Every change of an entry holds the person's row in users first, then the
  * entry, then its notice.
@@ -25,7 +26,10 @@ import { scheduleAttentionDeliveries } from './web-push.js';
  * In the item's metadata: `room_since`, the message it opened with (its count
  * starts there); `unseen_from`, the version since which nothing on it was
  * seen, so an alert of an earlier message still waiting may leave;
- * `counted_early`, the messages it counts whose own job has not run yet.
+ * `counted_early`, the messages it counts whose own job has not run yet;
+ * `room_chosen`, the "Own this" or "Later" a message opened it from;
+ * `room_after`, the message it showed when it was last cleared: that one and
+ * all before it are not counted again.
  *
  * Up to COUNTED messages an entry is counted anew when one comes late or is
  * deleted; above that its number goes up or down by one.
@@ -33,7 +37,9 @@ import { scheduleAttentionDeliveries } from './web-push.js';
 const COUNTED = 100;
 
 type Item = typeof attentionItems.$inferSelect;
-type Entry = Pick<Item, 'id' | 'org_id' | 'user_id' | 'state' | 'version' | 'event_count' | 'source_id' | 'metadata' | 'seen_at'>;
+type Entry = Pick<Item, 'id' | 'org_id' | 'user_id' | 'state' | 'version' | 'event_count' | 'source_id' | 'metadata' | 'seen_at' | 'resolution'> & { chosen: Chosen | null };
+/** "Own this" or "Later", with the message the entry showed then. Times as the database writes them, in UTC. */
+type Chosen = { state: 'acknowledged' | 'snoozed'; at: string | null; until: string | null; message_id: string };
 type Notice = typeof notifications.$inferInsert & { id: string };
 
 const OPEN: readonly AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged', 'snoozed'];
@@ -59,12 +65,24 @@ async function lockPeople(tx: CoreDatabaseTransaction, userIds: readonly string[
 
 /** The people's entries for the room, locked as they are now. */
 async function lockEntries(tx: CoreDatabaseTransaction, orgId: string, spaceId: string, userIds: readonly string[]): Promise<Map<string, Entry>> {
-  const { rows } = await tx.execute(sql`SELECT id, org_id, user_id, state, version, event_count, source_id, metadata, seen_at FROM attention_items
+  const { rows } = await tx.execute(sql`SELECT id, org_id, user_id, state, version, event_count, source_id, metadata, seen_at, resolution,
+      CASE WHEN state IN ('acknowledged', 'snoozed') THEN jsonb_build_object('state', state, 'at', acknowledged_at, 'until', snoozed_until, 'message_id', source_id)
+        WHEN state IN ('open_unseen', 'open_seen') THEN metadata->'room_chosen' END AS chosen
+    FROM attention_items
     WHERE org_id = ${orgId} AND user_id = ANY(${list(userIds)}) AND dedupe_key = ${roomEntryKey(spaceId)} ORDER BY id FOR NO KEY UPDATE`);
   return new Map((rows as Entry[]).map((row) => [row.user_id, row]));
 }
 
 const since = (item: Entry): string | null => typeof item.metadata.room_since === 'string' ? item.metadata.room_since : null;
+
+/** What the entry goes back to once the room is read; null when it closes then, also once the time of "Later" has passed. */
+const chosenOf = ({ chosen }: Entry): Chosen | null => chosen && (chosen.state === 'acknowledged' || Date.parse(`${chosen.until}Z`) > Date.now()) ? chosen : null;
+
+/** The message up to which the person cleared the entry. One closed by a read needs none: what was read is not counted. */
+function clearedTo(item: Entry): string | null {
+  if (!OPEN.includes(item.state as AttentionState) && item.resolution !== 'read_in_chat') return item.source_id;
+  return typeof item.metadata.room_after === 'string' ? item.metadata.room_after : null;
+}
 
 const countedEarly = (item: Entry): string[] => Array.isArray(item.metadata.counted_early) ? item.metadata.counted_early as string[] : [];
 
@@ -161,7 +179,8 @@ async function changeEntries(tx: CoreDatabaseTransaction, changes: readonly Chan
  *
  * Whoever has read the message already gets no entry. A message that comes
  * late, behind the one an entry shows, is counted there and changes nothing
- * else; it does not open an entry that was closed since. One that an entry
+ * else; it does not open an entry that was closed since, and is not counted
+ * when the entry was cleared at a later message. One that an entry
  * shows already, since a later one was deleted, is only told of.
  */
 export async function putOnRoomEntries(input: { orgId: string; spaceId: string; messageId: string; notices: readonly Notice[] }): Promise<string[]> {
@@ -183,16 +202,18 @@ export async function putOnRoomEntries(input: { orgId: string; spaceId: string; 
         COALESCE((shown.created_at, shown.id) > (m.created_at, m.id), false) AS shows_later,
         COALESCE(sm.last_read_at >= shown.created_at, false) OR COALESCE(sm.joined_at > shown.created_at, false) AS passed,
         COALESCE((m.created_at, m.id) < (first.created_at, first.id), false) AS before_first,
+        COALESCE((m.created_at, m.id) <= (SELECT c.created_at, c.id FROM messages c WHERE c.id = asked.cleared_id), false) AS before_cleared,
         COALESCE((shown.created_at, shown.id) >= (previous.created_at, previous.id), false) AS shows_previous
       FROM unnest(${list(people)}, ${list(input.notices.map((notice) => notice.id))},
-        ${list(people.map((id) => entries.get(id)?.source_id ?? null))}, ${list(people.map((id) => { const entry = entries.get(id); return entry ? since(entry) : null; }))})
-        AS asked(user_id, notice_id, shown_id, first_id)
+        ${list(people.map((id) => entries.get(id)?.source_id ?? null))}, ${list(people.map((id) => { const entry = entries.get(id); return entry ? since(entry) : null; }))},
+        ${list(people.map((id) => { const entry = entries.get(id); return entry ? clearedTo(entry) : null; }))})
+        AS asked(user_id, notice_id, shown_id, first_id, cleared_id)
       CROSS JOIN m LEFT JOIN previous ON true
       JOIN space_members sm ON sm.space_id = ${spaceId} AND sm.user_id = asked.user_id
       LEFT JOIN notifications own ON own.id = asked.notice_id
       LEFT JOIN messages shown ON shown.id = asked.shown_id
       LEFT JOIN messages first ON first.id = asked.first_id`);
-    type Standing = { user_id: string; has_notice: boolean; read: boolean; shows: boolean; shows_later: boolean; /** Read, or from before they joined: not counted any more. */ passed: boolean; before_first: boolean; shows_previous: boolean };
+    type Standing = { user_id: string; has_notice: boolean; read: boolean; shows: boolean; shows_later: boolean; /** Read, or from before they joined: not counted any more. */ passed: boolean; before_first: boolean; before_cleared: boolean; shows_previous: boolean };
     const standing = new Map((rows as Standing[]).map((row) => [row.user_id, row]));
 
     const live: string[] = [];
@@ -213,7 +234,7 @@ export async function putOnRoomEntries(input: { orgId: string; spaceId: string; 
         continue;
       }
       const later = now.shows && now.shows_later;
-      if (later && !open) continue;
+      if ((later && !open) || now.before_cleared) continue;
       if (!entry || !open) {
         steps.push({ notice, entry, how: 'open', first: messageId });
         continue;
@@ -250,12 +271,17 @@ export async function putOnRoomEntries(input: { orgId: string; spaceId: string; 
         const version = (entry?.version ?? 0) + 1;
         const { count: more, early } = others.get(notice.user_id) ?? { count: 0, early: [] };
         const { shown_messages: _shown, ...metadata } = draft.metadata!;
+        const chosen = entry ? chosenOf(entry) : null;
+        const cleared = entry ? clearedTo(entry) : null;
         const unseen = entry?.state === 'open_unseen' && !entry.seen_at && typeof entry.metadata.unseen_from === 'number';
         return {
           org_id: orgId, user_id: draft.userId, kind: draft.kind, lane: draft.lane, priority: draft.priority, state: 'open_unseen',
           dedupe_key: draft.dedupeKey, source_type: draft.sourceType, source_id: draft.sourceId, source_event_id: draft.sourceEventId,
           title: draft.title, body: draft.body ?? null, link: draft.link ?? null, last_event_at: draft.occurredAt!,
-          metadata: withCountedEarly({ ...metadata, room_since: first, unseen_from: unseen ? entry.metadata.unseen_from : version },
+          metadata: withCountedEarly({
+            ...metadata, room_since: first, unseen_from: unseen ? entry.metadata.unseen_from : version,
+            ...(chosen ? { room_chosen: chosen } : {}), ...(cleared ? { room_after: cleared } : {}),
+          },
             how === 'next' ? [...countedEarly(entry!), ...early] : early),
           event_count: (how === 'next' ? entry!.event_count : 0) + 1 + more, version,
         };
@@ -305,8 +331,9 @@ async function withStaleEntry(orgId: string, spaceId: string, userIds: readonly 
 
 /**
  * Brings the room entries of `userIds` in line with what they have read and
- * what is still there. The message shown is read: the entry closes. It is
- * deleted: the newest one still unread takes its place, or the entry closes.
+ * what is still there. The message shown is read: the entry closes, or goes
+ * back to the "Own this" or "Later" it had. It is deleted: the newest one
+ * still unread takes its place, else the one that was chosen, or it closes.
  * Otherwise only the number follows: counted anew up to COUNTED, or always
  * with `recount`; else one less for the message `gone`, if it was counted.
  * Nobody is alerted.
@@ -324,6 +351,7 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
     const standing = new Map((rows as Array<{ user_id: string; is_deleted: boolean; read: boolean }>).map((row) => [row.user_id, row]));
 
     const close: Entry[] = [];
+    const back: Entry[] = [];
     const again: Entry[] = [];
     const oneLess: Entry[] = [];
     for (const entry of entries) {
@@ -331,7 +359,7 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
       if (!now) continue;
       // The number of "Own this" and "Later" stays as they read; only a deleted message is taken from it.
       const follows = CLOSES_WHEN_READ.includes(entry.state as AttentionState);
-      if (!now.is_deleted && now.read && follows) close.push(entry);
+      if (!now.is_deleted && now.read && follows) (chosenOf(entry) ? back : close).push(entry);
       else if ((now.is_deleted || follows) && (recount || entry.event_count <= COUNTED)) again.push(entry);
       else oneLess.push(entry);
     }
@@ -348,7 +376,8 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
       const less = (replaced(entry) ? 1 : 0) + (lost.has(entry.user_id) ? 1 : 0);
       const count = Math.max(1, anew ? anew.count + (replaced(entry) ? 0 : 1) : entry.event_count - less);
       const change = { entry, count, metadata: anew ? withCountedEarly(entry.metadata, anew.early) : entry.metadata };
-      const instead = newest.get(entry.user_id);
+      const unread = newest.get(entry.user_id);
+      const instead = unread ?? chosenOf(entry)?.message_id;
       if (!replaced(entry)) {
         if (entry.event_count !== count) same.push(change);
       } else if (instead) showing.set(instead, [...showing.get(instead) ?? [], change]);
@@ -357,10 +386,15 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
     const written = await changeEntries(tx, same);
     for (const [messageId, changes] of showing) {
       const text = await storedRoomNoticeText({ orgId, spaceId, messageId }, tx);
-      if (text) written.push(...await showInstead(tx, orgId, spaceId, changes, text));
-      else close.push(...changes.map(({ entry }) => entry));
+      if (!text) {
+        close.push(...changes.map(({ entry }) => entry));
+        continue;
+      }
+      written.push(...await showInstead(tx, orgId, spaceId, changes, text));
+      back.push(...changes.map(({ entry }) => entry).filter((entry) => !newest.has(entry.user_id)));
     }
-    return [...written, ...await closeItems(tx, close)];
+    const chosen = await backToChosen(tx, back);
+    return [...written.filter((item) => !back.some((entry) => entry.id === item.id)), ...chosen, ...await closeItems(tx, close)];
   });
   await showChanged(changed);
 }
@@ -388,6 +422,27 @@ async function showInstead(tx: CoreDatabaseTransaction, orgId: string, spaceId: 
   return items;
 }
 
+/** The entries are again as the person chose before the messages they have read now; their notices count as read. */
+async function backToChosen(tx: CoreDatabaseTransaction, entries: readonly Entry[]): Promise<Item[]> {
+  if (entries.length === 0) return [];
+  const now = new Date();
+  const chosen = (key: keyof Chosen) => sql`${attentionItems.metadata}->'room_chosen'->>${sql.raw(`'${key}'`)}`;
+  const items = await tx.update(attentionItems).set({
+    state: chosen('state'), acknowledged_at: sql`(${chosen('at')})::timestamp`, snoozed_until: sql`(${chosen('until')})::timestamp`,
+    seen_at: sql`COALESCE(${attentionItems.seen_at}, ${now})`, metadata: sql`${attentionItems.metadata} - 'room_chosen'`,
+    version: sql`${attentionItems.version} + 1`, updated_at: now,
+  }).where(inArray(attentionItems.id, entries.map((entry) => entry.id))).returning();
+  await readNotices(tx, items);
+  return items;
+}
+
+async function readNotices(tx: CoreDatabaseTransaction, items: readonly Item[]): Promise<void> {
+  await tx.update(notifications).set({ is_read: true }).where(and(
+    eq(notifications.is_read, false),
+    inArray(notifications.id, items.flatMap((item) => typeof item.metadata.legacy_notification_id === 'string' ? [item.metadata.legacy_notification_id] : [])),
+  ));
+}
+
 /** Moves items to Activity, as clearing them does; their notices count as read. The caller holds the person's row. */
 async function closeItems(tx: CoreDatabaseTransaction, items: readonly Pick<Item, 'id'>[]): Promise<Item[]> {
   if (items.length === 0) return [];
@@ -397,10 +452,7 @@ async function closeItems(tx: CoreDatabaseTransaction, items: readonly Pick<Item
     version: sql`${attentionItems.version} + 1`, updated_at: now,
   }).where(and(inArray(attentionItems.id, items.map((item) => item.id)), inArray(attentionItems.state, [...OPEN]))).returning();
   if (closed.length === 0) return [];
-  await tx.update(notifications).set({ is_read: true }).where(and(
-    eq(notifications.is_read, false),
-    inArray(notifications.id, closed.flatMap((item) => typeof item.metadata.legacy_notification_id === 'string' ? [item.metadata.legacy_notification_id] : [])),
-  ));
+  await readNotices(tx, closed);
   // One record of it per item, kept at the latest: an entry opens and closes many times.
   await tx.insert(attentionEvents).values(closed.map((item) => ({
     org_id: item.org_id, attention_item_id: item.id, user_id: item.user_id, event_type: 'resolved', source_event_id: `read-in-chat:${item.id}`,
@@ -454,6 +506,18 @@ export async function roomMessageDeleted(input: { orgId: string; spaceId: string
   }
 }
 
+/** Open pages show the new words of an edited message (message-notice-edit.ts) on the entries it is on. Best effort, as above. */
+export async function roomMessageEdited(input: { orgId: string; spaceId: string; messageId: string }): Promise<void> {
+  try {
+    await showChanged(await db.select().from(attentionItems).where(and(
+      eq(attentionItems.org_id, input.orgId), eq(attentionItems.source_type, 'message'), eq(attentionItems.source_id, input.messageId),
+      eq(attentionItems.dedupe_key, roomEntryKey(input.spaceId)), inArray(attentionItems.state, [...OPEN]),
+    )));
+  } catch {
+    console.error('[room-notices] the entries of an edited message could not be shown live');
+  }
+}
+
 /** Entries from before a room had one: taken in pages of PAGE, at most PAGES per read. */
 const PAGE = 100;
 const PAGES = 10;
@@ -472,9 +536,9 @@ const singleEntriesSql = ({ orgId, userId, spaceId }: Reader): SQL => sql`FROM a
 
 /**
  * `userId` has read a room, whole or up to a message: their open entry for it
- * closes, or counts only what is left. So do their open entries for single
- * messages of the room, made before a room had one entry, once those are
- * read. "Own this" and "Later" stay. Reading a thread is not reading the room.
+ * closes, or goes back to what they chose, or counts only what is left. So
+ * do their open entries for single messages of the room, made before a room
+ * had one entry, once those are read. "Own this" and "Later" stay. Reading a thread is not reading the room.
  *
  * Best effort: a read must never fail because of this.
  */
