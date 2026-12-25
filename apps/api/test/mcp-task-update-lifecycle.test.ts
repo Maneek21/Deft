@@ -167,7 +167,7 @@ after(async () => {
 });
 
 test('task_update rejects invalid status transitions', async () => {
-  const taskId = await createTask('backlog');
+  const taskId = await createTask('cancelled');
 
   const result = await taskUpdate(
     {
@@ -183,9 +183,9 @@ test('task_update rejects invalid status transitions', async () => {
   assert.deepEqual(parseResult(result), {
     error: 'task_update: invalid status transition',
     code: 'INVALID_TRANSITION',
-    current_status: 'backlog',
+    current_status: 'cancelled',
     requested_status: 'done',
-    allowed_next_statuses: ['todo', 'in_progress', 'cancelled'],
+    allowed_next_statuses: ['backlog'],
   });
 
   const [row] = await db
@@ -193,7 +193,17 @@ test('task_update rejects invalid status transitions', async () => {
     .from(tasks)
     .where(eq(tasks.id, taskId))
     .limit(1);
-  assert.equal(row?.status, 'backlog', 'invalid transition must not update the task');
+  assert.equal(row?.status, 'cancelled', 'invalid transition must not update the task');
+});
+
+test('task_update takes an open task straight to done', async () => {
+  for (const from of ['backlog', 'todo'] as const) {
+    const taskId = await createTask(from);
+    const result = await taskUpdate({ caller_employee_slug: employeeSlug, task_id: taskId, patch: { status: 'done' } }, ctx());
+    assert.notEqual(result.isError, true, `${from}: ${JSON.stringify(result)}`);
+    const [row] = await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
+    assert.equal(row?.status, 'done', from);
+  }
 });
 
 test('task_update returns the transition contract for an unknown status value', async () => {
@@ -211,7 +221,7 @@ test('task_update returns the transition contract for an unknown status value', 
     code: 'INVALID_TRANSITION',
     current_status: 'todo',
     requested_status: 'review',
-    allowed_next_statuses: ['in_progress', 'backlog', 'cancelled'],
+    allowed_next_statuses: ['in_progress', 'done', 'backlog', 'cancelled'],
   });
 });
 
