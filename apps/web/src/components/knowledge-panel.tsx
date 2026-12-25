@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { noticeConcernsChat } from '@/lib/knowledge-dot';
@@ -435,11 +435,20 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
   const [status, setStatus] = useState(entry.metadata?.status || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // An entry that has a text keeps one: what is missing is said at the field.
+  const [needsText, setNeedsText] = useState(false);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const needsTextId = useId();
 
   const handleSave = async () => {
     if (!title.trim() || saving) return;
-    setSaving(true);
     setError(null);
+    if (!content.trim() && entry.content?.trim()) {
+      setNeedsText(true);
+      textRef.current?.focus();
+      return;
+    }
+    setSaving(true);
     const metadata = { ...entry.metadata };
     if (entry.type === 'resource') metadata.url = url;
     if (status) metadata.status = status;
@@ -465,8 +474,10 @@ function EditForm({ entry, spaceId, onDone, onCancel }: { entry: KnowledgeEntry;
         <input value={url} onChange={e => setUrl(e.target.value)} placeholder="URL" aria-label="URL"
           className="deft-input mb-1.5" />
       )}
-      <textarea value={content} onChange={e => setContent(e.target.value)} aria-label="Details"
+      <textarea ref={textRef} value={content} onChange={e => { setContent(e.target.value); setNeedsText(false); }} aria-label="Details"
+        aria-invalid={needsText || undefined} aria-describedby={needsText ? needsTextId : undefined}
         rows={3} className="deft-input mb-1.5 resize-none" />
+      {needsText && <p id={needsTextId} role="alert" className="mb-2 text-[12px]" style={{ color: 'var(--error)' }}>Write some text. An entry cannot be emptied.</p>}
       {(entry.type === 'decision' || entry.type === 'procedure') && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Status">
           <span className="deft-label">Status:</span>

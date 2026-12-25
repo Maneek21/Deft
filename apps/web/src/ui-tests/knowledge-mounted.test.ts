@@ -1646,3 +1646,32 @@ test('Activity says who made each change, and has a new one without a reload', a
   await page.getByText('Ravi Menon').waitFor();
   assert.deepEqual(errors, []);
 });
+
+test('the channel panel: an emptied entry says at the field that it needs a text, and nothing is sent', async (t) => {
+  const bare = { ...ENTRY, id: 'e2', title: 'Only a title', content: '' };
+  const { page, errors, calls } = await open(t, '/panel', { answers: (method, url) => (method === 'PATCH' ? { body: {} }
+    : url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries: [ENTRY, bare] } } : undefined) });
+  await page.getByText(ENTRY.title).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const field = page.getByRole('textbox', { name: 'Details' });
+  await field.fill('  ');
+  await page.getByRole('button', { name: 'Save' }).click();
+  const said = page.getByRole('alert').filter({ hasText: 'Write some text. An entry cannot be emptied.' });
+  await said.waitFor();
+  assert.equal(await field.getAttribute('aria-invalid'), 'true');
+  assert.equal(await field.getAttribute('aria-describedby'), await said.getAttribute('id'));
+  assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
+  assert.deepEqual(calls.filter((call) => call.startsWith('PATCH')), []);
+  await field.fill('Ask Sam.');
+  assert.equal(await said.count(), 0);
+  await page.getByRole('button', { name: 'Save' }).click();
+  await field.waitFor({ state: 'detached' });
+  // One that never had a text is saved without one.
+  await page.getByText(bare.title).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('textbox', { name: 'Title' }).fill('A better title');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await field.waitFor({ state: 'detached' });
+  assert.equal(calls.filter((call) => call.startsWith('PATCH')).length, 2);
+  assert.deepEqual(errors, []);
+});

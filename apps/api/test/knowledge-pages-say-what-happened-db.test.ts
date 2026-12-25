@@ -186,3 +186,22 @@ test('a decision taken back keeps its confidence, and does not come before what 
 
   assert.equal((await call(ana, 'PATCH', `/api/decisions/${old.body.id}`, { is_reversed: false })).body.confidence, 1);
 });
+
+test('an entry of a room with a text cannot be emptied; one that never had a text can still be changed', { skip }, async () => {
+  const path = `/api/spaces/${room}/knowledge`;
+  const entry = await call(ana, 'POST', path, { type: 'fact', title: 'Door code', content: 'Ask at the desk.' });
+  for (const content of [null, '', '  \n ']) {
+    const refused = await call(ana, 'PATCH', `${path}/${entry.body.id}`, { title: 'Door', content });
+    assert.deepEqual([refused.status, refused.body.code], [400, 'TEXT_REQUIRED'], JSON.stringify(content));
+  }
+  assert.equal((await call(ana, 'PATCH', `${path}/${entry.body.id}`, { content: 5 })).body.code, 'VALIDATION_ERROR');
+  const { rows: [kept] } = await q('SELECT title, content, version FROM wiki_pages WHERE id=$1', [entry.body.id]);
+  assert.deepEqual(kept, { title: 'Door code', content: 'Ask at the desk.', version: 1 }, 'nothing was written');
+
+  const bare = await call(ana, 'POST', path, { type: 'fact', title: 'Lift', content: null });
+  const renamed = await call(ana, 'PATCH', `${path}/${bare.body.id}`, { title: 'Lift key', content: null });
+  assert.deepEqual([renamed.status, renamed.body.title, renamed.body.content], [200, 'Lift key', '']);
+  // Someone outside the room learns nothing about the entry.
+  assert.equal((await call(ben, 'PATCH', `${path}/${entry.body.id}`, { content: null })).status, 403);
+  assert.equal((await call(ana, 'PATCH', `${path}/${randomUUID()}`, { content: null })).status, 404);
+});
