@@ -181,14 +181,17 @@ test('entries of earlier versions count, also when they did not record a room', 
 });
 
 test('a page that an update gave its room is not read through that room', { skip }, async () => {
-  const cited = (await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-    [randomUUID(), fx.orgId, fx.spaces.team, fx.people.member, 'The message a page names as its origin.'])).rows[0].id as string;
+  const message = async (space: string) => (await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [randomUUID(), fx.orgId, space, fx.people.member, 'The message a page names as its origin.'])).rows[0].id as string;
   const room = fx.spaces.team;
+  const [cited, earlier, foreign] = [await message(room), await message(room), await message(staffRoom)];
   const pages: Array<[string, Array<[string, Record<string, unknown>]>, boolean]> = [
     ['update-fields', [['create', { title: 'x' }], ['update', { changed_fields: ['content', 'origin_space_id'], source_space_id: room }]], false],
     ['save', [['create', { title: 'x' }], ['human_mcp_upsert_update', { source_message_id: cited }]], false],
     ['extract', [['update', { source_message_id: cited, appended_text: 'x' }]], false],
     ['made-from-it', [['human_mcp_upsert_create', { source_message_id: cited }], ['human_mcp_upsert_update', { source_message_id: cited, source_space_id: room }]], true],
+    ['made-from-its-room', [['human_mcp_upsert_create', { source_message_id: earlier }], ['human_mcp_upsert_update', { source_message_id: cited }]], true],
+    ['made-from-another-room', [['human_mcp_upsert_create', { source_message_id: foreign }], ['human_mcp_upsert_update', { source_message_id: cited }]], false],
     ['opened-with-room', [['create', { title: 'x' }], ['update', { changed_fields: ['scope', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
     ['left-another-room', [['update', { changed_fields: ['scope', 'space_id', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
     ['moved-by-hand', [['create', { title: 'x' }], ['update', { changed_fields: ['scope', 'space_id', 'origin_space_id'], source_space_id: room }]], true],

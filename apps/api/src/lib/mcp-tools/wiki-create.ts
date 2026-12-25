@@ -885,11 +885,13 @@ export async function executeWikiUpdate(
           update.space_id = spaceId;
           changedFields.push('space_id');
           // A page leaving its room keeps that room as where it came from
-          // (as memory_update's promotion does). When a page moves into a
-          // different room, clear any prior room's origin and source message
-          // so the old room's guests cannot later inherit the new room's
-          // content; a source message never fills an empty origin (below).
-          if (spaceId === null && existingPage.space_id && !existingPage.origin_space_id) {
+          // (as memory_update's promotion does), also when it was made from
+          // a message of another room: that room's guests did not read it
+          // here. When a page moves into a different room, clear any prior
+          // room's origin and source message so the old room's guests cannot
+          // later inherit the new room's content; a source message never
+          // fills an empty origin (below).
+          if (spaceId === null && existingPage.space_id && existingPage.origin_space_id !== existingPage.space_id) {
             update.origin_space_id = existingPage.space_id;
             changedFields.push('origin_space_id');
           } else if (spaceId !== null) {

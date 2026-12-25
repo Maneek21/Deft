@@ -26,7 +26,7 @@ function readThroughRoom() {
 }
 
 /** The columns of a page that the rule below reads, in the query it stands in. */
-type PageColumns = { org_id: SQLWrapper; id: SQLWrapper; origin_message_id: SQLWrapper };
+type PageColumns = { org_id: SQLWrapper; id: SQLWrapper; origin_space_id: SQLWrapper; origin_message_id: SQLWrapper };
 
 /**
  * True when no entry of the page's log says that text came from a room for
@@ -41,7 +41,8 @@ type PageColumns = { org_id: SQLWrapper; id: SQLWrapper; origin_message_id: SQLW
  * never without other text. The update says so in its fields; since 171 one
  * names origin_space_id only when it moves the page (space_id), and never
  * fills the origin message. One that did not record its room cites the
- * message the page names as its origin, and the page was not made from it.
+ * message the page names as its origin, and the page was not made from it,
+ * nor from that room.
  *
  * PostgreSQL plans this for every reader of every page, also where a member's
  * role already answers, and an EXISTS and all inside it twice. So this is one
@@ -61,7 +62,7 @@ function wikiPageHasNoTextFromSql(page: PageColumns, outside: (room: SQL) => SQL
     AND count(*) FILTER (WHERE ${updated} AND added.details->'changed_fields' ? 'origin_space_id'
       AND (NOT added.details->'changed_fields' ? 'space_id' OR (added.details->'changed_fields' ? 'origin_message_id' AND ${citesOrigin}))) = 0
     AND (count(*) FILTER (WHERE ${updated} AND NOT added.details ? 'source_space_id' AND ${citesOrigin}) = 0
-      OR count(*) FILTER (WHERE ${made} AND ${citesOrigin}) > 0)
+      OR count(*) FILTER (WHERE ${made} AND (${citesOrigin} OR added.room = ${page.origin_space_id})) > 0)
     FROM (SELECT entry.operation, entry.details, COALESCE(entry.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
         WHERE cited.id = entry.details->>'source_message_id' AND cited.org_id = entry.org_id)) AS room
       FROM wiki_ops_log entry WHERE entry.org_id = ${page.org_id} AND entry.page_id = ${page.id} OFFSET 0) added)`;

@@ -53,7 +53,8 @@ const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 // never needs it.
 //
 // `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
-// mention-delivery rule inside the Inbox and notification rules: it changes no
+// mention-delivery rule inside the Inbox and notification rules and for the
+// mentioned pages of a text (resolveNativeMentions): it changes no
 // result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
   userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
@@ -81,7 +82,7 @@ export function nativeSourceAccessSql(
             WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id)
               AND EXISTS (SELECT 1 FROM org_members gom WHERE gom.org_id = w.org_id
                 AND gom.user_id = ${userId} AND gom.is_active = true))
-            AND ${wikiPageTextFromOwnRoomsSql(userId, { org_id: sql`w.org_id`, id: sql`w.id`, origin_message_id: sql`w.origin_message_id` })})))
+            AND ${wikiPageTextFromOwnRoomsSql(userId, { org_id: sql`w.org_id`, id: sql`w.id`, origin_space_id: sql`w.origin_space_id`, origin_message_id: sql`w.origin_message_id` })})))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
