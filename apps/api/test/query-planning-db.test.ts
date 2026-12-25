@@ -249,6 +249,9 @@ async function seedNotices(): Promise<void> {
     [people.member, 'system', { drive_id: workspaceDriveId }], [people.member, 'system', { drive_id: privateDrive }],
     [people.member, 'task_updated', { sign_off_id: signOffs[0] }], [people.member, 'task_updated', { sign_off_id: signOffs[1] }],
     [people.guest, 'system', { task_id: tasks[0] }], [people.guest, 'system', { task_id: tasks[4] }],
+    [people.owner, 'system', { type: 'manager_pulse', redCount: 1 }], [people.owner, 'system', { digest_full: 'The week' }],
+    [people.guest, 'system', { type: 'manager_pulse', redCount: 1 }], [people.member, 'system', { digest_full: 'The week' }],
+    [people.guest, 'system', { digest_full: 'The week', task_id: tasks[0] }],
   ] as const) {
     const id = randomUUID();
     noticeIds.push(id);
@@ -256,16 +259,21 @@ async function seedNotices(): Promise<void> {
   }
 }
 
-/** The whole rule: release 170's, and since 172.11 the check of a sign-off that a notice names. */
+/** The team pulse and the weekly digest: only for who is an owner or an admin now. */
+const leadersOnly = (reader: Parameters<typeof noticeRule170>[0], names: Parameters<typeof noticeRule170>[1], orgId: Parameters<typeof noticeRule170>[2]) => sql`(
+  (${names}->>'type' IS DISTINCT FROM 'manager_pulse' AND ${names}->>'digest_full' IS NULL)
+  OR (SELECT lead.role::text FROM org_members lead WHERE lead.org_id = ${orgId} AND lead.user_id = ${reader} AND lead.is_active) IN ('owner', 'admin'))`;
+/** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, and who a notice for leaders is shown to. */
 const wholeNoticeRule: typeof noticeRule170 = (reader, names, orgId, ...rest) => {
   const signOff = sql`(${names}->>'sign_off_id')`;
-  return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}))`;
+  return sql`(${noticeRule170(reader, names, orgId, ...rest)} AND (${signOff} IS NULL OR ${signOffNoticeVisibleSql(reader, signOff, orgId)}) AND ${leadersOnly(reader, names, orgId)})`;
 };
 /** The same for an item that came from a notice. */
 const wholeAttentionRule: typeof attentionRule170 = (reader, scope) => {
   const signOff = sql`(${attentionItems.metadata}->>'sign_off_id')`;
   return sql<boolean>`(${attentionRule170(reader, scope)} AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${signOff} IS NULL
-    OR ${signOffNoticeVisibleSql(reader, signOff, sql`${attentionItems.org_id}`)}))`;
+    OR ${signOffNoticeVisibleSql(reader, signOff, sql`${attentionItems.org_id}`)})
+    AND (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR ${leadersOnly(reader, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`)}))`;
 };
 const recipient = sql`${notifications.user_id}`, metadata = sql`${notifications.metadata}`, org = sql`${notifications.org_id}`;
 const shownBy = async (rule: ReturnType<typeof wholeNoticeRule>, ids: readonly string[]) => new Set(
