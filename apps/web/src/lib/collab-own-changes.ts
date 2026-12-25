@@ -48,9 +48,10 @@ export function followOwnChanges(ydoc: Y.Doc, isRemote: (origin: unknown) => boo
     kept.push({ update, client, from: transaction.beforeState.get(client) ?? 0, to: transaction.afterState.get(client) ?? 0, replaces });
     bytes += update.byteLength;
     if (kept.length <= KEPT_CHANGES && bytes <= KEPT_BYTES) return;
-    // A quarter at once.
-    const dropped = kept.splice(0, Math.max(1, Math.floor(kept.length / 4)));
-    for (const one of dropped) bytes -= one.update.byteLength;
+    // Down to three quarters, so that this isn't done for every change.
+    let count = 0;
+    while (kept.length - count > KEPT_CHANGES * 0.75 || bytes > KEPT_BYTES * 0.75) bytes -= kept[count++]!.update.byteLength;
+    kept.splice(0, count);
   };
   ydoc.on('afterTransaction', onTransaction);
   ydoc.on('update', onUpdate);

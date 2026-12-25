@@ -57,6 +57,21 @@ test('when the page no longer has all of them, none is sent', () => {
   own.destroy();
 });
 
+test('large changes after many small ones stay within the limit too', () => {
+  const { page, own, type } = open();
+  for (let i = 0; i < 100; i += 1) type(page, 'x');
+  const states: Uint8Array[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    page.transact(() => { type(page, 'x'.repeat(KEPT_BYTES * 0.35)); page.getXmlFragment('default').insert(1, [new Y.XmlElement('paragraph')]); page.getXmlFragment('default').delete(1, 1); });
+    states.push(Y.encodeStateVector(page));
+  }
+  page.getXmlFragment('default').delete(0, 1);
+  // Two of the four fit.
+  assert.equal(own.missing(states[0]!).length, 0);
+  assert.ok(own.missing(states[1]!).reduce((sum, update) => sum + update.byteLength, 0) > KEPT_BYTES * 0.7);
+  own.destroy();
+});
+
 /** What keepOwnChanges uses of a provider. */
 function fakeProvider() {
   const document = new Y.Doc();

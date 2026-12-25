@@ -295,7 +295,7 @@ test('words and mentions are credited to the person whose connection sent them, 
   assert.equal(doc.take(change(cy, () => run(cy, 'a').insert(0, 'x')), cy)!.texts[0]!.user, 'u2');
 });
 
-test('a block taken out of a copy with the same ids, to where the block had been before, is no undo', () => {
+test('a block taken out of a copy with the same ids, to where the block had been before, stays taken out', () => {
   const doc = open([list('l', p('a', 'one')), p('b', 'st')]);
   const [ana, ben] = doc.docs;
   const both = (update: Uint8Array, from: Y.Doc) => {
@@ -326,26 +326,6 @@ test('text that Yjs held back is credited to whoever sent it', () => {
   const repair = doc.take(replace(ana, 'a', 'heading'), ana)!;
   assert.equal(doc.shown(), 'heading#a(oneXY two)');
   assert.deepEqual(repair.texts.map((one) => one.user), ['u2', 'u1']);
-});
-
-test('an undo keeps what others typed only for the page that made the change', () => {
-  for (const isOwn of [true, false]) {
-    const doc = open([p('a', 'one'), p('b', 'end')], 3);
-    const [ana, ben, cy] = doc.docs;
-    const undo = new Y.UndoManager(ana.getXmlFragment('default'));
-    const first = replace(ana, 'a', 'heading');
-    doc.take(first, ana);
-    Y.applyUpdate(ben, first);
-    const typed = change(ben, () => run(ben, 'a').insert(3, ' more'));
-    doc.take(typed, ben);
-    Y.applyUpdate(ana, typed);
-    let sent: Uint8Array | null = null;
-    ana.on('update', (update: Uint8Array) => { sent = update; });
-    undo.undo();
-    // Somebody else's connection with Ana's client id is not her page.
-    doc.take(sent!, isOwn ? ana : cy);
-    assert.equal(doc.shown(), `paragraph#a(one${isOwn ? ' more' : ''}) | paragraph#b(end)`);
-  }
 });
 
 test('an object in a text that a mention cuts stays, once, and so does every block', () => {
@@ -752,7 +732,7 @@ const moveTo = (d: Y.Doc, id: string, index: number, first: () => void = () => {
   fragment.insert(index, [made]);
 });
 
-test('a block moved back to where it was is no undo: what was deleted in the same change stays deleted', () => {
+test('a block moved back to where it was: what was deleted in the same change stays deleted', () => {
   const { step, ana, ben, shown: now } = together([p('a', 'plan'), p('b', 'end'), p('c', 'more')]);
   step(moveTo(ana, 'a', 1), ana);
   step(change(ben, () => run(ben, 'a').insert(4, ' - confidential')), ben);
@@ -760,19 +740,54 @@ test('a block moved back to where it was is no undo: what was deleted in the sam
   assert.equal(now(), 'paragraph#a(plan) | paragraph#b(end) | paragraph#c(more)');
 });
 
-test('taking back a kind change keeps what others typed since, and what they deleted since stays deleted', () => {
-  for (const by of ['ben', 'ana'] as const) {
-    const { step, ana, ben, shown: now } = together([p('a', 'Hello world'), p('b', 'end')]);
+test('an undo is a replacement like any other: what its page had seen is as Yjs leaves it, and what it had not seen moves', () => {
+  for (const isSeen of [true, false]) {
+    const doc = open([p('a', 'Hello world'), p('b', 'end')]);
+    const [ana, ben] = doc.docs;
+    const plain = new Y.Doc();
+    Y.applyUpdate(plain, Y.encodeStateAsUpdate(doc.server));
+    const take = (update: Uint8Array, from: Y.Doc) => { doc.take(update, from); Y.applyUpdate(plain, update); };
     const undo = new Y.UndoManager(ana.getXmlFragment('default'), { captureTimeout: 0 });
-    step(replace(ana, 'a', 'heading'), ana);
-    if (by === 'ana') undo.stopCapturing();
-    step(change(ben, () => { if (by === 'ben') run(ben, 'a').delete(5, 6); run(ben, 'a').insert(5, ' everyone'); }), ben);
+    const first = replace(ana, 'a', 'heading');
+    take(first, ana);
+    Y.applyUpdate(ben, first);
+    const typed = change(ben, () => { run(ben, 'a').delete(5, 6); run(ben, 'a').insert(5, ' everyone'); });
+    take(typed, ben);
+    if (isSeen) Y.applyUpdate(ana, typed, 'server');
     let sent: Uint8Array | null = null;
-    ana.on('update', (update: Uint8Array, origin: unknown) => { if (origin !== 'server') sent = update; });
+    ana.on('update', (update: Uint8Array) => { sent = update; });
     undo.undo();
-    step(sent!, ana);
-    assert.equal(now(), by === 'ben' ? 'paragraph#a(Hello everyone) | paragraph#b(end)' : 'paragraph#a(Hello everyone world) | paragraph#b(end)');
+    take(sent!, ana);
+    assert.equal(shown(yDocToJson(plain)), 'paragraph#a(Hello world) | paragraph#b(end)');
+    assert.equal(doc.shown(), isSeen ? 'paragraph#a(Hello world) | paragraph#b(end)' : 'paragraph#a(Hello everyone) | paragraph#b(end)');
   }
+});
+
+test('a block that gets back the kind and text it had, where it was, has the words that were typed again', () => {
+  const { step, ana, ben, shown: now } = together([p('a', 'Hello world'), p('b', 'end')]);
+  step(replace(ana, 'a', 'heading'), ana);
+  step(change(ben, () => run(ben, 'a').delete(5, 6)), ben);
+  step(change(ana, () => run(ana, 'a').insert(5, ' world')), ana);
+  step(replace(ana, 'a', 'paragraph'), ana);
+  assert.equal(now(), 'paragraph#a(Hello world) | paragraph#b(end)');
+});
+
+test('a text that was written anew gives what moves a place, and loses nothing to what others delete in the old one', () => {
+  const doc = open([p('a', 'the cat sat'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  const gone = change(ben, () => run(ben, 'a').delete(0, 7));
+  const typed = change(ben, () => run(ben, 'a').insert(4, ' down'));
+  doc.take(change(ana, () => {
+    const made = new Y.XmlElement('heading');
+    made.setAttribute('id', 'a');
+    made.insert(0, [new Y.XmlText('the big cat sat')]);
+    ana.getXmlFragment('default').delete(0, 1);
+    ana.getXmlFragment('default').insert(0, [made]);
+  }), ana);
+  doc.take(gone, ben);
+  assert.equal(doc.shown(), 'heading#a(the big cat sat) | paragraph#b(end)');
+  doc.take(typed, ben);
+  assert.equal(doc.shown(), 'heading#a(the big cat sat down) | paragraph#b(end)');
 });
 
 test('a deletion reaches the replacement when it comes with changes the server has', () => {
@@ -950,4 +965,59 @@ test('what somebody deleted in a block stays deleted when somebody who didn\'t k
   }), ana);
   doc.take(late, ben);
   assert.equal(doc.shown(), 'paragraph#a(Alpha one three four) | paragraph#z(end)');
+});
+
+/** `update` of one page that deletes nothing, with all it brings twice. */
+function twice(update: Uint8Array): Uint8Array {
+  assert.deepEqual([update[0], update.at(-1)], [1, 0]);
+  const all = update.slice(1, -1);
+  return Uint8Array.from([2, ...all, ...all, 0]);
+}
+
+test('what an update brings twice is there once', () => {
+  const doc = open([p('a', 'one two'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  const typed = [change(ben, () => run(ben, 'a').insert(3, ' more')), change(ben, () => run(ben, 'a').insert(8, ' and more'))];
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(twice(typed[0]!), ben);
+  assert.equal(doc.shown(), 'heading#a(one more two) | paragraph#b(end)');
+  // Now partly known.
+  doc.take(twice(Y.mergeUpdates(typed)), ben);
+  assert.equal(doc.shown(), 'heading#a(one more and more two) | paragraph#b(end)');
+});
+
+test('a block inside a text, which no editor makes, is not kept', () => {
+  const doc = open([p('a', 'one'), p('b', 'end')]);
+  const [ana, ben] = doc.docs;
+  const put = (letter: string) => {
+    const inner = new Y.XmlElement('blockquote');
+    inner.setAttribute('id', letter.repeat(100_000));
+    inner.insert(0, [new Y.XmlText(letter.repeat(100_000))]);
+    found(ben, 'a').insert(1, [inner]);
+  };
+  doc.take(change(ben, () => put('X')), ben);
+  Y.applyUpdate(ana, Y.encodeStateAsUpdate(doc.server));
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(change(ben, () => { put('Z'); run(ben, 'a').insert(3, ' more'); }), ben);
+  const kept = inspect(Object.entries(doc.blocks).filter(([key]) => key !== 'doc' && key !== 'fragment'), { depth: Infinity, maxArrayLength: Infinity, maxStringLength: Infinity });
+  assert.ok(kept.includes('one'));
+  assert.ok(!/XXXX|ZZZZ/.test(kept), 'nothing of it');
+  assert.ok(doc.blocks.bytes < 20_000, `${doc.blocks.bytes} bytes`);
+  assert.match(doc.shown(), /^heading#a\(one more/);
+});
+
+test('a replaced block with bold words that its page joined to another replaced one is there once', () => {
+  const doc = open([p('a', 'Alpha '), p('b', 'one ', text('two', { type: 'bold' }), ' three'), p('c', 'Charlie')]);
+  const [ana, ben] = doc.docs;
+  const late = change(ben, () => {
+    ben.getXmlFragment('default').delete(1, 1);
+    const to = run(ben, 'a');
+    to.insert(6, 'one ', {});
+    to.insert(10, 'two', { bold: {} });
+    to.insert(13, ' three', { bold: null });
+  });
+  doc.take(replace(ana, 'a', 'heading'), ana);
+  doc.take(replace(ana, 'b', 'heading'), ana);
+  doc.take(late, ben);
+  assert.equal(doc.shown(), 'heading#a(Alpha ) | heading#b(one *two* three) | paragraph#c(Charlie)');
 });
