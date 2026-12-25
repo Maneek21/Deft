@@ -450,7 +450,7 @@ for (const [how, end] of Object.entries(ENDINGS)) {
     const f = setup(t, app);
     await f.start('ana');
     await f.click('Enable');
-    const [before] = f.server.rows;
+    const before = app.endpoint();
     await end(f);
     assert.equal(f.seen.auth.user, null);
     assert.equal(app.subscription, null, 'nothing can be read here any more');
@@ -458,7 +458,7 @@ for (const [how, end] of Object.entries(ENDINGS)) {
     Object.assign(f.server.state, { me: 200, refresh: 'ok' });
     await f.signIn('ana');
     assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'one row, for the new keys');
-    assert.notEqual(app.endpoint(), before!.endpoint);
+    assert.notEqual(app.endpoint(), before);
     assert.match(f.text(), /Enabled/);
   });
 }
@@ -796,17 +796,20 @@ for (const when of ['while the app makes it', 'while it is on its way to the ser
   const held: Array<() => void> = [];
   if (when === 'while the app makes it') app.enabling = new Promise<void>((resolve) => { held.push(resolve); });
   else f.server.state.holdSubscribe = held;
+  await f.close();
   app.tokenChanged();
-  await f.changed();
+  // The shell alone, as on every page without the card.
+  let stop!: (() => void) | undefined;
+  await f.run(() => { stop = keepAppPushCurrent('ana:org'); });
   assert.equal(held.length, 1);
   f.server.rows.length = 0;
   f.server.state.holdSubscribe = null;
   await f.run(() => held[0]!());
+  stop!();
   assert.deepEqual(f.server.rows, []);
   assert.equal(app.subscription, null, 'nothing can be read here any more');
   assert.equal(f.page.stored('deft-app-push'), null);
   assert.equal(f.page.stored('deft-app-push-remove'), null);
-  await f.close();
   await f.open();
   assert.deepEqual(f.server.rows, []);
   assert.ok(f.button('Enable'));
