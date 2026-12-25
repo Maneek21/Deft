@@ -10,6 +10,7 @@ import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { keepOnlyChatDraftsFor } from './chat-drafts';
 import { clearSessionLocalData } from './session-local-data';
+import { resumeKeptSends } from './resume-sends';
 import { adoptAppearanceFor } from './appearance-sync';
 import type { Appearance } from '@deft/shared/appearance';
 import { firstReadsFor } from './first-reads';
@@ -344,6 +345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveSessionCacheScope(cacheScope);
         // Every way into a session ends here (an invitation's direct session too).
         keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
+        resumeKeptSends({ orgId: data.org.id, userId: data.user.id }, cacheScope, data.user.avatar_url ?? null);
         adoptAppearanceFor(data.user.id, data.user.appearance);
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {

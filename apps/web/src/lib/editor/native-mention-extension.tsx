@@ -86,7 +86,7 @@ export const NativeMention = Node.create<{
         let sizeObserver: ResizeObserver | null = null;
         let rowObserver: MutationObserver | null = null;
         const popupProps = ({ items, command, query, loading }: SuggestionProps<NativeProjection, NativeProjection>): NativeMentionPopupProps => ({
-          items, command, loading, error: loading ? undefined : searchError,
+          items, command, words: query, loading, error: loading ? undefined : searchError,
           query: this.options.surface === 'chat' ? query : undefined, onTakesKeys: onMenuStateChange,
         });
         return {

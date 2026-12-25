@@ -126,8 +126,10 @@ type Props = {
    * message does not go any more.
    */
   onSend: (html: string, text: string, turn: SendTurn) => Promise<void>;
-  /** `at`: as in `SendTurn`. */
-  onScheduleSend?: (isoTime: string, html: string, text: string, at: number) => Promise<void>;
+  /** The same for a message to be sent later. Nothing is ahead of it. */
+  onScheduleSend?: (isoTime: string, html: string, text: string, turn: SendTurn) => Promise<void>;
+  /** The person took the whole text out: what is written next is another message. */
+  onEmptied?: () => void;
   pendingFiles: readonly PendingFile[];
   onRemovePendingFile: (id: string) => void;
   onFileSelect: () => void;
@@ -155,8 +157,11 @@ type Props = {
   draftKey?: string | null;
 };
 
-/** `at` grows with each Send. */
-export type SendTurn = { at: number; come: () => Promise<void> };
+/**
+ * `at` grows with each Send. `doc`: what stood in the box whose draft is kept under `draftKey`. `kept`: call it when the
+ * message is kept for the page after this one, so that the draft leaves it out.
+ */
+export type SendTurn = { at: number; come: () => Promise<void>; doc: JSONContent; draftKey: string | null; kept: () => void };
 
 /** A message taken out of the box: on its way, or waiting for the one before it. */
 type Outgoing = {
@@ -173,6 +178,8 @@ type Outgoing = {
   alone?: boolean;
   /** Nothing holds it any more: until then it is part of the kept draft. */
   left: boolean;
+  /** Kept by itself (lib/kept-sends.ts), and not in the draft. */
+  kept?: boolean;
   /** Resolves once it was answered, or came back. */
   done: Promise<void>;
 };
@@ -205,6 +212,7 @@ export function RichComposer({
   placeholder,
   onSend,
   onScheduleSend,
+  onEmptied,
   pendingFiles,
   onRemovePendingFile,
   onFileSelect,
@@ -237,7 +245,7 @@ export function RichComposer({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // What this box sent that is not answered yet, in order. One is on its way at a time; the others wait.
   const lineRef = useRef<Outgoing[]>([]);
-  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left), []);
+  const unsent = useCallback(() => lineRef.current.filter((message) => !message.left && !message.kept), []);
   // Where the text at the start of the box ends that came back, and is older than what is on its way.
   const olderEndRef = useRef(0);
   const flushDraft = useCallback(() => {
@@ -318,6 +326,10 @@ export function RichComposer({
   useDockPopup(scheduleMenuRef);
   const onEditLastMessageRef = useRef(onEditLastMessage);
   onEditLastMessageRef.current = onEditLastMessage;
+  const onEmptiedRef = useRef(onEmptied);
+  onEmptiedRef.current = onEmptied;
+  // True while Send takes the text out, not the person.
+  const sendingTextRef = useRef(false);
   // Keep slash-command callback in a ref so the slash menu extension (baked
   // into the editor at mount) always sees the latest handler from props.
   const onSlashCommandRef = useRef(onSlashCommand);
@@ -368,6 +380,8 @@ export function RichComposer({
       }),
       Link.configure({
         openOnClick: false,
+        // As the link window writes it.
+        defaultProtocol: 'https',
         HTMLAttributes: { class: 'deft-link' },
       }),
       MentionNode,
@@ -458,7 +472,11 @@ export function RichComposer({
     },
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
-    onTransaction: ({ transaction }) => { olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping); },
+    onTransaction: ({ editor, transaction }) => {
+      olderEndRef.current = movedEnd(olderEndRef.current, transaction.mapping);
+      // An empty box has one empty paragraph, of size 2.
+      if (transaction.docChanged && transaction.before.content.size > 2 && editor.isEmpty && !sendingTextRef.current) onEmptiedRef.current?.();
+    },
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
       if (draftKeyRef.current) {
@@ -585,9 +603,12 @@ export function RichComposer({
     // In the room's line it is behind the last one already, and need not wait for that one's answer itself.
     const inLine = Boolean(draftKey) && last?.key === draftKey && !last.scheduled;
     const place = takePlace(isoTime ? null : draftKey, inLine ? undefined : last?.done);
+    sendingTextRef.current = true;
+    const doc = takeText(editor);
+    sendingTextRef.current = false;
     const message: Outgoing = {
       key: draftKey, command: Boolean(command), scheduled: Boolean(isoTime), place, left: place.first, done: Promise.resolve(),
-      untold: mentionReachState.notes.map((note) => note.id), doc: takeText(editor),
+      untold: mentionReachState.notes.map((note) => note.id), doc,
     };
     line.push(message);
     keepUnsent();
@@ -606,8 +627,9 @@ export function RichComposer({
     };
     const deliver = async () => {
       const page = latestRef.current;
-      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, place.at);
-      if (!command) return page.onSend(html, text, { at: place.at, come });
+      const turn: SendTurn = { at: place.at, come, doc, draftKey, kept: () => { message.kept = true; keepUnsent(); } };
+      if (isoTime) return page.onScheduleSend?.(isoTime, html, text, turn);
+      if (!command) return page.onSend(html, text, turn);
       await come();
       return latestRef.current.onSlashCommand?.(command.name, command.args);
     };
@@ -1356,7 +1378,7 @@ export function RichComposer({
                       top: schedulePos.top,
                       right: schedulePos.right,
                       // On a phone sideways there is less room above the box than it needs: it scrolls.
-                      maxHeight: schedulePos.top - 8,
+                      maxHeight: Math.max(0, schedulePos.top - 8),
                       transform: 'translateY(-100%)',
                       // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
                       '--motion-origin': 'top right',
@@ -1481,7 +1503,7 @@ export function RichComposer({
             placeholder="https://..."
             className="deft-input"
             aria-invalid={linkProblem || undefined}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); applyLink(); } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); applyLink(); } }}
           />
           {linkProblem && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>This address can’t be a link.</p>}
         </AppDialog>

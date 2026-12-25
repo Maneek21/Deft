@@ -14,7 +14,6 @@ import { api } from '@/lib/api';
 import { agentAccessNotice, sayAgentsNotInRoom } from '@/lib/agent-access';
 import { tryChatWrite } from '@/lib/chat-write';
 import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
-import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { forwardedMarkdown, isForwardedAnswer } from '@/lib/forwarded-answer';
 import { ForwardedAnswer } from './forwarded-answer';
@@ -42,7 +41,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { postMessage, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { postMessage, SavedThenDeletedError, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -261,7 +260,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
     </ForwardedAnswer>;
   }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), false)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -271,7 +270,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, false), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, broadcasts), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
@@ -378,7 +377,6 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const activeMessageIdRef = useRef(messageId);
   activeMessageIdRef.current = messageId;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const replyIntentRef = useRef<{ scope: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const { uploadFile, uploadFiles, uploading, progress: uploadProgress, error: uploadError, setError: setUploadError } = useFileUpload();
   // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
   // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
@@ -742,27 +740,28 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       parent_id: requestMessageId,
       file_ids: files.map((file) => file.id),
     };
-    const scope = `message:${spaceId}:thread:${requestMessageId}`;
-    if (replyIntentRef.current?.scope !== scope) replyIntentRef.current = { scope, intent: createNativeCreateIntent(scope) };
-    const intent = replyIntentRef.current.intent;
     const sentAs = `sending:${turn.at}`;
     const row = { id: sentAs, user_id: user.id, created_at: new Date().toISOString(), content: body.content };
-    let intentKey = outbox.begin(row, JSON.stringify(body), { quote, files, documents: [] }, [], turn.at);
+    const path = `/api/messages/${spaceId}`;
+    const before = outbox.begin(row, JSON.stringify(body), { quote, files, documents: [] }, [], turn.at, { ...turn, path, post: body });
+    let postedUnder = before;
     let createdReply: Message;
     try {
       await turn.come();
-      intentKey = await outbox.leave(sentAs, [], intentKey, () => intent.keyFor(body));
-      const response = await postMessage(`/api/messages/${spaceId}`, body, intentKey);
+      const { key, kept } = outbox.leave(sentAs, []);
+      postedUnder = key;
+      const response = await postMessage(path, body, key, kept);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
       }
       createdReply = await response.json() as Message;
     } catch (error) {
-      outbox.fail(sentAs, intentKey);
+      const deleted = error instanceof SavedThenDeletedError;
+      if (deleted && !before) return outbox.accept(sentAs, null);
+      outbox.fail(sentAs, deleted ? null : postedUnder);
       throw error;
     }
     outbox.accept(sentAs, createdReply);
-    intent.acknowledgeSuccess(intentKey);
     const accessLine = agentAccessNotice(createdReply);
     if (accessLine) toast({ message: accessLine, tone: 'error' });
     void sayAgentsNotInRoom(createdReply, spaceId, toast, { text, html, members: orgMembers });
@@ -1230,6 +1229,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
+          onEmptied={outbox.emptied}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
           onFileSelect={() => fileInputRef.current?.click()}

@@ -31,6 +31,27 @@ test('a part of it leaves people first', async (t) => {
   assert.deepEqual(await page.getByRole('option').allInnerTexts(), ['Allie Moss', '@all']);
 });
 
+test('other words choose the first row again, and the same rows read again keep the choice', async (t) => {
+  const rows = [item('person', 'p1', 'People', 'Allie Moss'), item('person', 'p2', 'People', 'Alma Reyes'), item('person', 'p3', 'People', 'Alan Diaz')];
+  const { page, box, keys } = await composer.open(t, LAPTOP, search(...rows));
+  const chosen = page.locator('[role="option"][aria-selected="true"]');
+  await keys.type('@a');
+  await chosen.getByText('Allie Moss').waitFor();
+  await keys.press('ArrowDown');
+  await keys.press('ArrowDown');
+  await chosen.getByText('Alan Diaz').waitFor();
+  await keys.type('l');
+  await page.waitForTimeout(400);
+  assert.equal(await chosen.innerText(), 'Allie Moss');
+  await keys.press('ArrowDown');
+  // The word moves on, and its list is read again.
+  const asked = page.waitForRequest('**/api/native-mentions/search**');
+  await box.evaluate((element) => { const { editor } = element as any; editor.view.dispatch(editor.state.tr.insertText('Hi ', 1)); });
+  await asked;
+  await page.waitForTimeout(200);
+  assert.equal(await chosen.innerText(), 'Alma Reyes');
+});
+
 test('the list without references keeps the same order', () => {
   const members = [{ id: 'p1', name: 'Allie Moss', avatar_url: null, kind: 'human' as const }];
   const ids = (query: string) => buildMentionPickerModel({ query, members }).allOptions.map(({ id }) => id);

@@ -153,6 +153,19 @@ test('Escape closes an empty / menu and nothing around it', async (t) => {
   assert.equal((await sent()).length, 1);
 });
 
+test('after Escape on the / menu Enter sends the text', async (t) => {
+  const { page, keys, sent, commands } = await composer.open(t);
+  for (const text of ['/bul', 'see /quo']) {
+    await keys.type(text);
+    await page.locator('[data-tippy-root]').waitFor();
+    await keys.press('Escape');
+    await page.locator('[data-tippy-root]').waitFor({ state: 'hidden' });
+    await keys.press('Enter');
+  }
+  assert.deepEqual((await sent()).map(({ text }) => text), ['/bul', 'see /quo']);
+  assert.deepEqual(await commands(), []);
+});
+
 test('Enter sends when the @ list has nothing to offer', async (t) => {
   const { page, keys, sent } = await composer.open(t, LAPTOP, { '/api/native-mentions/search': { items: [] } });
   await keys.type('ask @nobody');
@@ -184,4 +197,26 @@ test('on a phone turned sideways the schedule menu stays on the screen, and its 
     const box = (await part.boundingBox())!;
     assert.ok(box.y >= 0 && box.y + box.height <= 390, JSON.stringify(box));
   }
+});
+
+test('with no room above the message box the schedule menu has no height below nothing', async (t) => {
+  const { page, keys } = await composer.open(t);
+  await keys.type('later');
+  await page.getByTitle('Schedule send').click();
+  const menu = page.getByRole('dialog', { name: 'Schedule send' });
+  await menu.waitFor();
+  await page.locator('#root').evaluate((root) => { root.style.cssText = 'position:absolute;top:-790px;left:0;right:0'; window.dispatchEvent(new Event('resize')); });
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Schedule send"][role="dialog"]') as HTMLElement).style.maxHeight === '0px');
+});
+
+test('only a text taken out by hand is told, not one that is sent', async (t) => {
+  const { page, keys, sent } = await composer.open(t);
+  const emptied = () => page.evaluate(() => (window as any).emptied);
+  await keys.type('Hello');
+  await keys.press('Enter');
+  await keys.type('Hello');
+  assert.deepEqual([(await sent()).length, await emptied()], [1, 0]);
+  await keys.press('Control+a');
+  await keys.press('Backspace');
+  assert.equal(await emptied(), 1);
 });

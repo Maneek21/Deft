@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { savedForSends } from '../lib/pending-sends';
 import { api } from '../lib/api';
-import { filesBack, postMessage, roomOutbox } from '../lib/room-outbox';
+import { postMessage, roomOutbox, SavedThenDeletedError, watchPage } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
 type Message = { id: string; user_id: string; created_at: string; content: string };
@@ -74,7 +74,7 @@ test('two that failed: the first sent again leaves the key of the second, and on
   a.fail('p1', 'key-1');
   a.fail('p2', 'key-2');
   assert.equal(a.begin(message('p3'), 'one', nothing, [], 3), 'key-1');
-  assert.equal(await a.leave('p3', [], 'key-1', async () => 'stored'), 'key-1');
+  assert.equal(a.leave('p3', []).key, 'key-1');
   a.fail('p3', 'key-1');
   assert.equal(a.begin(message('p4'), 'one', nothing, [], 4), 'key-1');
   a.accept('p4', message('saved'));
@@ -84,15 +84,41 @@ test('two that failed: the first sent again leaves the key of the second, and on
   assert.equal(a.begin(message('p7'), 'two', nothing, [], 7), undefined);
 });
 
-test('the stored key is not used while the message it belongs to may be sent again, nor by a second message', async () => {
+test('every message has a key of its own, also with the same words, while one before it may be sent again', () => {
   const a = room('a');
-  const stored = async () => 'stored';
   for (const at of [1, 2, 3]) a.begin(message(`p${at}`), 'Ok', nothing, [], at);
-  assert.equal(await a.leave('p1', [], undefined, stored), 'stored');
-  a.fail('p1', 'stored');
-  assert.notEqual(await a.leave('p2', [], undefined, stored), 'stored');
-  a.begin(message('p4'), 'new', nothing, [], 4);
-  assert.notEqual(await a.leave('p3', [], undefined, stored), 'stored', 'also after a new message');
+  const first = a.leave('p1', []).key;
+  a.fail('p1', first);
+  const second = a.leave('p2', []).key;
+  assert.notEqual(second, first);
+  a.accept('p2', message('saved'));
+  assert.equal(a.begin(message('p4'), 'Ok', nothing, [], 4), first, 'the one that failed is in the box');
+  assert.equal(a.leave('p4', []).key, first);
+  a.accept('p4', message('saved4'));
+  assert.equal(a.begin(message('p5'), 'Ok', nothing, [], 5), undefined);
+  assert.equal(new Set([first, second, a.leave('p3', []).key, a.leave('p5', []).key]).size, 4);
+});
+
+test('a text taken out by hand gives the key up, and so does a message that was deleted', () => {
+  const a = room('a');
+  a.begin(message('p1'), 'Ok', nothing, [], 1);
+  a.fail('p1', 'key-1');
+  a.emptied();
+  assert.equal(a.begin(message('p2'), 'Ok', nothing, [], 2), undefined);
+  a.fail('p2', null);
+  assert.equal(a.begin(message('p3'), 'Ok', nothing, [], 3), undefined);
+});
+
+test('a message to be sent later keeps its key for the same words, and is not shown', () => {
+  const a = room('a');
+  assert.equal(a.schedule('s1', 'later', { ...nothing, files: [file('plan')] }, 1), undefined);
+  assert.deepEqual(a.read().sends, []);
+  const { key } = a.leave('s1', []);
+  a.fail('s1', key);
+  assert.deepEqual(box('a').files, ['plan']);
+  assert.equal(a.schedule('s2', 'later', nothing, 2), key);
+  a.accept('s2', null);
+  assert.equal(a.schedule('s3', 'later', nothing, 3), undefined);
 });
 
 test('what comes back stands in the order it was sent, before what is newer, whichever comes first', () => {
@@ -114,7 +140,7 @@ test('no saved message is taken for one whose turn has not come', async () => {
   const saved = (id: string, second: number) => ({ ...message(id, 'Same'), created_at: `2026-10-22T11:00:0${second}.000Z` });
   const taken = (...rows: Message[]) => [...savedForSends(rows, a.read().sends)].map(([id, send]) => [id, send.message.id]);
   assert.deepEqual(taken(saved('tab', 1)), []);
-  await a.leave('p2', [saved('tab', 1)], undefined, async () => 'key');
+  a.leave('p2', [saved('tab', 1)]);
   assert.deepEqual(taken(saved('tab', 1), saved('mine', 2), saved('later', 3)), [['mine', 'p2']]);
 });
 
@@ -132,41 +158,51 @@ test('another session finds nothing, and what the last one left running puts not
 test('the files of a message that was not scheduled stand in the order of sending, whichever comes back first', () => {
   for (const first of ['scheduled', 'sent']) {
     const a = room(first);
+    a.schedule('s', 'later', { quote: null, files: [file('f1')], documents: [] }, 1);
     a.begin(message('p'), 'body', { quote: null, files: [file('f2')], documents: [] }, [], 2);
     a.change(() => ({ files: [file('new')] }));
-    const back = [() => a.change(filesBack([file('f1')], 1)), () => a.fail('p')];
+    const back = [() => a.fail('s'), () => a.fail('p')];
     for (const one of first === 'scheduled' ? back : back.reverse()) one();
     assert.deepEqual(box(first).files, ['f1', 'f2', 'new'], first);
   }
 });
 
-test('a reload does not cut a sent message off, nor does its text come back; before a reload, and for a very long one, a failure is told', async (t) => {
-  const page = new EventTarget();
-  Object.assign(globalThis, { window: page });
-  t.after(() => { delete (globalThis as { window?: unknown }).window; });
+test('a kept message never fails because the page goes; a failure before that, and one of a message that is not kept, is told', async (t) => {
+  const page = Object.assign(new EventTarget(), { location: { reload: () => { reloads += 1; } } });
+  let reloads = 0;
+  watchPage(page as unknown as Window);
   const asked: Array<boolean | undefined> = [];
   let cut = () => {};
   t.mock.method(api, 'post', (_path: string, _body: unknown, options: { keepalive?: boolean }) => {
     asked.push(options.keepalive);
     return new Promise((_, reject) => { cut = () => reject(new TypeError('Failed to fetch')); });
   });
-  const outcome = async (content: string, leaving: boolean) => {
+  const outcome = async (content: string, leaving: '' | 'told' | 'goes', kept = true) => {
     let told = '';
-    postMessage('/api/messages/a', { content }, 'key').catch((error) => { told = error.message; });
+    postMessage('/api/messages/a', { content }, 'key', kept).catch((error) => { told = error.message; });
+    if (leaving) page.dispatchEvent(new Event('beforeunload'));
     // The browser cuts the request off first, and tells the page that it goes a moment later.
     cut();
-    await null;
-    if (leaving) page.dispatchEvent(new Event('pagehide'));
     await new Promise((resolve) => setTimeout(resolve, 5));
-    return () => told;
+    if (leaving === 'goes') page.dispatchEvent(new Event('pagehide'));
+    await new Promise((resolve) => setTimeout(resolve, leaving === 'told' ? 1050 : 5));
+    if (leaving === 'goes') page.dispatchEvent(new Event('pageshow'));
+    return told;
   };
-  assert.equal((await outcome('Hello', false))(), 'Failed to fetch');
-  assert.equal((await outcome('a'.repeat(20_000), true))(), 'Failed to fetch');
-  const told = await outcome('Hello', true);
-  assert.equal(told(), '');
-  assert.deepEqual(asked, [true, false, true]);
-  // Brought back by the browser as it was: the text returns to the box.
-  page.dispatchEvent(new Event('pageshow'));
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(told(), 'Failed to fetch');
+  assert.equal(await outcome('Hello', ''), 'Failed to fetch');
+  assert.equal(await outcome('Hello', 'goes', false), 'Failed to fetch');
+  assert.equal(await outcome('Hello', 'goes'), '');
+  assert.equal(await outcome('\u4f60'.repeat(6_000), 'goes'), '');
+  assert.equal(await outcome('Hello', 'told'), 'Failed to fetch', 'the page stayed after all');
+  assert.deepEqual(asked, [true, false, true, false, true], 'only for a kept one, and measured in bytes');
+  assert.equal(reloads, 0);
+});
+
+test('a message that was saved and then deleted is told apart from any other refusal', async (t) => {
+  let answer = {};
+  t.mock.method(api, 'post', async () => new Response(JSON.stringify(answer), { status: 404 }));
+  answer = { error: 'The previously created resource is no longer available', code: 'NOT_FOUND' };
+  await assert.rejects(postMessage('/a', {}, 'key'), SavedThenDeletedError);
+  answer = { error: 'Parent message not found', code: 'NOT_FOUND' };
+  assert.equal((await postMessage('/a', {}, 'key')).status, 404);
 });
