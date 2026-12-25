@@ -990,6 +990,66 @@ test('the message of "Own this" deleted while a later one shows: the entry close
   assert.deepEqual([(await entry(ben)).source_id, (await entry(ben)).state], [two, 'resolved']);
 });
 
+test('the messages after "Own this" and "Later" deleted, the room never opened: the entry goes back all the same', { skip }, async () => {
+  await tell(ada, 'one');
+  const two = await tell(ada, 'two');
+  await act(ben, 'acknowledge');
+  await act(cara, 'snooze', { until: until(3_600_000) });
+  const before = [await entry(ben), await entry(cara)];
+  const three = await tell(ada, 'three');
+  const four = await tell(ada, 'four');
+  await call(ada, 'DELETE', `/api/messages/${four}`);
+  for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(3)(three), 'one after the chosen is left: still new');
+  await call(ada, 'DELETE', `/api/messages/${three}`);
+  assert.deepEqual([await shows(ben), await shows(cara)], [shape(2, 'acknowledged')(two), shape(2, 'snoozed')(two)]);
+  const after = [await entry(ben), await entry(cara)];
+  const kept = (row: any) => [row.acknowledged_at, row.snoozed_until, row.title, row.body, row.link];
+  assert.deepEqual(after.map(kept), before.map(kept));
+  assert.deepEqual(after.map((row) => row.metadata.room_chosen), [undefined, undefined]);
+});
+
+test('the message of "Own this" and all after it deleted: the one before it is owned, as it was with it', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  const two = await tell(ada, 'two');
+  await act(ben, 'acknowledge');
+  await act(cara, 'snooze', { until: until(3_600_000) });
+  const three = await tell(ada, 'three');
+  await call(ada, 'DELETE', `/api/messages/${two}`);
+  assert.deepEqual(await shows(ben), shape(2)(three));
+  await call(ada, 'DELETE', `/api/messages/${three}`);
+  assert.deepEqual([await shows(ben), await shows(cara)], [shape(1, 'acknowledged')(one), shape(1, 'snoozed')(one)]);
+  assert.deepEqual([(await entry(ben)).body, (await notice(ben))[0].body], ['one', 'one']);
+  await call(ada, 'DELETE', `/api/messages/${one}`);
+  for (const user of [ben, cara]) assert.equal((await entry(user)).state, 'resolved');
+});
+
+test('the message of "Own this" comes back with its words now, also after everything was marked seen', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  await tell(ada, 'two');
+  await call(ada, 'PATCH', `/api/messages/${one}`, { content: 'one, corrected' });
+  assert.equal((await entry(ben)).body, 'two');
+  await call(ben, 'POST', '/api/attention/mark-all-seen');
+  assert.equal((await entry(ben)).state, 'open_seen');
+  await read(ben);
+  assert.deepEqual(await shows(ben), shape(1, 'acknowledged')(one));
+  assert.deepEqual([(await entry(ben)).body, (await notice(ben))[0].body], ['one, corrected', 'one, corrected']);
+});
+
+test('whoever has left the room gets no newer words from a follow-up that comes late', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  const two = await post(ada, 'two');
+  await settleMessageAlerts(org);
+  for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(2)(two));
+  await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, ben]);
+  await q("UPDATE messages SET content='after they left', edited_at=now() WHERE id=$1", [one]);
+  await q('UPDATE messages SET is_deleted=true WHERE id=$1', [two]);
+  await followUps();
+  assert.deepEqual([(await entry(ben)).state, (await entry(ben)).body, (await notice(ben))[0].body], ['resolved', 'two', 'two']);
+  assert.deepEqual([(await entry(cara)).source_id, (await entry(cara)).body], [one, 'after they left']);
+});
+
 test('a late message from before the entry was cleared brings none of the cleared ones back', { skip }, async () => {
   const wait = async (words: string) => { const id = await post(ada, words); await q("UPDATE job_queue SET run_at=now()+interval '1 hour' WHERE data->>'messageId'=$1", [id]); return id; };
   const late = await wait('late');

@@ -333,8 +333,9 @@ async function withStaleEntry(orgId: string, spaceId: string, userIds: readonly 
  * Brings the room entries of `userIds` in line with what they have read and
  * what is still there. The message shown is read: the entry closes, or shows
  * again the one they had put "Own this" or "Later" on, as it was then. It is
- * deleted: the newest one still unread takes its place, else the one that was
- * chosen, or it closes. One chosen and deleted since does not come back.
+ * deleted: the newest one still unread takes its place, but none from before
+ * the one that was chosen, which then shows again. The chosen one is deleted
+ * too: the newest unread one before it, which was chosen with it, or it closes.
  * Otherwise only the number follows: counted anew up to COUNTED, or always
  * with `recount`; else one less for the message `gone`, if it was counted.
  * Nobody is alerted.
@@ -345,21 +346,21 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
     await lockPeople(tx, userIds);
     const entries = [...(await lockEntries(tx, orgId, spaceId, userIds)).values()].filter((entry) => OPEN.includes(entry.state as AttentionState));
     if (entries.length === 0) return [];
-    const { rows } = await tx.execute(sql`SELECT asked.user_id, shown.is_deleted, COALESCE(sm.last_read_at >= shown.created_at, false) AS read
-      FROM unnest(${list(entries.map((entry) => entry.user_id))}, ${list(entries.map((entry) => entry.source_id))}) AS asked(user_id, shown_id)
+    // What a message opened each entry from; one that is owned or postponed now keeps that by itself.
+    const chosen = new Map(entries.filter((entry) => CLOSES_WHEN_READ.includes(entry.state as AttentionState)).map((entry) => [entry.id, chosenOf(entry)]));
+    const { rows } = await tx.execute(sql`SELECT asked.user_id, shown.is_deleted, COALESCE(sm.last_read_at >= shown.created_at, false) AS read,
+        sm.user_id IS NOT NULL AS in_room, COALESCE(chosen.is_deleted, false) AS chosen_deleted
+      FROM unnest(${list(entries.map((entry) => entry.user_id))}, ${list(entries.map((entry) => entry.source_id))},
+        ${list(entries.map((entry) => chosen.get(entry.id)?.message_id ?? null))}) AS asked(user_id, shown_id, chosen_id)
       JOIN messages shown ON shown.id = asked.shown_id
+      LEFT JOIN messages chosen ON chosen.id = asked.chosen_id
       LEFT JOIN space_members sm ON sm.space_id = ${spaceId} AND sm.user_id = asked.user_id`);
-    const standing = new Map((rows as Array<{ user_id: string; is_deleted: boolean; read: boolean }>).map((row) => [row.user_id, row]));
+    const standing = new Map((rows as Array<{ user_id: string; is_deleted: boolean; read: boolean; in_room: boolean; chosen_deleted: boolean }>).map((row) => [row.user_id, row]));
 
     const close: Entry[] = [];
-    const back: Entry[] = [];
+    const goBack: Entry[] = [];
     const showing = new Map<string, Change[]>();
     const show = (messageId: string, change: Change) => showing.set(messageId, [...showing.get(messageId) ?? [], change]);
-    const goBack = (entry: Entry) => {
-      const chosen = chosenOf(entry);
-      if (chosen) show(chosen.message_id, { entry, count: chosen.count, metadata: entry.metadata });
-      else close.push(entry);
-    };
     const again: Entry[] = [];
     const oneLess: Entry[] = [];
     for (const entry of entries) {
@@ -367,13 +368,15 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
       if (!now) continue;
       // The number of "Own this" and "Later" stays as they read; only a deleted message is taken from it.
       const follows = CLOSES_WHEN_READ.includes(entry.state as AttentionState);
-      if (!now.is_deleted && now.read && follows) goBack(entry);
+      // Whoever has left the room gets no other words on it.
+      if (!now.in_room) { if (now.is_deleted) close.push(entry); }
+      else if (!now.is_deleted && now.read && follows) goBack.push(entry);
       else if ((now.is_deleted || follows) && (recount || entry.event_count <= COUNTED)) again.push(entry);
       else oneLess.push(entry);
     }
     const span = (entry: Entry): Span => ({ userId: entry.user_id, from: since(entry), before: entry.source_id! });
     const replaced = (entry: Entry) => standing.get(entry.user_id)!.is_deleted;
-    const newest = await newestUnread(tx, orgId, spaceId, [...again, ...oneLess].filter(replaced).map(span));
+    const newest = await newestUnread(tx, orgId, spaceId, [...again, ...oneLess].filter(replaced).map((entry) => ({ ...span(entry), after: chosen.get(entry.id)?.message_id })));
     const counted = await countUnread(tx, orgId, spaceId, again.map(span));
     const lost = gone ? await whoCounted(tx, orgId, spaceId, gone, oneLess.map(span)) : new Set<string>();
 
@@ -387,9 +390,21 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
       if (!replaced(entry)) {
         if (entry.event_count !== count) same.push(change);
       } else if (unread) show(unread, change);
-      else goBack(entry);
+      else goBack.push(entry);
+    }
+    const chosenGone = (entry: Entry) => standing.get(entry.user_id)!.chosen_deleted;
+    const older = await newestUnread(tx, orgId, spaceId, goBack.filter(chosenGone).map((entry) => ({ ...span(entry), before: chosen.get(entry.id)!.message_id })));
+    const returning = new Set<string>();
+    for (const entry of goBack) {
+      const as = chosen.get(entry.id);
+      const messageId = as && (chosenGone(entry) ? older.get(entry.user_id) : as.message_id);
+      if (messageId) {
+        show(messageId, { entry, count: Math.max(1, as.count - (chosenGone(entry) ? 1 : 0)), metadata: entry.metadata });
+        returning.add(entry.id);
+      } else close.push(entry);
     }
     const written = await changeEntries(tx, same);
+    const back: Entry[] = [];
     for (const [messageId, changes] of showing) {
       const text = await storedRoomNoticeText({ orgId, spaceId, messageId }, tx);
       if (!text) {
@@ -397,10 +412,10 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
         continue;
       }
       written.push(...await showInstead(tx, orgId, spaceId, changes, text));
-      back.push(...changes.map(({ entry }) => entry).filter((entry) => !newest.has(entry.user_id)));
+      back.push(...changes.map(({ entry }) => entry).filter((entry) => returning.has(entry.id)));
     }
-    const chosen = await backToChosen(tx, back);
-    return [...written.filter((item) => !back.some((entry) => entry.id === item.id)), ...chosen, ...await closeItems(tx, close)];
+    const returned = await backToChosen(tx, back);
+    return [...written.filter((item) => !returning.has(item.id)), ...returned, ...await closeItems(tx, close)];
   });
   await showChanged(changed);
 }
