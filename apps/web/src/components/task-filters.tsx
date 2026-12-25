@@ -41,6 +41,7 @@ export type Filters = {
 type Props = {
   filters: Filters;
   onChange: (filters: Filters) => void;
+  /** Offers a filter by project: only for a list across them. */
   projects?: { id: string; name: string; prefix: string; color: string | null }[];
   /** Resolved project vocabulary drives status chips and priority labels. */
   statuses?: ResolvedStatus[];

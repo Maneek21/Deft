@@ -305,7 +305,11 @@ export default function TasksPage() {
   }, [requestedView, setQuery]);
 
   // Reload and browser history reconstruct the same filters shown in the URL.
-  const filters = useMemo(() => taskFiltersFromSearch(searchParams), [searchParams]);
+  const filters = useMemo(() => {
+    const asked = taskFiltersFromSearch(searchParams);
+    // Which project is a question of the list across projects only: an open one holds its own tasks.
+    return isMyTasksView || asked.projectId === null ? asked : { ...asked, projectId: null };
+  }, [searchParams, isMyTasksView]);
   const [layoutConfig, setLayoutConfig] = useState<TaskViewConfigV1>(() => ({
     ...DEFAULT_TASK_VIEW_CONFIG,
     view: 'table',
@@ -1545,7 +1549,7 @@ export default function TasksPage() {
         <TaskFilters
           filters={filters}
           onChange={handleFiltersChange}
-          projects={projects}
+          projects={isMyTasksView ? projects : undefined}
           statuses={resolvedConfig?.statuses}
           priorityVocab={resolvedConfig?.priority_vocab}
           viewConfig={currentViewConfig}

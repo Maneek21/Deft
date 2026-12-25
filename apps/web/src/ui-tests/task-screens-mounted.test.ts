@@ -3690,3 +3690,13 @@ test('the width of a column is used when its number is finished, in the table an
   }
   assert.deepEqual(errors, []);
 });
+
+test('the filter Project is there in My Tasks, and neither offered nor used inside a project', async (t) => {
+  const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
+  for (const [at, offered] of [['view=board&project=p1', 0], ['view=table&project=p1', 0], ['view=board&project=p1&filterProject=p2', 0], ['view=my', 1]] as const) {
+    const { page } = await open(t, { at: `/tasks?${at}`, projects: [PROJECT, beacon], tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+    await page.getByText('Saddle stitch and trim').first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Project', exact: true }).count(), offered, at);
+    assert.equal(await page.getByText('Clear all').count(), 0, at);
+  }
+});
