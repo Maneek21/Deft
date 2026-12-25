@@ -36,7 +36,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         guard !BuildSetting.testToken.isEmpty, request.trigger is UNPushNotificationTrigger else { return false }
         let record = PushStore.load()
         let content = record.flatMap { readContent(request.content, record: $0) } ?? generalContent(request.content, quiet: record != nil)
-        let later = UNTimeIntervalNotificationTrigger(timeInterval: 6, repeats: false)
+        let later = UNTimeIntervalNotificationTrigger(timeInterval: 12, repeats: false)
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: later))
         return true
     }

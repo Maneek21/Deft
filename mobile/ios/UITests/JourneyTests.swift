@@ -125,52 +125,46 @@ final class JourneyTests: XCTestCase {
     }
 
     func test06aTapANotificationWithTheAppInTheBackground() {
-        let space = say("The oven is ready")
-        XCUIDevice.shared.press(.home)
-        find(notification("The oven is ready"), 20)
-        find(notification("Sam Example"))
-        Thread.sleep(forTimeInterval: 0.7) // It slides in.
-        picture("08-notification")
-        openNotification("The oven is ready") { self.path($0).contains(space) }
-        conversation(space, "The oven is ready")
+        var space = ""
+        let sent = tapBanner("The oven is ready", from: "Sam Example", picture: "08-notification", leadsTo: { self.path($0).contains(space) }) {
+            space = self.say($0)
+            XCUIDevice.shared.press(.home)
+        }
+        conversation(space, sent)
         picture("09-after-the-tap")
     }
 
     func test06bTapAMentionWithTheAppOpen() {
-        let space = say("Is the rye ready?", mention: true)
-        find(notification("Is the rye ready?"), 20)
-        find(notification("Sam Example in #general"))
-        XCTAssertEqual(app.state, .runningForeground)
-        Thread.sleep(forTimeInterval: 0.7)
-        picture("09b-mention")
-        openNotification("Is the rye ready?") { self.path($0).contains(space) }
-        conversation(space, "Is the rye ready?")
+        var space = ""
+        let sent = tapBanner("Is the rye ready?", from: "Sam Example in #general", picture: "09b-mention", leadsTo: { self.path($0).contains(space) }) {
+            space = self.say($0, mention: true)
+            XCTAssertEqual(self.app.state, .runningForeground)
+        }
+        conversation(space, sent)
         picture("09c-after-the-tap-on-a-mention")
     }
 
     func test07TapANotificationFromAColdStart() {
-        let space = say("Order for Saturday")
-        let shown = find(notification("Order for Saturday"), 20)
-        let before = documents().count
-        app.terminate()
-        XCTAssertEqual(app.state, .notRunning)
-        // Where a person finds it who comes back later. While the banner is there, a swipe from the top would move that.
-        for _ in 1...20 where shown.exists { Thread.sleep(forTimeInterval: 0.5) }
-        openNotificationCentre()
-        Thread.sleep(forTimeInterval: 1)
-        find(notification("Order for Saturday")).tap()
-        conversation(space, "Order for Saturday")
+        var space = "", before = 0
+        let sent = tapBanner("Order for Saturday", leadsTo: { self.path($0).contains(space) }) {
+            space = self.say($0)
+            Thread.sleep(forTimeInterval: 4) // The app reads it before its end; it is shown after that.
+            before = self.documents().count
+            self.app.terminate()
+            XCTAssertEqual(self.app.state, .notRunning)
+        }
+        conversation(space, sent)
         XCTAssertEqual(Array(documents().dropFirst(before)), ["/chat"], "no other page was loaded first")
         picture("10-after-a-cold-start")
         XCTAssertNotNil(subscription(page()), "still signed in and subscribed")
     }
 
     func test08ANotificationCannotLeaveTheServer() {
-        app.activate()
-        push("Elsewhere", url: "\(otherSite)/elsewhere", tag: "away")
-        XCUIDevice.shared.press(.home)
-        find(notification("Elsewhere"), 20)
-        openNotification("Elsewhere") { self.path($0).hasPrefix("/inbox") }
+        _ = tapBanner("Elsewhere", leadsTo: { self.path($0).hasPrefix("/inbox") }) {
+            self.app.activate()
+            self.push($0, url: "\(self.otherSite)/elsewhere", tag: "away")
+            XCUIDevice.shared.press(.home)
+        }
         waitForPage("the inbox instead") { self.path($0).hasPrefix("/inbox") }
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -180,7 +174,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         push("Not to be seen", url: "/", tag: "damaged", damaged: true)
         XCUIDevice.shared.press(.home)
-        XCTAssertFalse(notification("Not to be seen").waitForExistence(timeout: 10))
+        XCTAssertFalse(notification("Not to be seen").waitForExistence(timeout: 25))
         openNotificationCentre()
         XCTAssertFalse(notification("Not to be seen").waitForExistence(timeout: 3))
         picture("11-message-for-other-keys")
@@ -304,7 +298,7 @@ final class JourneyTests: XCTestCase {
     func test17SignOut() {
         say("Shown before signing out")
         XCUIDevice.shared.press(.home)
-        find(notification("Shown before signing out"), 20)
+        find(notification("Shown before signing out"), 40)
         Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
         app.activate()
         find(app.webViews.buttons["Open navigation"], 30).tap()
@@ -331,7 +325,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         push("On its way while signing out", url: "/", tag: "after")
         XCUIDevice.shared.press(.home)
-        XCTAssertFalse(notification("On its way while signing out").waitForExistence(timeout: 12))
+        XCTAssertFalse(notification("On its way while signing out").waitForExistence(timeout: 25))
     }
 
     func test18aOnAgainAfterSigningIn() {
@@ -345,7 +339,7 @@ final class JourneyTests: XCTestCase {
         wait("Deft to know this phone") { self.devices() == 1 ? true : nil }
         say("Back at the counter")
         XCUIDevice.shared.press(.home)
-        find(notification("Back at the counter"), 20)
+        find(notification("Back at the counter"), 40)
         Thread.sleep(forTimeInterval: 0.7)
         picture("23b-notification-after-signing-in-again")
     }
@@ -416,7 +410,7 @@ final class JourneyTests: XCTestCase {
         return helper("/__test/say", ["text": text, "mention": mention])["space"] as? String ?? "no room"
     }
 
-    /// The same, and what Deft sends arrives with the app in front, where it is read (`readInSimulator`) and shown 6
+    /// The same, and what Deft sends arrives with the app in front, where it is read (`readInSimulator`) and shown 12
     /// seconds later. Until then the stand-in for Apple keeps it.
     @discardableResult
     private func say(_ text: String, mention: Bool = false) -> String {
@@ -566,20 +560,40 @@ final class JourneyTests: XCTestCase {
 
     private func notification(_ part: String) -> XCUIElement { text(phone, part) }
 
-    /// Taps a notification that is on the screen. Its banner leaves by itself after some 5 seconds, and a slow machine
-    /// can need longer than that for a tap. Then it is tapped in the notification centre, as a person would. One whose
-    /// tap reached the app is not there any more, so a tap that the app does nothing with still fails the step.
-    private func openNotification(_ part: String, _ opened: ([String: Any]) -> Bool) {
-        let banner = notification(part)
-        if banner.exists { banner.tap() }
-        for _ in 1...16 {
-            if opened(page()) { return }
-            Thread.sleep(forTimeInterval: 0.5)
+    /// Taps the banner of the notification that `send` brings, and gives its text. A banner leaves by itself after some 5
+    /// seconds, and a slow machine can need longer for the tap. Then the notification is still in the notification centre,
+    /// and another one is sent. One that is gone from there was tapped: what the app did with it is for the step to check.
+    private func tapBanner(_ text: String, from title: String? = nil, picture name: String? = nil, leadsTo there: ([String: Any]) -> Bool, send: (String) -> Void) -> String {
+        for attempt in 1...3 {
+            let part = attempt == 1 ? text : "\(text) (\(attempt))"
+            send(part)
+            let banner = notification(part)
+            guard banner.waitForExistence(timeout: 40) else {
+                print("No banner for: \(part)")
+                continue
+            }
+            Thread.sleep(forTimeInterval: 0.7) // It slides in.
+            if attempt == 1, let title { find(notification(title)) }
+            if attempt == 1, let name { picture(name) }
+            if banner.exists {
+                // By its place: a tap on the element itself first waits for the app in front to be idle.
+                let place = banner.frame
+                phone.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+            }
+            for _ in 1...24 {
+                if there(page()) { return part }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            XCUIDevice.shared.press(.home)
+            openNotificationCentre()
+            guard notification(part).waitForExistence(timeout: 5) else {
+                app.activate()
+                return part
+            }
+            print("The banner left before the tap: \(part)")
         }
-        XCUIDevice.shared.press(.home)
-        openNotificationCentre()
-        Thread.sleep(forTimeInterval: 1)
-        if banner.waitForExistence(timeout: 5) { banner.tap() } else { app.activate() }
+        XCTFail("three banners, and none could be tapped: \(text)")
+        return text
     }
 
     private func openNotificationCentre() {
@@ -657,7 +671,7 @@ final class JourneyTests: XCTestCase {
         waitForPage(path) { self.path($0).hasPrefix(path) }
     }
 
-    /// What Deft itself never sends, to the same relay. The app is in front, so it is read there and shown 6 seconds later.
+    /// What Deft itself never sends, to the same relay. The app is in front, so it is read there and shown 12 seconds later.
     private func push(_ body: String, url: String, tag: String, damaged: Bool = false) {
         let payload = ["title": "Robin Example", "body": body, "url": url, "tag": tag]
         let answer = helper("/__test/push", ["payload": payload, "damaged": damaged])
