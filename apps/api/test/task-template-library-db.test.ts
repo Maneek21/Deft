@@ -435,7 +435,7 @@ test('a guest applies a built-in template only where they may add tasks, and nev
   assert.equal((await call(removed, 'POST', `/api/projects/${target}/apply-template`, { template_id: builtIn })).status, 403);
 });
 
-test('a guest who may not make labels is told which were left out', async () => {
+test('a guest’s template puts on only labels they are told of, and says which it left out', async () => {
   const id = `ttl-built-in-${run}`;
   await c.query(`INSERT INTO task_templates (id, org_id, name, slug, source, tasks) VALUES ($1, NULL, 'Built-in with labels', $1, 'bundled', $2)`,
     [id, JSON.stringify([{ title: 'Labelled', labels: ['LAUNCH', `Guest ${run}`] }])]);
@@ -443,9 +443,15 @@ test('a guest who may not make labels is told which were left out', async () => 
     const key = randomUUID();
     const applied = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id }, key);
     assert.equal(applied.status, 201, applied.text);
-    assert.deepEqual(applied.body.labels_not_added, [`Guest ${run}`]);
+    assert.deepEqual(applied.body.labels_not_added, ['LAUNCH', `Guest ${run}`], 'one the workspace has answers like one it has not');
     const repeated = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id }, key);
     assert.deepEqual(repeated.body, applied.body, 'a repeated request gets the same answer');
+    const made = (await tasksIn(guestProject)).at(-1);
+    assert.equal(made.labels, null);
+    // On a task the guest sees, they are told of it.
+    await c.query(`INSERT INTO task_labels (task_id, label_id) VALUES ($1, $2)`, [applied.body.tasks[0].id, labelId]);
+    const knowing = await call(guest, 'POST', `/api/projects/${guestProject}/apply-template`, { template_id: id }, randomUUID());
+    assert.deepEqual([knowing.status, knowing.body.labels_not_added], [201, [`Guest ${run}`]]);
     assert.deepEqual((await tasksIn(guestProject)).at(-1).labels, ['Launch']);
     assert.equal(await count('labels WHERE org_id = $1 AND name = $2', [org, `Guest ${run}`]), 0);
   } finally { await c.query(`DELETE FROM task_templates WHERE id = $1`, [id]); }
@@ -453,7 +459,7 @@ test('a guest who may not make labels is told which were left out', async () => 
 
 test('a team that links a workspace template does not name it to a guest', async () => {
   const team = randomUUID();
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'ttl team', $3, 'org', $4)`, [team, org, `ttl-${run}`, owner]);
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by, default_space_id) VALUES ($1, $2, 'ttl team', $3, 'org', $4, $5)`, [team, org, `ttl-${run}`, owner, room]);
   await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'task_template', $3, $4), (gen_random_uuid()::text, $1, $2, 'task_template', 'template_bundled_launch-campaign', 'Campaign')`,
     [org, team, oldShape, `Linked ${run}`]);
   for (const [who, sees] of [[member, true], [guest, false]] as const) {

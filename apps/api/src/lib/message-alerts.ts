@@ -6,16 +6,20 @@ import { getOnlineUserIds, getUserStatus } from '../socket.js';
 import { syncNotificationsToAttention } from './attention.js';
 import { broadcastMentionRecipients, mayBroadcast } from './chat-broadcast.js';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
+import { logCapacityProfile } from './log-metadata.js';
 import { resolveMentionedUserIds } from './defty-wake.js';
 import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
 import { notifyKeywordWatchers } from './keyword-alerts.js';
 import { parseBroadcast } from './mentions.js';
 import { plainMentionMarkers, refreshMessageNoticeText } from './message-notice-edit.js';
-import { emitVisibleNotifications } from './notification-delivery.js';
-import { createNotificationIfAllowed, createNotificationsIfAllowed } from './notification-policy.js';
+import { emitVisibleNotices, emitVisibleNotifications } from './notification-delivery.js';
+import { allowedNotifications, createNotificationIfAllowed, createNotificationsIfAllowed } from './notification-policy.js';
 import { storedMessagePreview } from './preview-cut.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from './reply-notification-text.js';
+import { roomAlertId, roomNoticeId } from './room-notice-ids.js';
+import { roomNoticeText } from './room-notice-text.js';
+import { putOnRoomEntries, settleAfterMessage } from './room-notices.js';
 import { notifyThreadRepliers } from './thread-reply-notifications.js';
 
 export const MESSAGE_ALERTS_JOB = 'message-alerts';
@@ -230,32 +234,43 @@ async function postedContent(messageId: string): Promise<string | undefined> {
   return first?.content;
 }
 
-/** The notice of a top-level message for the rest of its room; for the people of a broadcast it is a mention. */
+/**
+ * The notice of a top-level message for the rest of its room: on each person's one entry for the room
+ * (room-notices.ts). For the people of a broadcast it is a mention, with an entry of its own.
+ */
 async function alertRoom(input: {
   orgId: string; spaceId: string; space: { type: string; name: string }; messageId: string; senderName: string; body: string | null;
   recipients: readonly string[]; promoted: ReadonlySet<string>; noticeId: (userId: string) => string;
 }): Promise<void> {
   const { orgId, spaceId, space, messageId, promoted } = input;
-  const isDm = space.type === 'dm' || space.type === 'group_dm';
   const values = input.recipients.map((userId) => ({
     id: input.noticeId(userId),
     org_id: orgId,
     user_id: userId,
     // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
     type: promoted.has(userId) ? 'mention' as const : 'message' as const,
-    title: isDm ? `${input.senderName} sent you a message` : `${input.senderName} in #${space.name}`,
-    body: input.body,
-    link: `/chat?space=${spaceId}&message=${messageId}`,
-    metadata: { message_id: messageId, space_id: spaceId, is_direct_message: isDm },
+    ...roomNoticeText({ spaceId, space, messageId, senderName: input.senderName, body: input.body }),
   }));
-  await emitVisibleNotifications([
-    ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
-      { channel: 'chat', spaceId, isMention: false, respectDnd: true, onConflictDoNothing: true }),
-    // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
-    // browser alert. A muted room, or one set to "nothing", still hears nothing.
-    ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
-      { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB }),
-  ]);
+  const startedAt = performance.now();
+  const forRoom = values.filter((value) => !promoted.has(value.user_id));
+  const plain = await allowedNotifications(forRoom, { channel: 'chat', spaceId, isMention: false, respectDnd: true });
+  const told = new Set(await putOnRoomEntries({ orgId, spaceId, messageId, notices: plain.map((value) => ({ ...value, id: input.noticeId(value.user_id) })) }));
+  // Each message is told of live under an id of its own, though it is on the entry the room already has.
+  const at = new Date();
+  await emitVisibleNotices(plain.filter((value) => told.has(value.user_id)).map((value) => ({
+    ...value, id: roomAlertId(roomNoticeId(spaceId, value.user_id), messageId), body: value.body ?? null, link: value.link ?? null,
+    metadata: value.metadata ?? null, is_read: false, created_at: at, updated_at: at,
+  }))).catch(() => console.error('[message-alerts] room notices could not be shown live'));
+  await settleAfterMessage({ orgId, spaceId, userIds: [...told] });
+  if (forRoom.length > 0 && process.env.DEFT_CAPACITY_TRACE === '1') {
+    console.info(logCapacityProfile('notification_fanout', {
+      requested: forRoom.length, allowed: told.size, attention_mode: 'queued', total_ms: Math.round((performance.now() - startedAt) * 10) / 10,
+    }));
+  }
+  // A broadcast is a tag (do-not-disturb.ts): Do Not Disturb keeps its Inbox item and holds only the
+  // browser alert. A muted room, or one set to "nothing", still hears nothing.
+  await emitVisibleNotifications(await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
+    { channel: 'chat', spaceId, isMention: true, onConflictDoNothing: true, ...INBOX_THROUGH_DO_NOT_DISTURB }));
 }
 
 /** The Inbox entries of the notices this message has, for any that has none yet; one that exists is left as it is. */

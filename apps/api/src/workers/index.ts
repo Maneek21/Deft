@@ -846,7 +846,8 @@ async function pollQueueBatch(
   const projectionGroups = new Map<string, DequeuedJob[]>();
   const ordinaryJobs: DequeuedJob[] = [];
   for (const job of jobs) {
-    if (job.name !== 'notification-attention-sync') {
+    // A room message's job says which message it shows (lib/room-notices.ts): it runs by itself, with its own data.
+    if (job.name !== 'notification-attention-sync' || job.data?.roomMessage) {
       ordinaryJobs.push(job);
       continue;
     }
