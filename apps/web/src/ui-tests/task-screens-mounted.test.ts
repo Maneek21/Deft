@@ -3655,3 +3655,38 @@ test('in the table a double click on a title opens the task, and one click, Ente
   }
   assert.deepEqual(errors, []);
 });
+
+test('the width of a column is used when its number is finished, in the table and by the keyboard', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  const wide = async (name: string) => (await box(page.getByRole('columnheader', { name }))).width;
+  await page.getByRole('columnheader', { name: 'Assignee' }).waitFor();
+  const before = await wide('Assignee');
+  await page.getByRole('button', { name: /^Views/ }).click();
+  const field = (name: string) => page.getByLabel(`${name} width`, { exact: true });
+  await field('Assignee').focus();
+  await field('Assignee').selectText();
+  await page.keyboard.type('300', { delay: 30 });
+  assert.equal(await field('Assignee').inputValue(), '300', 'it stays as typed');
+  assert.equal(await wide('Assignee'), before);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.equal(await wide('Assignee'), 300);
+  for (const [name, typed, used] of [['Status', '64', 64], ['Labels', '5', 64], ['Title', '9000', 800], ['ID', '150', 150], ['Due', '', 110]] as const) {
+    await field(name).fill(typed);
+    await field('Assignee').focus();
+    await page.waitForTimeout(50);
+    assert.equal(await field(name).inputValue(), String(used), name);
+    if (name !== 'Due') assert.equal(await wide(name), used, name);
+  }
+  assert.equal(await wide('Assignee'), 300, 'the others leave it as it is');
+  const [key, title] = [await box(page.getByRole('columnheader', { name: 'ID' })), await box(page.getByRole('columnheader', { name: 'Title' }))];
+  assert.equal(title.x, key.x + key.width);
+  for (const [typed, leave, used] of [['200', () => page.mouse.click(5, 5), 200], ['250', () => page.keyboard.press('Escape'), 200]] as const) {
+    await field('Assignee').fill(typed);
+    await leave();
+    await field('Assignee').waitFor({ state: 'detached' });
+    assert.equal(await wide('Assignee'), used, 'a click outside uses it, Escape does not');
+    await page.getByRole('button', { name: /^Views/ }).click();
+  }
+  assert.deepEqual(errors, []);
+});

@@ -36,8 +36,11 @@ export type TaskViewColumnV1 = {
   frozen?: boolean;
 };
 
+/** What a column of the table can be set to, in pixels. */
+export const TASK_COLUMN_WIDTH = { min: 64, max: 800 };
+
 export const TASK_TABLE_COLUMNS = [
-  { id: 'number', label: 'ID', width: '80px', required: true },
+  { id: 'number', label: 'ID', width: '104px', required: true },
   { id: 'title', label: 'Title', width: '1fr', required: true },
   { id: 'status', label: 'Status', width: '130px' },
   { id: 'priority', label: 'Priority', width: '80px' },
@@ -117,7 +120,7 @@ export function setTaskTableColumnWidth(
   id: TaskTableColumnId,
   width: number,
 ): TaskViewConfigV1 {
-  const bounded = Math.max(64, Math.min(800, width));
+  const bounded = Math.max(TASK_COLUMN_WIDTH.min, Math.min(TASK_COLUMN_WIDTH.max, width));
   const existing = config.columns.some((column) => column.id === id);
   const columns = existing
     ? config.columns.map((column) => column.id === id ? { ...column, width: bounded } : column)
@@ -217,7 +220,7 @@ export function normalizeTaskViewConfig(value: unknown): TaskViewConfigV1 {
     ? input.columns.flatMap((item, index) => {
         if (!isRecord(item) || typeof item.id !== 'string') return [];
         const width = typeof item.width === 'number' && Number.isFinite(item.width)
-          ? Math.max(64, Math.min(800, item.width))
+          ? Math.max(TASK_COLUMN_WIDTH.min, Math.min(TASK_COLUMN_WIDTH.max, item.width))
           : undefined;
         return [{
           id: item.id,
