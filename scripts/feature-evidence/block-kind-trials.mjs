@@ -42,6 +42,18 @@ if (group === 'failing') {
   const parts = await all(([from, count]) => window.failingTrials(from, count));
   Object.assign(summary, { failed: parts.reduce((sum, one) => sum + one.failed, 0), bad: parts.flatMap((one) => one.bad) });
   isRight = summary.failed > 0 && summary.bad.length === 0;
+} else if (group === 'log') {
+  // The steps of single trials, with the repair: node … log 1 1, with SEEDS="everyone:301818 undo:200464".
+  const [logs] = await all(() => 0).then(async () => {
+    const tab = browser.contexts().flatMap((context) => context.pages()).at(-1);
+    return [await tab.evaluate((seeds) => seeds.map((one) => {
+      const [which, seed] = one.split(':');
+      return { one, repaired: window.trial(Number(seed), which, true, true), without: window.trial(Number(seed), which, false, true) };
+    }), process.env.SEEDS.split(' '))];
+  });
+  for (const { one, repaired, without } of logs) {
+    for (const [name, { log, problems }] of [['with', repaired], ['without', without]]) console.log(`##### ${one} ${name} ${JSON.stringify(problems)}\n${log}`);
+  }
 } else if (group === 'cases') {
   // The fixed cases of an undo end as they do without the repair.
   const [ends] = await all(async () => {
