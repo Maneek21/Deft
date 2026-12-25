@@ -87,6 +87,24 @@ test('every document row has a row menu button named for it, folders none, and n
   assert.match(markup, /href="\/d\/d-launch"/, 'document rows link to the document');
 });
 
+test('a folder opens and closes by its name; one with nothing in it is plain text', () => {
+  const withEmpty = buildDriveTree({
+    folders: [{ id: 'f1', parent_folder_id: null, name: 'Specs', position: 0 }, { id: 'f2', parent_folder_id: null, name: 'Later', position: 1 }],
+    documents: [doc('d-retry', 'Retry policy', 0, { folder_id: 'f1' })],
+  });
+  const markup = renderToStaticMarkup(createElement(DriveTable, { title: 'Engineering', nodes: withEmpty, names, canEdit: true, sort: 'drive', onSort: () => {}, query: '' }));
+  assert.match(markup, /<button[^>]*title="Specs"[^>]*>Specs<\/button>/);
+  assert.match(markup, /<span title="Later"[^>]*>Later<\/span>/);
+});
+
+test('a folder has a row menu for someone who can edit, and none for a viewer', () => {
+  const table = (canEdit: boolean) => renderToStaticMarkup(createElement(DriveTable, {
+    title: 'Engineering', nodes, names, canEdit, sort: 'drive', onSort: () => {}, query: '', onFolderRename: () => {}, onFolderMove: () => {}, onFolderDelete: () => {},
+  }));
+  assert.match(table(true), /aria-label="Actions for Specs"/);
+  assert.doesNotMatch(table(false), /Actions for Specs/);
+});
+
 test('a search lists matching documents flat, each with its path', () => {
   const markup = render('drive', 'RETRY');
   assert.match(markup, /Retry policy/);

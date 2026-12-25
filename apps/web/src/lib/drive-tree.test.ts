@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  contentsLine,
   allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, drivesIndexSections, isDriveNavActive, searchDriveTree, sidebarDrives,
   SIDEBAR_BRANCH_LIMIT, sortDriveTree,
   type DocumentDto, type DriveListItem, type DriveTab, type FolderDto,
@@ -14,6 +15,13 @@ const doc = (
   id: string, title: string, position: number, where: { folder?: string | null; parent?: string | null } = {},
 ): DocumentDto => ({
   id, title, icon: null, position, folder_id: where.folder ?? null, parent_document_id: where.parent ?? null, updated_at: '2026-11-26T00:00:00Z',
+});
+
+test('what is in a folder is said in one line, without what there is none of', () => {
+  assert.equal(contentsLine({ documents: 3, files: 2, folders: 1 }), '3 documents, 2 files and 1 folder');
+  assert.equal(contentsLine({ documents: 1, files: 0, folders: 2 }), '1 document and 2 folders');
+  assert.equal(contentsLine({ documents: 0, files: 1, folders: 0 }), '1 file');
+  assert.equal(contentsLine({ documents: 0, files: 0, folders: 0 }), '');
 });
 
 test('buildDriveTree nests folders and sub-pages and orders by position, then title', () => {

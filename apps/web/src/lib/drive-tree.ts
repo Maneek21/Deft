@@ -7,6 +7,16 @@ import { ROLE_LABEL } from './document-copy';
 import type { DriveFileDto } from './drive-files';
 
 export type FolderDto = { id: string; parent_folder_id: string | null; name: string; position: number };
+/** What is in a folder, at every depth, as the API counts it. */
+export type FolderContents = { folders: number; documents: number; files: number };
+
+/** "3 documents, 2 files and 1 folder"; empty when there is nothing. */
+export function contentsLine({ documents, files, folders }: FolderContents): string {
+  const parts = ([[documents, 'document'], [files, 'file'], [folders, 'folder']] as const)
+    .filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
+  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
 export type DocumentDto = {
   id: string; kind?: 'document' | 'spreadsheet'; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
   position: number; updated_at: string;

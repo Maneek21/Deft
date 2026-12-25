@@ -28,7 +28,7 @@
 // Audit: every write records its audit_log row in its own transaction, so
 // it never commits without one. Downloads are logged by the route.
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, notExists, sql, type SQL } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers, users } from '@deft/db/schema';
@@ -398,7 +398,11 @@ export async function unstarDriveFile(actor: DriveActor, fileId: string): Promis
     eq(driveFileFavorites.drive_file_id, fileId)));
 }
 
-/** A drive's trash: files deleted in the last DRIVE_FILE_TRASH_DAYS, newest first; null unless the caller can edit the drive. */
+/**
+ * A drive's trash: files deleted in the last DRIVE_FILE_TRASH_DAYS, newest
+ * first; null unless the caller can edit the drive. One deleted together
+ * with its folder is in the folder's row (lib/documents.ts driveFolderTrash).
+ */
 export async function listDriveFileTrash(reader: Reader, actor: DriveActor, driveId: string) {
   const access = await driveAccess(reader, actor, driveId);
   if (!access || !roleAtLeast(access.role, 'edit')) return null;
@@ -408,7 +412,10 @@ export async function listDriveFileTrash(reader: Reader, actor: DriveActor, driv
   }).from(driveFiles)
     .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
     .where(and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.drive_id, access.drive.id), eq(driveFiles.is_deleted, true),
-      gte(driveFiles.deleted_at, trashCutoff())))
+      gte(driveFiles.deleted_at, trashCutoff()),
+      notExists(reader.select({ id: docFolders.id }).from(docFolders).where(and(
+        eq(docFolders.org_id, actor.org_id), eq(docFolders.id, driveFiles.folder_id), eq(docFolders.is_deleted, true), eq(docFolders.deleted_at, driveFiles.deleted_at),
+      )))))
     .orderBy(desc(driveFiles.deleted_at), asc(driveFiles.id));
   return { rows, canDeleteForever: roleAtLeast(access.role, 'full') };
 }
