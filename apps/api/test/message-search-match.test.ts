@@ -7,21 +7,34 @@ import { messageSearchMatch, withWebhookMatch } from '../src/lib/message-search-
 
 const compile = (query: string) => new PgDialect().sqlToQuery(messageSearchMatch(query));
 
-for (const word of ['web-3', '4.2', 'docs\\web-3.4']) {
-  test(`message search matches ${word} in ordinary text and escaped webhook posts`, () => {
-    const stored = slackPayloadToMarkdown({ text: word });
-    assert.ok(stored && stored !== word);
-    const { sql, params } = compile(word);
-    // ILIKE needs two backslashes in its pattern to match a stored literal backslash.
-    assert.deepEqual(params, [`%${word.replaceAll('\\', '\\\\')}%`, `%${stored.replaceAll('\\', '\\\\')}%`]);
-    assert.match(sql, /ilike \$1 or \(jsonb_typeof\(.*metadata.* -> 'channel_hook'\) = 'object' and .*content.* ilike \$2\)/i);
+// What is found is in search-visible-words-db.test.ts; here, that only few messages are read as a person sees them.
+for (const [query, part, words] of [
+  ['deploy', 'deploy', 'deploy'], ['web-3', 'web', 'web-3'], ['docs\\web-34', 'docs', 'docs\\\\web-34'],
+  ['the  menu_card', 'menu', 'the menu\\_card'], ['50%', '50', '50\\%'], ['_', '\\_', '\\_'],
+] as const) {
+  test(`message search for ${query} first looks for ${part} in the stored text`, () => {
+    const { sql, params } = compile(query);
+    assert.deepEqual(params, [`%${part}%`, `%${words}%`, `%${words}%`, `%${words}%`]);
+    assert.match(sql, /^\("messages"\."content" ilike \$1 and \(SELECT CASE WHEN /);
   });
 }
 
-test('ordinary words use the original literal search alone', () => {
-  const { sql, params } = compile('deploy');
-  assert.deepEqual(params, ['%deploy%']);
-  assert.doesNotMatch(sql, /channel_hook/);
+test('signs that HTML writes in its own way have a first look too', () => {
+  assert.match(compile('a & b').sql, /^\("messages"\."content" ilike \$1 and "messages"\."content" LIKE '%&%' and \(SELECT CASE/);
+  for (const [query, stored] of [['<', '%&lt;%'], ['>', '%&gt;%']] as const) {
+    assert.ok(compile(query).sql.startsWith(`(("messages"."content" LIKE '${stored}' OR "messages"."content" NOT LIKE '<%' AND "messages"."content" LIKE '%${query}%') and (SELECT CASE`), query);
+  }
+});
+
+test('escaped webhook posts are found by MCP search as they are read', () => {
+  for (const word of ['web-3', '4.2', 'docs\\web-3.4']) {
+    const stored = slackPayloadToMarkdown({ text: word });
+    assert.ok(stored && stored !== word);
+    const plain = sql`m.content ilike ${`%${word.replaceAll('\\', '\\\\')}%`}`;
+    const { params } = new PgDialect().sqlToQuery(withWebhookMatch(word, plain, sql`m.content`, sql`m.metadata`));
+    // ILIKE needs two backslashes in its pattern to match a stored literal backslash.
+    assert.deepEqual(params, [`%${word.replaceAll('\\', '\\\\')}%`, `%${stored.replaceAll('\\', '\\\\')}%`]);
+  }
 });
 
 test('MCP search keeps the original condition and groups the webhook alternative with it', () => {
