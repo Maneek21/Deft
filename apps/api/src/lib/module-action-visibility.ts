@@ -3,6 +3,7 @@ import { and, eq, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
+import { isGuestRole } from './people-visibility-sql.js';
 import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -271,10 +272,13 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   const namesRoom = sql`(${actionNamesRoomSql()} OR ${agentActions.plan_id} IS NOT NULL)`;
   const noEmployees = scope && !scope.gate.employeeActions;
   const personal = personalAgentActionSql({ userId });
+  // An update made from a guest's message repeats the whole page, which the guest may not read.
+  const pageOfGuest = isGuestRole(role) ? sql`(NOT (${isCapture} AND ${agentActions.action} = 'wiki_update') OR EXISTS (SELECT 1 FROM ${wikiPages}
+    WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
   return {
     outOfScope: noEmployees ? employeeActionSql() : sql`false`,
     askers: (noEmployees ? 'defty' : 'any') as RequesterRows,
-    reviewer: (requester: BoundRequester) => sql`(${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR (${specialApproval} AND ${personal}))`,
+    reviewer: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR (${specialApproval} AND ${personal})))`,
     readable: sql`((CASE
         WHEN ${isCapture} THEN ${scope && !scope.gate.captures ? sql`false` : visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${scope && !scope.defty ? sql`false` : sql`${namesRoom} AND ${sourceMessageRoomSql(userId, 'history', scope)}`}

@@ -90,7 +90,10 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
       // The browser says nothing when the last part of a half-emptied date goes.
       onKeyUp={(event) => {
         const field = event.currentTarget;
-        if (live && typing.current && !field.value && !field.validity.badInput && !waiting.current) giveSoon('');
+        if (!live || !typing.current || field.value) return;
+        // Half of a new date is no emptied field.
+        if (field.validity.badInput) stopWaiting();
+        else if (!waiting.current) giveSoon('');
       }}
       onChange={(event) => {
         const field = event.currentTarget;

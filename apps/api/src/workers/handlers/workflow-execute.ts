@@ -32,6 +32,7 @@ import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '../../lib/task-rule-web-sends.js';
 import type { TaskRuleEvent } from '../../lib/task-rules.js';
 import { guestTaskScopeSql, unrestrictedTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
+import { fullWorkspaceViewSql } from '../../lib/people-visibility-sql.js';
 import { buildConditionalTaskAssignmentRevisionMetadataSql } from '../../lib/task-assignment-revision.js';
 
 interface WorkflowExecuteJobData {
@@ -280,10 +281,13 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 if (!(await isActiveMember(rule.org_id, dep.assignee_id, tx))) continue;
                 // The assignee may not see the finished task (restricted, or for a
                 // guest outside their projects: task-visibility.ts): then the note
-                // does not name it.
-                const [unblockerVisible] = await tx.select({ id: tasks.id }).from(tasks)
-                  .where(and(eq(tasks.id, task.id), visibleTaskSql(dep.assignee_id)))
-                  .limit(1);
+                // does not name it, and a guest gets none.
+                const [seen] = await tx.select({
+                  unblocker: visibleTaskSql(dep.assignee_id).mapWith(Boolean),
+                  member: fullWorkspaceViewSql(dep.assignee_id, tasks.org_id).mapWith(Boolean),
+                }).from(tasks).where(eq(tasks.id, task.id)).limit(1);
+                const unblockerVisible = seen?.unblocker ?? false;
+                if (!unblockerVisible && !seen?.member) continue;
                 const notif = await createNotificationIfAllowed({
                   org_id: rule.org_id,
                   user_id: dep.assignee_id,
