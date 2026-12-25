@@ -29,6 +29,7 @@ import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagem
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { workspaceAgentNames } from './agent-names.js';
+import { keyIsOnSql, recordOlderKeysEndedInTx } from './mcp-token.js';
 import type { PendingAccessLoss } from './document-access-change.js';
 
 /** The agents that stop when this person goes: the ones they own, and their own account when it is an agent. */
@@ -60,6 +61,7 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
     .where(and(eq(agentWebhooks.org_id, orgId), inArray(agentWebhooks.agent_employee_id, employeeIds), eq(agentWebhooks.enabled, true)));
   await tx.update(agentChannelConnections).set({ status: 'disconnected', updated_at: at })
     .where(and(eq(agentChannelConnections.org_id, orgId), inArray(agentChannelConnections.agent_employee_id, employeeIds)));
+  await recordOlderKeysEndedInTx(tx, { orgId, employeeIds, at });
   await tx.update(agentEmployees).set({ is_active: false, mcp_token_hash: null })
     .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds)));
 }
@@ -127,7 +129,7 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       inArray(mcpTokens.agent_employee_id, theirs),
       and(eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id)),
     ))),
-    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.is_active, true), or(
+    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.is_active, true), keyIsOnSql, or(
       eq(apiKeys.created_by, memberId), inArray(apiKeys.agent_employee_id, theirs),
     ), sql`not exists (select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${apiKeys.org_id}
       and ${mcpTokens.token_hash} = ${apiKeys.key_hash} and ${mcpTokens.revoked_at} is null)`)),

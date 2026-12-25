@@ -18,6 +18,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { localFileStore } from './file-store.js';
+import { syncDirectory } from './sync-directory.js';
 import { processAttachment } from './attachment-processor.js';
 import { toMessageAttachment } from './message-attachments.js';
 import { getIO } from '../socket.js';
@@ -516,7 +517,9 @@ export async function executeDocumentSend(params: {
         || existingFile.filename !== prepared.filename
         || existingFile.storage_key !== storageKey
       ) throw new Error('Document send replay found a partial or conflicting result');
-      if (!(await localFileStore.stat(storageKey))) await localFileStore.put(storageKey, bytes);
+      // A file already there may be from a try whose folder sync failed.
+      if (await localFileStore.stat(storageKey)) await syncDirectory(localFileStore.rootDir);
+      else await localFileStore.put(storageKey, bytes);
       const result = {
         replayed: true,
         message_id: messageId,

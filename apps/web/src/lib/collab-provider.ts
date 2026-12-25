@@ -30,7 +30,7 @@
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import * as Y from 'yjs';
-import { api, refreshAccessToken } from './api';
+import { api, hasWebSessionChanged, refreshAccessToken } from './api';
 
 /** F7's close codes (apps/api/src/collab/limits.ts), mirrored. */
 export const COLLAB_CLOSE = {
@@ -143,19 +143,31 @@ export function createDocumentProvider(i: { documentId: string; onStatus: (s: Co
     if (!destroyed) i.onStatus(status);
   };
 
+  /** A token of the session the document was opened by. */
+  let openedBy = currentToken();
+  /** Another session's token is never sent: the document stops here, and that session opens its own. */
+  const own = (candidate: string | null): string => {
+    if (candidate && hasWebSessionChanged(openedBy, candidate, null)) {
+      stop();
+      return '';
+    }
+    openedBy ??= candidate;
+    return candidate ?? '';
+  };
+
   const token = async (): Promise<string> => {
     const held = mustRefresh ? null : currentToken();
     const minLife = syncing ? tokenSyncMs + MIN_TOKEN_LIFE_MS : MIN_TOKEN_LIFE_MS;
     const life = held ? tokenLifeMs(held) : null;
-    if (held && (life === null || life > minLife)) return held;
+    if (held && (life === null || life > minLife)) return own(held);
     mustRefresh = false;
     try {
       const fresh = await refresh();
-      if (fresh) return fresh;
+      if (fresh) return own(fresh);
     } catch {
       // The refresh endpoint is out of reach: send what we hold; a refusal comes back as 4401.
     }
-    return currentToken() ?? '';
+    return own(currentToken());
   };
 
   const socket = new HocuspocusProviderWebsocket({

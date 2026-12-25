@@ -486,7 +486,7 @@ driveFileRoutes.get('/:id/content', async (c) => {
   } catch {
     return c.json({ error: 'Invalid or expired token', code: 'INVALID_TOKEN' }, 401);
   }
-  const release = takeDriveDownloadSlot();
+  const release = takeDriveDownloadSlot(user.id);
   if (!release) return busy(c);
   let handedOff = false;
   try {
@@ -526,13 +526,17 @@ driveFileRoutes.get('/:id/content', async (c) => {
       metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId,
         purpose },
     });
+    const headers = driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
+      ? versionedName(viewer.file.name, versionNumber) : viewer.file.name);
+    // Nobody reads the body of this answer, so there is none to hold the slot.
+    if (c.req.method === 'HEAD') {
+      await stream.cancel().catch(() => undefined);
+      return new Response(null, { headers });
+    }
     // The slot is held until the stream ends, fails, stalls or the client goes away (deliverWithRelease).
     const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });
     handedOff = true;
-    return new Response(tracked, {
-      headers: driveFileDownloadHeaders(delivery.file, versionNumber && versionNumber !== viewer.file.version_count
-        ? versionedName(viewer.file.name, versionNumber) : viewer.file.name),
-    });
+    return new Response(tracked, { headers });
   } catch (error) {
     if (error instanceof AttachmentDownloadAuthorityError) return c.json({ error: error.message, code: error.code }, error.status);
     if (error instanceof DriveFileChangedError) return c.json({ error: 'File not found on disk', code: 'FILE_MISSING' }, 404);

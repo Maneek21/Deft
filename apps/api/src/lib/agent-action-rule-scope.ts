@@ -2,7 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { agentActions } from '@deft/db/schema';
 import { captureActionSql, employeeActionSql, type ReviewGateScope } from './agent-action-review-gate.js';
 import {
-  ACTION_TARGETS, MODULE_GOVERNED_WRITE_ACTION_NAMES, actionNamesRoomSql, namedTargetSql, restrictedEmployeeActionSql, type ActionTarget,
+  ACTION_TARGETS, MODULE_GOVERNED_WRITE_ACTION_NAMES, actionNamesRoomSql, actionNamesWikiSql, namedTargetSql, restrictedEmployeeActionSql, type ActionTarget,
 } from './module-action-visibility.js';
 
 /**
@@ -25,6 +25,8 @@ export type ActionRuleScope = Readonly<{
   /** An agent's action that only its reviewer sees (`restrictedEmployeeActionSql`). */
   restricted: boolean;
   moduleWrites: boolean;
+  /** Some name a Knowledge page whose words they can repeat (`actionNamesWikiSql`). */
+  knowledge: boolean;
   /** The kinds of object the actions name. */
   targets: ReadonlySet<ActionTarget>;
 }>;
@@ -46,7 +48,7 @@ export async function readActionRuleScope(tx: Reader, fromWhere: SQL): Promise<A
     ${any(sql`NOT ${employee} AND NOT ${capture} AND ${actionNamesRoomSql()}`)} AS defty_rooms,
     ${any(sql`${agentActions.plan_id} IS NOT NULL`)} AS plans,
     ${any(restrictedEmployeeActionSql())} AS restricted,
-    ${any(sql`${agentActions.action} IN (${sql.join(MODULE_GOVERNED_WRITE_ACTION_NAMES.map((name) => sql`${name}`), sql`, `)})`)} AS module_writes,
+    ${any(sql`${agentActions.action} IN (${sql.join(MODULE_GOVERNED_WRITE_ACTION_NAMES.map((name) => sql`${name}`), sql`, `)})`)} AS module_writes, ${any(actionNamesWikiSql())} AS knowledge,
     ${sql.join(ACTION_TARGETS.map((target) => sql`${any(namedTargetSql(target))} AS ${sql.identifier(`names_${target}`)}`), sql`, `)}
     ${fromWhere}`);
   const found = rows[0] as Record<string, unknown> | undefined;
@@ -54,7 +56,7 @@ export async function readActionRuleScope(tx: Reader, fromWhere: SQL): Promise<A
   const has = (name: string) => found[name] !== false;
   return Object.freeze({
     gate: Object.freeze({ employeeActions: has('employee'), captures: has('capture'), ...(has('event') ? {} : { noChannelEvents: true as const }) }),
-    defty: has('defty'), deftyRooms: has('defty_rooms'), plans: has('plans'), restricted: has('restricted'), moduleWrites: has('module_writes'),
+    defty: has('defty'), deftyRooms: has('defty_rooms'), plans: has('plans'), restricted: has('restricted'), moduleWrites: has('module_writes'), knowledge: has('knowledge'),
     targets: new Set(ACTION_TARGETS.filter((target) => has(`names_${target}`))),
   });
 }

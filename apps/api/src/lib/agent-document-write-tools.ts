@@ -25,10 +25,11 @@
 // - then M5's decideEditLanding (lib/document-edit-landing.ts) decides, with
 //   the trust level (the workspace's, orgs.trust_level; for an agent
 //   employee, the lower of that and its own), the asker's role, the drive,
-//   the asker's setting, whether another person has the document open, the
-//   model's `mode` (requestOverride: it can only lower the landing) and the
-//   asker's own triggering message (askerMessageText, passed by the caller:
-//   never document text, a tool result or the model's arguments);
+//   the asker's setting, whether another person has the document open,
+//   whether a guest can open it (Defty's own edits only), the model's `mode`
+//   (requestOverride: it can only lower the landing) and the asker's own
+//   triggering message (askerMessageText, passed by the caller: never
+//   document text, a tool result or the model's arguments);
 // - a call isDestructiveAction classes destructive never goes straight in
 //   (chatEditLanding);
 // - the operations are checked against the document as it is now (pending
@@ -74,7 +75,7 @@ import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { deftyReader, withAgentRead } from './document-agent-reads.js';
 import { applyOpsToJson, type DocumentEditOp } from './document-edit.js';
 import {
-  agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
+  agentEditModeFor, decideEditLanding, guestCanOpenDocument, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
 import {
   changedSinceReadReply, DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
@@ -167,6 +168,18 @@ export function chatEditLanding(input: EditLandingInput, params: unknown): ChatE
   const landing = decideEditLanding(input);
   if (landing.landing === 'direct' && isDestructiveAction(DOCUMENT_EDIT_ACTION, params)) return { landing: 'suggest', reason: 'destructive_call' };
   return landing;
+}
+
+/**
+ * Rule 4a's answer for the landing: whether a guest can open the document,
+ * asked for Defty's own edits only. An agent employee's edit and a person's
+ * own call land as they did; a caller that names neither is Defty.
+ */
+async function guestCanOpenForDefty(
+  i: { orgId: string; agentEmployeeId?: string | null; agentUserId?: string | null; personOwnCall?: boolean }, documentId: string, reader?: Tx,
+): Promise<boolean> {
+  if (i.agentEmployeeId || i.agentUserId || i.personOwnCall === true) return false;
+  return guestCanOpenDocument(i.orgId, documentId, reader);
 }
 
 // ---------------------------------------------------------------------------
@@ -426,10 +439,11 @@ export async function decideDocumentEdit(i: {
     };
   }
 
-  const [trustLevel, mode, othersOpen] = await Promise.all([
+  const [trustLevel, mode, othersOpen, guestCanOpen] = await Promise.all([
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
+    guestCanOpenForDefty(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -440,6 +454,7 @@ export async function decideDocumentEdit(i: {
     requestOverride: i.personOwnCall ? personRequestOverrideOf(call.mode) : requestOverrideOf(call.mode),
     askerMessageText: typeof i.askerMessageText === 'string' ? i.askerMessageText : null,
     otherHumansOpen: othersOpen,
+    guestCanOpen,
   }, i.input);
   if (landing.landing === 'refuse') return refusal(landing.reason);
 
@@ -509,10 +524,11 @@ export async function decideSheetEdit(i: {
   }
   if (!sheetsEnabled()) return notFound;
 
-  const [trustLevel, mode, othersOpen] = await Promise.all([
+  const [trustLevel, mode, othersOpen, guestCanOpen] = await Promise.all([
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
     agentEditModeFor(i.orgId, i.askerId),
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
+    guestCanOpenForDefty(i, call.documentId),
   ]);
   const landing = chatEditLanding({
     trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
@@ -523,6 +539,7 @@ export async function decideSheetEdit(i: {
     requestOverride: i.personOwnCall ? personRequestOverrideOf(call.mode) : requestOverrideOf(call.mode),
     askerMessageText: typeof i.askerMessageText === 'string' ? i.askerMessageText : null,
     otherHumansOpen: othersOpen,
+    guestCanOpen,
   }, i.input);
   if (landing.landing === 'refuse') return refusal(landing.reason) as SheetEditDecision;
 
@@ -591,9 +608,10 @@ export function _setBeforeDirectEditWriteHookForTest(hook: ((documentId: string)
  * row locked, after the writer's checks): the workspace's trust and, for an
  * employee, the lower of that and its own, read now; the asker's role,
  * setting and the drive, read now; whether another person is in the document;
- * and the same request (the model's mode, the asker's own message, the
- * call). A downgrade that committed before this read leaves the edit a
- * suggestion; one that commits after it orders after the edit.
+ * whether a guest can open it (Defty's own edits); and the same request (the
+ * model's mode, the asker's own message, the call). A downgrade that
+ * committed before this read leaves the edit a suggestion; one that commits
+ * after it orders after the edit.
  */
 export async function chatEditLandingInTx(tx: Tx, i: {
   orgId: string; askerId: string; agentEmployeeId?: string | null; documentId: string; params: unknown;
@@ -602,6 +620,8 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   agentUserId?: string | null;
   /** M8: lowers the trust read (the employee's credential). */
   trustCeiling?: TrustLevel | null;
+  /** M8: a person's own call. With neither this nor an employee, the edit is Defty's (rule 4a). */
+  personOwnCall?: boolean;
   /** M8: the employee's work item still authorizes the edit (read in this transaction); false refuses as unprompted. */
   stillAuthorized?: ((tx: Tx) => Promise<boolean>) | null;
 }): Promise<ChatEditLanding | { landing: 'refuse'; reason: 'stopped'; error: string }> {
@@ -637,6 +657,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     requestOverride: i.requestOverride,
     askerMessageText: i.askerMessageText,
     otherHumansOpen: await otherHumansOpen({ orgId: i.orgId, documentId: i.documentId, askerId: i.askerId }, tx),
+    guestCanOpen: await guestCanOpenForDefty(i, i.documentId, tx),
   }, i.params);
 }
 
@@ -1208,7 +1229,7 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
       orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, documentId: decision.call.documentId, params: i.input,
       requestOverride: path.personOwnCall ? personRequestOverrideOf(decision.call.mode) : requestOverrideOf(decision.call.mode),
       askerMessageText: i.askerMessageText,
-      agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, stillAuthorized: path.stillAuthorized,
+      agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall, stillAuthorized: path.stillAuthorized,
     }));
   // Confirm 2 (S-F3): the writer goes on only while this call owns its action.
   const documentEdit = i.sheetMode

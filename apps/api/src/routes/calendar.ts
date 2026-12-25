@@ -11,6 +11,7 @@ import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js'
 import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, documentsOfDate, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
+import { readablePrepSources } from '../lib/meeting-prep-access.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { dayOfSeries, eventOn, eventRepeat, eventsOnDays, nextOrLastDate } from '../lib/event-repeat.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
@@ -228,21 +229,19 @@ calendarRoutes.get('/briefs', async (c) => {
     return c.json({ briefs: [] });
   }
 
+  const itsRuns = sql`FROM ${automationRuns}
+      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
+        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}`;
   const rows = await db.select({
     id: meetingBriefs.id,
     event_id: meetingBriefs.event_id,
     brief_text: meetingBriefs.brief_text,
     created_at: meetingBriefs.created_at,
-    generator: sql<string | null>`(
-      SELECT ${automationRuns.generator} FROM ${automationRuns}
-      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
-        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}
-      ORDER BY ${automationRuns.updated_at} DESC LIMIT 1
-    )`,
+    generator: sql<string | null>`(SELECT ${automationRuns.generator} ${itsRuns} ORDER BY ${automationRuns.updated_at} DESC LIMIT 1)`,
+    // One list per run that names the brief; one that is not known makes the whole not known.
+    sources: sql<unknown[] | null>`(SELECT jsonb_agg(${automationRuns.output}->'evidence') ${itsRuns})`,
     written_for: sql<string | null>`(
-      SELECT to_char(${automationRuns.scheduled_for}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM ${automationRuns}
-      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
-        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}
+      SELECT to_char(${automationRuns.scheduled_for}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') ${itsRuns}
       ORDER BY ${automationRuns.updated_at} DESC LIMIT 1
     )`,
     event_metadata: events.metadata,
@@ -264,8 +263,12 @@ calendarRoutes.get('/briefs', async (c) => {
     .orderBy(desc(meetingBriefs.created_at))
     .limit(50);
 
+  const sources = rows.map((row) => row.sources?.flatMap((list) => (Array.isArray(list) && list.length > 0 ? list : [null])));
+  const readable = await readablePrepSources(user.id, user.org_id, sources);
   // A repeating event has one brief at a time: `event_date` says which date it is for.
-  return c.json({ briefs: rows.map(({ written_for, event_metadata, event_timestamp, ...brief }) => (eventRepeat(event_metadata)
-    ? { ...brief, event_date: written_for && dayOfSeries({ timestamp: event_timestamp, metadata: event_metadata }, new Date(written_for)) }
-    : brief)) });
+  return c.json({ briefs: rows.flatMap(({ sources: _sources, written_for, event_metadata, event_timestamp, ...brief }, at) => {
+    if (!readable[at]) return [];
+    if (!eventRepeat(event_metadata)) return [brief];
+    return [{ ...brief, event_date: written_for && dayOfSeries({ timestamp: event_timestamp, metadata: event_metadata }, new Date(written_for)) }];
+  }) });
 });
