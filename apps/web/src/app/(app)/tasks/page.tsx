@@ -25,6 +25,7 @@ import { TaskFilters, type Filters } from '@/components/task-filters';
 import { TaskExportButton } from '@/components/task-export-button';
 import { taskTableParams } from '@/lib/task-table-query';
 import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
+import { placeTask, type PlacedTask } from '@deft/shared/task-place';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
@@ -122,6 +123,8 @@ const NO_MEMBERS: Member[] = [];
 
 type TaskPatch = Partial<Pick<Task, 'title' | 'status' | 'priority' | 'assignee_id' | 'due_date' | 'start_date' | 'estimation' | 'sort_order'>> & {
   label_ids?: string[];
+  /** Puts the task after this one, where the two there leave no place between them. */
+  after_task_id?: string;
 };
 
 /** What the read of one task answers, as a row of the list. */
@@ -1031,6 +1034,16 @@ export default function TasksPage() {
     return Array.from(map.values());
   }, [filteredTasks, projects]);
 
+  /** Gives tasks of the list other places; with `shown`, only those that still have the place it says. */
+  const givePlaces = (places: readonly PlacedTask[], shown?: readonly PlacedTask[]) => {
+    if (places.length === 0) return;
+    const to = new Map(places.map((task) => [task.id, task.sort_order]));
+    const from = shown && new Map(shown.map((task) => [task.id, task.sort_order]));
+    const give = (row: Task): Task => (to.has(row.id) && (!from || from.get(row.id) === row.sort_order) ? { ...row, sort_order: to.get(row.id)! } : row);
+    setTasks((prev) => prev.map(give));
+    for (const own of ownChanges.current.values()) own.row = give(own.row);
+  };
+
   const handleTaskPatch = async (taskId: string, patch: TaskPatch): Promise<boolean> => {
     const previousTask = tasks.find((task) => task.id === taskId);
     if (!previousTask) return false;
@@ -1038,8 +1051,16 @@ export default function TasksPage() {
     const member = patch.assignee_id !== undefined
       ? orgMembers.find((candidate) => candidate.id === patch.assignee_id)
       : null;
+    const { after_task_id: afterId, ...fields } = patch;
+    // The tasks that move on to make room for this one: shown at once, as the server will do it.
+    const column = afterId === undefined ? []
+      : tasks.filter((task) => task.id !== taskId && task.project_id === previousTask.project_id && task.status === (patch.status ?? previousTask.status)).sort(byPlace);
+    const after = column.findIndex((task) => task.id === afterId);
+    const placed = after < 0 ? null : placeTask(column, after + 1);
+    const placesBefore = column.filter((task) => placed?.moved.some((row) => row.id === task.id)).map(({ id, sort_order }) => ({ id, sort_order }));
     const add: Partial<Task> = {
-      ...patch,
+      ...fields,
+      ...(placed ? { sort_order: placed.place } : {}),
       ...(patch.assignee_id !== undefined ? {
         assignee_name: member?.name ?? null,
         assignee_avatar: member?.avatar_url ?? null,
@@ -1059,6 +1080,7 @@ export default function TasksPage() {
       setSelectedTask((open) => (open?.id === taskId ? row : open));
     };
     show();
+    if (placed) givePlaces(placed.moved);
     const session = api.getAccessToken();
     const change = async (before: Promise<unknown>) => {
       await before;
@@ -1066,7 +1088,10 @@ export default function TasksPage() {
         ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
         : null;
       const updated = res?.ok ? await res.json().catch(() => ({})) : null;
-      if (updated) own.row = { ...own.row, ...add, ...listRow(updated) };
+      if (updated) {
+        const { moved: _moved, ...row } = updated;
+        own.row = { ...own.row, ...add, ...listRow(row) };
+      }
       own.adds.splice(own.adds.indexOf(add), 1);
       return { res, updated };
     };
@@ -1074,6 +1099,12 @@ export default function TasksPage() {
     own.last = answer;
     const { res, updated } = await answer;
     show();
+    if (placed) {
+      const moved: PlacedTask[] = updated?.moved ?? [];
+      givePlaces(placesBefore, placed.moved);
+      givePlaces(moved);
+      for (const { id } of moved) marks.changed(id);
+    }
     arrived();
     if (own.adds.length === 0) {
       ownChanges.current.delete(taskId);
@@ -1095,7 +1126,7 @@ export default function TasksPage() {
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
       : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
-    if (code === 'TASK_STALE') await loadTask(taskId);
+    if (code === 'TASK_STALE') await (afterId === undefined ? loadTask(taskId) : loadTasks());
     return false;
   };
 

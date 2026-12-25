@@ -22,6 +22,7 @@ const NO_RULES: Record<string, [writes: number, why: string]> = {
   'lib/task-imports.ts > writeTaskImport': [2, 'imported tasks do not start rules'],
   'routes/task-templates.ts > POST /:id/apply-template': [1, 'tasks from a template do not start rules'],
   'lib/workspace-plan-import.ts > executeWorkspacePlanImport': [1, 'imported tasks do not start rules'],
+  'lib/task-place.ts > writeMovedPlaces': [1, 'only the place on the board changes'],
   'lib/agent-ownership.ts > transferTasks': [3, 'the same agent keeps its tasks under a new account'],
   'routes/tasks.ts > PATCH /:id': [1, 'the write without a transaction is only for an edit of neither status nor assignee'],
   'lib/mcp-tools/human/domains/tasks.ts > humanTaskUpdate': [1, 'the write without a transaction is only for an edit of neither status nor assignee'],

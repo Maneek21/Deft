@@ -35,6 +35,7 @@ import {
   withoutMentionTokens, withoutTrelloColour, type DateOrder, type TaskFile, type TaskFileField,
 } from './task-csv.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
+import { newTaskPlaceSql } from './task-place.js';
 import { taskPrioritySchema, taskStatusSchema, type TaskPriority, type TaskStatus } from './task-priority.js';
 import { visibleTaskSql } from './task-visibility.js';
 
@@ -389,13 +390,14 @@ async function writeTaskImport(tx: CoreDatabaseTransaction, actor: Actor, plan: 
   const made: ImportedTask[] = plan.planned.map((task, at) => ({
     id: ids[at]!, label_ids: [...new Set(task.labels.map((name) => labelIds.get(sameName(name))!))], assignee_ids: task.other_assignee_ids,
   }));
+  const [after] = await tx.select({ place: newTaskPlaceSql(actor.orgId, projectId) }).from(projects).where(and(eq(projects.id, projectId), eq(projects.org_id, actor.orgId)));
   await tx.insert(tasks).values(plan.planned.map((task, at) => ({
     id: ids[at]!, org_id: actor.orgId, project_id: projectId, number: firstNumber + at, title: task.title, description: task.description,
     status: task.status, priority: task.priority, assignee_id: task.assignee_id, created_by: actor.userId,
     start_date: task.start_date ? new Date(`${task.start_date}T00:00:00.000Z`) : null, due_date: task.due_date ? new Date(`${task.due_date}T00:00:00.000Z`) : null,
     estimation: task.estimation, parent_task_id: task.parent === null ? null : ids[task.parent]!,
-    // A new task has 0. The parts of one keep the order of the file.
-    sort_order: at / TASK_FILE_MAX_ROWS, created_at: now, updated_at: now,
+    // After the tasks of the project, in the order of the file.
+    sort_order: after!.place + at, created_at: now, updated_at: now,
   })));
   await tx.insert(taskActivity).values(ids.map((id) => ({ org_id: actor.orgId, task_id: id, user_id: actor.userId, action: 'created', created_at: now, updated_at: now })));
   const labelRows = made.flatMap((task) => task.label_ids.map((label_id) => ({ task_id: task.id, label_id })));

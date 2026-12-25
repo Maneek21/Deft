@@ -1,7 +1,7 @@
 import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
-import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
+import { type PlacedTask, isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
@@ -50,6 +50,7 @@ import { inDeletedProject, PROJECT_DELETED, ProjectDeletedError, taskLinkRefusal
 import { localFileStore } from '../lib/file-store.js';
 import { removeTaskAttachment, taskAttachmentRemovalCheck } from '../lib/task-attachments.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { lockTaskPlaceAfter, newTaskPlaceSql, visibleMovedPlaces, writeMovedPlaces } from '../lib/task-place.js';
 import { assigneeRefusal, AssigneeRefusedError, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
 import { resolveAttentionBySource } from '../lib/attention.js';
@@ -123,6 +124,8 @@ const updateTaskSchema = z.object({
   estimation: z.string().nullable().optional(),
   label_ids: z.array(z.string().uuid()).optional(),
   sort_order: z.number().optional(),
+  /** Puts the task right after this one in its column, also where the two there share a place (lib/task-place.ts). */
+  after_task_id: z.string().min(1).optional(),
   // Task 0.6 — project_id intentionally omitted. Tasks cannot be moved across
   // projects via PATCH because cross-references (PREFIX-N) in chat messages,
   // comments, wiki citations, etc. would silently break. The handler also has
@@ -2353,6 +2356,9 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.sort_order !== undefined) {
       updateData.sort_order = parsed.data.sort_order;
     }
+    const afterTaskId = parsed.data.after_task_id;
+    // Until the write works out the place.
+    if (afterTaskId !== undefined) updateData.sort_order = existingTask.sort_order;
 
     if (parsed.data.parent_task_id !== undefined) {
       const newParent = parsed.data.parent_task_id || null;
@@ -2436,6 +2442,8 @@ taskRoutes.patch('/:id', async (c) => {
     let updatedTask: (typeof tasks.$inferSelect | typeof existingTask) | null = null;
     let audienceRefused = false;
     let taskDeleted = false;
+    let movedOn: PlacedTask[] = [];
+    let movedOnSeen: PlacedTask[] = [];
     const invalidStatusTransition: { value: { current_status: string; requested_status: string; allowed_next_statuses: string[] } | null } = { value: null };
     let assigneeActuallyChanged = assigneeRequestedChange;
     const statusRequestedChange = updateData.status !== undefined;
@@ -2471,10 +2479,15 @@ taskRoutes.patch('/:id', async (c) => {
     // publication stops at its content check, so only the save after a pause
     // tells anyone.
     const publishDescription = typeof updateData.description === 'string';
-    if (expectedUpdatedAt || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
+    if (expectedUpdatedAt || afterTaskId !== undefined || labelsChanged || metadataPatch !== undefined || assigneeRequestedChange || statusRequestedChange || publishDescription) {
       updatedTask = await db.transaction(async (tx) => {
         // The account before the task, as someone's removal holds them (membership-guard.ts).
         await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+        const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
+          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: updateData.status ?? existingTask.status, afterId: afterTaskId, userId: user.id,
+        });
+        // The column is not the one the person saw.
+        if (placed === null) return null;
         const [lockedTask] = await tx.select()
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
@@ -2525,6 +2538,12 @@ taskRoutes.patch('/:id', async (c) => {
             return null;
           }
           updateData.metadata = merged;
+        }
+        if (placed) {
+          updateData.sort_order = placed.place;
+          await writeMovedPlaces(tx, user.org_id, placed.moved);
+          movedOn = placed.moved;
+          movedOnSeen = await visibleMovedPlaces(tx, user.org_id, user.id, placed.moved);
         }
         if (Object.keys(updateData).length === 0 && !labelsChanged) {
           return lockedTask;
@@ -2736,6 +2755,9 @@ taskRoutes.patch('/:id', async (c) => {
     if (listFields.length > 0) {
       emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: existingTask.project_id, changed_fields: listFields });
     }
+    if (movedOn.length > 0) {
+      emitOrgTaskEvent(user.org_id, 'task:bulk_updated', { task_ids: movedOn.map((task) => task.id), project_id: existingTask.project_id, changed_fields: ['sort_order'] });
+    }
     // Sent before the answer, so open rooms show them before what the person posts next.
     for (const line of statusLines) {
       await emitCurrentMessageToSpaceViewers(getIO(), line.space_id, 'message:new', line)
@@ -2747,6 +2769,7 @@ taskRoutes.patch('/:id', async (c) => {
       ...(await withoutHiddenParent(updatedTask, user.org_id, user.id)),
       project_prefix: project?.prefix ?? null,
       project_name: project?.name ?? null,
+      ...(movedOnSeen.length > 0 ? { moved: movedOnSeen } : {}),
       ...(agentDispatchNoticeOnUpdate ? { agent_dispatch_notice: agentDispatchNoticeOnUpdate } : {}),
     });
   } catch (err) {
@@ -2835,7 +2858,7 @@ taskRoutes.post('/:id/duplicate', async (c) => {
           kind: 'seat', orgId: user.org_id, actor: user.id, userId: original.assignee_id,
         })} then ${original.assignee_id}::text else null end` : null,
         created_by: user.id,
-        sort_order: 0,
+        sort_order: newTaskPlaceSql(user.org_id, original.project_id),
         metadata: assignmentRevisionId ? withTaskAssignmentRevision(restriction, assignmentRevisionId) : restriction,
       }).returning();
 

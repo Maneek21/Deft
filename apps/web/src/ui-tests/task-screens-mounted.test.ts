@@ -90,8 +90,15 @@ const SERVER = `(() => { const data = window.__deftTestData; const all = [...dat
   if (one && data.keeps && method === 'PATCH') {
     const { expected_updated_at: version, ...change } = window.__deftLastPatch;
     if (version && version !== one.updated_at) return { status: 409, body: { error: 'Task changed after it was loaded', code: 'TASK_STALE', current_task: { ...one } } };
+    const { after_task_id: afterId } = change;
+    delete change.after_task_id;
     Object.assign(one, change, { updated_at: new Date(Date.parse(one.updated_at) + 1000).toISOString() });
-    return { body: { ...one } };
+    if (!afterId) return { body: { ...one } };
+    const others = data.tasks.filter((t) => t !== one && t.status === one.status).sort((a, b) => a.sort_order - b.sort_order || a.number - b.number);
+    const at = others.findIndex((t) => t.id === afterId);
+    one.sort_order = others[at].sort_order + 1;
+    const moved = others.slice(at + 1).map((t, n) => { t.sort_order = one.sort_order + n + 1; return { id: t.id, sort_order: t.sort_order }; });
+    return { body: { ...one, moved } };
   }
   if (one) return { body: method === 'PATCH' ? { ...one, ...window.__deftLastPatch, expected_updated_at: undefined } : one };
   if (bare === '/api/native-mentions/backlinks') return { body: { backlinks: [], limited: false } };
@@ -3570,4 +3577,34 @@ test('a column offers a new task only where one can start', async (t) => {
   for (const id of STATUSES) assert.equal(await column(page, id).getByRole('button', { name: /^Add task to/ }).count(), ['done', 'cancelled'].includes(id) ? 0 : 1, id);
   await column(page, 'in_review').getByRole('button', { name: /^Add task to/ }).click();
   await page.getByRole('dialog', { name: 'New task' }).getByRole('button', { name: /In Review/ }).waitFor();
+});
+
+const titlesIn = (page: any, id: string): Promise<string[]> => column(page, id).locator('[data-task-card]').evaluateAll((cards: Element[]) => cards.map((el) => el.getAttribute('data-task-card')!));
+
+test('a card dropped between two tasks that share a place stays there, and a drop that fails puts all back', async (t) => {
+  const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+  const { page, errors } = await open(t, { keeps: true, tasks });
+  await card(page, 't4').waitFor();
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't2', 't3', 't4']);
+  await page.evaluate(() => { (window as any).__deftTestData.refused = { 'PATCH /api/tasks/t4': { status: 500, body: { error: 'Unavailable' } } }; });
+  await dropOn(page, 't4', 't2');
+  await page.getByText('Update failed. Your previous value was restored.').waitFor();
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't2', 't3', 't4']);
+  await works(page);
+  await page.waitForTimeout(150);
+  await hold(page, 'PATCH /api/tasks/t4');
+  await dropOn(page, 't4', 't2');
+  await page.waitForTimeout(400);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't4', 't2', 't3'], 'at once, before the answer');
+  await letGo(page);
+  await page.waitForTimeout(400);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't4', 't2', 't3']);
+  const { after_task_id: afterId, sort_order: place } = await page.evaluate(() => (window as any).__deftLastPatch);
+  assert.deepEqual([afterId, place], ['t1', undefined]);
+  // The next drop has places to go between.
+  await dropOn(page, 't3', 't4');
+  await page.waitForTimeout(400);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
+  assert.deepEqual(errors, []);
 });

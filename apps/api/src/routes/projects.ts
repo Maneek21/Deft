@@ -28,6 +28,7 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { newTaskPlaceSql } from '../lib/task-place.js';
 import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
 import { createNotificationIfAllowed } from '../lib/notification-policy.js';
@@ -664,7 +665,7 @@ async function listProjectTasks(c: any) {
           taskListIdsSql(query.ids, user.id, user.org_id),
         )
       )
-      // Tasks nobody has dragged share one sort_order: those stay in the order they were made in.
+      // Tasks from before each had a place share one sort_order: those stay in the order they were made in.
       .orderBy(tasks.sort_order, tasks.number);
 
     // Fetch labels
@@ -786,7 +787,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         assignee_id: assigneeId ?? undefined,
         created_by: user.id,
         due_date: parsed.data.due_date ? new Date(parsed.data.due_date) : undefined,
-        sort_order: parsed.data.sort_order ?? 0,
+        sort_order: parsed.data.sort_order ?? newTaskPlaceSql(user.org_id, projectId),
         source_message_id: parsed.data.source_message_id || undefined,
         parent_task_id: parsed.data.parent_task_id || undefined,
         metadata: createMetadata ?? undefined,

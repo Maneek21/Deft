@@ -1,3 +1,5 @@
+import { middlePlace } from '@deft/shared/task-place';
+
 /**
  * Which columns of the task board are folded to a strip. Any column can be folded and the choice is remembered in this
  * browser. Until someone chooses, only Cancelled is folded, as before 170.
@@ -63,29 +65,32 @@ const STEP = 1000;
  * Where a dropped card goes: its new status, and its new place when it landed on a card. `columns` holds the cards as
  * they were shown while dragging, the dragged one among them. It takes the place that was free when it was let go: after
  * the card it passed on the way down, before it on the way up. Let go over itself, its order stays. A folded column takes
- * a card by its own id; its cards are not on the screen.
+ * a card by its own id; its cards are not on the screen. Where the two around it leave no place between them, `afterId` is
+ * the card it goes after, and the server makes room (packages/shared/src/task-place.ts).
  */
 export function boardDrop({ draggedId, originalStatus, overId, columns }: {
   draggedId: string;
   originalStatus: string | undefined;
   overId: string;
   columns: Readonly<Record<string, ReadonlyArray<{ id: string; sort_order: number }>>>;
-}): { status: string | null; sortOrder: number | null } {
+}): { status: string | null; sortOrder: number | null; afterId?: string } {
   const column = Object.hasOwn(columns, overId)
     ? overId
     : Object.keys(columns).find((id) => columns[id]!.some((task) => task.id === overId));
   if (!column) return { status: null, sortOrder: null };
   const cards = columns[column]!;
   const place = cards.findIndex((task) => task.id === overId);
+  const status = column === originalStatus ? null : column;
   let sortOrder: number | null = null;
   if (place >= 0 && overId !== draggedId) {
     const others = cards.filter((task) => task.id !== draggedId);
     const before = others[place - 1]?.sort_order;
     const after = others[place]?.sort_order;
+    if (before !== undefined && after !== undefined && middlePlace(before, after) === null) return { status, sortOrder: null, afterId: others[place - 1]!.id };
     sortOrder = before === undefined ? after! - STEP
       : after === undefined ? before + STEP
         // Places may be fractions, so there is room between two that follow each other.
         : (before + after) / 2;
   }
-  return { status: column === originalStatus ? null : column, sortOrder };
+  return { status, sortOrder };
 }
