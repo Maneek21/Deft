@@ -20,13 +20,14 @@ export const JUMP_TO_LATEST_CLASS = [
   'rounded-full px-3 text-[0.75rem] font-medium',
 ].join(' ');
 
-export function JumpToLatestPill({ onClick }: { onClick: () => void }) {
+/** `news`: messages came below what the person reads. */
+export function JumpToLatestPill({ onClick, news = false }: { onClick: () => void; news?: boolean }) {
   const pill = useRef<HTMLButtonElement>(null);
   useClearOfButtons(pill);
   return (
     <button ref={pill} type="button" onClick={onClick} className={JUMP_TO_LATEST_CLASS}
       style={{ background: 'var(--surface-container)', color: 'var(--primary)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}>
-      ↓ Jump to latest
+      {news ? '↓ New messages' : '↓ Jump to latest'}
     </button>
   );
 }

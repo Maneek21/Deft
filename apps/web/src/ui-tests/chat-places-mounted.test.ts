@@ -151,6 +151,85 @@ const menu = async (page: any, id: string, item: string) => {
 };
 const line = (page: any) => page.evaluate(() => Array.from(document.querySelectorAll('[data-message-id]')).filter((el) => /New messages/.test(el.textContent ?? '')).map((el) => el.getAttribute('data-message-id')));
 
+test('a message that comes while the person reads further up moves nothing, and a hint leads to it', async (t) => {
+  const page = await open(t);
+  await scrollTo(page, 'a130');
+  const before = await top(page, 'a130');
+  await arrive(page, 'new1', 170);
+  await row(page, 'new1').waitFor({ state: 'attached' });
+  await page.waitForTimeout(500);
+  still(await top(page, 'a130'), before, 'what is read');
+  assert.equal(await pill(page).innerText(), '↓ New messages');
+  await pill(page).click();
+  await atEnd(page);
+  assert.equal(await pill(page).count(), 0);
+  // At the end the next one is followed.
+  await arrive(page, 'new2', 171);
+  await row(page, 'new2').waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  await atEnd(page);
+  assert.equal(await inView(page, 'new2'), true);
+  assert.equal(await pill(page).count(), 0);
+});
+
+test('a hint also shows close to the end, where the new message is just out of sight', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    let el = document.querySelector('[data-message-id]') as HTMLElement;
+    while (getComputedStyle(el).overflowY !== 'auto') el = el.parentElement!;
+    el.scrollTop -= 60;
+  });
+  await page.waitForTimeout(150);
+  assert.equal(await pill(page).count(), 0);
+  await arrive(page, 'new1', 170);
+  await pill(page).waitFor();
+});
+
+test('earlier messages come in above the one being read, which stays in place, also while their pictures load', async (t) => {
+  const page = await open(t, { pictures: [62, 75, 90, 104, 108] });
+  const more = page.getByRole('button', { name: 'Load earlier messages' });
+  await more.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(150);
+  const before = await top(page, 'a110');
+  await more.click();
+  await row(page, 'a60').waitFor({ state: 'attached' });
+  await page.waitForTimeout(200);
+  still(await top(page, 'a110'), before, 'the oldest message shown before');
+  letIn.get(page)!();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('[data-message-id] img[alt="crates.png"]').count(), 5);
+  still(await top(page, 'a110'), before, 'once the pictures are there');
+});
+
+test('a link to a message far back goes to it', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-a&message=a12' });
+  await words(page, 'a12').waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await inView(page, 'a12'), true);
+  assert.equal(await row(page, 'a12').locator('.message-highlight').count(), 1);
+});
+
+test('a link to a message that is not there says so', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b&message=gone' });
+  await page.getByText("Couldn't find that message. Try again.").waitFor();
+  assert.ok(await row(page, 'b0').isVisible(), 'the room is shown');
+});
+
+test('a linked message stays in view while pictures above it load, until the person scrolls', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-a&message=a140', pictures: [112, 118, 124, 131, 133, 138] });
+  await words(page, 'a140').waitFor();
+  const before = await top(page, 'a140');
+  assert.equal(await inView(page, 'a140'), true);
+  letIn.get(page)!();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('[data-message-id] img[alt="crates.png"]').count(), 6);
+  still(await top(page, 'a140'), before, 'the linked message');
+  await words(page, 'a140').hover();
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(300);
+  still(await top(page, 'a140'), before + 300, 'after the wheel');
+});
+
 for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
   const page = await open(t, { width });
   await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });

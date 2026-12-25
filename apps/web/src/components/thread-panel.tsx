@@ -27,6 +27,7 @@ import { MenuKeys, MessageMenuItem, useTimesInView } from './message-tools';
 import { EditBox } from './message-edit-box';
 import ConfirmDialog from './confirm-dialog';
 import { ForwardDialog } from './forward-dialog';
+import { JumpToLatestPill } from './jump-to-latest-pill';
 import { TaskFromChat } from './chat-parts';
 import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
@@ -369,7 +370,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const panelRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   // As in the channel: the thread stays at its newest reply while approvals and pictures arrive.
-  const listEnd = useKeepAtEnd(listRef, listContentRef);
+  // `newBelow`: a reply came while the person read further up.
+  const [newBelow, setNewBelow] = useState(false);
+  useEffect(() => { setNewBelow(false); }, [messageId]);
+  const listEnd = useKeepAtEnd(listRef, listContentRef, (away) => { if (away <= 2) setNewBelow(false); });
   const isMobile = usePanelFillsScreen();
   // The person's replies on their way, and what is in the reply box beside the text (lib/room-outbox.ts).
   const outbox = useRoomOutbox<OutboxRow>(sessionCacheScope, `thread:${messageId}`);
@@ -605,9 +609,11 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const live = applyLive;
     const onNewMessage = (msg: Message & { parent_id?: string }) => {
       if (msg.parent_id === messageId) {
+        const follow = listEnd.atEnd();
         live({ type: 'new', message: msg });
         if (pendingBySpaceKey) swrMutate(pendingBySpaceKey);
-        setTimeout(scrollToBottom, 50);
+        if (follow) setTimeout(scrollToBottom, 50);
+        else if (msg.user_id !== user?.id) setNewBelow(true);
       }
     };
 
@@ -691,7 +697,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
     };
-  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
+  }, [messageId, pendingBySpaceKey, listEnd, user?.id, scrollToBottom, failLatestRead, applyLive]);
 
   // An open thread is read as replies arrive while the person is at it, so a
   // delayed phone alert for one of them is not sent as well
@@ -1196,6 +1202,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               <div key={reply.id} data-thread-reply={reply.id}>{renderMessage(reply)}</div>
             ))}
             <div ref={repliesEndRef} className={CALL_ROOM} />
+            {newBelow && <JumpToLatestPill onClick={scrollToBottom} news />}
           </>
         )}
         </div>

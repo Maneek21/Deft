@@ -92,7 +92,7 @@ import { AIBadge } from './ai-badge';
 import { AgentStateNote } from './agent-state-note';
 import { useAgentStates, useAgentUserIds } from '@/hooks/use-agent-states';
 import { isAgentEmployeeAction, isDrawnChatMessage, placeActions, placementKey } from '@/lib/approval-place';
-import { useSteadyReading } from '@/hooks/use-steady-reading';
+import { noteIn, useSteadyReading } from '@/hooks/use-steady-reading';
 import { useHeldPlacement } from '@/hooks/use-held-placement';
 import { useCommitPlacedUnder, useReservedReplies } from '@/hooks/use-reserved-replies';
 import { messageSender, type SenderKind } from '@/lib/message-sender';
@@ -534,8 +534,8 @@ function forgetIfRefused(spaceId: string, status: number) {
   if (historyRefused(status)) forgetRoomHistory(spaceId);
 }
 
-/** How many pages of earlier messages one press on a pinned message reads. */
-const PINNED_MAX_PAGES = 20;
+/** How many pages of earlier messages are read to find a pinned message or one a link names. */
+const GO_TO_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
 const NO_MESSAGES: readonly Message[] = [];
@@ -642,7 +642,18 @@ export function SpaceChat({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   // Approvals, pictures and previews arrive after the messages: the list stays at its end until the person scrolls.
-  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => setShowJumpToLatest(away > 200));
+  // `newBelow`: a message came while the person read further up.
+  const [newBelow, setNewBelow] = useState(false);
+  const listEnd = useKeepAtEnd(scrollContainerRef, listContentRef, (away) => {
+    setShowJumpToLatest(away > 200);
+    if (away <= 2) setNewBelow(false);
+  });
+  /** Keeps a message where it stands on the screen while what is around it loads (lib/keep-at-end.ts). */
+  const holdMessage = useCallback((messageId: string, edge: 'top' | 'bottom') => listEnd.hold(() => {
+    const list = scrollContainerRef.current;
+    const row = list?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+    return list && row ? row.getBoundingClientRect()[edge] - list.getBoundingClientRect().top : null;
+  }), [listEnd]);
   const previousSpaceIdRef = useRef(spaceId);
   // One per room: a message can leave for a room after it was left.
   const messageIntents = useRef(new Map<string, ReturnType<typeof createNativeCreateIntent>>());
@@ -922,6 +933,7 @@ export function SpaceChat({
     setActiveTab('chat');
     setDocumentPickerOpen(false);
     setPostingPrompts({});
+    setNewBelow(false);
   }, [spaceId, setThreadMessage]);
 
   // Number header and panel reads together at the start. A late answer
@@ -1088,6 +1100,9 @@ export function SpaceChat({
       // A catch-up or retry that started meanwhile may have replaced the
       // view; this older page would then sit beside it as a stray segment.
       if (!visit.isCurrent() || reads !== historyReadsRef.current || !reads.isLatest(ticket)) return;
+      // What the person reads stays where it is while these come in above it. Its end is held: its top may lose the day.
+      const reading = listEnd.staying ? null : noteIn(scrollContainerRef.current, '[data-message-id]', 'data-message-id');
+      if (reading) holdMessage(reading.id, 'bottom');
       setMessages((prev) => replayMessageEvents(mergeMessagesById(prev, page.messages, { earlier: true }), events));
       setEarlierCursor(page.nextCursor);
     } catch (error) {
@@ -1102,45 +1117,58 @@ export function SpaceChat({
         setLoadingEarlier(false);
       }
     }
-  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed]);
+  }, [spaceId, sessionCacheScope, setEarlierCursor, sayFailed, listEnd, holdMessage]);
 
-  // A pinned message is often older than what is shown: earlier pages are read until it is there.
-  const goingToPin = useRef<string | null>(null);
+  // A pinned message, or one a link names, is often older than what is shown: earlier pages are read until it is there.
+  const goingTo = useRef<string | null>(null);
   const goToPinned = async (pin: PinnedMessage) => {
     if (pin.parent_id) {
       router.push(`/chat?${new URLSearchParams({ space: spaceId, message: pin.message_id, thread: pin.parent_id })}`);
       return;
     }
-    if (goingToPin.current === pin.message_id) return;
-    goingToPin.current = pin.message_id;
+    await goToMessage(pin.message_id, 'That message is further back. Select it again to keep looking.');
+  };
+  const goToMessage = async (messageId: string, further: string) => {
+    if (goingTo.current === messageId) return;
+    goingTo.current = messageId;
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    const current = () => visit.isCurrent() && goingToPin.current === pin.message_id;
+    const current = () => visit.isCurrent() && goingTo.current === messageId;
+    // What was read is drawn before the message is looked for.
+    const drawn = () => new Promise((done) => setTimeout(done, 50));
     try {
-      for (let page = 0; ; page++) {
-        const row = document.querySelector(`[data-message-id="${CSS.escape(pin.message_id)}"]`);
+      for (let page = 0; ;) {
+        const row = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
         if (row) {
-          listEnd.open(false);
-          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          setHighlightedId(pin.message_id);
-          setTimeout(() => setHighlightedId((id) => (id === pin.message_id ? null : id)), 3000);
+          row.scrollIntoView({ block: 'center' });
+          holdMessage(messageId, 'top');
+          setHighlightedId(messageId);
+          setTimeout(() => setHighlightedId((id) => (id === messageId ? null : id)), 3000);
           return;
+        }
+        // Another read is on its way, and may bring it.
+        if (historyReadsRef.current.replacingReadInFlight || loadingEarlierRef.current) {
+          await drawn();
+          if (!current()) return;
+          continue;
         }
         const cursor = earlierCursorRef.current;
-        if (!cursor || page === PINNED_MAX_PAGES) {
-          sayFailed(cursor ? 'That message is further back. Select it again to keep looking.' : "Couldn't find that message. Try again.");
+        if (!cursor || page === GO_TO_MAX_PAGES) {
+          sayFailed(cursor ? further : "Couldn't find that message. Try again.");
           return;
         }
+        page += 1;
         await loadEarlierHistory();
-        // The page read is drawn before the message is looked for again.
-        await new Promise((drawn) => setTimeout(drawn, 50));
-        // Nothing was read: it failed, which has been said, or another read is on its way.
+        await drawn();
+        // Nothing was read: it failed, which has been said.
         if (!current() || earlierCursorRef.current === cursor) return;
       }
     } finally {
       visit.dispose();
-      if (goingToPin.current === pin.message_id) goingToPin.current = null;
+      if (goingTo.current === messageId) goingTo.current = null;
     }
   };
+  const goToMessageRef = useRef(goToMessage);
+  goToMessageRef.current = goToMessage;
 
   const goToMessageId = highlightIsReply ? undefined : highlightMessageId;
   useEffect(() => {
@@ -1208,21 +1236,12 @@ export function SpaceChat({
     function positionInitialHistory() {
       answered = true;
       // Kept messages opened at their end already; a person who has scrolled since stays there.
-      if (kept.length === 0) listEnd.open(!goToMessageId);
+      if (kept.length === 0) listEnd.open(true);
       if (goToMessageId) {
-        // Scroll to the highlighted message after render
+        // Once the messages are drawn. Until it is found the room stands at its end.
         setTimeout(() => {
-          if (cancelled || !visit.isCurrent()) return;
-          const el = document.querySelector(`[data-message-id="${goToMessageId}"]`);
-          if (el) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setHighlightedId(goToMessageId);
-            // Clear highlight after animation
-            setTimeout(() => {
-              if (!cancelled && visit.isCurrent()) setHighlightedId(null);
-            }, 3000);
-          }
-        }, 200);
+          if (!cancelled && visit.isCurrent()) void goToMessageRef.current(goToMessageId, 'That message is further back. Select “Load earlier messages” to keep looking.');
+        }, 50);
       } else {
         setTimeout(() => {
           if (!cancelled && visit.isCurrent() && listEnd.staying) scrollToBottom();
@@ -1235,6 +1254,7 @@ export function SpaceChat({
     return () => {
       cancelled = true;
       visit.dispose();
+      goingTo.current = null;
       // Only what a read has answered for is worth showing next time.
       if (answered) history.keep(messagesRef.current);
     };
@@ -1294,7 +1314,10 @@ export function SpaceChat({
         // Its space lets the layout close this thread if the room is lost (W2-LIFE-003).
         setThreadMessage({ ...parent, space_id: spaceId });
       },
+      viewer: user?.id,
+      atEnd: listEnd.atEnd,
       scroll: scrollToBottom,
+      missed: (message) => { if (message.user_id !== user?.id && isDrawnChatMessage(message) && !messagesRef.current.some((shown) => shown.id === message.id)) setNewBelow(true); },
       schedule: (callback, delay) => setTimeout(callback, delay),
     });
     // Every live change goes through the same pure reducer that replays it
@@ -1454,7 +1477,7 @@ export function SpaceChat({
       socket.off('message:pinned', onMessagePinned);
       socket.off('message:unpinned', onMessageUnpinned);
     };
-  }, [spaceId, sessionCacheScope, user?.id, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
+  }, [spaceId, sessionCacheScope, user?.id, listEnd, scrollToBottom, trackReplacingRead, setEarlierCursor, noteArrival, takeKept, dropKept, outbox]);
 
   const serializeMentions = (html: string) => html.replace(
     /<span[^>]*data-mention-uuid="([^"]+)"[^>]*data-mention-name="([^"]+)"[^>]*>[^<]*<\/span>/g,
@@ -1974,7 +1997,7 @@ export function SpaceChat({
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
           <span role="status" className="sr-only">{sendsHere.length > 0 ? 'Sending' : ''}</span>
-          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
+          {(showJumpToLatest || newBelow) && <JumpToLatestPill onClick={scrollToBottom} news={newBelow} />}
           </div>
         </div>
 
