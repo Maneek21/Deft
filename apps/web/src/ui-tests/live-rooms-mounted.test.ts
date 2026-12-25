@@ -27,7 +27,7 @@ const ROOT = {
   edited_at: null, created_at: '2026-12-14T10:00:00.000Z', reactions: [], reply_count: 1, latest_reply_at: '2026-12-14T10:05:00.000Z', has_unread_thread_replies: false, file_ids: [],
 };
 
-async function open(t: any, { at = '/chat?space=space-a', data = {} as Record<string, unknown> } = {}) {
+async function open(t: any, { at = '/chat?space=space-a', data = {} as Record<string, unknown>, offline = false } = {}) {
   const session = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1440, height: 900 } });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -41,7 +41,8 @@ async function open(t: any, { at = '/chat?space=space-a', data = {} as Record<st
   await page.evaluate((given: any) => {
     (window as any).__deftTestData = given;
     (window as any).__deftTestUser = { timezone: 'Europe/Paris' };
-  }, { spaces: SPACES, people: PEOPLE, saved: [], ...data });
+    (window as any).__deftOffline = given.offline;
+  }, { offline, spaces: SPACES, people: PEOPLE, saved: [], ...data });
   await page.evaluate(`{ const server = ${SERVER}; const root = ${JSON.stringify(ROOT)};
     window.__deftApiOverride = (method, bare) => {
       const data = window.__deftTestData;
@@ -63,6 +64,8 @@ async function open(t: any, { at = '/chat?space=space-a', data = {} as Record<st
   const row = (name: string) => page.locator('aside .deft-nav-row').filter({ has: page.getByText(name, { exact: true }) });
   return { page, deliver, reads, change, row, composer: page.locator('.deft-composer-editor').first() };
 }
+/** Longer than the reads after a lost connection are spread over. */
+const SPREAD = 3_600;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('a room read in another window loses its number here, with one read for many rooms', async (t) => {
@@ -136,6 +139,45 @@ test('typing in a room is told while it goes on, and ends with a pause, an empty
   assert.deepEqual((await typed())[7], ['typing:stop', { space_id: 'space-a' }]);
 });
 
+for (const [name, text, finish] of [
+  ['a command', '/dnd', (page: any) => page.keyboard.press('Enter')],
+  ['a message for later', 'See you then', async (page: any) => { await page.getByTitle('Schedule send').click(); await page.getByRole('button', { name: 'In 1 hour' }).click(); }],
+] as const) {
+  test(`${name} ends typing too`, async (t) => {
+    const { page, composer } = await open(t);
+    await composer.click();
+    await page.keyboard.type(text);
+    // The menu of commands takes the first Enter.
+    if (text.startsWith('/')) await page.keyboard.type(' ');
+    // Goes on typing, so that no pause ends it.
+    const typing = () => page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:')).at(-1));
+    await page.keyboard.press('Shift');
+    assert.equal(await typing(), 'typing:start');
+    const from = Date.now();
+    await finish(page);
+    await page.waitForFunction(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:')).at(-1) === 'typing:stop');
+    assert.ok(Date.now() - from < 2_000, 'at once, not after a pause');
+  });
+}
+
+test('who types in one room never shows in the next one', async (t) => {
+  const { page, deliver, composer } = await open(t);
+  await composer.waitFor();
+  await deliver('typing:start', { user_id: 'u-1', user_name: 'Person 01', space_id: 'space-a' });
+  await page.getByText('is typing...').waitFor();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.wrong = 0;
+    new MutationObserver(() => {
+      if (document.querySelector('.deft-composer-editor')?.getAttribute('aria-label') === 'Message #design' && document.body.textContent!.includes('is typing...')) w.wrong += 1;
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+    w.__deftRouter.push('/chat?space=space-b');
+  });
+  await page.waitForFunction(() => document.querySelector('.deft-composer-editor')?.getAttribute('aria-label') === 'Message #design');
+  await pause(300);
+  assert.equal(await page.evaluate(() => (window as any).wrong), 0);
+});
+
 test('who is typing shows until they stop, send, or are not heard of any more', async (t) => {
   const { page, deliver, composer } = await open(t);
   await composer.waitFor();
@@ -201,6 +243,51 @@ test('the flag on a message follows Saved, whichever window changed it', async (
   await page.getByRole('button', { name: 'Remove from saved' }).first().waitFor();
 });
 
+test('the open list of saved messages follows, and after a lost connection it and the flags are read again', async (t) => {
+  const item = (id: string, message_content: string) => ({ id: `b-${id}`, message_id: id, space_id: 'space-a', parent_id: null, message_content, message_created_at: '2026-12-14T10:00:00.000Z', author_name: 'Person 00', space_name: 'general', files: [], created_at: '2026-12-14T10:00:00.000Z' });
+  const first = item('root-1', 'Launch is Friday');
+  const second = item('m-9', 'Bring the banners');
+  const { page, deliver, change, composer } = await open(t, { data: { saved: [first] } });
+  await composer.waitFor();
+  await page.getByRole('button', { name: 'More options' }).first().click();
+  await page.getByText('Saved messages').click();
+  const list = page.getByRole('dialog', { name: 'Saved messages' });
+  await list.getByText('Launch is Friday').waitFor();
+  await change({ saved: [second, first] });
+  await deliver('bookmark:changed', { message_id: 'm-9', saved: true });
+  await list.getByText('Bring the banners').waitFor();
+  assert.equal(await list.getByText('Loading').count(), 0);
+  await change({ saved: [second] });
+  await deliver('bookmark:changed', { message_id: 'root-1', saved: false });
+  await list.getByText('Launch is Friday').waitFor({ state: 'detached' });
+  // It cannot be read: what is shown stays.
+  await change({ fail: { '/api/bookmarks': 500 } });
+  await deliver('bookmark:changed', { message_id: 'm-10', saved: true });
+  await pause(200);
+  assert.equal(await list.getByText('Bring the banners').count(), 1);
+  await deliver('disconnect', 'transport close');
+  await change({ fail: {}, saved: [first] });
+  await deliver('connect');
+  await deliver('presence:init', []);
+  await list.getByText('Launch is Friday').waitFor();
+  await list.getByText('Bring the banners').waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await pause(SPREAD);
+  await page.getByText('Launch is Friday').hover();
+  await page.getByRole('button', { name: 'Remove from saved' }).first().waitFor();
+});
+
+test('projects of a page that opened without a connection are there once it is back', async (t) => {
+  const project = { id: 'p1', name: 'Harbor fair', prefix: 'FAIR', color: '#336699', description: null, lead_id: null, task_counter: 0, total_tasks: 0, done_tasks: 0, newest_update: null, can_post_update: true };
+  const { page, deliver, change } = await open(t, { at: '/tasks', offline: true, data: { projects: [project], fail: { '/api/projects': 'network-error', '/api/spaces': 'network-error' } } });
+  await page.getByText('Projects could not load').waitFor();
+  await page.evaluate(() => (window as any).__deftDeliver('connect_error', new Error('websocket error')));
+  await change({ fail: {} });
+  await deliver('connect');
+  await deliver('presence:init', []);
+  await page.getByText('Harbor fair').first().waitFor();
+});
+
 // Which list each page shows: the Tasks page the projects, every page the rooms and the members.
 for (const [at, paths] of [['/tasks', ['/api/spaces', '/api/projects']], ['/chat', ['/api/spaces', '/api/members']]] as const) {
   test(`after a lost connection ${paths.join(' and ')} that could not load are there, each read once`, async (t) => {
@@ -212,6 +299,8 @@ for (const [at, paths] of [['/tasks', ['/api/spaces', '/api/projects']], ['/chat
     await change({ fail: {} });
     const count = () => Promise.all(paths.map((one) => reads(one)));
     const before = await count();
+    // The first of the windows that read at different moments.
+    await page.evaluate(() => { Math.random = () => 0; });
     await deliver('connect');
     await deliver('presence:init', []);
     await (at === '/tasks' ? page.getByText('Harbor fair').first() : row('Person 01')).waitFor();
@@ -224,3 +313,18 @@ for (const [at, paths] of [['/tasks', ['/api/spaces', '/api/projects']], ['/chat
     assert.equal(await reads(paths[1]), again);
   });
 }
+
+test('the browser being online again is no second way to read the people', async (t) => {
+  const { page, deliver, reads, row } = await open(t);
+  await row('Person 01').waitFor();
+  const before = await reads('/api/members');
+  await page.evaluate(() => { Math.random = () => 0; });
+  await deliver('disconnect', 'transport close');
+  await deliver('connect');
+  await deliver('presence:init', []);
+  // Reads this close together are one anyway.
+  await pause(2_300);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await pause(300);
+  assert.equal(await reads('/api/members'), before + 1);
+});

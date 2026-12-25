@@ -155,11 +155,13 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
 
   const results: Array<{ kind: string; ok: boolean; error?: string; code?: string }> = [];
   const notices: Array<{ id: string; org_id: string; user_id: string }> = [];
+  /** What the steps changed on the task, for the open screens. */
+  const changed: string[] = [];
 
   const ran = await db.transaction(async (run) => {
     if (!(await claimRun(run, job))) return false;
     for (const action of actions) {
-      const before = { results: results.length, notices: notices.length };
+      const before = { results: results.length, notices: notices.length, changed: changed.length };
       try {
         await run.transaction(async (tx) => {
           switch (action.kind) {
@@ -173,6 +175,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 user_id: actor_user_id,
                 content,
               });
+              changed.push('comments');
               results.push({ kind: 'add_comment', ok: true });
               break;
             }
@@ -202,13 +205,15 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 .where(and(eq(tasks.id, task.id), eq(tasks.org_id, rule.org_id), writableTaskCondition(),
                   mayGiveWork,
                   or(unrestrictedTaskCondition(), visibleTaskSql(action.user_id))))
-                .returning({ id: tasks.id });
+                // A subquery of RETURNING still reads the row as it was before the update.
+                .returning({ was: sql<string | null>`(SELECT before.assignee_id FROM ${tasks} before WHERE before.id = ${task.id})` });
               if (!assigned) {
                 const { rows: [asked] } = await tx.execute<{ allowed: boolean }>(sql`SELECT ${mayGiveWork} AS allowed`);
                 results.push({ kind: 'assign_to', ok: false,
                   error: asked?.allowed ? 'assignee may not see the task' : 'only the owner of this personal agent can send it work' });
                 break;
               }
+              if (assigned.was !== action.user_id) changed.push('assignee_id');
               results.push({ kind: 'assign_to', ok: true });
               break;
             }
@@ -219,9 +224,10 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 .where(and(eq(labels.id, action.label_id), eq(labels.org_id, rule.org_id)))
                 .limit(1);
               if (!label) { results.push({ kind: 'add_label', ok: false, error: 'label not in org' }); break; }
-              await tx.insert(taskLabels).values({
+              const added = await tx.insert(taskLabels).values({
                 task_id: task.id, label_id: action.label_id,
-              }).onConflictDoNothing();
+              }).onConflictDoNothing().returning({ id: taskLabels.label_id });
+              if (added.length > 0) changed.push('labels');
               results.push({ kind: 'add_label', ok: true });
               break;
             }
@@ -316,6 +322,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
         // What this step had done is undone with it.
         results.length = before.results;
         notices.length = before.notices;
+        changed.length = before.changed;
         const message = err instanceof Error ? err.message : String(err);
         results.push({ kind: action.kind, ok: false, error: message.slice(0, 300), code: 'WORKFLOW_ACTION_FAILED' });
       }
@@ -340,8 +347,8 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
     return true;
   });
   if (!ran) return;
-  if (results.some((step) => step.kind === 'add_comment' && step.ok)) {
-    emitOrgTaskEvent(rule.org_id, 'task:updated', { id: task.id, changed_fields: ['comments'] });
+  if (changed.length > 0) {
+    emitOrgTaskEvent(rule.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: [...new Set(changed)] });
   }
   for (const notice of notices) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
 

@@ -250,13 +250,14 @@ messageRoutes.post('/forward', async (c) => {
 });
 
 /** The threads among `parentIds` with a reply of somebody else this person has not read. */
-async function unreadThreadIds(parentIds: string[], userId: string): Promise<Set<string>> {
+async function unreadThreadIds(parentIds: string[], { id: userId, org_id: orgId }: { id: string; org_id: string }): Promise<Set<string>> {
   if (parentIds.length === 0) return new Set();
   // Compared in SQL: a thread marker can be a reply's exact time (microseconds),
   // which a JS Date would cut to the millisecond.
   const unread = await db.select({ parent_id: messages.parent_id })
     .from(messages)
     .where(and(
+      eq(messages.org_id, orgId),
       inArray(messages.parent_id, parentIds),
       ne(messages.user_id, userId),
       eq(messages.is_deleted, false),
@@ -390,7 +391,7 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // Fetch thread read state for messages with replies
     const msgsWithReplies = messageIds.filter(id => replyStatsMap.has(id) && (replyStatsMap.get(id)?.reply_count ?? 0) > 0);
-    const unreadThreads = await unreadThreadIds(msgsWithReplies, user.id);
+    const unreadThreads = await unreadThreadIds(msgsWithReplies, user);
 
     // Merge reactions, reply stats, and thread unread state
     const messagesWithExtras = (await withAvatars(c, await projectMessagesForViewer(user, result), 'user_id', 'user_avatar')).map((msg) => {
@@ -975,7 +976,7 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
     }
 
     // The dot at the thread follows in each window of this person; never fails the read.
-    const tellThreadRead = () => unreadThreadIds([parentId], user.id).then((unread) => emitToUser(user.org_id, user.id, 'thread:read', {
+    const tellThreadRead = () => unreadThreadIds([parentId], user).then((unread) => emitToUser(user.org_id, user.id, 'thread:read', {
       parent_id: parentId, space_id: parentMsg.space_id, unread: unread.has(parentId),
     }), () => {});
 
@@ -1006,13 +1007,16 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       return c.json({ success: true });
     }
 
+    // The whole thread: never before its newest reply, whose time is the database's, and never back.
+    const newestAt = sql`(SELECT max(${messages.created_at}) FROM ${messages} WHERE ${messages.parent_id} = ${parentId} AND ${messages.org_id} = ${user.org_id})`;
+    const readAt = sql`GREATEST(${sql.param(new Date(), threadReads.last_read_at)}::timestamp, ${newestAt})`;
     await db.insert(threadReads).values({
       user_id: user.id,
       parent_message_id: parentId,
-      last_read_at: new Date(),
+      last_read_at: readAt,
     }).onConflictDoUpdate({
       target: [threadReads.user_id, threadReads.parent_message_id],
-      set: { last_read_at: new Date() },
+      set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${readAt})` },
     });
     await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, parentId });
     await tellThreadRead();

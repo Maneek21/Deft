@@ -15,8 +15,10 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { setupSocket } from '../src/socket.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
-import { messagePost } from '../src/lib/mcp-tools/writes.js';
-import { humanCommentOnTask, humanTaskCreate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { executeTaskUpdate, messagePost } from '../src/lib/mcp-tools/writes.js';
+import { humanCommentOnTask, humanTaskCreate, humanTaskTransition, humanTaskUpdate } from '../src/lib/mcp-tools/human/domains/tasks.js';
+import { closeTasksForMergedPR } from '../src/workers/github-sync.js';
+import { handleWorkflowExecute } from '../src/workers/handlers/workflow-execute.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
 
@@ -203,11 +205,15 @@ test("reading a room is told to the person's own windows only", async () => {
   const read = (name: string) => told(name, 'space:read', (data) => data.space_id === ROOM);
   assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`)).status, 200);
   await waitFor(() => read('phone').length === 1, 'the whole room');
-  assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`, { through: message.id })).status, 200);
+  const next = await post(MIRA, 'The lights are up');
+  assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`, { through: next.id })).status, 200);
   await waitFor(() => read('phone').length === 2, 'read up to a message');
+  // Read again with nothing new: the whole room, up to the same message, and up to an earlier one.
+  for (const body of [undefined, { through: next.id }, { through: message.id }]) assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`, body)).status, 200);
   assert.deepEqual(read('phone')[1], { space_id: ROOM });
   assert.equal((await call(GUEST, 'POST', `/api/spaces/${ROOM}/read`)).status, 403);
   await quiet();
+  assert.equal(read('phone').length, 2, 'nothing new was read');
   for (const name of ['mira', 'guest']) assert.equal(read(name).length, 0, name);
 });
 
@@ -217,8 +223,9 @@ test('a room with a new name is told to the people who can open it', async () =>
   await waitFor(() => told('jonah', 'space:updated').length === 1, 'the new name');
   assert.deepEqual(told('jonah', 'space:updated'), [{ id: ROOM }], 'only the id: the name is read through the list');
   assert.equal((await call(JONAH, 'PATCH', `/api/spaces/${ROOM}`, { name: 'mine' })).status, 403);
+  assert.equal((await call(MIRA, 'PATCH', `/api/spaces/${ROOM}`, { name: 'stage crew' })).status, 200);
   await quiet();
-  assert.equal(told('jonah', 'space:updated').length, 1, 'a refused change says nothing');
+  assert.equal(told('jonah', 'space:updated').length, 1, 'neither a refused change nor the same name again says anything');
   assert.equal(told('guest', 'space:updated').length, 0);
 });
 
@@ -253,19 +260,162 @@ test("saving a message and taking it out of Saved is told to the person's own wi
   assert.equal(saved('mira').length, 0);
 });
 
-test("a thread reply from an agent's older tool arrives whole, with the thread's new count", async () => {
+let made: Promise<string> | undefined;
+/** An agent employee in the room, made once. */
+const agent = () => made ??= (async () => {
   const bot = `live-bot-${stamp}`;
   await q("INSERT INTO users (id, email, name, is_agent, kind) VALUES ($1, $2, 'Scout', true, 'agent')", [bot, `${bot}@test.local`]);
   await q("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)", [ORG, bot]);
   await q('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [ROOM, bot]);
   await q("INSERT INTO agent_employees (id, org_id, user_id, slug, name, role, system_prompt, created_by) VALUES ($1, $2, $1, $1, 'Scout', 'custom', '', $3)", [bot, ORG, MIRA]);
+  return bot;
+})();
+const as = (bot: string) => ({ org_id: ORG, employee_id: bot, employee_slug: bot, trust_level: 'autonomous' }) as any;
+
+test("a thread reply from an agent's older tool arrives whole, with the thread's new count", async () => {
+  const bot = await agent();
   const root = await post(MIRA, 'Is the power on?');
   const answer = await messagePost({ caller_employee_slug: bot, space_id: ROOM, content: 'Yes, all three lines', parent_id: root.id },
-    { org_id: ORG, employee_id: bot, employee_slug: bot, trust_level: 'autonomous' } as any);
+    as(bot));
   const reply = payload(answer);
   await waitFor(() => told('jonah', 'thread:updated', (data) => data.parent_id === root.id).length === 1, 'the count');
   assert.equal(told('jonah', 'thread:updated', (data) => data.parent_id === root.id)[0].reply_count, 1);
   const [arrived, ...more] = told('jonah', 'message:new', (data) => data.id === reply.id);
   assert.equal(more.length, 0);
   assert.deepEqual([arrived.user_name, arrived.user_kind, arrived.content, arrived.reactions, 'user_avatar' in arrived], ['Scout', 'agent', 'Yes, all three lines', [], true]);
+});
+
+/** Every update of the task Jonah heard, once no more is coming. */
+const allUpdates = async (id: string) => {
+  await quiet();
+  return told('jonah', 'task:updated', (data) => data.id === id);
+};
+const update = (id: string, ...changed_fields: string[]) => ({ id, project_id: PROJECT, changed_fields });
+
+test("a task changed or moved on from a person's own app is told once, with what changed", async () => {
+  const task = await newTask('Paint the gate');
+  payload(await humanTaskUpdate({ task_id: task.id, patch: { title: 'Paint both gates', priority: 'p1' } }, app(MIRA)));
+  const [first, ...more] = await allUpdates(task.id);
+  assert.equal(more.length, 0);
+  assert.deepEqual([first.id, first.project_id, [...first.changed_fields].sort()], [task.id, PROJECT, ['priority', 'title']]);
+  payload(await humanTaskTransition({ task_id: task.id, status: 'in_progress' }, app(MIRA)));
+  assert.deepEqual((await allUpdates(task.id)).slice(1), [update(task.id, 'status')]);
+  payload(await humanTaskTransition({ task_id: task.id, status: 'in_progress' }, app(MIRA)));
+  payload(await humanTaskUpdate({ task_id: task.id, patch: { title: 'Paint both gates' } }, app(MIRA)));
+  assert.equal((await allUpdates(task.id)).length, 2, 'the same values again say nothing');
+  assert.equal(updates('guest', task.id, 'status').length, 0);
+});
+
+test('a task an agent changes is told once, also when it changes the status and adds a comment', async () => {
+  const ctx = as(await agent());
+  const task = await newTask('Rent the tent');
+  payload(await executeTaskUpdate({ caller_employee_slug: ctx.employee_slug, task_id: task.id, patch: { priority: 'p0' } }, ctx, { skipReceipt: true }));
+  assert.deepEqual(await allUpdates(task.id), [update(task.id, 'priority')]);
+  payload(await executeTaskUpdate({ caller_employee_slug: ctx.employee_slug, task_id: task.id, patch: { status: 'in_progress', comment: 'They can deliver' } }, ctx, { skipReceipt: true }));
+  assert.deepEqual((await allUpdates(task.id)).slice(1), [update(task.id, 'status', 'comments')]);
+  payload(await executeTaskUpdate({ caller_employee_slug: ctx.employee_slug, task_id: task.id, patch: { description: 'White, ten metres' } }, ctx, { skipReceipt: true }));
+  assert.equal((await allUpdates(task.id)).length, 2, 'the text has its own event');
+  assert.equal(told('jonah', 'task:description_changed', (data) => data.id === task.id).length, 1);
+});
+
+test('what a rule does to a task is told once, and only what changed', async () => {
+  const task = await newTask('Test the speakers');
+  const [label, rule] = [randomUUID(), randomUUID()];
+  await q("INSERT INTO labels (id, org_id, name, color) VALUES ($1, $2, 'sound', '#336699')", [label, ORG]);
+  await q(`INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by)
+    VALUES ($1, $2, 'sound', 'task.status_changed', '{}', 'assign_to', $3, $4)`, [rule, ORG, JSON.stringify({ actions: [{ kind: 'assign_to', user_id: JONAH }, { kind: 'add_label', label_id: label }, { kind: 'add_comment', template: 'Bring the long cable' }] }), MIRA]);
+  const run = () => handleWorkflowExecute({ id: randomUUID(), name: 'workflow-execute', attempts: 0, data: { workflow_id: rule, task_id: task.id, actor_user_id: MIRA, org_id: ORG } } as any);
+  await run();
+  assert.deepEqual(await allUpdates(task.id), [update(task.id, 'assignee_id', 'labels', 'comments')]);
+  await run();
+  assert.deepEqual((await allUpdates(task.id)).slice(1), [update(task.id, 'comments')], 'it was assigned and labelled already');
+});
+
+test('a task closed by a merged pull request is told with its project', async (t) => {
+  const task = await newTask('Fix the ticket page');
+  // A pull request names a task by letters only.
+  const prefix = 'LIVE';
+  await q('UPDATE projects SET prefix = $2 WHERE id = $1', [PROJECT, prefix]);
+  t.after(() => q('UPDATE projects SET prefix = $2 WHERE id = $1', [PROJECT, PREFIX]));
+  await q("UPDATE tasks SET status = 'in_progress' WHERE id = $1", [task.id]);
+  const closed = await closeTasksForMergedPR({ org_id: ORG, pr_number: 7, title: `${prefix}-${task.number} ticket page`, body: null, url: null } as any);
+  assert.deepEqual(closed.closed_task_ids, [task.id]);
+  assert.deepEqual(await allUpdates(task.id), [update(task.id, 'status', 'comments')]);
+});
+
+test('a notice that cannot be made for one new task leaves the others theirs', async () => {
+  const blocked = `Blocked notice ${stamp}`;
+  const name = `live_refuse_${stamp}`;
+  await q(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`);
+  await q(`CREATE TRIGGER ${name} BEFORE INSERT ON notifications FOR EACH ROW WHEN (NEW.body = '${blocked}') EXECUTE FUNCTION ${name}()`);
+  try {
+    const made = payload(await humanTaskCreate({ title: blocked, project_id: PROJECT, assignee_id: JONAH, subtasks: [{ title: 'Sweep the yard', assignee_name: 'jonah' }] }, app(MIRA)));
+    await waitFor(() => told('jonah', 'notification:new', (data) => data.metadata?.task_id === made.subtasks[0].id).length === 1, 'the notice for the second task');
+  } finally {
+    await q(`DROP FUNCTION ${name}() CASCADE`);
+  }
+});
+
+test('a new room is told to the people in it only', async () => {
+  const make = async (body: unknown) => {
+    const made = await call(MIRA, 'POST', '/api/spaces', body);
+    assert.equal(made.status, 201, made.text);
+    return made.json.id as string;
+  };
+  const open = await make({ name: 'lost and found', type: 'public' });
+  const direct = await make({ name: 'dm', type: 'dm', user_ids: [JONAH] });
+  const hears = (name: string, id: string) => told(name, 'space:created', (data) => data.id === id).length;
+  for (const name of ['mira', 'jonah', 'phone']) await waitFor(() => hears(name, direct) === 1, `the direct chat, by ${name}`);
+  await waitFor(() => hears('mira', open) === 1, 'the open room, by who made it');
+  await quiet();
+  assert.deepEqual([hears('jonah', open), hears('guest', open), hears('guest', direct)], [0, 0, 0]);
+
+  // Taken out of the archive by writing to the same person again.
+  await q('UPDATE spaces SET is_archived = true WHERE id = $1', [direct]);
+  const again = await call(MIRA, 'POST', '/api/spaces', { name: 'dm', type: 'dm', user_ids: [JONAH] });
+  assert.deepEqual([again.status, again.json.id], [200, direct]);
+  await waitFor(() => hears('jonah', direct) === 2, 'the direct chat is back');
+  assert.equal((await call(MIRA, 'POST', '/api/spaces', { name: 'dm', type: 'dm', user_ids: [JONAH] })).status, 200);
+  await quiet();
+  assert.equal(hears('jonah', direct), 2, 'it was there already');
+});
+
+test('a thread that was read stays read: its time covers the newest answer and never goes back', async () => {
+  const root = await post(MIRA, 'Where do we park?');
+  const reply = await post(MIRA, 'Behind the hall', root.id);
+  // The database's clock can be a little ahead of this server's.
+  await q("UPDATE messages SET created_at = created_at + interval '1 hour' WHERE id = $1", [reply.id]);
+  const read = () => call(JONAH, 'POST', `/api/messages/${root.id}/thread-read`);
+  const heardLast = () => told('phone', 'thread:read', (data) => data.parent_id === root.id).at(-1)?.unread;
+  assert.equal((await read()).status, 200);
+  await waitFor(() => heardLast() !== undefined, 'the thread');
+  assert.equal(heardLast(), false);
+  const at = async () => (await q('SELECT last_read_at::text AS at FROM thread_reads WHERE parent_message_id = $1 AND user_id = $2', [root.id, JONAH])).rows[0].at;
+  await q("UPDATE thread_reads SET last_read_at = last_read_at + interval '1 hour' WHERE parent_message_id = $1 AND user_id = $2", [root.id, JONAH]);
+  const before = await at();
+  assert.equal((await read()).status, 200);
+  assert.equal(await at(), before);
+});
+
+test('only answers of this workspace count at a thread', async () => {
+  const root = await post(MIRA, 'Is the hall booked?');
+  const other = `${ORG}-other`;
+  await q('INSERT INTO orgs (id, name, slug) VALUES ($1, $1, $1)', [other]);
+  const strayId = randomUUID();
+  await q("INSERT INTO messages (id, org_id, space_id, user_id, content, parent_id) VALUES ($1, $2, $3, $4, 'stray', $5)", [strayId, other, ROOM, MIRA, root.id]);
+  try {
+    const bot = await agent();
+    payload(await messagePost({ caller_employee_slug: bot, space_id: ROOM, content: 'Yes', parent_id: root.id }, as(bot)));
+    await waitFor(() => told('jonah', 'thread:updated', (data) => data.parent_id === root.id).length === 1, 'the count');
+    assert.equal(told('jonah', 'thread:updated', (data) => data.parent_id === root.id)[0].reply_count, 1);
+    await q('DELETE FROM messages WHERE parent_id = $1 AND org_id = $2', [root.id, ORG]);
+    assert.equal((await call(JONAH, 'POST', `/api/messages/${root.id}/thread-read`)).status, 200);
+    await q("UPDATE messages SET created_at = created_at + interval '1 hour' WHERE id = $1", [strayId]);
+    assert.equal((await call(JONAH, 'POST', `/api/messages/${root.id}/thread-read`)).status, 200);
+    await waitFor(() => told('phone', 'thread:read', (data) => data.parent_id === root.id).length === 2, 'the thread');
+    assert.equal(told('phone', 'thread:read', (data) => data.parent_id === root.id)[1].unread, false);
+  } finally {
+    await q('DELETE FROM messages WHERE id = $1', [strayId]);
+    await q('DELETE FROM orgs WHERE id = $1', [other]);
+  }
 });

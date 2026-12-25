@@ -2044,7 +2044,7 @@ export function SpaceChat({
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={(...message) => { typing.stop(); return handleRichSend(...message); }}
-          onScheduleSend={handleScheduleSend}
+          onScheduleSend={(...message) => { typing.stop(); return handleScheduleSend(...message); }}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}
           onRemovePendingFile={(id) => outbox.change(({ files }) => ({ files: files.filter((file) => file.id !== id) }))}
@@ -2067,6 +2067,7 @@ export function SpaceChat({
           broadcasts={broadcasts}
           mentionReach={{ kind: 'space', id: spaceId, label: isDm ? null : spaceName }}
           onSlashCommand={async (command, args) => {
+            typing.stop();
             switch (command) {
               case 'task': {
                 const request = ++taskRequest.current;

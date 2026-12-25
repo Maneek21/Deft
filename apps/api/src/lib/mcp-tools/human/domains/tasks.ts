@@ -354,16 +354,21 @@ async function announceNewTasks(created: CreatedTaskSummary[], prefix: string | 
     const [creator] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
     for (const task of assigned) {
       const key = `${prefix}-${task.number}`;
-      const notification = await createNotificationIfAllowed({
-        org_id: ctx.org_id,
-        user_id: task.assignee_id!,
-        type: 'task_assigned',
-        title: `${await noticeSenderName(ctx.org_id, { id: ctx.user_id, name: creator?.name }, task.assignee_id!)} assigned you ${key}`,
-        body: task.title,
-        link: `/tasks?task=${key}`,
-        metadata: { task_id: task.id },
-      }, { channel: 'tasks' });
-      if (notification) await emitVisibleNotification(notification);
+      try {
+        const notification = await createNotificationIfAllowed({
+          org_id: ctx.org_id,
+          user_id: task.assignee_id!,
+          type: 'task_assigned',
+          title: `${await noticeSenderName(ctx.org_id, { id: ctx.user_id, name: creator?.name }, task.assignee_id!)} assigned you ${key}`,
+          body: task.title,
+          link: `/tasks?task=${key}`,
+          metadata: { task_id: task.id },
+        }, { channel: 'tasks' });
+        if (notification) await emitVisibleNotification(notification);
+      } catch {
+        // The people of the other tasks are still told.
+        console.error('[human task_create] Failed to tell an assignee of a new task:');
+      }
     }
   } catch {
     console.error('[human task_create] Failed to announce the new tasks:');
@@ -651,6 +656,12 @@ export async function humanTaskUpdate(args: { task_id?: string; patch?: Record<s
         : (await activityInsert, []);
       statusActivityId = insertedRows.find((row) => row?.action === 'status_changed')?.id ?? null;
     }
+    // One event for the whole change; a new text has its own, below.
+    const changedFields = activityEntries.map(({ field }) => field).filter((field) => field !== 'description');
+    if (changedFields.length > 0) {
+      const { emitOrgTaskEvent } = await import('../../../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: changedFields });
+    }
     if (statusChanged && committedNextStatus) {
       await spawnNextRecurringTaskIfNeeded({
         task,
@@ -778,6 +789,8 @@ export async function humanTaskTransition(args: { task_id?: string; status?: str
       ? await (transitionActivityInsert as { returning: (cols: unknown) => Promise<Array<{ id?: string }>> }).returning({ id: taskActivity.id })
       : (await transitionActivityInsert, []);
     const transitionActivityId = insertedTransitionActivity[0]?.id ?? null;
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: ['status'] });
     await spawnNextRecurringTaskIfNeeded({
       task,
       nextStatus: status,

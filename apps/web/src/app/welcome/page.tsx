@@ -8,6 +8,8 @@ import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { Logo } from '@/components/brand/logo';
 import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
 import { PersonAvatar } from '@/components/person-avatar';
+import { TimeZonePicker } from '@/components/time-zone-picker';
+import { browserZone } from '@/lib/time-zones';
 import { MessageSquare, ListChecks, Users, ArrowRight, Check } from 'lucide-react';
 
 type StepKey = 'welcome' | 'profile' | 'tour' | 'agent' | 'first_message';
@@ -21,6 +23,7 @@ export default function WelcomePage() {
   const [name, setName] = useState(user?.name ?? '');
   const [timezone, setTimezone] = useState((user as { timezone?: string | null } | null)?.timezone ?? '');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [firstMessage, setFirstMessage] = useState('Hi team — happy to be here!');
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
@@ -60,8 +63,13 @@ export default function WelcomePage() {
 
   const saveProfile = async () => {
     setSavingProfile(true);
-    const detected = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    await api.patch('/api/auth/me', { name, timezone: detected }).catch(() => {});
+    setError(null);
+    const saved = await api.patch('/api/auth/me', { name, timezone: timezone || browserZone() }).catch(() => null);
+    if (!saved?.ok) {
+      setSavingProfile(false);
+      setError(`Your name and time zone were not saved. ${saved?.status === 400 ? 'Check them and try again' : 'Try again'}, or continue without saving.`);
+      return;
+    }
     await api.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
     await refreshUser().catch(() => {});
     setSavingProfile(false);
@@ -167,17 +175,20 @@ export default function WelcomePage() {
 
             <div className="flex flex-col gap-1.5">
               <label htmlFor="welcome-timezone" className="deft-label">Time zone</label>
-              <input id="welcome-timezone" type="text"
-                value={timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || ''}
-                onChange={(e) => setTimezone(e.target.value)}
-                placeholder="America/Los_Angeles"
-                className="deft-input" />
-              <p className="text-[12px] text-[var(--on-surface-variant)]">
+              <TimeZonePicker id="welcome-timezone" value={timezone || browserZone()} onChange={setTimezone}
+                disabled={savingProfile} describedBy="welcome-timezone-note" />
+              <p id="welcome-timezone-note" className="text-[12px] text-[var(--on-surface-variant)]">
                 We auto-detect this from your browser. Leave it as-is unless it's wrong.
               </p>
             </div>
+            {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
             <StepActions skip={skip}>
+              {error && (
+                <button onClick={advance} disabled={savingProfile} className="deft-btn deft-btn-secondary ml-auto">
+                  Continue without saving
+                </button>
+              )}
               <button onClick={saveProfile} disabled={savingProfile} aria-busy={savingProfile}
                 className="deft-btn deft-btn-primary ml-auto">
                 {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}

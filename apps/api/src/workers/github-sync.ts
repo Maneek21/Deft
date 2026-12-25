@@ -111,6 +111,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
         number: tasks.number,
         status: tasks.status,
         prefix: projects.prefix,
+        project_id: tasks.project_id,
         created_by: tasks.created_by,
         metadata: tasks.metadata,
         recurrence: tasks.recurrence,
@@ -169,7 +170,7 @@ export async function closeTasksForMergedPR(input: MergedPRInput): Promise<Merge
       if (!closed) continue;
 
       result.closed_task_ids.push(task.id);
-      emitOrgTaskEvent(input.org_id, 'task:updated', { id: task.id, changed_fields: ['status', 'comments'] });
+      emitOrgTaskEvent(input.org_id, 'task:updated', { id: task.id, project_id: task.project_id, changed_fields: ['status', 'comments'] });
       try {
         // The account above only signs the change. GitHub does not say who in the
         // workspace merged it, so it counts for the person whose connection it is.

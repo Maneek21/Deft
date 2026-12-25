@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
-import { useAuth } from '@/lib/auth-context';
+import { signedInUserId, useAuth } from '@/lib/auth-context';
 import { useOwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
@@ -20,6 +20,7 @@ import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
+import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
@@ -126,8 +127,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Whether unreadCounts holds the server's answer yet: an empty map before that is not "nothing unread" (Home, Q18).
   const [unreadCountsLoaded, setUnreadCountsLoaded] = useState(false);
   const [mentionCounts, setMentionCounts] = useState<Map<string, number>>(new Map());
+  // After a lost connection they are read again below (onConnectionReturn), the one way.
   const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
-    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
+    useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnReconnect: false });
   const orgMembers = members ?? [];
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -139,14 +141,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Read by the realtime handlers below without re-subscribing on every change.
   const spacesRef = useRef<Space[]>([]);
   spacesRef.current = spaces;
-  const liveUnread = useLiveUnread({
-    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
-  });
   const activeSpaceIdRef = useRef<string | null>(null);
   activeSpaceIdRef.current = activeSpaceId;
   const pathnameRef = useRef(pathname);
   // Written when the page change is on screen: React can render the next page long before it shows it.
   useLayoutEffect(() => { pathnameRef.current = pathname; }, [pathname]);
+  // Seen only when the address and the page on screen both say chat: on a browser Back the address goes first. A message
+  // counted in between is cleared when its room opens.
+  const roomOnScreen = useCallback((spaceId: string) => spaceId === activeSpaceIdRef.current
+    && window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat'), []);
+  const liveUnread = useLiveUnread({
+    onScreen: roomOnScreen,
+    spaces: spacesRef, versions: unreadMutationVersions, unread: unreadCounts, mentions: mentionCounts, setUnread: setUnreadCounts, setMentions: setMentionCounts,
+  });
   // A new screen fades in with a small rise (motion 170): another place, or another channel; never on a re-render. The
   // chat page announces the channel it shows (its URL first), so a channel plays once, when its own messages are there.
   const screenRef = useRef<HTMLDivElement>(null);
@@ -210,7 +217,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!loading && !user) {
       // Mid-setup (a recovery-code sign-in, or an owner or admin who must
       // enrol): back to setup. A dead token there offers sign-in.
-      router.push(signedOutDestination());
+      const destination = signedOutDestination();
+      // An unfinished setup already knows where it ends.
+      if (destination === '/login') rememberLinkAddress(signedInUserId());
+      router.push(destination);
     }
   }, [user, loading, router]);
 
@@ -385,11 +395,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (data.parent_id) return; // thread replies don't count as unread for the space
       // Sent before its notifications (api routes/messages.ts), so the pop-up for it can tell it is on screen.
       rememberRecent(topLevelMessageIds.current, data.id);
-      // Seen only when the address and the page on screen both say chat: on a browser Back the address goes first. A message
-      // counted in between is cleared when its room opens.
-      const inChat = window.location.pathname.startsWith('/chat') && pathnameRef.current.startsWith('/chat');
-
-      liveUnread.arrived(data, data.space_id === activeSpaceIdRef.current && inChat);
+      liveUnread.arrived(data, roomOnScreen(data.space_id));
     };
 
     socket.on('presence:init', handlePresenceInit);
@@ -468,7 +474,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, shownReceipts]);
+  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, roomOnScreen, shownReceipts]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone
@@ -514,15 +520,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, markSpaceRead]);
 
-  // The connection is back after a loss. The rooms are read again by liveUnread; the members here unless a read since
-  // then has them, and the projects by whoever shows them.
-  const membersReadAt = useRef(0);
-  useEffect(() => { if (members && !membersError && !loadingMembers) membersReadAt.current = Date.now(); }, [members, membersError, loadingMembers]);
+  // The connection is back after a loss. The rooms are read again by liveUnread; the members here, and the
+  // projects by whoever shows them.
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
-    return onConnectionReturn(getSocket(token), (lostAt) => {
-      if (membersReadAt.current < lostAt) void refreshOrgMembers().catch(() => undefined);
+    return onConnectionReturn(getSocket(token), () => {
+      void refreshOrgMembers().catch(() => undefined);
       announceProjectsAgain();
     });
   }, [user?.id, refreshOrgMembers]);
