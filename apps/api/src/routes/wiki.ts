@@ -1527,6 +1527,9 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
+    if (!(versionNum >= 1 && versionNum <= 2_147_483_647)) {
+      return c.json({ error: 'Version not found', code: 'NOT_FOUND' }, 404);
+    }
 
     const [version] = await db.select()
       .from(wikiPageVersions)

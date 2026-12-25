@@ -29,6 +29,7 @@ import type { DeftyAudience } from '../defty-audience.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import { combineAudiences, roomAudienceForSpaces } from './cited-message.js';
 import { loadPersonalAgent, PERSONAL_TOOL_REFUSAL, personalToolAllowed, type PersonalAgent } from './personal-access.js';
+import { requestSpaceSql } from './request-space.js';
 import type { RoomReads, ToolContext } from './types.js';
 
 /** What a refused lookup answers while others read the request being worked on. */
@@ -172,8 +173,7 @@ const requestColumns = {
   // A decision on what a comment asked for names the comment alone, so its document is looked up.
   document_id: sql<string | null>`CASE WHEN ${agentChannelEvents.source_kind} = 'document_comment' THEN coalesce(nullif(btrim(${agentChannelEvents.payload}->>'document_id'), ''), (
     SELECT comment.document_id FROM document_comments comment WHERE comment.id = ${agentChannelEvents.source_id} AND comment.org_id = ${agentChannelEvents.org_id}), '') END`,
-  // A blank column never hides the room the payload names.
-  space_id: sql<string | null>`coalesce(nullif(btrim(${agentChannelEvents.space_id}), ''), nullif(btrim(${agentChannelEvents.payload}->>'space_id'), ''))`,
+  space_id: requestSpaceSql,
   task_id: sql<string | null>`coalesce(CASE WHEN ${agentChannelEvents.source_kind} = 'task' THEN ${agentChannelEvents.source_id} END, nullif(btrim(${agentChannelEvents.payload}->>'task_id'), ''))`,
 };
 
