@@ -21,7 +21,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.171.4** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.171.5** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
