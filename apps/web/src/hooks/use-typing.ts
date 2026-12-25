@@ -9,7 +9,7 @@ const roomSocket = () => {
 
 /**
  * Says in the room that this person types. `onInput` goes on an element around the message box: only text written by
- * hand counts, not a draft that is put back. `stop` when the message is sent.
+ * hand counts, not a draft that is put back. `stop` when the message is sent, now or later, or a command is run.
  */
 export function useTypingSignal(spaceId: string) {
   const signal = useMemo(() => createTypingSignal((event) => {
@@ -27,12 +27,20 @@ export function useTypingSignal(spaceId: string) {
   return { onInput, stop: signal.stop };
 }
 
+const NOBODY: ReadonlyMap<string, string> = new Map();
+
 /** The names of the others who type in the room now. */
 export function useTypingNames(spaceId: string, userId: string | undefined): string[] {
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  // With the room they type in: the next one never shows them, not even before this listens there.
+  const [typing, setTyping] = useState<{ room: string; names: ReadonlyMap<string, string> }>({ room: spaceId, names: NOBODY });
   useEffect(() => {
     const socket = roomSocket();
     if (!socket) return;
+    const setNames = (change: (now: ReadonlyMap<string, string>) => ReadonlyMap<string, string>) => setTyping((last) => {
+      const now = last.room === spaceId ? last.names : NOBODY;
+      const names = change(now);
+      return names === now ? last : { room: spaceId, names };
+    });
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const gone = (id: string) => {
       clearTimeout(timers.get(id));
@@ -61,5 +69,5 @@ export function useTypingNames(spaceId: string, userId: string | undefined): str
       onLost();
     };
   }, [spaceId, userId]);
-  return [...names.values()];
+  return typing.room === spaceId ? [...typing.names.values()] : [];
 }
