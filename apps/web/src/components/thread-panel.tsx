@@ -393,7 +393,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const toast = useToast();
   const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
   // What a reply's menu opens: the same edit box, question, forms and requests as a message in the room.
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, (id) => setDeleteConfirmId(id));
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId, messageId);
   const [reminderMenuId, setReminderMenuId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -1034,7 +1034,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
               This message was deleted
             </p>
           ) : editing ? (
-            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id).then((saved) => { if (saved) endEdit(msg.id); }); }}
+            <EditBox content={editContent} onChange={setEditContent} onSave={() => { void saveEdit(msg.id, hasFiles).then((saved) => { if (saved) endEdit(msg.id); }); }}
               onCancel={() => endEdit(msg.id)} error={editError} />
           ) : (
             <>

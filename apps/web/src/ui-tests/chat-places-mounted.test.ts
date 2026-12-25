@@ -356,6 +356,23 @@ test('the card saved with a link is there when the room is opened, for links the
   assert.equal(await page.getByText('No link').count(), 0);
 });
 
+test('a message emptied in its edit box is not saved: it can be deleted instead', async (t) => {
+  const page = await open(t, { mine: true });
+  await menu(page, 'a159', 'Edit');
+  const box = page.getByLabel('Edit message');
+  await box.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Delete');
+  await page.getByRole('button', { name: 'Save message' }).click();
+  const question = page.getByRole('dialog', { name: 'Delete message' });
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await box.count(), 1, 'the box is still there');
+  assert.equal(await page.evaluate(() => (window as any).__asked.some((one: string) => one.startsWith('PATCH /api/messages'))), false);
+  await page.getByRole('button', { name: 'Save message' }).click();
+  await question.getByRole('button', { name: 'Delete' }).click();
+  await row(page, 'a159').getByText('This message was deleted').waitFor();
+});
+
 test('forwarding a message with files says that they stay', async (t) => {
   const page = await open(t, { pictures: [159] });
   await menu(page, 'a159', 'Forward');

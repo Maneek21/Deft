@@ -98,6 +98,25 @@ test('opening a room answers how far it was read before', options, async () => {
   assert.equal('read_before' in outside.body, false);
 });
 
+test('a message is not edited to nothing, unless files are left in it', options, async () => {
+  const { member, member2 } = fx.people;
+  const id = await say('<p>Ship on Friday</p>');
+  for (const nothing of ['<p></p>', '<p> </p><p><br></p>', '<p>&nbsp;\u200b</p>', '   ']) {
+    const refused = await ask(member, 'PATCH', `/api/messages/${id}`, { content: nothing });
+    assert.deepEqual([refused.status, refused.body.code], [400, 'EMPTY_MESSAGE'], JSON.stringify(nothing));
+  }
+  const { rows: [kept] } = await fx.client.query('SELECT content, edited_at, (SELECT count(*)::int FROM message_versions WHERE message_id = $1) AS versions FROM messages WHERE id = $1', [id]);
+  assert.deepEqual(kept, { content: '<p>Ship on Friday</p>', edited_at: null, versions: 0 });
+  // Whose message it is comes first.
+  assert.equal((await ask(member2, 'PATCH', `/api/messages/${id}`, { content: '<p></p>' })).status, 403);
+  assert.equal((await ask(member, 'PATCH', `/api/messages/${id}`, { content: '<p>Ship on Monday</p>' })).status, 200);
+
+  const file = randomUUID();
+  await fx.client.query(`INSERT INTO files(id,org_id,uploaded_by,filename,mime_type,size_bytes,storage_key,message_id) VALUES($1,$2,$3,'plan.txt','text/plain',4,$1,$4)`, [file, fx.orgId, member, id]);
+  await fx.client.query('INSERT INTO message_attachments(org_id,message_id,file_id,position) VALUES($1,$2,$3,0)', [fx.orgId, id, file]);
+  assert.equal((await ask(member, 'PATCH', `/api/messages/${id}`, { content: '<p></p>' })).status, 200);
+});
+
 test('a file keeps its own name for people; on disk it has a plain one', options, async () => {
   const upload = (name: string, type = 'text/plain', text = 'words') => {
     const form = new FormData();

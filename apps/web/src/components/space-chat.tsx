@@ -689,7 +689,7 @@ export function SpaceChat({
   const toast = useToast();
   const say = useCallback((message: string) => toast({ message }), [toast]);
   const sayFailed = useCallback((message: string) => toast({ message, tone: 'error' }), [toast]);
-  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed);
+  const { editingId, setEditingId, editContent, setEditContent, editError, saveEdit } = useMessageEdit(sayFailed, setDeleteConfirmId);
   const { savedMessageIds, toggleBookmark, setMessageReminder, copyMessageLink } = useMessageActions(spaceId);
   const [capturingDiscussion, setCapturingDiscussion] = useState(false);
   const [continuingApprovalId, setContinuingApprovalId] = useState<string | null>(null);
@@ -1621,7 +1621,8 @@ export function SpaceChat({
   }, [messages, outbox, user?.id]);
 
   const handleEdit = async (id: string) => {
-    if (await saveEdit(id)) setMoreMenuId(null);
+    const edited = messagesRef.current.find((message) => message.id === id);
+    if (await saveEdit(id, !!edited && messageHasAttachments(edited))) setMoreMenuId(null);
   };
 
   // Messages the server has said are deleted. A delete whose answer was lost on

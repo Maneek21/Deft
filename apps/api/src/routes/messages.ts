@@ -15,6 +15,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { extractNativeMentions, isMessageTooLong, MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
+import { isBlankHtml } from '@deft/shared/rich-text';
 import { nativeMentionRecipients, nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership, unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
@@ -715,6 +716,10 @@ messageRoutes.patch('/:id', async (c) => {
   }
   if (existing.user_id !== user.id) {
     return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
+  }
+  // With nothing left to show it would be an empty line. Its words may go from a message that has files.
+  if (isBlankHtml(content) && !(await getMessageAttachments([messageId], user.org_id)).get(messageId)?.length) {
+    return c.json({ error: 'A message can’t be empty. Delete it instead.', code: 'EMPTY_MESSAGE' }, 400);
   }
 
   // Save previous version before editing
