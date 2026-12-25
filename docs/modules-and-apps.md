@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.170.
+For Deft v0.3.0-preview.171.4.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
@@ -20,7 +20,7 @@ Follow [Build your first app](tutorials/first-module.md) for the whole path, fro
 
 An app holds data and views. It can't run code of its own, add custom screens or buttons, send email, run on a schedule, or connect to outside services.
 
-An update keeps every record. Deft refuses an update that would break a record that already exists, and names the records that stand in the way. The app's id and slug can't change.
+An update keeps every record. Deft refuses an update that would break a record that already exists, and names the first records that stand in the way. For a field that links records it names the field only. The app's id and slug can't change.
 
 An installed app can be turned off, which hides it and keeps its records, but not deleted. Its id and slug stay taken. Names that belong to apps that ship with Deft, such as `contacts` or any id starting `com.deft.` or `io.deft.`, can't be used, and an App package can't carry an app that ships with Deft.
 
@@ -29,7 +29,7 @@ An installed app can be turned off, which hides it and keeps its records, but no
 App packages are for Deft's own Email, a self-hosted developer preview (hosted Deft doesn't include Email at launch), and we don't recommend building your own yet:
 
 - A basic App package you build yourself (App Protocol 0, records and views only) can be staged and turned on, but **it can't be upgraded yet**: Deft refuses another version of it, and it can't be uninstalled. Changing it means starting a new App with a new id. Connected packages have a separate, reviewed upgrade flow for operators.
-- Apps are off by default on a self-hosted install, and developer pairing is off on hosted workspaces. Hosted Deft has no Email: new hosted workspaces get no Email helper.
+- App packages are off by default on a self-hosted install, and developer pairing is off on hosted workspaces. Apps made from an app file need neither setting. Hosted Deft has no Email: new hosted workspaces get no Email helper.
 - Asking for a permission is a request for review, not a grant. A connected package is staged first; an owner or admin reviews it, binds an eligible provider, and activates it.
 
 For the self-hosted Email developer preview, use the [Email reference implementation](https://github.com/Maneek21/deft-email) and the versions in the `compatibility.json` attached to the Email release you install. Check the required Deft version before installation. The Apps browser profile alone does not establish compatibility with a particular Email release. The [App author guide](connected-app-author-guide.md) and [App Run operations guide](app-run-operations.md) cover packages and their runtime for operators.

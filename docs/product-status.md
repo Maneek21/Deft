@@ -12,7 +12,7 @@ notes before upgrading, and keep a tested backup of your workspace.
 - Mention `@claude` or `@codex` in Deft, then ask another question in the same thread without repeating the handle. A workspace owner or admin sets up the [agent](agent-bridge.md). New agents start **Private**.
 - **Settings → Personal AI connections** helps you use Deft from your own AI app. Its recipes give the app the full list of tools. An app that needs a shorter list can use the same address with `?profile=core` or `?profile=work` instead of `?profile=full`. Grant `approve:actions` to decide proposals from the app. Deft offers no approval tools to guests' AI apps.
 - The person who asked decides on a proposal. An owner or admin steps in if that person cannot decide or nobody asked. Guests can see their own proposals but cannot decide them.
-- Guests see company Knowledge only from their own rooms. They can add tasks only to projects they lead. They cannot change project details.
+- Guests see company Knowledge only from their own rooms. They can add tasks only to projects they lead or that link to their rooms. They cannot change project details.
 - **Settings → Appearance** offers eleven accent colours and a custom colour. Buttons and text adjust for Light and Dark.
 - If the editor can't preserve the formatting of an imported task description, Deft keeps the original and shows a read-only preview without loading images from other sites.
 - People can edit the same task description together. Simultaneous changes to the order of blocks in a very long description can still leave duplicates.
@@ -21,7 +21,7 @@ See the [known limits](current-limitations.md#ai-and-agents) and [upgrade instru
 
 ## Choose a version
 
-**v0.3.0-preview.171.3** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
+**v0.3.0-preview.171.4** is a **core** release with the Apps-enabled browser profile and Author Kit `0.1.0-alpha.43`. The API switches for Apps stay off by default. The standalone Email App and its Runtime ship separately. Check the `compatibility.json` attached to your Email release for its required Host version. See [App release boundaries](app-release-boundaries.md).
 
 Use the files and image from the same [published release](https://github.com/Maneek21/Deft/releases). The [changelog](../CHANGELOG.md) lists changes by version.
 
@@ -59,9 +59,11 @@ policies and produce attributable receipts. Ordinary workspace edits retain the
 history provided by that feature. Personal MCP access acts with the permissions
 of the person who authorized it.
 
-Defty's chat writes wait for approval at every trust level, with one exception: an edit to an existing document goes straight in when the workspace trust level is Standard or Autonomous, the person who asked can edit the document, their setting or request says to apply it directly, and the drive doesn't require suggestions. Otherwise it arrives as a suggestion that only that person reviews. The workspace trust level governs only Defty's approved plans, background work and this exception. Document text from these tools is shown only to people who can open the document.
+When you ask Defty for something in chat, tasks, messages and other changes wait for your approval at every trust level. Some work runs without asking: the daily standup in the default channel, notes Defty remembers for you, and Knowledge pages made from decisions and facts in public channels and in private channels Defty was added to.
 
-An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops the agent after repeated errors, it can read but cannot make changes until an owner or admin restarts it. Other writes follow the agent's trust level.
+An edit to an existing document can go straight in when the workspace trust level is Standard or Autonomous, the person who asked can edit the document and the drive accepts direct edits. Unless your request or your choice in **Settings → Documents** says otherwise, that happens while nobody else has the document open; otherwise it arrives as a suggestion that only you review. Defty always suggests in a document that guests can open. The workspace trust level governs Defty's background work and is the upper limit for every direct document edit, also by agent employees and by your own AI app. Before Defty uses a document in a shared channel, it checks that everyone who reads the channel at that moment can open it. People who join later, and other people's agents in a public channel, can still read the answer.
+
+An agent employee can normally post, reply and send direct messages without approval. Room membership, visibility, limits on repeated replies and the daily action cap still apply. If Deft stops an agent on a schedule because it keeps repeating the same task or message, it can read but cannot make changes until an owner or admin restarts it. Some edits to Knowledge pages of spaces it can open also go through without approval. Other writes follow the agent's trust level.
 
 Tool inputs and results and proposed parameters on a Defty message are delivered only to the person who asked and to owners and admins. No trust level auto-runs a call classed as destructive, and each step of a Defty plan carries a destructive flag and needs its own approval when destructive. The action lists, receipts, dashboard activity and inbox show a Defty action only to its requester and to owners and admins. Employee activity text, diagnostics and plan step text are limited to the people who may read them; other members see the status without the text.
 
