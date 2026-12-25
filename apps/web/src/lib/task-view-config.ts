@@ -52,6 +52,9 @@ export const TASK_TABLE_COLUMNS = [
   { id: 'updated_at', label: 'Updated', width: '110px' },
 ] as const;
 
+/** Always shown, whatever a saved view says. */
+const REQUIRED_COLUMNS: ReadonlySet<string> = new Set(TASK_TABLE_COLUMNS.filter((column) => 'required' in column).map((column) => column.id));
+
 export type TaskTableColumnId = (typeof TASK_TABLE_COLUMNS)[number]['id'];
 
 export function taskTableColumnConfig(config: TaskViewConfigV1, id: TaskTableColumnId) {
@@ -224,7 +227,7 @@ export function normalizeTaskViewConfig(value: unknown): TaskViewConfigV1 {
           : undefined;
         return [{
           id: item.id,
-          visible: item.visible !== false,
+          visible: item.visible !== false || REQUIRED_COLUMNS.has(item.id),
           position: typeof item.position === 'number' ? item.position : index,
           ...(width === undefined ? {} : { width }),
           ...(typeof item.frozen === 'boolean' ? { frozen: item.frozen } : {}),

@@ -3856,3 +3856,35 @@ test('fast typing in the search of a filter keeps every letter', async (t) => {
   }
   assert.deepEqual(errors, []);
 });
+
+test('the first click on a title does not edit it once the person went on to something else', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  const title = page.getByRole('button', { name: 'Saddle stitch and trim', exact: true });
+  const field = page.getByLabel('Title for FEST-4');
+  for (const goOn of [
+    () => page.getByRole('button', { name: /^Priority/ }).first().click(),
+    () => page.getByLabel('Priority for Print run on Press 2').focus(),
+    () => page.keyboard.press('c'),
+  ]) {
+    await title.click();
+    await goOn();
+    await page.waitForTimeout(450);
+    assert.equal(await field.count(), 0);
+    await page.keyboard.press('Escape');
+  }
+  await title.click();
+  await field.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a saved view that hides the number or the title shows the table with both', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', answers: { 'GET /api/tasks/saved-views': [{ id: 'v1', name: 'Lean', user_id: 'u-priya', is_shared: false,
+    config: { version: 1, view: 'table', filters: {}, projectId: 'p1', columns: ['number', 'title', 'labels'].map((id, position) => ({ id, visible: false, position })) } }] } });
+  await page.getByRole('columnheader', { name: 'Labels' }).waitFor();
+  await page.getByRole('button', { name: /^Views/ }).click();
+  await page.getByRole('button', { name: 'Lean', exact: true }).click();
+  await page.getByRole('columnheader', { name: 'Labels' }).waitFor({ state: 'detached' });
+  for (const name of ['ID', 'Title']) assert.equal(await page.getByRole('columnheader', { name, exact: true }).count(), 1, name);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
