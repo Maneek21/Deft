@@ -1164,7 +1164,7 @@ describe('repeat task assignment vs job retry', () => {
 
     // 4. Dispatching writers (personal MCP, bulk update, native assign_task):
     //    When a concurrent human assigns AGENT_USER_ID between read and lock,
-    //    the writer locks the live row with FOR UPDATE, sees the same owner,
+    //    the writer locks the live row, sees the same owner,
     //    skips revision update and skips dispatch — preserving the original job!
     const humanUpdateCode = humanTaskToolSource(sourceFor, 'humanTaskUpdate');
     const bulkCode = `${sourceFor('lib/task-bulk-update.ts', 'function parseDate')}\n${sourceFor('lib/task-bulk-update.ts', 'export async function bulkUpdateTasks')}`;
@@ -1192,7 +1192,7 @@ describe('repeat task assignment vs job retry', () => {
       };
       let overlapRan = false;
       let secondDispatchCalled = false;
-      let forUpdateLockCalls = 0;
+      let rowLockCalls = 0;
 
       const triggerHumanAssign = async () => {
         if (overlapRan) return;
@@ -1230,7 +1230,7 @@ describe('repeat task assignment vs job retry', () => {
             limit: async () => rows(),
             orderBy: () => q,
             for: async (mode: string) => {
-              if (mode === 'update') forUpdateLockCalls += 1;
+              if (mode === (dispatchPath === 'personal_mcp' ? 'no key update' : 'update')) rowLockCalls += 1;
               return rows();
             },
             then: (yes: any, no: any) => Promise.resolve(rows()).then(yes, no),
@@ -1310,7 +1310,7 @@ describe('repeat task assignment vs job retry', () => {
       }
 
       assert.equal(overlapRan, true, `${dispatchPath}: overlap hook must execute`);
-      assert.equal(forUpdateLockCalls, 1, `${dispatchPath}: must lock live row with FOR UPDATE`);
+      assert.equal(rowLockCalls, 1, `${dispatchPath}: must lock the live row`);
       assert.equal(secondDispatchCalled, false, `${dispatchPath}: must skip redundant dispatch on same-owner overlap`);
       assert.equal(liveRow.metadata?.[key], 'rev-human-queued', `${dispatchPath}: original revision must stay intact`);
       assert.equal(enqueuedJobs.length, 1, `${dispatchPath}: only the human's original job should exist`);

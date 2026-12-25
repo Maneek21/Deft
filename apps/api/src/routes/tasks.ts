@@ -2484,7 +2484,7 @@ taskRoutes.patch('/:id', async (c) => {
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
           // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
-          .for(existingTask.recurrence && ['done', 'cancelled'].includes(updateData.status) ? 'no key update' : 'update');
+          .for('no key update');
         if (!lockedTask || lockedTask.is_deleted) {
           taskDeleted = true;
           return null;
