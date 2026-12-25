@@ -4013,6 +4013,28 @@ test('a field of the project that is not saved shows the saved value again, and 
   assert.deepEqual(errors, []);
 });
 
+test('a title that was not saved is given up when the box is emptied', async (t) => {
+  for (const [when, leave] of [['after', 'close'], ['after', 'another'], ['during', 'close']] as const) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    // Emptied once the save has failed, or while it is on its way.
+    if (when === 'during') await hold(page, 'PATCH /api/tasks/t4');
+    await retitle(page, 'Saddle stitch by Friday');
+    if (when === 'during') await page.waitForFunction(() => (window as any).__deftLastPatch?.title);
+    else await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+    await titleBox(page).fill('');
+    if (when === 'during') { await letGo(page); await page.waitForTimeout(100); }
+    assert.equal(await panelOf(page).getByText(TITLE_NOT_SAVED).count(), 0);
+    assert.equal(await panelOf(page).getByRole('button', { name: 'Try again' }).count(), 0);
+    if (leave === 'close') await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    else await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+    await page.waitForTimeout(200);
+    assert.equal(await messages(page).getByText('was not saved').count(), 0);
+    await goTo(page, AT_T4);
+    await heading(page, 'Saddle stitch and trim').waitFor();
+  }
+});
+
 test('the history says that an agent commented, and has a plain line for a field it does not know', async (t) => {
   const line = (id: string, action: string, field: string | null, old_value: string | null, new_value: string | null) =>
     ({ id, action, field, old_value, new_value, user_name: 'Claude', user_kind: 'agent', created_at: '2026-12-01T09:00:00.000Z' });
