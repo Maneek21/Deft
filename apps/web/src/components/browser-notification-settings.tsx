@@ -221,14 +221,16 @@ export function BrowserNotificationSettings() {
 
   const enableInApp = async () => {
     if (!app || !account || !configured || !publicKey) return;
+    // A late answer says nothing to the next person.
+    const say = (next: Message) => { if (shownFor.current === account) setMessage(next); };
     setBusy(true);
     setMessage(null);
     try {
       await enableAppPush(app, account, publicKey);
       await savePreferences({ ...preferences, enabled: true });
-      setMessage({ text: 'Notifications enabled' });
+      say({ text: 'Notifications enabled' });
     } catch (error) {
-      setMessage({ text: appPushErrorText(error), error: true, permission: isPermissionRefusal(error) });
+      say({ text: appPushErrorText(error), error: true, permission: isPermissionRefusal(error) });
     } finally {
       await loadStatus().catch(() => undefined);
       setBusy(false);
@@ -252,8 +254,8 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
-    if (app && id === currentDeviceId) {
-      if (await removeAppDevice(app, id).catch(() => false)) await loadStatus();
+    if (app && account && id === currentDeviceId) {
+      if (await removeAppDevice(app, account, id).catch(() => false)) await loadStatus();
       setBusy(false);
       return;
     }

@@ -134,6 +134,12 @@ final class Push {
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
+        // One the extension was just handing over to iOS comes after that.
+        let ended = generation
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if ended == generation, PushStore.load() == nil { center.removeAllDeliveredNotifications() }
+        }
     }
 
     // ---- Apple's token for this installation

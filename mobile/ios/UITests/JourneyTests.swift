@@ -169,13 +169,15 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    func test09ADamagedMessageShowsTheGeneralText() {
+    /// What it says instead, and that it is quiet, is in the unit tests.
+    func test09AMessageTheKeysDoNotFitIsNotRead() {
         app.activate()
         push("Not to be seen", url: "/", tag: "damaged", damaged: true)
         XCUIDevice.shared.press(.home)
-        find(notification("Open Deft to review."), 20)
-        XCTAssertFalse(notification("Not to be seen").exists)
-        picture("11-general-text")
+        XCTAssertFalse(notification("Not to be seen").waitForExistence(timeout: 10))
+        openNotificationCentre()
+        XCTAssertFalse(notification("Not to be seen").waitForExistence(timeout: 3))
+        picture("11-message-for-other-keys")
     }
 
     func test10AnotherSiteOpensInTheBrowser() {

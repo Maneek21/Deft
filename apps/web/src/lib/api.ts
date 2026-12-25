@@ -430,11 +430,12 @@ class ApiClient {
     return this.fetch(path);
   }
 
-  async post(path: string, body?: unknown, options?: { headers?: HeadersInit }) {
+  async post(path: string, body?: unknown, options?: { headers?: HeadersInit; signal?: AbortSignal }) {
     return this.fetch(path, {
       method: 'POST',
       body: body ? JSON.stringify(body) : undefined,
       headers: options?.headers,
+      signal: options?.signal,
     });
   }
 

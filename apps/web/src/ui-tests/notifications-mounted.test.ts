@@ -38,7 +38,7 @@ export default function Link({ href, children, prefetch, onClick, ...rest }) {
   '@/lib/api': `export const api = {
   get: (p) => fetch(p),
   delete: (p) => fetch(p, { method: 'DELETE' }),
-  post: (p, body) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
+  post: (p, body, options) => fetch(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: options?.signal }),
 };`,
   '@/lib/socket': 'export const getSocket = () => ({ on() {}, off() {} });',
   '@/lib/auth-context': "export const useAuth = () => ({ sessionCacheScope: 'scope-1', user: { id: 'me', org_id: 'org' }, org: null });",
@@ -392,6 +392,53 @@ test('what arrives while the page is behind another app is not seen until the pa
   await show('visible');
   await page.waitForTimeout(150);
   assert.equal(server.posted.filter((one) => one === 'mark-all-seen').length, 1);
+});
+
+test('what the page marks by itself is given up when it leaves the screen, and marked when it is back; a press is not given up', async (t) => {
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
+  const show = (state: string) => page.evaluate((now: string) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: now });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  // From here on an answer takes until it is let go, as when the session has to be renewed first.
+  let answer!: () => void;
+  const held = new Promise<void>((done) => { answer = done; });
+  const ended: string[] = [];
+  page.on('requestfailed', (r: any) => { if (r.url().endsWith('/mark-all-seen')) ended.push('given up'); });
+  page.on('requestfinished', (r: any) => { if (r.url().endsWith('/mark-all-seen')) ended.push('sent'); });
+  await page.route('**/mark-all-seen', async (route: any) => { await held; await route.fallback().catch(() => undefined); });
+  const asks = () => page.waitForRequest((r: any) => r.url().endsWith('/mark-all-seen'));
+  await show('hidden');
+  let asked = asks();
+  await show('visible');
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended, ['given up']);
+  asked = asks();
+  await show('visible');
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended, ['given up', 'given up']);
+
+  asked = asks();
+  await show('visible');
+  await asked;
+  // Nothing in the list is left for the page to mark by itself.
+  server.rows = listOf(1);
+  server.unseen = 1;
+  await readAgain(page);
+  asked = asks();
+  await button(page, 'Mark seen').click();
+  await asked;
+  await show('hidden');
+  await page.waitForTimeout(150);
+  answer();
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended.slice(2), ['given up', 'sent'], 'somebody pressed the last one');
 });
 
 test('a page that marked its list as seen once marks what arrived out of sight when it is on the screen again, once', async (t) => {

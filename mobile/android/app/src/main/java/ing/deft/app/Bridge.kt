@@ -26,6 +26,8 @@ interface PageRequests {
     fun print(closed: () -> Unit)
     fun received(file: PageFile)
     fun refused(tooLarge: Boolean)
+    /** The session ended, or notifications were turned off. */
+    fun forgotten()
 }
 
 /**
@@ -91,6 +93,7 @@ class Bridge(
             }
             "push.disable" -> {
                 push.disable()
+                requests.forgotten()
                 answer(JSONObject())
             }
             "print" -> requests.print { answer(JSONObject()) }

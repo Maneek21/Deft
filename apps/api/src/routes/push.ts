@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { webPushSubscriptions } from '@deft/db/schema';
 import { db } from '../lib/db.js';
@@ -17,6 +17,8 @@ const subscriptionSchema = z.object({
     auth: z.string().min(8).max(512),
   }),
   device_name: z.string().trim().min(1).max(120).optional(),
+  /** Endpoint hashes a phone had under accounts that were signed in on it before (mobile/CONTRACT.md). */
+  replaces: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(20).optional(),
 });
 
 pushRoutes.get('/status', async (c) => {
@@ -89,6 +91,10 @@ pushRoutes.post('/subscribe', async (c) => {
   const [device] = existing
     ? await db.update(webPushSubscriptions).set(values).where(eq(webPushSubscriptions.id, existing.id)).returning()
     : await db.insert(webPushSubscriptions).values(values).returning();
+  // In whatever workspace they are: a phone has one device token for everybody who uses it, so it would still be sent
+  // their notifications. An endpoint cannot be guessed, and only its account and the phone that made it get its hash.
+  const replaced = (parsed.data.replaces ?? []).filter((hash) => hash !== protectedSubscription.endpoint_hash);
+  if (replaced.length > 0) await db.delete(webPushSubscriptions).where(inArray(webPushSubscriptions.endpoint_hash, replaced));
   return c.json({ device }, existing ? 200 : 201);
 });
 

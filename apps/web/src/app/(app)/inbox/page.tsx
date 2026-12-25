@@ -112,7 +112,7 @@ export default function InboxPage() {
   });
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
     .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
-  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null } | null>(null);
+  const autoSeen = useRef<{ lane: AttentionLane; failedAt: number | null; stop: AbortController } | null>(null);
   const readsNow = useRef(reads);
   // Which tab's "Mark seen" failed, said on that tab only. A late answer to an earlier press says nothing any more.
   const [notSeen, setNotSeen] = useState<Partial<Record<AttentionLane, boolean>>>({});
@@ -128,18 +128,20 @@ export default function InboxPage() {
   const onScreen = useSyncExternalStore(watchVisibility, () => document.visibilityState === 'visible', () => false);
   useEffect(() => {
     readsNow.current = reads;
-    // Coming back is opening the page again.
+    // Coming back is opening the page again. A request still waiting, say for a renewed session, would mark what
+    // arrives from now on.
     if (!onScreen) {
+      autoSeen.current?.stop.abort();
       autoSeen.current = null;
       return;
     }
     const last = autoSeen.current;
     if (!lane || isLoading || error || (last?.lane === lane && (last.failedAt === null || last.failedAt === reads))) return;
     if (!items.some((item) => item.state === 'open_unseen')) return;
-    const sent: { lane: AttentionLane; failedAt: number | null } = { lane, failedAt: null };
+    const sent = { lane, failedAt: null as number | null, stop: new AbortController() };
     autoSeen.current = sent;
     // Nobody pressed anything, so a failure is not said: the next read of the list tries again.
-    markAllSeen(lane).catch(() => { sent.failedAt = readsNow.current; });
+    markAllSeen(lane, sent.stop.signal).catch(() => { sent.failedAt = readsNow.current; });
   }, [error, isLoading, items, lane, markAllSeen, onScreen, reads]);
 
   const setTab = useCallback((next: InboxTab) => {

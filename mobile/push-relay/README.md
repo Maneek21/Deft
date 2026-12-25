@@ -103,8 +103,8 @@ npm run build && npm start
 ## Limits of this design
 
 - **A device token works like a secret.** The relay cannot check that a token belongs to the phone that registers it. Someone
-  who learned a phone's token could make an endpoint for it with their own key and make it show the general text, but
-  no words of their own, because the phone cannot decrypt them.
+  who learned a phone's token could make an endpoint for it with their own key and make an iPhone list the general text, without a
+  sound, but no words of their own, because the phone cannot decrypt them. An Android phone shows nothing.
 - **An endpoint cannot be taken back here**, because nothing is stored. It ends when Deft deletes it, when Apple or
   Google ends the token, or when its sealing key is removed.
 - A leaked sealing key lets somebody open endpoints they already have. It does not let them send without the server's own key,

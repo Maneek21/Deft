@@ -36,7 +36,7 @@ function pushServer() {
   const rows: Row[] = [];
   const requests: string[] = [];
   const preferences = new Map<string, Record<string, unknown>>();
-  const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail', configured: true,
+  const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail' | 'lost', configured: true,
     me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
     holdSubscribe: null as null | Array<() => void> };
   let made = 0;
@@ -76,6 +76,11 @@ function pushServer() {
       if (existing && existing.user !== user) return reply(409, { error: 'belongs to another account', code: 'SUBSCRIPTION_CONFLICT' });
       const row = existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
       if (!existing) rows.push(row);
+      for (const hash of (sent.replaces ?? []) as string[]) {
+        const at = rows.findIndex((one) => one.endpoint_hash === hash);
+        if (at >= 0) rows.splice(at, 1);
+      }
+      if (state.subscribe === 'lost') throw new TypeError('the answer never came');
       return reply(201, { device: { id: row.id } });
     }
     if (pathname.startsWith('/api/push/') && method === 'DELETE') {
@@ -597,7 +602,7 @@ test('the page no longer knows whose subscription the app has: the server says w
   assert.deepEqual(f.server.requests, [], 'no subscription: the server is not asked');
 });
 
-for (const next of ['ben', 'ana/two']) test(`a row left behind is still removed after ${next} turned notifications on here`, async (t) => {
+for (const next of ['ben', 'ana/two']) test(`a row a sign-out left behind goes as soon as ${next} turns notifications on here`, async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
@@ -606,13 +611,155 @@ for (const next of ['ben', 'ana/two']) test(`a row left behind is still removed 
   await act(async () => { await f.seen.auth.logout(); });
   f.server.state.delete = 'ok';
   await f.signIn(next);
-  await f.click('Enable');
-  assert.deepEqual(f.server.rows.map((row) => row.user), ['ana', next]);
-  await f.run(() => f.seen.auth.logout());
   assert.deepEqual(f.server.rows.map((row) => row.user), ['ana']);
-  await f.signIn('ana');
+  await f.click('Enable');
+  assert.deepEqual(f.server.rows.map((row) => row.user), [next], 'or this phone would still be sent what is for Ana');
+  await f.run(() => f.seen.auth.logout());
   assert.deepEqual(f.server.rows, []);
-  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  await f.signIn('ana');
+  assert.equal(f.page.stored('deft-app-push-remove'), null, 'nothing is left to remove');
+  assert.equal(app.subscription, null);
+});
+
+test('the row of a session that ended without Sign out goes when the next person turns notifications on here', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await ENDINGS['another tab signed out']!(f);
+  await f.signIn('ben');
+  assert.deepEqual(f.server.rows.map((row) => row.user), ['ana'], 'kept for her as long as nobody else wants any');
+  await f.click('Enable');
+  assert.deepEqual(f.server.rows.map((row) => row.user), ['ben']);
+});
+
+for (const next of [null, 'ben']) test(`an Enable answered only after its person signed out changes nothing for ${next ?? 'the sign-in page'}`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app, { oneCard: true });
+  await f.start('ana');
+  const held: Array<() => void> = f.server.state.holdSubscribe = [];
+  await f.click('Enable');
+  assert.equal(held.length, 1);
+  let done!: Promise<void>;
+  await f.run(() => { done = f.seen.auth.logout(); });
+  if (next) await f.signIn(next);
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held[0]!());
+  await act(async () => { await done; });
+  assert.deepEqual([...f.server.preferences], [], 'nobody\'s settings were saved');
+  assert.deepEqual(f.server.rows, [], 'the row that was made late is removed again');
+  assert.equal(app.subscription, null);
+  assert.equal(EXPIRED_PAGE.test(f.page.window.location.href), false);
+  assert.doesNotMatch(f.text(), /signed out|Notifications enabled/);
+});
+
+test('a Sign out counts at once: the page may close while a renewal is still on its way', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  app.tokenChanged();
+  const held: Array<() => void> = f.server.state.holdSubscribe = [];
+  await f.changed();
+  assert.equal(held.length, 1);
+  let done!: Promise<void>;
+  await f.run(() => { done = f.seen.auth.logout(); });
+  assert.equal(f.page.stored('deft-app-push'), null, 'nothing would turn them on again');
+  assert.deepEqual(JSON.parse(f.page.stored('deft-app-push-remove')!).map((row: { id: string }) => row.id), ['device-1']);
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held[0]!());
+  await act(async () => { await done; });
+  assert.deepEqual(f.server.rows, [], 'the old row and the renewed one');
+  await f.signIn('ana');
+  assert.equal(app.subscription, null);
+  assert.ok(f.button('Enable'));
+});
+
+test('Remove while this phone\'s subscription is being renewed also removes the new row', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  app.tokenChanged();
+  const held: Array<() => void> = f.server.state.holdSubscribe = [];
+  await f.changed();
+  assert.equal(held.length, 1);
+  await f.click('Remove device');
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held[0]!());
+  assert.deepEqual(f.server.rows, []);
+  assert.equal(app.subscription, null);
+  assert.equal(f.page.stored('deft-app-push'), null);
+  assert.ok(f.button('Enable'));
+});
+
+test('a phone removed on another device stays off, also with a new token and a new session', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const again = async () => { await f.close(); await f.open(); };
+  f.server.rows.length = 0;
+  f.server.state.status = 'fail';
+  await again();
+  assert.ok(app.subscription, 'no answer: nothing is known');
+  f.server.state.status = 'ok';
+  await again();
+  assert.equal(app.subscription, null);
+  assert.ok(f.button('Enable'));
+  app.tokenChanged();
+  await f.changed();
+  await ENDINGS['another tab signed out']!(f);
+  await f.signIn('ana');
+  assert.equal(app.subscription, null);
+  assert.deepEqual(f.server.rows, []);
+});
+
+test('a row the server dropped because the device token had changed is made again', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await f.close();
+  f.server.rows.length = 0;
+  const held: Array<() => void> = f.server.state.holdStatus = [];
+  let stop: (() => void) | undefined;
+  await f.run(() => { stop = keepAppPushCurrent('ana:org'); });
+  assert.equal(held.length, 1);
+  app.tokenChanged();
+  f.server.state.holdStatus = null;
+  await f.run(() => held[0]!());
+  await f.changed();
+  stop!();
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()]);
+});
+
+for (const next of ['ben', 'cy']) test(`a subscription whose answer never came is ${next === 'ben' ? 'known again at the next start' : 'dropped for the next person'}, also after somebody else was here`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await ENDINGS['another tab signed out']!(f);
+  await f.signIn('ben');
+  f.server.state.subscribe = 'lost';
+  await f.click('Enable');
+  f.server.state.subscribe = 'ok';
+  assert.deepEqual(f.server.rows.map((row) => row.user), ['ben']);
+  if (next === 'ben') {
+    await f.close();
+    await f.open();
+    assert.ok(app.subscription);
+    await f.run(() => f.seen.auth.logout());
+    assert.deepEqual(f.server.rows, [], 'known, so the sign-out removes it');
+    return;
+  }
+  // The app did not hear of the end of Ben's session.
+  app.disableFails = true;
+  await ENDINGS['another tab signed out']!(f);
+  app.disableFails = false;
+  assert.ok(app.subscription);
+  await f.signIn(next);
+  assert.equal(app.subscription, null, 'Ben\'s messages can no longer be read here');
 });
 
 test('the rows still to be removed are kept up to ten, the newest ones', async (t) => {

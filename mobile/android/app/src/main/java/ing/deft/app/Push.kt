@@ -120,8 +120,8 @@ class Push(private val context: Context, private val store: Store) {
         attempts.endAll {
             store.clearRecord()
             store.pushChanged = false
+            Notifications.removeAll(context)
         }
-        Notifications.removeAll(context)
         work.execute {
             try { DeviceToken.forget() } catch (error: Exception) { Log.w("Deft", "The device token stays: ${error.javaClass.simpleName}") }
         }
@@ -150,10 +150,11 @@ class Push(private val context: Context, private val store: Store) {
         if (changed) main.post { onChanged?.invoke() }
     }
 
-    /** The app's one way in for a message, however it arrived. */
-    fun receive(d: String?) {
-        val record = store.record() ?: return
-        Notifications.show(context, PushMessage.read(d, record.keys), record.origin)
+    /** The app's one way in for a message, however it arrived. [disable] waits for it, so nothing is shown after that. */
+    fun receive(d: String?): Unit = attempts.alone {
+        val record = store.record() ?: return@alone
+        val message = PushMessage.read(d, record.keys) ?: return@alone
+        Notifications.show(context, message, record.origin)
     }
 
     fun unavailable() = BridgeError("PUSH_UNAVAILABLE", "This app was built without notifications.")

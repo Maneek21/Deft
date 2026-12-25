@@ -116,12 +116,13 @@ class SharedCasesTest {
         assertFalse(WebPush.isPublicKey(null))
     }
 
-    @Test fun anUnreadableMessageShowsTheGeneralText() {
+    @Test fun aMessageForOtherKeysIsNoMessage() {
         val keys = exampleKeys()
+        assertNull("somebody else's", PushMessage.read(example.getString("body"), WebPush.newKeys()))
+        assertNull(PushMessage.read("not base64 !", keys))
+        assertNull(PushMessage.read(null, keys))
         // The example decrypts, but is not Deft's JSON.
         assertEquals(PushMessage.GENERAL, PushMessage.read(example.getString("body"), keys))
-        assertEquals(PushMessage.GENERAL, PushMessage.read("not base64 !", keys))
-        assertEquals(PushMessage.GENERAL, PushMessage.read(null, keys))
         assertEquals("Open Deft to review.", PushMessage.GENERAL.body)
     }
 

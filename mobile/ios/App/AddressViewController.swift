@@ -89,9 +89,12 @@ final class AddressViewController: UIViewController, UITextFieldDelegate {
         }
         show(nil)
         setAsking(true)
+        let typed = field.text
         Task {
             let answer = await ServerCheck.ask(origin)
             setAsking(false)
+            // Another address was typed meanwhile: this answer is not about it.
+            guard field.text == typed else { return }
             if let text = Text.problem(answer, at: origin) { return show(text) }
             view.endEditing(true)
             onConnected?(origin)

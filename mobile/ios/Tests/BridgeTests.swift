@@ -230,12 +230,17 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         return (salt + [0, 0, 16, 0, 65] + own + box.ciphertext + box.tag).base64URL()
     }
 
-    private func throughTheExtension(_ d: String) async -> UNNotificationContent {
+    private func throughTheExtension(_ d: String, before: @escaping () -> Void = {}) async -> UNNotificationContent {
         let received = UNMutableNotificationContent()
         received.title = "Deft"
         received.body = "Open Deft to review."
+        received.sound = .default
         received.userInfo = ["d": d, NotificationKey.url: "/put-there-by-someone-else"]
         let service = NotificationService()
+        service.delivered = { answer in
+            before()
+            answer([])
+        }
         let done = expectation(description: "content")
         nonisolated(unsafe) var content: UNNotificationContent?
         service.didReceive(UNNotificationRequest(identifier: "1", content: received, trigger: nil)) { content = $0; done.fulfill() }
@@ -251,6 +256,22 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         XCTAssertEqual(content.body, "Bread is ready")
         XCTAssertEqual(content.userInfo[NotificationKey.url] as? String, "/chat/1")
         XCTAssertEqual(content.userInfo[NotificationKey.origin] as? String, saved.description)
+        XCTAssertNotNil(content.sound)
+    }
+
+    /// Signed out, or somebody else signed in, between reading a message and showing it.
+    func testAMessageReadForSomebodyWhoIsGoneIsNotShown() async throws {
+        let first = record, next = record
+        let message = try encrypt(#"{"title":"Robin Example","body":"Bread is ready"}"#, for: first.keys)
+        let ways: [() -> Void] = [{ PushStore.clear() }, { _ = try? PushStore.save(next) }]
+        for way in ways {
+            try PushStore.save(first)
+            let content = await throughTheExtension(message, before: way)
+            XCTAssertEqual(content.title, "Deft")
+            XCTAssertEqual(content.body, "Open Deft to review.")
+            XCTAssertTrue(content.userInfo.isEmpty)
+            XCTAssertNil(content.sound)
+        }
     }
 
     func testTheExtensionKeepsTheGeneralTextForOtherKeysAndWithoutKeys() async throws {
@@ -258,9 +279,12 @@ final class BridgeTests: XCTestCase, WKNavigationDelegate {
         let without = await throughTheExtension(message)
         XCTAssertEqual(without.body, "Open Deft to review.")
         XCTAssertTrue(without.userInfo.isEmpty)
+        XCTAssertNotNil(without.sound, "a phone that was not unlocked since it started has no keys yet")
         try PushStore.save(record)
         let other = await throughTheExtension(message)
         XCTAssertEqual(other.body, "Open Deft to review.")
         XCTAssertTrue(other.userInfo.isEmpty)
+        XCTAssertNil(other.sound, "it was not for whoever has the phone now")
+        XCTAssertEqual(other.interruptionLevel, .passive)
     }
 }

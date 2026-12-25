@@ -23,9 +23,17 @@ func readContent(_ received: UNNotificationContent, record: PushRecord) -> UNNot
 }
 
 /// Apple's general text, for a message that cannot be read. Nothing that came with it is kept.
-func generalContent(_ received: UNNotificationContent) -> UNNotificationContent {
+///
+/// `quiet` when this phone has keys and they do not fit: the message was for somebody who used the phone before, or for
+/// keys that were replaced. iOS lets no app drop it without a special permission, so it only stands in the list, without
+/// a sound and without lighting up the screen.
+func generalContent(_ received: UNNotificationContent, quiet: Bool = false) -> UNNotificationContent {
     guard let content = received.mutableCopy() as? UNMutableNotificationContent else { return UNNotificationContent() }
     content.userInfo = [:]
+    if quiet {
+        content.sound = nil
+        content.interruptionLevel = .passive
+    }
     return content
 }
 

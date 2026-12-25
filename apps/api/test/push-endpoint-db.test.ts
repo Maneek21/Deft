@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
@@ -64,9 +64,9 @@ function fakeDns(t: test.TestContext, answers: Record<string, string>) {
   return asked;
 }
 
-const subscribe = (endpoint: string) => app.request('/api/push/subscribe', {
+const subscribe = (endpoint: string, replaces?: unknown) => app.request('/api/push/subscribe', {
   method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ endpoint, keys: { p256dh: keys.publicKey, auth: 'abcdefghijklmnop' } }),
+  body: JSON.stringify({ endpoint, keys: { p256dh: keys.publicKey, auth: 'abcdefghijklmnop' }, replaces }),
 });
 
 async function refused(endpoint: string) {
@@ -93,6 +93,35 @@ test('subscribe refuses endpoints that are not https or that reach internal addr
   assert.equal(rows[0].n, 0);
   // Self-hosted: any public https push service is accepted.
   assert.equal((await subscribe('https://push.example.test/send/self-hosted')).status, 201);
+});
+
+test('a phone that somebody else used before: its new subscription takes the place of theirs, and of nothing else', { skip: !databaseUrl }, async (t) => {
+  setHosted(t, false);
+  fakeDns(t, { 'push.example.test': '93.184.216.34' });
+  const otherOrg = `push-endpoint-other-${randomUUID()}`;
+  const otherUser = randomUUID();
+  await client.query('INSERT INTO orgs (id, name, slug) VALUES ($1, $1, $1)', [otherOrg]);
+  await client.query('INSERT INTO users (id, name, email) VALUES ($1, $1, $2)', [otherUser, `${otherUser}@example.test`]);
+  t.after(async () => {
+    await client.query('DELETE FROM web_push_subscriptions WHERE org_id=$1', [otherOrg]);
+    await client.query('DELETE FROM orgs WHERE id=$1', [otherOrg]);
+    await client.query('DELETE FROM users WHERE id=$1', [otherUser]);
+  });
+  const url = (name: string) => `https://push.example.test/${orgId}/${name}`;
+  const hash = (name: string) => createHash('sha256').update(url(name)).digest('hex');
+  for (const name of ['phone-before', 'their-laptop']) {
+    await client.query(`INSERT INTO web_push_subscriptions (id, org_id, user_id, endpoint, endpoint_hash, p256dh, auth) VALUES ($1,$2,$3,'x',$4,'x','x')`,
+      [randomUUID(), otherOrg, otherUser, hash(name)]);
+  }
+  const left = async () => (await client.query('SELECT endpoint_hash FROM web_push_subscriptions WHERE org_id=$1', [otherOrg])).rows.map((row) => row.endpoint_hash);
+
+  assert.equal((await subscribe(url('phone-now'), ['phone-before'])).status, 400, 'a hash, or nothing');
+  assert.equal((await left()).length, 2);
+  // Its own is never one of them.
+  assert.equal((await subscribe(url('phone-now'), [hash('phone-before'), hash('phone-now')])).status, 201);
+  assert.deepEqual(await left(), [hash('their-laptop')]);
+  const { rows } = await client.query('SELECT user_id FROM web_push_subscriptions WHERE endpoint_hash=$1', [hash('phone-now')]);
+  assert.deepEqual(rows, [{ user_id: userId }]);
 });
 
 test('hosted: only the known browser push services are accepted', { skip: !databaseUrl }, async (t) => {

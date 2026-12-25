@@ -196,13 +196,19 @@ class JourneyTest {
         assertEquals(APP, device.currentPackageName)
     }
 
-    @Test fun a09_aDamagedMessageShowsTheGeneralText() {
+    @Test fun a09_aMessageTheKeysDoNotFitIsNotShown() {
         device.pressHome()
-        push("Robin Example", "Not to be seen", "/", "damaged", damaged = true)
+        val sent = messages()
+        push("Robin Example", "Not to be seen", "/", "damaged", damaged = true, wait = false)
+        waitFor("the message at Google") { (messages() == sent + 1).takeIf { it } }
+        // The next one is shown, so the phone was past the first.
+        push("Robin Example", "To be seen", "/", "readable")
+        val shown = shell("dumpsys notification --noredact")
+        assertFalse(shown.contains("Not to be seen"))
+        assertFalse("nor that there was one", shown.contains("Open Deft to review."))
         device.openNotification()
-        find(By.text("Open Deft to review."))
-        assertFalse(device.hasObject(By.text("Not to be seen")))
-        picture("11-general-text")
+        find(By.text("To be seen"))
+        picture("11-only-what-the-keys-fit")
         device.pressHome()
     }
 
@@ -750,8 +756,7 @@ class JourneyTest {
         val payload = JSONObject().put("title", title).put("body", body).put("url", url).put("tag", tag)
         helper("/__test/push", JSONObject().put("payload", payload).put("damaged", damaged).toString())
         if (!wait) return
-        val shown = if (damaged) "Open Deft to review." else body
-        waitFor("the notification") { shell("dumpsys notification --noredact").contains(shown).takeIf { it } }
+        waitFor("the notification") { shell("dumpsys notification --noredact").contains(body).takeIf { it } }
     }
 
     private fun seen() = JSONObject(helper("/__test/seen", null))

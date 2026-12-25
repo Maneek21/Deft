@@ -218,8 +218,9 @@ class MainActivity : ComponentActivity() {
 
     private fun connect() {
         if (waiting != null) return
+        val typed = addressField.text.toString()
         val origin = try {
-            Origin.typed(addressField.text.toString(), BuildConfig.DEBUG)
+            Origin.typed(typed, BuildConfig.DEBUG)
         } catch (error: AddressError) {
             return showAddressError(
                 when (error.code) {
@@ -238,6 +239,8 @@ class MainActivity : ComponentActivity() {
                 if (isDestroyed) return@runOnUiThread
                 waiting = null
                 show()
+                // Another address was typed meanwhile: this answer is not about it.
+                if (addressField.text.toString() != typed) return@runOnUiThread
                 when (answer) {
                     ServerAnswer.Deft -> {
                         store.origin = origin
@@ -739,6 +742,12 @@ class MainActivity : ComponentActivity() {
             printing = openPanel(closed, { say(R.string.print_failed) }) { answer ->
                 getSystemService(PrintManager::class.java)?.print(name, PagePrint(view.createPrintDocumentAdapter(name), answer), null)
             }
+        }
+
+        override fun forgotten() {
+            // Left from a camera that outlived the page that asked for it. The next person must not be offered it.
+            photo?.delete()
+            photo = null
         }
 
         override fun received(file: PageFile) {

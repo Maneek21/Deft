@@ -32,13 +32,15 @@ interface DeftApp {
 |---|---|---|
 | `push.state` | none | `{ permission: 'granted' \| 'denied' \| 'prompt', subscription: Subscription \| null }` |
 | `push.enable` | `{ applicationServerKey: string }` (base64url, as `/api/push/status` gives it) | `{ subscription: Subscription }`; asks for permission first |
-| `push.disable` | none | `{}`; forgets the keys and the device token, removes shown notifications |
+| `push.disable` | none | `{}`; forgets the keys and the device token, removes shown notifications and whatever else is kept for the session |
 
-`Subscription` is what a browser's `PushSubscription.toJSON()` gives: `{ endpoint, keys: { p256dh, auth } }`, base64url without padding. The page sends it to the existing `POST /api/push/subscribe`. Error codes: `PERMISSION_DENIED`, `PUSH_UNAVAILABLE`, `RELAY_FAILED`, `UNKNOWN_METHOD`, `BAD_PARAMS`.
+`Subscription` is what a browser's `PushSubscription.toJSON()` gives: `{ endpoint, keys: { p256dh, auth } }`, base64url without padding. The page sends it to the existing `POST /api/push/subscribe`, with `replaces`: the SHA-256 hashes (hex) of the endpoints this phone had under other accounts and that may still be on the server. The server deletes those, because a phone has one device token for everybody who uses it. Error codes: `PERMISSION_DENIED`, `PUSH_UNAVAILABLE`, `RELAY_FAILED`, `UNKNOWN_METHOD`, `BAD_PARAMS`.
 
 The app dispatches `deft-app:push-changed` on `window` when the device token changed. `push.state` then gives `subscription: null`, and the page calls `push.enable` for a new one and saves it, if this account had turned notifications on here.
 
-Signing out: the page calls `push.disable` at once, then deletes this device with `DELETE /api/push/:id`; a device that could not be deleted is deleted when its person signs in here again. Notifications stay off until somebody turns them on.
+Signing out: the page calls `push.disable` at once, then deletes this device with `DELETE /api/push/:id`; a device that could not be deleted is deleted when its person signs in here again, or when somebody else turns notifications on here. Notifications stay off until somebody turns them on.
+
+Removed on another device: at its next start the page sees that the server no longer has the app's subscription, forgets it and calls `push.disable`. Notifications stay off here too.
 
 A session that ends without Sign out (refused by the server, or signed out in another tab): the page calls `push.disable` on its way to the sign-in page and waits for it for one second at most; it calls it again when it starts signed out. `push.disable` must therefore be safe to call at any time and more than once. The page remembers whose device it was: when the same account signs in again and `push.state` still says `granted`, the page calls `push.enable` and saves the new subscription, without asking the person.
 
@@ -63,6 +65,6 @@ The Deft server keeps sending ordinary Web Push (RFC 8030, VAPID RFC 8292, `aes1
 4. The server posts the encrypted message to the endpoint. The relay checks the VAPID token (ES256 signature, `aud` is the relay's origin, `exp` at most 24 hours ahead, key equal to the sealed `application_server_key`), then passes the body on unread.
 5. The phone decrypts and shows it. The plain text is Deft's existing push payload: `{ title, body, tag, url }`. A tap opens `url` on the saved server, same origin only.
 
-To Apple: `{ aps: { alert: { title: 'Deft', body: 'Open Deft to review.' }, 'mutable-content': 1, sound: 'default' }, d: '<base64url body>' }`; a notification service extension replaces the text. If it cannot decrypt, the general text stays. To Google: a high-priority data message `{ d }`; the app shows the notification itself, with the same general text as fallback.
+To Apple: `{ aps: { alert: { title: 'Deft', body: 'Open Deft to review.' }, 'mutable-content': 1, sound: 'default' }, d: '<base64url body>' }`; a notification service extension replaces the text. If the phone has no keys (it was not unlocked since it started), the general text stays. If its keys do not fit, the message was for somebody who used the phone before: the general text stands in the list without a sound, because iOS lets an app drop a notification only with a special permission. To Google: a high-priority data message `{ d }`; the app shows the notification itself, and nothing when its keys do not fit.
 
 Relay answers: `201` accepted; `400` malformed; `401`/`403` VAPID missing or wrong; `410` when Apple or Google says the device is gone (Deft then deletes the subscription); `413` over 2,800 bytes; `429` with `Retry-After`; `502`/`503` when Apple or Google fails, so Deft tries again. The relay never logs a token, an endpoint or a body.

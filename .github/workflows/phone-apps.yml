@@ -2,7 +2,11 @@ name: Phone Apps
 on:
   push:
     branches: ['claude/phone-app*']
-    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/web/src/ui-tests/deft-app*.ts', 'apps/web/src/lib/api.ts', 'apps/web/src/lib/auth-context.tsx', 'apps/web/src/components/browser-notification-settings.tsx', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts']
+    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/web/src/ui-tests/deft-app*.ts', 'apps/web/src/lib/api.ts', 'apps/web/src/lib/auth-context.tsx', 'apps/web/src/components/browser-notification-settings.tsx', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts', 'apps/api/src/routes/push.ts']
+  # From any branch: the builds, the unit tests and the relay. The UI tests take most of an hour on phones of their own,
+  # and run on the branches above.
+  pull_request:
+    paths: ['mobile/**', '.github/workflows/phone-apps.yml']
 permissions:
   contents: read
 concurrency:
@@ -34,6 +38,7 @@ jobs:
   # A production build of the web app and a database with two made-up people, for both UI test jobs.
   deft:
     name: Deft for the UI tests
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:

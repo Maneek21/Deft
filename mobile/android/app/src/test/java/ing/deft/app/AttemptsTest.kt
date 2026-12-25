@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 
 /** push.disable while push.enable waits: nothing is saved, and nothing is sent after it. */
 class AttemptsTest {
@@ -51,6 +53,21 @@ class AttemptsTest {
     @Test fun offWhileTheRelayAnswers() {
         refused { subscribe(attempts.start(), offDuring = "relay") }
         assertEquals(listOf("token", "relay", "off"), done)
+    }
+
+    @Test fun offWaitsForAMessageThatIsBeingShown() {
+        val started = CountDownLatch(1)
+        val showing = thread {
+            attempts.alone {
+                started.countDown()
+                Thread.sleep(200)
+                done += "shown"
+            }
+        }
+        started.await()
+        attempts.endAll { done += "taken away" }
+        showing.join()
+        assertEquals(listOf("shown", "taken away"), done)
     }
 
     @Test fun onAgainAfterOffCounts() {
