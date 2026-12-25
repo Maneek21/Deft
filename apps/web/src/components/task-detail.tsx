@@ -20,7 +20,7 @@ import { api, isSameWebSession } from '@/lib/api';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
 import { useTaskTitle } from '@/lib/use-task-title';
-import { sendTaskChange } from '@/lib/task-change';
+import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { getSocket } from '@/lib/socket';
@@ -473,10 +473,6 @@ function shortDate(value: string): string {
   return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function formatStatusLabel(status: string): string {
-  return statusLabel(status);
-}
-
 function formatPriorityLabel(priority: string): string {
   const map: Record<string, string> = {
     p0: 'P0 (Critical)', p1: 'P1 (High)', p2: 'P2 (Medium)', p3: 'P3 (Low)',
@@ -501,15 +497,14 @@ function fieldChoiceText(field: string, value: string): string {
   return field === 'priority' ? formatPriorityLabel(value) : statusLabel(value);
 }
 
-function formatActivityValue(field: string, value: string | null, members?: { id: string; name: string }[]): string {
+type Named = { id: string; name: string };
+/** A value of the history as people read it. An id that has no name here is never shown. */
+function formatActivityValue(field: string, value: string | null, people: Named[], labels: Named[]): string {
   if (!value) return 'none';
-  if (field === 'status') return formatStatusLabel(value);
-  if (field === 'priority') return formatPriorityLabel(value);
-  if (field === 'assignee_id' && members) {
-    const member = members.find(m => m.id === value);
-    return member ? member.name : value;
-  }
-  return value;
+  if (field === 'assignee_id') return people.find((one) => one.id === value)?.name ?? 'someone else';
+  if (field === 'labels') return value.split(',').map((id) => labels.find((one) => one.id === id)?.name ?? 'another label').join(', ');
+  if (field === 'parent_task_id') return 'another task';
+  return field === 'title' ? value : fieldChoiceText(field, value);
 }
 
 /**
@@ -996,6 +991,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const comments = commentState.identity === commentIdentity ? commentState.rows : [];
   const commentStatus = commentState.identity === commentIdentity ? commentState.status : 'loading';
   const [activity, setActivity] = useState<ActivityItem[]>([]);
+  /** Every label of the workspace, read once the history names one. */
+  const [labelNames, setLabelNames] = useState<Named[]>([]);
   const [newComment, setNewComment] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
   /** Why the last comment was not saved. Its words stay in the box. */
@@ -1119,11 +1116,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   // Task 6.5 — files on their way. Each belongs to the task it was chosen on, whatever task is open when it arrives.
   const toastRef = useRef(toast);
   toastRef.current = toast;
-  /** Say why nothing changed when the project was deleted while this task was open. */
-  const tellIfProjectDeleted = async (response: Response) => {
-    const message = await deletedProjectText(response);
-    if (message) toastRef.current({ message, tone: 'error' });
-  };
   const [uploads] = useState(() => createTaskUploads({
     send: sendTaskUpload,
     largeFileBytes: LARGE_FILE_BYTES,
@@ -1540,7 +1532,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
         setNewSubtaskTitle('');
         setAddingSubtask(false);
         loadTask(); // Reload to get updated subtasks
-      } else await tellIfProjectDeleted(res);
+      } else toast({ message: `The subtask was not added. ${taskRefusalText(res.status, await res.json().catch(() => null))}`, tone: 'error', once: 'subtask-add' });
+    } catch {
+      toast({ message: 'The subtask was not added. Check your connection and try again.', tone: 'error', once: 'subtask-add' });
     } finally {
       setCreatingSubtask(false);
     }
@@ -1549,18 +1543,13 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const handleToggleSubtaskStatus = async (subtask: Subtask, newStatus = subtask.status === 'done' ? 'in_progress' : 'done') => {
     if (subtaskSaving) return;
     setSubtaskSaving(subtask.id);
-    let projectDeleted: string | null = null;
     try {
-      const status = await saveSubtaskStatus(async () => {
-        const res = await api.patch(`/api/tasks/${subtask.id}`, { status: newStatus });
-        projectDeleted = await deletedProjectText(res);
-        return res;
-      });
+      const status = await saveSubtaskStatus(() => api.patch(`/api/tasks/${subtask.id}`, { status: newStatus }), newStatus);
       if (activeTaskId.current !== taskId) return;
       setSubtasks((prev) => prev.map((s) => s.id === subtask.id ? { ...s, status } : s));
       setSaveNotice('Subtask status saved');
     } catch (error) {
-      setSaveNotice(projectDeleted ? projectDeleted : error instanceof Error && error.message.startsWith('Subtask status') ? error.message : 'Subtask status was not saved. Check your connection and try again.');
+      if (activeTaskId.current === taskId && error instanceof Error) setSaveNotice(error.message);
     } finally {
       setSubtaskSaving(null);
     }
@@ -1593,23 +1582,23 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   };
 
   const handleAddDependency = async (targetTaskId: string) => {
-    const res = await api.post(`/api/tasks/${taskId}/dependencies`, {
+    const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/dependencies`, {
       target_task_id: targetTaskId,
       type: depType,
-    });
-    if (res.ok) {
+    }));
+    if (answer.ok) {
       setAddingDependency(false);
       setDepSearchQuery('');
       setDepSearchResults([]);
       loadDependencies();
-    } else await tellIfProjectDeleted(res);
+    } else toast({ message: `The dependency was not added. ${answer.reason}`, tone: 'error', once: 'dependency' });
   };
 
   const handleRemoveDependency = async (relationshipId: string) => {
-    const res = await api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`);
-    if (res.ok) {
+    const answer = await sendTaskChange(() => api.delete(`/api/tasks/${taskId}/dependencies/${relationshipId}`));
+    if (answer.ok) {
       loadDependencies();
-    } else await tellIfProjectDeleted(res);
+    } else toast({ message: `The dependency was not removed. ${answer.reason}`, tone: 'error', once: 'dependency' });
   };
 
   // Load agent employees. The plain list does not say what waits for approval; the side menu's does.
@@ -1625,6 +1614,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   useEffect(() => {
     if (activeTab === 'activity') loadActivity();
   }, [activeTab, loadActivity, changes]);
+  const historyNamesLabels = activity.some((line) => line.field === 'labels');
+  useEffect(() => {
+    if (!historyNamesLabels) return;
+    api.get('/api/tasks/labels').then(async (res) => { if (res.ok) setLabelNames(await res.json()); }).catch(() => {});
+  }, [historyNamesLabels, activity]);
 
   /** The task as it is drawn now, for an answer that comes, or is asked for again, much later. */
   const shownTask = useRef(task);
@@ -2137,6 +2131,11 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                     tabIndex={-1}
                     aria-hidden="true"
                   />
+                  {task.start_date && (
+                    <button type="button" aria-label="Clear start date" className="deft-icon-button" onClick={() => handleFieldUpdate('start_date', null)}>
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Task 4.12 — Recurrence. Persists as tasks.recurrence via
@@ -2585,7 +2584,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
 
                     <span className="relative flex-shrink-0">
                     <StatusMark status={subtask.status} size={12} decorative className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
-                    <select aria-label={`Status of ${subtask.title}`} value={subtask.status} disabled={!!subtaskSaving} className="deft-input min-h-7 w-[122px] pl-6 pr-1 text-[12px]"
+                    <select aria-label={`Status of ${subtask.title}`} value={subtask.status} disabled={!!subtaskSaving} className="deft-input min-h-7 w-[122px] pl-6 pr-1 text-[12px] max-md:w-[140px] pointer-coarse:w-[140px]"
                       onChange={(event) => void handleToggleSubtaskStatus(subtask, event.target.value)}>
                       {[subtask.status, ...(resolvedConfig?.allowed_transitions?.[subtask.status] ?? [])].map((status) =>
                         <option key={status} value={status}>{statusLabel(status)}</option>)}
@@ -2919,10 +2918,12 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                   // Task 6.2 — inline old → new with strikethrough on the
                   // outgoing value. Description rows get a collapsible
                   // line-level diff rendered below the one-liner summary.
-                  const oldLabel = formatActivityValue(a.field, a.old_value, namedIds);
-                  const newLabel = formatActivityValue(a.field, a.new_value, namedIds);
+                  const oldLabel = formatActivityValue(a.field, a.old_value, namedIds, labelNames);
+                  const newLabel = formatActivityValue(a.field, a.new_value, namedIds, labelNames);
                   const isAgentHandoff = a.action === 'agent_handoff_queued';
                   const isAgentProgress = a.action === 'agent_progress';
+                  // A change of many adds or removes one label, and says nothing of the others.
+                  const oneLabel = a.action === 'label_added' ? `added the label ${newLabel}` : a.action === 'label_removed' ? `removed the label ${oldLabel}` : null;
                   const actorName = a.agent_employee_name ?? a.user_name ?? 'Agent employee';
                   return (
                   <div key={a.id} className="flex items-start gap-2.5 text-[13px] leading-5 [overflow-wrap:anywhere]">
@@ -2946,9 +2947,9 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                             </span>
                           </>
                         ) : (
-                          <>{signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
+                          <>{oneLabel ?? signOffActivityText(a.action, a.new_value) ?? taskActivitySummary(a.action, a.field) ?? `changed ${formatFieldName(a.field)}`}</>
                         )}
-                        {!!a.field && !isDescription && !isAgentHandoff && !isAgentProgress && (
+                        {!!a.field && !oneLabel && !isDescription && !isAgentHandoff && !isAgentProgress && (
                           <>
                             {': '}
                             <span className="text-[var(--outline)] line-through">

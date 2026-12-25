@@ -3756,3 +3756,145 @@ test('an open task that is part of a change of many shows the change', async (t)
   });
   await fieldOf(page, 'Status').getByText('In Progress').waitFor();
 });
+
+const dialogOf = (page: any, name: string) => page.getByRole('dialog', { name });
+
+test('the question before deleting a task names its subtasks and says that they stay', async (t) => {
+  const parent = { ...TASKS[0]!, subtask_count: 2, subtasks: [task(9, 'Fold the cover', 'todo'), task(10, 'Order staples', 'done')] };
+  const { page } = await open(t, { at: AT_T4, tasks: [parent, ...TASKS.slice(1)] });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await dialogOf(page, 'Delete this task?').getByText('"Saddle stitch and trim" will be deleted for everyone. Its 2 subtasks stay and become tasks of their own: "Fold the cover", "Order staples". This cannot be undone.').waitFor();
+  await dialogOf(page, 'Delete this task?').getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/t4'), 0);
+
+  // A task without any says nothing of them; a refusal says why.
+  await refuse(page, { 'DELETE /api/tasks/t3': { status: 403, body: { error: 'Only the person who made this task, its assignee, or an owner or admin can delete it', code: 'FORBIDDEN' } } });
+  await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+  await heading(page, 'Print run on Press 2').waitFor();
+  await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await dialogOf(page, 'Delete this task?').getByText('"Print run on Press 2" will be deleted for everyone. This cannot be undone.').waitFor();
+  await dialogOf(page, 'Delete this task?').getByRole('button', { name: 'Delete task' }).click();
+  await messages(page).getByText('The task was not deleted. Only the person who made this task, its assignee, or an owner or admin can delete it.').waitFor();
+});
+
+test('the question before deleting several tasks is in plain words, and a refused change of many says why', async (t) => {
+  const tasks = [{ ...TASKS[0]!, subtask_count: 2 }, { ...TASKS[1]!, subtask_count: 1 }, TASKS[2]!];
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', tasks, refused: {
+    'PATCH /api/tasks/bulk': { status: 400, body: { error: 'Cannot move every selected task to in_review', code: 'INVALID_STATUS_TRANSITION' } },
+  } });
+  const select = async () => {
+    for (const name of ['Saddle stitch and trim', 'Print run on Press 2']) await page.getByRole('checkbox', { name: `Select ${name}` }).locator('xpath=..').click();
+  };
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await select();
+  const bar = page.getByRole('region', { name: 'Selected tasks' });
+  await bar.getByRole('button', { name: 'More' }).click();
+  await page.getByRole('button', { name: 'Delete selected tasks' }).click();
+  const question = dialogOf(page, 'Delete 2 tasks?');
+  await question.getByText('They will be deleted for everyone. Their 3 subtasks stay and become tasks of their own. This cannot be undone.').waitFor();
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await bar.getByRole('button', { name: 'Status' }).click();
+  await page.getByRole('menuitem', { name: 'In Review' }).click();
+  await dialogOf(page, 'Change task status').getByRole('button', { name: 'Apply change' }).click();
+  await messages(page).getByText("The change was not saved. At least one of these tasks can't go there from its status now. Nothing was changed.").waitFor();
+});
+
+test('a start date is cleared with a button beside it, like the due date', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [{ ...TASKS[0]!, start_date: '2026-12-10T00:00:00.000Z' }, ...TASKS.slice(1)] });
+  await panelOf(page).getByRole('button', { name: 'Clear start date' }).click();
+  await panelOf(page).getByRole('button', { name: 'Set start date' }).waitFor();
+  assert.equal((await kept(page)).start_date, null);
+  assert.equal(await panelOf(page).getByRole('button', { name: 'Clear start date' }).count(), 0);
+});
+
+test('the history writes dates and names as people read them, and never an id', async (t) => {
+  const line = (id: string, action: string, field: string | null, old_value: string | null, new_value: string | null) =>
+    ({ id, action, field, old_value, new_value, user_name: 'Priya Shah', user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' });
+  const { page } = await open(t, { at: AT_T4, answers: {
+    'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }, { id: 'l2', name: 'Print', color: '#00c' }],
+    'GET /api/tasks/t4/activity': [
+      line('a1', 'due_date_changed', 'due_date', null, '2026-12-31T00:00:00.000Z'),
+      line('a2', 'start_date_changed', 'start_date', '2026-12-10T00:00:00.000Z', null),
+      line('a3', 'labels_changed', 'labels', 'l1', 'l1,l2'),
+      line('a4', 'labels_changed', 'labels', '', '6b1f0c1e-gone'),
+      line('a5', 'label_added', 'labels', null, 'l2'),
+      line('a6', 'assigned', 'assignee_id', null, '9d3c-gone'),
+      line('a7', 'estimation_changed', 'estimation', 's', 'xl'),
+      line('a8', 'parent_deleted', null, null, null),
+    ],
+  } });
+  await panelOf(page).getByRole('tab', { name: 'Activity' }).click();
+  await panelOf(page).getByText('added the label Print').waitFor();
+  const words = (await panelOf(page).getByRole('tabpanel').innerText()).replace(/\s+/g, ' ');
+  for (const said of [
+    'changed Due date: none → Dec 31, 2026', 'changed Start date: Dec 10, 2026 → none', 'changed Labels: Urgent → Urgent, Print', 'changed Labels: none → another label',
+    'changed Assignee: none → someone else', 'changed Size: S → XL', 'deleted the task this was a subtask of',
+  ]) assert.ok(words.includes(said), `${said} in ${words}`);
+  assert.doesNotMatch(words, /T00:00|gone|l1|l2/);
+});
+
+test('a saved view is deleted only after the question', async (t) => {
+  const { page } = await open(t, { answers: { 'GET /api/tasks/saved-views': [{ id: 'v1', name: 'Press week', user_id: 'u-priya', is_shared: true, config: {} }] } });
+  const press = async () => {
+    await page.getByRole('button', { name: /^Views/ }).click();
+    await page.getByRole('button', { name: 'Delete Press week' }).click();
+  };
+  await press();
+  await dialogOf(page, 'Delete this view?').getByText('"Press week" will be deleted for everyone. The tasks in it stay. This cannot be undone.').waitFor();
+  await dialogOf(page, 'Delete this view?').getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await sent(page, 'DELETE', '/api/tasks/saved-views/v1'), 0);
+  await press();
+  await dialogOf(page, 'Delete this view?').getByRole('button', { name: 'Delete view' }).click();
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((call: any) => call.method === 'DELETE' && call.path === '/api/tasks/saved-views/v1'));
+});
+
+test('a refused subtask status, dependency or label says why', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const { page } = await open(t, { at: AT_T4, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)], refused: {
+    'PATCH /api/tasks/t9': { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: 'cancelled', requested_status: 'done', allowed_next_statuses: ['backlog'] } },
+    'POST /api/tasks/t4/dependencies': { status: 400, body: { error: 'Would create a circular dependency', code: 'DEPENDENCY_CYCLE' } },
+    'POST /api/projects/p1/tasks': 'network-error',
+  }, unlisted: [child], answers: { 'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }] } });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Subtasks/ }).click();
+  await panel.getByRole('button', { name: 'Complete Fold the cover' }).click();
+  await panel.getByText("Subtask status was not saved. A task in Cancelled can't go straight to Done. It can go to Backlog.").waitFor();
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'Subtask title' }).fill('Trim it');
+  await page.keyboard.press('Enter');
+  await messages(page).getByText('The subtask was not added. Check your connection and try again.').waitFor();
+  assert.equal(await panel.getByRole('textbox', { name: 'Subtask title' }).inputValue(), 'Trim it');
+
+  await panel.getByRole('tab', { name: /^Dependencies/ }).click();
+  await panel.getByRole('button', { name: 'Add', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'Search tasks by title or ID' }).fill('FEST-3');
+  await panel.getByRole('button', { name: /Print run on Press 2/ }).click();
+  await messages(page).getByText('The dependency was not added. These tasks would then wait for each other.').waitFor();
+
+  await refuse(page, { 'POST /api/tasks/t4/labels': 'network-error' });
+  await panel.getByRole('button', { name: 'Label', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Labels' }).getByRole('button', { name: 'Urgent' }).click();
+  await messages(page).getByText('The label “Urgent” was not added. Check your connection and try again.').waitFor();
+  assert.equal(await panel.getByRole('button', { name: 'Remove Urgent' }).count(), 0);
+  await works(page);
+  await messages(page).getByRole('button', { name: 'Try again' }).click();
+  await panel.getByRole('button', { name: 'Remove Urgent' }).waitFor();
+});
+
+test('on a phone the status box of a subtask holds every status whole', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'cancelled'), parent_task_id: 't4' };
+  const { page } = await open(t, { at: AT_T4, width: 390, touch: true, tasks: [{ ...TASKS[0]!, subtasks: [child] }, ...TASKS.slice(1)] });
+  await panelOf(page).getByRole('tab', { name: /^Subtasks/ }).click();
+  const [needs, has] = await panelOf(page).getByLabel('Status of Fold the cover').evaluate((select: HTMLSelectElement) => {
+    const style = getComputedStyle(select);
+    const pen = document.createElement('canvas').getContext('2d')!;
+    pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    // The arrow of the select takes about 20 px.
+    return [Math.max(...['Backlog', 'In Progress', 'In Review', 'Cancelled'].map((word) => pen.measureText(word).width)) + 20, select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)];
+  });
+  assert.ok(needs <= has, `${needs} px of words in ${has}`);
+});

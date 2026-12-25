@@ -75,7 +75,8 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
-import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
+import { deletedProjectText } from '@/lib/deleted-project';
+import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -138,6 +139,14 @@ function taskFromDetail(detail: any, projects: Project[]): Task {
     subtask_count: subtasks.length,
     subtask_done_count: subtasks.filter((task) => task.status === 'done').length,
   };
+}
+
+/** What happens to the subtasks of a task that is deleted, after "Its" or "Their": some of their titles, or how many there are. */
+function keptSubtasks(subtasks: string[] | number): string {
+  const count = typeof subtasks === 'number' ? subtasks : subtasks.length;
+  const titles = typeof subtasks === 'number' ? [] : subtasks.slice(0, 5).map((title) => `"${title}"`);
+  const names = titles.length ? `: ${titles.join(', ')}${count > titles.length ? ` and ${count - titles.length} more` : ''}` : '';
+  return `${count === 1 ? 'subtask stays and becomes a task' : `${count} subtasks stay and become tasks`} of ${count === 1 ? 'its' : 'their'} own${names}.`;
 }
 
 /** The order My Tasks comes in from the server; a project's is byPlace. */
@@ -325,7 +334,7 @@ export default function TasksPage() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
-  const [pendingDelete, setPendingDelete] = useState<Pick<Task, 'id' | 'title'> | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<(Pick<Task, 'id' | 'title'> & { /** Their titles, or how many there are. */ subtasks: string[] | number }) | null>(null);
   const [pendingBulkAction, setPendingBulkAction] = useState<{
     title: string;
     message: string;
@@ -819,8 +828,8 @@ export default function TasksPage() {
           toast({ message: pendingBulkAction.success });
         }
       } else {
-        const error = await res?.json().catch(() => null) as { error?: string } | null | undefined;
-        toast({ message: error?.error ?? 'Bulk action failed', tone: 'error' });
+        const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+        toast({ message: `${pendingBulkAction.danger ? 'The tasks were not deleted.' : 'The change was not saved.'} ${reason}`, tone: 'error' });
       }
     } finally {
       bulkRunning.current = false;
@@ -843,10 +852,15 @@ export default function TasksPage() {
 
   const handleBulkDelete = () => {
     const count = selectedTaskIds.size;
+    const subtasks = tasks.reduce((sum, task) => sum + (selectedTaskIds.has(task.id) ? task.subtask_count : 0), 0);
     setPendingBulkAction({
-      title: 'Delete selected tasks?',
-      message: `Soft-delete ${count} selected task${count === 1 ? '' : 's'}? Their history will be preserved.`,
-      confirmLabel: 'Delete tasks',
+      title: count === 1 ? 'Delete the selected task?' : `Delete ${count} tasks?`,
+      message: [
+        count === 1 ? 'It will be deleted for everyone.' : 'They will be deleted for everyone.',
+        ...(subtasks > 0 ? [`${count === 1 ? 'Its' : 'Their'} ${keptSubtasks(subtasks)}`] : []),
+        'This cannot be undone.',
+      ].join(' '),
+      confirmLabel: count === 1 ? 'Delete task' : 'Delete tasks',
       danger: true,
       success: `${count} task${count === 1 ? '' : 's'} deleted`,
     });
@@ -1084,17 +1098,12 @@ export default function TasksPage() {
       return true;
     }
 
-    let projectDeleted: string | null = null;
-    let code = '';
-    try {
-      const body = await res?.json();
-      code = typeof body?.code === 'string' ? body.code : '';
-      projectDeleted = projectDeletedText(body);
-    } catch {}
-
+    const body = await res?.json().catch(() => null) as { code?: unknown } | null | undefined;
+    const code = body?.code;
     toast(code === 'TASK_STALE'
       ? { message: 'This task changed elsewhere. The latest version is being loaded.' }
-      : { message: projectDeleted ?? 'Update failed. Your previous value was restored.', tone: 'error' });
+      : { message: !res ? 'Not saved. Check your connection and try again.' : code === 'PROJECT_DELETED' ? taskRefusalText(res.status, body)
+        : res.status >= 500 ? 'Update failed. Your previous value was restored.' : `Not saved. ${taskRefusalText(res.status, body)}`, tone: 'error' });
     if (code === 'TASK_STALE') await loadTask(taskId);
     return false;
   };
@@ -1206,7 +1215,7 @@ export default function TasksPage() {
     const intent = inlineCreateIntentRef.current.intent;
     const intentKey = await intent.keyFor(body);
     const res = await api.post(`/api/projects/${selectedProject.id}/tasks`, body, { headers: { 'Idempotency-Key': intentKey } });
-    if (!res.ok) return await deletedProjectText(res) ?? false;
+    if (!res.ok) return `Task was not created. ${taskRefusalText(res.status, await res.json().catch(() => null))}`;
     const createdData = await res.json().catch(() => null) as Record<string, unknown> | null;
     intent.acknowledgeSuccess(intentKey);
     await loadTasks();
@@ -1215,20 +1224,21 @@ export default function TasksPage() {
   };
 
   const handleDuplicate = async (taskId: string) => {
-    const res = await api.post(`/api/tasks/${taskId}/duplicate`);
-    if (res.ok) {
-      const copy = await res.json().catch(() => null) as Record<string, unknown> | null;
+    const answer = await sendTaskChange(() => api.post(`/api/tasks/${taskId}/duplicate`));
+    if (answer.ok) {
+      const copy = answer.data as Record<string, unknown> | null;
       await loadTask(copy?.id);
       showAgentDispatchNotice(copy);
       return;
     }
-    const projectDeleted = await deletedProjectText(res);
-    if (projectDeleted) toast({ message: projectDeleted, tone: 'error' });
+    toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
   };
 
-  const handleDeleteTask = (taskId: string) => {
+  const handleDeleteTask = async (taskId: string) => {
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
-    setPendingDelete({ id: taskId, title: task?.title ?? '' });
+    // Read now: someone may have added one since the list was read.
+    const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
+    setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
   const runPendingDelete = async () => {
@@ -1236,7 +1246,11 @@ export default function TasksPage() {
     const taskId = pendingDelete.id;
     setPendingDelete(null);
     const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
-    if (!res?.ok) { toast({ message: await deletedProjectText(res) ?? 'The task was not deleted. Try again.', tone: 'error' }); return; }
+    if (!res?.ok) {
+      const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
+      toast({ message: `The task was not deleted. ${reason}`, tone: 'error' });
+      return;
+    }
     marks.deleted([taskId]);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (selectedTask?.id === taskId) {
@@ -1901,7 +1915,11 @@ export default function TasksPage() {
       {pendingDelete && (
         <ConfirmDialog
           title="Delete this task?"
-          message={`${pendingDelete.title ? `"${pendingDelete.title}" will be deleted. ` : ''}This cannot be undone.`}
+          message={[
+            ...(pendingDelete.title ? [`"${pendingDelete.title}" will be deleted for everyone.`] : []),
+            ...((typeof pendingDelete.subtasks === 'number' ? pendingDelete.subtasks : pendingDelete.subtasks.length) > 0 ? [`Its ${keptSubtasks(pendingDelete.subtasks)}`] : []),
+            'This cannot be undone.',
+          ].join(' ')}
           confirmLabel="Delete task"
           danger
           onConfirm={() => void runPendingDelete()}

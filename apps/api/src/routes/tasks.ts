@@ -560,6 +560,28 @@ taskRoutes.patch('/bulk', async (c) => {
     return c.json({ error: 'Failed to bulk update tasks', code: 'INTERNAL_ERROR' }, 500);
   }
 });
+/**
+ * Deletes tasks that this person may delete. Their subtasks stay: whoever deletes a task may not be allowed to delete
+ * or even see each of them. Lists show no subtasks, so each becomes a task of its own in its project's list.
+ */
+async function deleteTasksKeepingSubtasks(taskIds: string[], orgId: string, userId: string): Promise<void> {
+  const kept = await db.transaction(async (tx) => {
+    const deleted = await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() })
+      .where(and(inArray(tasks.id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .returning({ id: tasks.id });
+    const subtasks = await tx.update(tasks).set({ parent_task_id: null, updated_at: new Date() })
+      .where(and(inArray(tasks.parent_task_id, taskIds), eq(tasks.org_id, orgId), eq(tasks.is_deleted, false)))
+      .returning({ id: tasks.id });
+    const activity = [...deleted.map(({ id }) => ({ id, action: 'deleted' })), ...subtasks.map(({ id }) => ({ id, action: 'parent_deleted' }))];
+    if (activity.length > 0) {
+      await tx.insert(taskActivity).values(activity.map(({ id, action }) => ({ org_id: orgId, task_id: id, user_id: userId, action })));
+    }
+    return subtasks.map(({ id }) => id);
+  });
+  for (const id of taskIds) emitOrgTaskEvent(orgId, 'task:deleted', { id });
+  if (kept.length > 0) emitOrgTaskEvent(orgId, 'task:bulk_updated', { task_ids: kept, changed_fields: ['parent_task_id'] });
+}
+
 // POST /api/tasks/bulk-delete — soft delete multiple tasks
 taskRoutes.post('/bulk-delete', async (c) => {
   try {
@@ -583,16 +605,7 @@ taskRoutes.post('/bulk-delete', async (c) => {
       return c.json({ error: 'You cannot delete every selected task', code: 'FORBIDDEN' }, 403);
     }
 
-    await db.transaction(async (tx) => {
-      await tx.update(tasks).set({ is_deleted: true, updated_at: new Date() }).where(inArray(tasks.id, taskIds));
-      await tx.insert(taskActivity).values(taskIds.map((taskId) => ({
-        org_id: user.org_id, task_id: taskId, user_id: user.id, action: 'deleted',
-      })));
-    });
-
-    for (const taskId of taskIds) {
-      emitOrgTaskEvent(user.org_id, 'task:deleted', { id: taskId });
-    }
+    await deleteTasksKeepingSubtasks(taskIds, user.org_id, user.id);
 
     return c.json({ success: true, deleted: taskIds.length, deleted_ids: taskIds });
   } catch (err) {
@@ -2783,22 +2796,10 @@ taskRoutes.delete('/:id', async (c) => {
       .limit(1);
 
     if (!canDeleteTask(user, existingTask, member?.role ?? null)) {
-      return c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403);
+      return c.json({ error: 'Only the person who made this task, its assignee, or an owner or admin can delete it', code: 'FORBIDDEN' }, 403);
     }
 
-    await db.update(tasks)
-      .set({ is_deleted: true })
-      .where(eq(tasks.id, taskId));
-
-    // Create activity log entry
-    await db.insert(taskActivity).values({
-      org_id: user.org_id,
-      task_id: taskId,
-      user_id: user.id,
-      action: 'deleted',
-    });
-
-    emitOrgTaskEvent(user.org_id, 'task:deleted', { id: taskId });
+    await deleteTasksKeepingSubtasks([taskId], user.org_id, user.id);
 
     return c.json({ success: true });
   } catch (err) {

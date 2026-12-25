@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
-import { deletedProjectText } from '@/lib/deleted-project';
+import { sendTaskChange } from '@/lib/task-change';
 import { Plus, X } from 'lucide-react';
 import { AnchoredOverlay } from './overlay-primitives';
 import { TaskLabelChip } from './task-label-chip';
@@ -62,45 +62,54 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
   const exactExists = allLabels.some(l => l.name.toLowerCase() === trimmed.toLowerCase());
   const canCreate = !loadFailed && trimmed.length > 0 && !exactExists;
 
-  const tellIfProjectDeleted = async (response: Response) => {
-    const message = await deletedProjectText(response);
-    if (message) toast({ message, tone: 'error' });
-  };
+  // As they are when an answer comes, or when "Try again" is pressed much later.
+  const shown = useRef({ taskId, appliedLabels, onLabelsChange });
+  shown.current = { taskId, appliedLabels, onLabelsChange };
 
-  const applyLabel = async (label: Label) => {
-    const res = await api.post(`/api/tasks/${taskId}/labels`, { label_id: label.id });
-    if (res.ok) {
-      onLabelsChange([...appliedLabels, label]);
-    } else await tellIfProjectDeleted(res);
+  /** Adds or takes off one label. Answers why not, or null. A label that is so already is no refusal. */
+  const change = async (label: Label, on: boolean): Promise<string | null> => {
+    const path = `/api/tasks/${taskId}/labels`;
+    const answer = await sendTaskChange(() => (on ? api.post(path, { label_id: label.id }) : api.delete(`${path}/${label.id}`)));
+    const already = !answer.ok && (on ? answer.code === 'CONFLICT' : answer.error === 'Label not attached to task');
+    if (!answer.ok && !already) return answer.reason;
+    const now = shown.current;
+    if (now.taskId === taskId) now.onLabelsChange([...now.appliedLabels.filter(l => l.id !== label.id), ...(on ? [label] : [])]);
+    return null;
   };
-
-  const removeLabel = async (label: Label) => {
-    const res = await api.delete(`/api/tasks/${taskId}/labels/${label.id}`);
-    if (res.ok) {
-      onLabelsChange(appliedLabels.filter(l => l.id !== label.id));
-    } else await tellIfProjectDeleted(res);
+  const changeLabel = async (label: Label, on: boolean) => {
+    const reason = await change(label, on);
+    if (reason === null) return;
+    toast({
+      message: `The label “${label.name}” was not ${on ? 'added' : 'removed'}. ${reason}`,
+      tone: 'error',
+      once: `task-label:${taskId}:${label.id}`,
+      action: { label: 'Try again', run: async () => {
+        const again = await change(label, on);
+        if (again !== null) throw new Error(again);
+      } },
+    });
   };
 
   const createAndApply = async () => {
     if (!trimmed) return;
-    const res = await api.post('/api/tasks/labels', { name: trimmed, color: colorFor(trimmed) });
-    if (res.ok) {
-      const created = await res.json();
-      const label: Label = { id: created.id, name: created.name, color: created.color };
-      const attached = await api.post(`/api/tasks/${taskId}/labels`, { label_id: label.id });
-      if (attached.ok) {
-        onLabelsChange([...appliedLabels, label]);
-        setAllLabels(prev => [...prev, label]);
-        setQuery('');
-      } else await tellIfProjectDeleted(attached);
+    const created = await sendTaskChange(() => api.post('/api/tasks/labels', { name: trimmed, color: colorFor(trimmed) }));
+    if (!created.ok) {
+      toast({ message: `The label “${trimmed}” was not created. ${created.reason}`, tone: 'error', once: 'label-create' });
+      // It may be there all the same, when only the answer was lost: then the list offers it.
+      setLoadCount((count) => count + 1);
+      return;
     }
+    const label: Label = { id: created.data.id, name: created.data.name, color: created.data.color };
+    setAllLabels(prev => [...prev, label]);
+    setQuery('');
+    await changeLabel(label, true);
   };
 
   return (
     <div className="flex flex-wrap items-center gap-1">
       {appliedLabels.map((label) => (
         <TaskLabelChip key={label.id} name={label.name} color={label.color}>
-          <button type="button" onClick={() => removeLabel(label)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${label.name}`}>
+          <button type="button" onClick={() => void changeLabel(label, false)} className="-mr-1 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full hover:bg-[var(--surface-container-highest)] [@media(hover:none)]:-mr-2 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11" aria-label={`Remove ${label.name}`}>
             <X size={12} aria-hidden="true" />
           </button>
         </TaskLabelChip>
@@ -125,7 +134,7 @@ export function LabelPicker({ taskId, appliedLabels, onLabelsChange }: Props) {
 
         <div className="max-h-56 overflow-y-auto">
           {filtered.map(label => (
-            <button key={label.id} type="button" onClick={() => { void applyLabel(label); setQuery(''); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px]">
+            <button key={label.id} type="button" onClick={() => { void changeLabel(label, true); setQuery(''); }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px]">
               <span aria-hidden="true" className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: label.color }} />
               <span className="min-w-0 truncate">{label.name}</span>
             </button>

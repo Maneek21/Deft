@@ -2,8 +2,8 @@ import { statusLabel } from './task-status-labels';
 
 export type TaskChangeAnswer =
   | { ok: true; data: any }
-  /** `unchanged`: the server holds these values already, as after a change whose answer was lost. */
-  | { ok: false; status: number; code: string; reason: string; unchanged?: boolean };
+  /** `error`: the server's own words. `unchanged`: the server holds these values already, as after a change whose answer was lost. */
+  | { ok: false; status: number; code: string; reason: string; error?: string; unchanged?: boolean };
 
 const TRY_AGAIN = 'The server could not do it. Try again.';
 
@@ -18,7 +18,8 @@ export function taskRefusalText(status: number, body: unknown): string {
     return `A task in ${statusLabel(from)} can't go straight to ${statusLabel(to)}. It can go to ${oneOf(next.map((id) => statusLabel(String(id))))}.`;
   }
   if (code === 'INVALID_STATUS_TRANSITION') return "At least one of these tasks can't go there from its status now. Nothing was changed.";
-  if (code === 'DEPENDENCY_CYCLE') return 'The two tasks would each wait for the other.';
+  if (code === 'DEPENDENCY_CYCLE') return 'These tasks would then wait for each other.';
+  if (code === 'CONFLICT' && error === 'Dependency already exists') return 'These tasks are linked like this already.';
   if (code === 'TASK_STALE') return 'Someone else changed this task meanwhile.';
   if (status === 404 && (code === 'NOT_FOUND' || code === 'TASK_NOT_FOUND')) return 'It may have been deleted, or you may no longer have access to it.';
   if (status >= 500 || typeof error !== 'string' || !error || error === 'Invalid input') return TRY_AGAIN;
@@ -34,7 +35,7 @@ export async function sendTaskChange(request: () => Promise<Response>): Promise<
   } catch {
     return { ok: false, status: 0, code: '', reason: 'Check your connection and try again.' };
   }
-  const body = await response.json().catch(() => null) as { code?: unknown } | null;
+  const body = await response.json().catch(() => null) as { code?: unknown; error?: unknown } | null;
   const code = typeof body?.code === 'string' ? body.code : '';
-  return { ok: false, status: response.status, code, reason: taskRefusalText(response.status, body), ...(code === 'NO_CHANGE' && { unchanged: true }) };
+  return { ok: false, status: response.status, code, reason: taskRefusalText(response.status, body), ...(typeof body?.error === 'string' && { error: body.error }), ...(code === 'NO_CHANGE' && { unchanged: true }) };
 }
