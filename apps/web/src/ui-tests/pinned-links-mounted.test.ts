@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { serializeQuotedMessage } from '../lib/message-presentation';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { tapFaults, tapSize } from '../../test/mounted/tap-area';
 
@@ -226,6 +227,21 @@ test('a doc somebody may not open has no name and no link; one they may has both
     for (const scope of [bar, list]) {
       assert.deepEqual((await linksOf(scope)).map((link: string[]) => link.slice(0, 3)), [['Launch brief', '/d/open', '']]);
       assert.doesNotMatch(await scope.innerText(), /Secret name/);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await close(); }
+});
+
+test('a name inside a quote shows as in the chat', async () => {
+  const { bar, list, all, errors, close } = await open({
+    m50: `${serializeQuotedMessage({ userName: 'Ana', content: '[[deft:person:p1]] and [[deft:person:closed]] read [[deft:document:open]]' })}<p>Yes.</p>`,
+  });
+  try {
+    await all.click();
+    for (const scope of [bar, list.locator('p')]) {
+      await scope.getByText('@Launch brief').first().waitFor();
+      assert.match((await scope.innerText()).replace(/\s+/g, ' '), /Ana @A and @Person read @Launch brief Yes\./);
+      assert.equal(await scope.locator('a[href^="/d/"]').count(), 0);
     }
     assert.deepEqual(errors, []);
   } finally { await close(); }

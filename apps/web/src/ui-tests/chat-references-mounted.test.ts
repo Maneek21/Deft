@@ -19,6 +19,8 @@ const MESSAGES = {
   both: `<p>${JONAH} see #BCN-12 now</p>`,
   ask: `<p>${JONAH} can you look?</p>`,
   quote: `${quoted(`<p>${JONAH} can you look?</p>`)}<p>Yes.</p>`,
+  all: '<p>Doors open at nine @all and @here</p>',
+  everyone: 'Doors open at nine @all',
   hidden: `${quoted(`<p>${HIDDEN} can you look?</p>`)}<p>Yes.</p>`,
 };
 
@@ -36,7 +38,8 @@ const spaces = [{ id: 'd1', name: 'launch', type: 'public', description: null, t
 const root = createRoot(document.getElementById('root'));
 root.render(<AuthContext.Provider value={useAuth()}><ChatContext.Provider value={chatContext(spaces)}>
   <SpaceChat spaceId="d1" spaceName="launch" spaceType="public" />
-  {Object.entries(globalThis.__messages).map(([id, content]) => <div key={id} data-thread={id}><ThreadMessageContent content={content} broadcasts={false} /></div>)}
+  {Object.entries(globalThis.__messages).map(([id, content]) => <div key={id} data-thread={id}><ThreadMessageContent content={content} broadcasts={id !== 'both'} /></div>)}
+  <div data-thread="reply"><ThreadMessageContent content={globalThis.__messages.all} broadcasts={false} /></div>
 </ChatContext.Provider></AuthContext.Provider>);`);
   const ref = (id: string) => ({ schema_version: 'deft.resource_ref.v2', provider: { kind: 'core', provider_instance_id: 'people' }, resource_type: 'person', resource_id: id });
   const items = [{ ref: ref('p-jonah'), state: 'available', label: 'Jonah Becker', group: 'People' }, { ref: ref('p-hidden'), state: 'unavailable' }];
@@ -67,6 +70,15 @@ root.render(<AuthContext.Provider value={useAuth()}><ChatContext.Provider value=
   await page.locator('[data-message-id="hidden"]').waitFor();
 });
 after(async () => { await browser?.close(); });
+
+test('@all and @here of the first message are marked in a thread as in the chat, and those of a reply are not', async () => {
+  const marked = (place: string, id: string) => page.locator(`[${place}="${id}"] span[style*="accent-subtle"]`).allInnerTexts();
+  for (const place of ['data-message-id', 'data-thread']) {
+    assert.deepEqual(await marked(place, 'all'), ['@all', '@here'], place);
+    assert.equal(await page.locator(`[${place}="everyone"]`).getByText('@all', { exact: true }).count(), 1, place);
+  }
+  assert.deepEqual(await marked('data-thread', 'reply'), []);
+});
 
 const PLACES = ['data-message-id', 'data-thread'];
 
