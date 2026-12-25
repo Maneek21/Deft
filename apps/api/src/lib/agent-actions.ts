@@ -38,7 +38,7 @@ import {
 import { capabilityService } from './capability-service.js';
 import { APP_RUN_LEGACY_MCP_CUTOVER_ENABLED } from './env.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
-import { detectBlocksCycle } from './task-dependency.js';
+import { addTaskLink, detectBlocksCycle } from './task-dependency.js';
 import { dispatchAgentEmployeeTask } from './dispatch-agent-task.js';
 import { buildTaskAssignmentRevisionMetadataSql } from './task-assignment-revision.js';
 import { threadRootId } from './thread-root.js';
@@ -2955,7 +2955,8 @@ export async function executeAction(
         let [label] = await db
           .select()
           .from(labels)
-          .where(and(eq(labels.org_id, orgId), ilike(labels.name, labelName)))
+          .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${labelName})`))
+          .orderBy(labels.created_at, labels.id)
           .limit(1);
 
         if (!label) {
@@ -2966,12 +2967,8 @@ export async function executeAction(
             .returning();
         }
 
-        // task_labels uses composite PK (task_id, label_id); swallow duplicate.
-        try {
-          await db.insert(taskLabels).values({ task_id: taskId, label_id: label!.id });
-        } catch (err: any) {
-          if (err?.code !== '23505') throw err;
-        }
+        // A label that is on the task already stays (primary key: task_id, label_id).
+        await db.insert(taskLabels).values({ task_id: taskId, label_id: label!.id }).onConflictDoNothing();
 
         await db.insert(taskActivity).values({
           org_id: orgId,
@@ -3057,52 +3054,43 @@ export async function executeAction(
           }
         }
 
-        try {
-          const [rel] = await db
-            .insert(taskRelationships)
-            .values({ source_task_id: srcId, target_task_id: tgtId, type: normalizedType })
-            .returning();
+        const rel = await addTaskLink({ source_task_id: srcId, target_task_id: tgtId, type: normalizedType });
+        if (!rel) return { success: false, result: null, error: 'Dependency already exists' };
 
-          await db
-            .update(agentActions)
-            .set({
-              result: { relationship_id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-              before_state: null,
-              after_state: { id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-              executed_at: new Date(),
-            })
-            .where(eq(agentActions.id, actionId));
+        await db
+          .update(agentActions)
+          .set({
+            result: { relationship_id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+            before_state: null,
+            after_state: { id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+            executed_at: new Date(),
+          })
+          .where(eq(agentActions.id, actionId));
 
-          const io = getIO();
-          if (io) {
-            io.to(`org:${orgId}`).emit('task:updated', {
-              id: srcId,
-              dependency_added: { target: tgtId, type: normalizedType },
-            });
-          }
-
-          await logAuditEvent({
-            orgId,
-            actorType: 'agent',
-            actorId: userId,
-            action: 'add_dependency',
-            entityType: 'task',
-            entityId: srcId,
-            beforeState: null,
-            afterState: { target: tgtId, type: normalizedType },
-            metadata: { action_id: actionId },
+        const io = getIO();
+        if (io) {
+          io.to(`org:${orgId}`).emit('task:updated', {
+            id: srcId,
+            dependency_added: { target: tgtId, type: normalizedType },
           });
-
-          return {
-            success: true,
-            result: { relationship_id: rel!.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
-          };
-        } catch (err: any) {
-          if (err?.code === '23505') {
-            return { success: false, result: null, error: 'Dependency already exists' };
-          }
-          throw err;
         }
+
+        await logAuditEvent({
+          orgId,
+          actorType: 'agent',
+          actorId: userId,
+          action: 'add_dependency',
+          entityType: 'task',
+          entityId: srcId,
+          beforeState: null,
+          afterState: { target: tgtId, type: normalizedType },
+          metadata: { action_id: actionId },
+        });
+
+        return {
+          success: true,
+          result: { relationship_id: rel.id, source_task_id: srcId, target_task_id: tgtId, type: normalizedType },
+        };
       }
 
       case 'remove_dependency': {
