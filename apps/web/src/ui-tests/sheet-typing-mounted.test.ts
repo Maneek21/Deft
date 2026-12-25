@@ -1036,6 +1036,13 @@ test('the column menu opens at its arrow, and Escape closes it and gives the key
     await menu.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
   }
+  // Its own arrow closes it too.
+  const arrow = page.getByRole('button', { name: 'Column D menu' });
+  await arrow.click();
+  await menu.waitFor();
+  await arrow.click();
+  await menu.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
   assert.equal(await selected(), 'B2');
   await keyboard.press('Delete');
   assert.equal(await at(1, 1), null);
