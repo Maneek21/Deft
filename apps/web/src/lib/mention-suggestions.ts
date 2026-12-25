@@ -86,6 +86,11 @@ export function broadcastMentionOptions(query: string, where: { directMessage: b
   return (['here', 'all'] as const).filter((name) => name.includes(value));
 }
 
+/** Written out in full, @here or @all stands above the people and tasks that match it too. */
+export function isWholeBroadcast(query: string): boolean {
+  return ['here', 'all'].includes(query.toLowerCase());
+}
+
 export function mentionSelectionContent(selected: MentionSelection) {
   if (selected.type === 'group') return [{ type: 'text', text: `@${selected.handle} ` }];
   return [
