@@ -97,8 +97,9 @@ export default function ChatPage() {
   // here re-issues a router.replace mid-transition and races against the
   // in-flight nav from the sidebar click, wedging the router and starving
   // React's event loop until the chat sidebar stops responding to clicks.
+  // Also when both say the same room: that is how the layout learns that the address has caught up with a press.
   useEffect(() => {
-    if (urlSpaceId && urlSpaceId !== activeSpaceId && spaces.some(s => s.id === urlSpaceId)) {
+    if (urlSpaceId && spaces.some(s => s.id === urlSpaceId)) {
       syncActiveSpaceIdFromUrl(urlSpaceId);
     }
   }, [urlSpaceId, activeSpaceId, spaces, syncActiveSpaceIdFromUrl]);

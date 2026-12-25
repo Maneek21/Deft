@@ -271,6 +271,23 @@ test('the box to edit the newest message is all on the screen', async (t) => {
   assert.ok(at.y + at.height <= shown.bottom, `the box ends at ${at.y + at.height}, the list at ${shown.bottom}`);
 });
 
+test('Back and Forward move the mark in the menu to the room they open', async (t) => {
+  const page = await open(t);
+  for (const name of ['design', 'general', 'design']) {
+    await room(page, name).click();
+    await row(page, name === 'design' ? 'b0' : 'a159').waitFor();
+  }
+  await page.goBack();
+  await row(page, 'a159').waitFor();
+  assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+  await page.goBack();
+  await row(page, 'b0').waitFor();
+  assert.deepEqual(await marked(page), ['/chat?space=space-b']);
+  await page.goForward();
+  await row(page, 'a159').waitFor();
+  assert.deepEqual(await marked(page), ['/chat?space=space-a']);
+});
+
 for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
   const page = await open(t, { width });
   await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });

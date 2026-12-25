@@ -736,6 +736,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // gate syncActiveSpaceIdFromUrl on this ref to ignore intermediate URL
   // states until the URL catches up to our intended target.
   const pendingSpaceIdRef = useRef<string | null>(null);
+  // Back and Forward end it too: from there on the address says which room is open.
+  useEffect(() => {
+    const onTraverse = () => { pendingSpaceIdRef.current = null; };
+    window.addEventListener('popstate', onTraverse);
+    return () => window.removeEventListener('popstate', onTraverse);
+  }, []);
 
   const handleSelectSpace = useCallback(
     (id: string, options?: { navigate?: boolean }) => {
