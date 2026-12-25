@@ -145,8 +145,37 @@ test('an older key is refused after it is ended or deleted', async () => {
     await ok(how === 'ended' ? end(key.id) : as(maya, 'DELETE', `/api/api-keys/${key.id}`));
     assert.equal(await use(key.raw), 401, how);
     assert.deepEqual([listedAs.is_active, listedAs.agent_key], [true, true]);
-    await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true });
+    const again = await as(maya, 'PUT', `/api/api-keys/${key.id}`, { is_active: true });
+    assert.deepEqual([again.status, again.body.code], how === 'ended' ? [409, 'AGENT_KEY_ENDED'] : [404, 'NOT_FOUND']);
     assert.equal(await use(key.raw), 401, `${how}, for good`);
+  }
+});
+
+test('an older key that has ended is still listed as a key of its agent, and is off', async () => {
+  const ways: Record<string, (agent: Agent, key: Key, by: string) => Promise<unknown>> = {
+    ended: (_agent, key) => ok(end(key.id)),
+    replaced: (agent) => newKey(maya, agent),
+    'taken over': (agent) => ok(as(maya, 'POST', `/api/agent-employees/${agent.id}/take-over`, {})),
+    'its owner left': (_agent, _key, by) => ok(as(owner, 'DELETE', `/api/members/${by}`, {})),
+    'its agent deleted': (agent) => ok(as(maya, 'DELETE', `/api/agent-employees/${agent.id}`)),
+  };
+  for (const [how, finish] of Object.entries(ways)) {
+    const by = await ws.person('Lena', 'admin');
+    const agent = await ws.agent(`Elder, ${how}`, by), other = await ws.agent(`Younger, ${how}`, maya);
+    const key = await olderKey(agent), otherKey = await olderKey(other);
+    if (how === 'taken over') await db.execute(sql`UPDATE org_members SET is_active = false WHERE org_id = ${ws.orgId} AND user_id = ${by}`);
+    assert.deepEqual([await use(key.raw), await use(otherKey.raw)], [200, 200], how);
+    await finish(agent, key, by);
+    assert.deepEqual([await use(key.raw), await use(otherKey.raw)], [401, 200], how);
+    const [row, otherRow] = [(await shown(key.id))!, (await shown(otherKey.id))!];
+    assert.deepEqual([row.is_active, row.agent_key, otherRow.is_active, otherRow.agent_key], [false, true, true, true], how);
+    const tokens = await rowsOf(sql`SELECT principal_kind, user_id, token_prefix, scopes, revoked_at IS NOT NULL AS revoked FROM mcp_tokens
+      WHERE org_id = ${ws.orgId} AND token_hash = (SELECT key_hash FROM api_keys WHERE id = ${key.id})`);
+    assert.deepEqual(tokens, [{ principal_kind: 'agent', user_id: null, token_prefix: '', scopes: [], revoked: true }], how);
+    if (how !== 'ended' && how !== 'replaced') continue;
+    const put = async (body: unknown) => { const { status, body: answer } = await as(maya, 'PUT', `/api/api-keys/${key.id}`, body); return [status, answer]; };
+    assert.deepEqual(await put({ is_active: true }), [409, ENDED], how);
+    assert.deepEqual(await put({ rate_limit_per_minute: 1 }), [409, FIXED], how);
   }
 });
 

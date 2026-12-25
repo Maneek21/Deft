@@ -28,6 +28,7 @@ import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagem
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { workspaceAgentNames } from './agent-names.js';
+import { recordOlderKeysEndedInTx } from './mcp-token.js';
 import type { PendingAccessLoss } from './document-access-change.js';
 
 /** The agents that stop when this person goes: the ones they own, and their own account when it is an agent. */
@@ -59,6 +60,7 @@ async function stopAgentsInTx(tx: AgentManagementTx, orgId: string, employeeIds:
     .where(and(eq(agentWebhooks.org_id, orgId), inArray(agentWebhooks.agent_employee_id, employeeIds), eq(agentWebhooks.enabled, true)));
   await tx.update(agentChannelConnections).set({ status: 'disconnected', updated_at: at })
     .where(and(eq(agentChannelConnections.org_id, orgId), inArray(agentChannelConnections.agent_employee_id, employeeIds)));
+  await recordOlderKeysEndedInTx(tx, { orgId, employeeIds, at });
   await tx.update(agentEmployees).set({ is_active: false, mcp_token_hash: null })
     .where(and(eq(agentEmployees.org_id, orgId), inArray(agentEmployees.id, employeeIds)));
 }

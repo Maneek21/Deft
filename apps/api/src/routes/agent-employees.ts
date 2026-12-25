@@ -34,6 +34,7 @@ import {
   EMPLOYEE_MCP_APP_SCOPES,
   EMPLOYEE_MCP_RESOURCE_SCOPES,
   issueScopedEmployeeMcpToken,
+  recordOlderKeysEndedInTx,
   type EmployeeMcpAppScope,
   type EmployeeMcpResourceScope,
   type EmployeeMcpScope,
@@ -2995,6 +2996,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: agent.userId });
       await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: agent.userId, locked, change: { isActive: false } });
       const removedAt = new Date();
+      await recordOlderKeysEndedInTx(tx, { orgId: user.org_id, employeeIds: [id], at: removedAt });
       await tx
         .update(agentEmployees)
         .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })

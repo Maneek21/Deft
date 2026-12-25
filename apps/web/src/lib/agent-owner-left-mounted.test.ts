@@ -246,6 +246,7 @@ test("an agent's key is ended after a question, and an ended key points to a new
     const keys = [
       key('on', 'Robin on', 'robin'), key('off', 'Robin off', 'robin', { is_active: false }), key('left', 'Left off', 'left', { is_active: false }),
       key('gone', 'Gone off', 'deleted-agent', { is_active: false }), key('person', 'Script', null, { agent_key: false }),
+      key('left-on', 'Left on', 'left'), key('gone-on', 'Gone on', 'deleted-agent'),
     ];
     let refuse = true;
     const { tab, calls } = await mount(browser, page, 'admin', {}, ({ method, path: at }) => {
@@ -265,18 +266,36 @@ test("an agent's key is ended after a question, and an ended key points to a new
     assert.match(await tab.locator('body').textContent(), /End or delete any key that was pasted into an unsafe place\. To stop an agent altogether, pause it\./);
     assert.equal(await tab.getByRole('switch').count(), 1);
     assert.equal(await row('Script').getByRole('switch').count(), 1);
-    assert.equal(await tab.getByRole('button', { name: 'End key' }).count(), 1);
+    assert.equal(await tab.getByRole('button', { name: 'End key' }).count(), 3);
     const newKey = (name: string) => row(name).getByRole('link', { name: 'Make a new key' });
     assert.equal(await newKey('Robin off').getAttribute('href'), '/settings/agent-employees/robin/developer');
     assert.equal(await row('Robin off').getByText('Inactive', { exact: true }).count(), 1);
     assert.equal(await row('Left off').getByRole('link', { name: 'Take over' }).count(), 1);
     assert.deepEqual([await newKey('Robin on').count(), await newKey('Left off').count(), await newKey('Gone off').count()], [0, 0, 0]);
 
-    const question = "This key stops working at once and can't be turned on again. The agent needs a new key.";
-    await row('Robin on').getByRole('button', { name: 'End key' }).click();
-    await row('Robin on').getByText(question, { exact: true }).waitFor();
-    await row('Robin on').getByRole('button', { name: 'Keep this key' }).click();
-    assert.equal(await tab.getByText(question).count(), 0);
+    const stops = "This key stops working at once and can't be turned on again.";
+    const question = `${stops} The agent needs a new key, and its document access has to be given again. To keep that access, make a new key on the agent's page instead: that ends this one too.`;
+    const focused = () => tab.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.getAttribute('title') ?? document.activeElement?.textContent);
+    // Without a page to make a new key on, or with an owner who left, the question does not send anyone there.
+    for (const [name, text] of [['Robin on', question], ['Left on', stops], ['Gone on', stops]] as const) {
+      await row(name).getByRole('button', { name: 'End key' }).click();
+      const group = row(name).getByRole('group', { name: `End ${name}` });
+      await group.getByText(text, { exact: true }).waitFor();
+      assert.equal(await focused(), 'Keep this key');
+      for (const button of await group.getByRole('button').all()) {
+        assert.equal(await button.getAttribute('type'), 'button');
+        assert.equal(await button.evaluate((el: HTMLElement) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent), text);
+      }
+      await tab.keyboard.press('Enter');
+      await group.waitFor({ state: 'detached' });
+      assert.equal(await focused(), 'End key');
+    }
+    await row('Script').getByTitle('Delete key').click();
+    await row('Script').getByRole('group', { name: 'Delete Script' }).waitFor();
+    assert.equal(await focused(), 'Keep this key');
+    await tab.keyboard.press('Enter');
+    await row('Script').getByRole('group').waitFor({ state: 'detached' });
+    assert.equal(await focused(), 'Delete key');
     assert.deepEqual(calls, []);
 
     for (const refused of [true, false]) {

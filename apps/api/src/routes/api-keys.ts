@@ -202,7 +202,7 @@ apiKeyRoutes.put('/:id', async (c) => {
       if (key.signsIn && body.is_active && !key.on) refuseAgentManagement({
         status: 409, code: 'AGENT_KEY_ENDED', error: "This key has ended. Make a new key on the agent's page.",
       });
-      if (body.is_active === false) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
+      if (key.signsIn && body.is_active === false) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
     }
     return tx
       .update(apiKeys)
@@ -256,8 +256,8 @@ apiKeyRoutes.delete('/:id', async (c) => {
     boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id));
   const removed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: false, changes: { removeKey: true } }, boundTo, async (tx, agent) => {
     if (agent) {
-      const [key] = await tx.select({ hash: apiKeys.key_hash }).from(apiKeys).where(target);
-      if (key) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
+      const [key] = await tx.select({ hash: apiKeys.key_hash, signsIn: isAgentKeySql }).from(apiKeys).where(target);
+      if (key?.signsIn) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
     }
     return tx.delete(apiKeys).where(target).returning({ id: apiKeys.id });
   });
