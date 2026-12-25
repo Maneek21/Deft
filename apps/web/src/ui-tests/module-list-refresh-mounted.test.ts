@@ -10,13 +10,16 @@ before(async () => {
   script = await pageScript(`import { useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { refreshModuleCaches, useModuleRecords } from '@/hooks/use-modules';
-function List({ slug }) {
-  const { records, isLoading } = useModuleRecords(slug, 'people', { search: '', filters: [], today: '2026-12-01' });
+function List({ slug, name = slug, filters = [] }) {
+  const { records, isLoading, loadMore, nextCursor } = useModuleRecords(slug, 'people', { search: '', filters, today: '2026-12-01' });
   // What the page around it does while it loads: it renders again.
   const [, again] = useState(0);
   if (!window.__again) { window.__again = true; queueMicrotask(() => again(1)); }
   window.__shown = (window.__shown ?? []).concat([records.map((record) => record.data.role)]);
-  return <ul aria-label={slug}>{isLoading ? <li>Loading</li> : records.map((record) => <li key={record.id}>{record.data.role}</li>)}</ul>;
+  return <>
+    <ul aria-label={name}>{isLoading ? <li>Loading</li> : records.map((record) => <li key={record.id}>{record.data.role}</li>)}</ul>
+    {nextCursor && <button onClick={loadMore}>More of {name}</button>}
+  </>;
 }
 function Page() {
   const { user, sessionCacheScope } = useAuth();
@@ -24,19 +27,25 @@ function Page() {
   window.__go = (to) => { window.__again = false; window.__shown = []; setOpen(to); };
   window.__refresh = () => refreshModuleCaches('contacts');
   if (!user || !sessionCacheScope) return null;
-  return open === 'list' ? <><List slug="contacts" /><List slug="contacts-archive" /></> : <p>One record</p>;
+  if (open === 'filtered') return <List key="f" slug="contacts" name="buyers" filters={[{ field: 'role', operator: 'eq', value: 'Buyer' }]} />;
+  return open === 'record' ? <p>One record</p> : <>
+    <List slug="contacts" /><List slug="contacts-archive" />{open === 'twice' && <List slug="contacts" name="beside" />}
+  </>;
 }`, '<Page />');
   browser = await launch();
 });
 after(async () => { await browser?.close(); });
 
-async function lists() {
+async function lists(pageSize = 50) {
   const roles = new Map<string, string>([['r1', 'Buyer'], ['r2', 'Chef']]);
-  const page = await openPage(browser, script, '/modules/contacts/people', ({ path }) => {
+  const page = await openPage(browser, script, '/modules/contacts/people', ({ path, body }) => {
     const slug = /^\/api\/modules\/([^/]+)\/records\/query$/.exec(path)?.[1];
     if (!slug) return null;
     const shown = slug === 'contacts' ? [...roles] : [['z1', 'Kept']] as [string, string][];
-    return { body: { records: shown.map(([id, role]) => ({ id, collection_key: 'people', revision: 1, data: { role } })), next_cursor: null } };
+    const wanted = body.filters.length ? shown.filter(([, role]) => role === body.filters[0].value) : shown;
+    const from = Number(body.cursor ?? 0);
+    const next = from + pageSize < wanted.length ? String(from + pageSize) : null;
+    return { body: { records: wanted.slice(from, from + pageSize).map(([id, role]) => ({ id, collection_key: 'people', revision: 1, data: { role } })), next_cursor: next } };
   });
   const rows = (slug = 'contacts') => page.tab.getByRole('list', { name: slug, exact: true }).getByRole('listitem').allInnerTexts();
   const go = async (to: string) => {
@@ -47,7 +56,7 @@ async function lists() {
     await page.tab.waitForTimeout(50);
   };
   const asked = (slug: string) => page.sent.filter((one) => one.path === `/api/modules/${slug}/records/query`).length;
-  await page.tab.getByText('Chef').waitFor();
+  await page.tab.getByText('Buyer').waitFor();
   await page.tab.getByText('Kept').waitFor();
   return { ...page, roles, rows, go, asked, refresh: () => page.tab.evaluate(() => (window as any).__refresh()) };
 }
@@ -82,4 +91,72 @@ test('an open list is refreshed in place, and the lists of other apps are left a
   await refresh();
   await go('list');
   assert.deepEqual(await rows('contacts-archive'), ['Kept'], 'still there at once');
+});
+
+const everShown = (tab: any, role: string) => tab.evaluate((old: string) => (window as any).__shown.some((shown: string[]) => shown.includes(old)), role);
+
+test('a record brought back from the archive is in the list when it is opened again', async () => {
+  const { tab, roles, rows, go, refresh } = await lists();
+  await go('record');
+  roles.delete('r1');
+  await refresh();
+  await go('list');
+  await tab.getByText('Chef').waitFor();
+  assert.deepEqual(await rows(), ['Chef']);
+  await go('record');
+  roles.set('r1', 'Buyer');
+  await refresh();
+  await go('list');
+  await tab.getByText('Chef').waitFor();
+  assert.deepEqual((await rows()).sort(), ['Buyer', 'Chef']);
+});
+
+test('a list of more than one page is right on each page, open or opened again', async () => {
+  const { tab, roles, rows, go, refresh } = await lists(1);
+  await tab.getByRole('button', { name: 'More of contacts' }).click();
+  await tab.getByText('Chef').waitFor();
+  roles.set('r1', 'Head of buying').set('r2', 'Head chef');
+  await refresh();
+  await tab.getByText('Head chef').waitFor();
+  assert.deepEqual(await rows(), ['Head of buying', 'Head chef']);
+  await go('record');
+  roles.set('r2', 'Cook');
+  await refresh();
+  await go('list');
+  await tab.getByText('Head of buying').waitFor();
+  const more = tab.getByRole('button', { name: 'More of contacts' });
+  if (await more.count()) await more.click();
+  await tab.getByText('Cook').waitFor();
+  assert.deepEqual(await rows(), ['Head of buying', 'Cook']);
+  assert.equal(await everShown(tab, 'Head chef'), false);
+});
+
+test('a filtered list drops a record that no longer fits, and shows one that fits now', async () => {
+  const { tab, roles, rows, go, refresh } = await lists();
+  await go('filtered');
+  await tab.getByText('Buyer').waitFor();
+  assert.deepEqual(await rows('buyers'), ['Buyer']);
+  await go('record');
+  roles.set('r1', 'Head of buying').set('r2', 'Buyer').set('r3', 'Buyer');
+  await refresh();
+  await go('filtered');
+  await tab.getByText('Buyer').first().waitFor();
+  assert.deepEqual(await rows('buyers'), ['Buyer', 'Buyer']);
+  await go('list');
+  await tab.getByText('Head of buying').waitFor();
+  assert.deepEqual(await rows(), ['Head of buying', 'Buyer', 'Buyer']);
+});
+
+test('a list shown twice does not empty when one of the two has been closed', async () => {
+  const { tab, roles, rows, go, refresh } = await lists();
+  await go('twice');
+  await tab.getByRole('list', { name: 'beside' }).getByText('Chef').waitFor();
+  await go('list');
+  await tab.getByRole('list', { name: 'beside' }).waitFor({ state: 'detached' });
+  await tab.evaluate(() => { (window as any).__shown = []; });
+  roles.set('r1', 'Head of buying');
+  await refresh();
+  await tab.getByText('Head of buying').waitFor();
+  assert.deepEqual(await rows(), ['Head of buying', 'Chef']);
+  assert.equal(await tab.evaluate(() => (window as any).__shown.some((shown: string[]) => shown.length === 0)), false);
 });
