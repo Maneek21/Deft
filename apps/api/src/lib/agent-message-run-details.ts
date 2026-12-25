@@ -4,7 +4,8 @@ import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { projectPendingDeftyMetadataForOutbound } from './defty-pending-action.js';
-import { actionContentVisibleSql, canonicalDeftyActionSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { contentVisibleActionIds, withContentVisible } from './action-content.js';
+import { canonicalDeftyActionSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { draftTextOmittedFromMetadata } from './document-draft-params.js';
@@ -193,14 +194,13 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
     const readableRooms = new Set((readable.rows as Array<{ id: string }>).map((row) => row.id));
     // A result row follows its action's audience below, never the room alone;
     // a row an action is anchored to also needs that action's content
-    // (actionContentVisibleSql): its details can carry the action's content.
+    // (contentVisibleActionIds): its details can carry the action's content.
     const inRoom = candidates.filter((row) => row.space_id && readableRooms.has(row.space_id) && resultActionId(row.metadata) === null);
-    const hiddenAnchors = inRoom.length === 0 ? [] : await db.selectDistinct({ message_id: agentActions.message_id }).from(agentActions).where(and(
+    const anchors = inRoom.length === 0 ? [] : await db.select({ id: agentActions.id, message_id: agentActions.message_id }).from(agentActions).where(and(
       eq(agentActions.org_id, viewer.org_id),
       inArray(agentActions.message_id, inRoom.map((row) => row.id)),
-      sql`NOT ${actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id })}`,
     ));
-    const hidden = new Set(hiddenAnchors.map((row) => row.message_id));
+    const hidden = new Set((await withContentVisible(viewer, anchors)).filter((row) => !row.content_visible).map((row) => row.message_id));
     for (const row of inRoom) if (!hidden.has(row.id)) granted.add(row.id);
     if (granted.size === candidates.length) return granted;
   }
@@ -220,10 +220,9 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
       eq(agentActions.org_id, viewer.org_id),
       inArray(agentActions.id, namedActions),
       visibleModuleActionSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
-      // A result row carries the action's content: D-003's content rule too.
-      actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
     ));
-    const visibleIds = new Set(visible.map((row) => row.id));
+    // A result row carries the action's content: D-003's content rule too.
+    const visibleIds = await contentVisibleActionIds(viewer, visible.map((row) => row.id));
     for (const [messageId, actionId] of resultRows) if (typeof actionId === 'string' && visibleIds.has(actionId)) granted.add(messageId);
   }
   const resolved = (row: DetailMessage) => resultRows.has(row.id) || granted.has(row.id);
@@ -259,14 +258,13 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
   // The audience of a Defty action anchored to the message, under the shared rule.
   const remaining = candidates.filter((row) => !resolved(row)).map((row) => row.id);
   if (remaining.length > 0) {
-    const anchored = await db.selectDistinct({ message_id: agentActions.message_id }).from(agentActions).where(and(
+    const anchored = await db.select({ id: agentActions.id, message_id: agentActions.message_id }).from(agentActions).where(and(
       eq(agentActions.org_id, viewer.org_id),
       inArray(agentActions.message_id, remaining),
       sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`,
       visibleModuleActionSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
-      actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
     ));
-    for (const row of anchored) if (row.message_id) granted.add(row.message_id);
+    for (const row of await withContentVisible(viewer, anchored)) if (row.content_visible && row.message_id) granted.add(row.message_id);
   }
   return granted;
 }

@@ -12,7 +12,8 @@ import { withActionReceipts } from '../src/lib/agent-action-receipts.js';
 import { withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../src/lib/standup-automation.js';
-import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
+import { withContentVisible } from '../src/lib/action-content.js';
+import { redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
 import { messagePreviewTexts } from '../src/lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../src/lib/calendar-event-visibility.js';
@@ -362,7 +363,6 @@ dashboardBeforeRoutes.get('/', async (c) => {
       source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
-      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -373,7 +373,7 @@ dashboardBeforeRoutes.get('/', async (c) => {
       ))
       .orderBy(desc(agentActions.created_at))
       .limit(12)
-      .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent))));
+      .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, (await withContentVisible(user, rows)).map(redactActionContent))));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,

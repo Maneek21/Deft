@@ -2,7 +2,8 @@ import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts } from '../lib/approval-review-facts.js';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
-import { actionContentVisibleSql, redactActionContent } from '../lib/module-action-visibility.js';
+import { withContentVisible } from '../lib/action-content.js';
+import { redactActionContent } from '../lib/module-action-visibility.js';
 import {
   agentActions,
   agentEmployees,
@@ -120,7 +121,7 @@ async function hydrateApprovals(
   const theseActions = and(inArray(agentActions.id, actionIds), eq(agentActions.org_id, viewer.org_id));
   // The review gate planned only for the kinds of these actions, read on the
   // snapshot it runs on (lib/agent-action-review-gate.ts, ReviewGateScope).
-  const actions = await db.transaction(async (tx) => tx
+  const actions = (await withContentVisible(viewer, await db.transaction(async (tx) => tx
     .select({
       id: agentActions.id,
       user_id: agentActions.user_id,
@@ -136,14 +137,13 @@ async function hydrateApprovals(
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
-      content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
     })
     .from(agentActions)
     .leftJoin(agentEmployees, eq(agentEmployees.id, agentActions.agent_employee_id))
     .where(and(
       theseActions,
       currentApprovalRecipientSql(viewer.id, await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${theseActions}`)),
-    )).then((rows) => rows.map(redactActionContent)), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    )), { isolationLevel: 'repeatable read', accessMode: 'read only' }))).map(redactActionContent);
   // Whether this viewer may approve or reject, as the approve and reject routes
   // answer; `viewer_can_approve` is absent when only the App Run approval path
   // can tell. The ids keep the page's order.

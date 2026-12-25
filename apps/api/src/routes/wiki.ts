@@ -7,7 +7,7 @@ import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
   guardedOriginMessageIdSql,
@@ -134,8 +134,9 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
   );
 }
 
-function visibleWikiCitationCondition(userId: string, orgId: string) {
+function visibleWikiCitationCondition(userId: string, orgId: string, pageId: string) {
   return and(
+    wikiCitationSinceReadersSql(orgId, pageId),
     or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
     or(
       sql`${wikiCitations.source_type} != 'message'`,
@@ -1144,7 +1145,7 @@ wikiRoutes.get('/:slug', async (c) => {
       ))
       .where(and(
         eq(wikiCitations.page_id, page.id),
-        visibleWikiCitationCondition(user.id, user.org_id),
+        visibleWikiCitationCondition(user.id, user.org_id, page.id),
       ))
       .orderBy(desc(wikiCitations.created_at));
 
@@ -1355,7 +1356,11 @@ wikiRoutes.patch('/:slug', async (c) => {
         // A new version may differ only in tags, confidence and the like. That is no conflict.
         const [opened] = await tx.select({ title: wikiPageVersions.title, content: wikiPageVersions.content })
           .from(wikiPageVersions)
-          .where(and(eq(wikiPageVersions.page_id, existing.id), eq(wikiPageVersions.version, baseVersion)))
+          .where(and(
+            eq(wikiPageVersions.page_id, existing.id),
+            eq(wikiPageVersions.version, baseVersion),
+            gte(wikiPageVersions.version, firstReadableWikiVersionSql(user.org_id, existing.id)),
+          ))
           .limit(1);
         if (!opened || opened.title !== current.title || opened.content !== current.content) {
           return { status: 409, body: {
@@ -1494,7 +1499,7 @@ wikiRoutes.get('/:slug/history', async (c) => {
 
     const versions = await db.select()
       .from(wikiPageVersions)
-      .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id))))
+      .where(and(eq(wikiPageVersions.page_id, page.id), gte(wikiPageVersions.version, firstReadableWikiVersionSql(user.org_id, page.id))))
       .orderBy(desc(wikiPageVersions.version));
 
     return c.json({ versions });
@@ -1525,7 +1530,7 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
       .where(and(
         eq(wikiPageVersions.page_id, page.id),
         eq(wikiPageVersions.version, versionNum),
-        gte(wikiPageVersions.version, firstReadableWikiVersionSql(page.id)),
+        gte(wikiPageVersions.version, firstReadableWikiVersionSql(user.org_id, page.id)),
       ))
       .limit(1);
 

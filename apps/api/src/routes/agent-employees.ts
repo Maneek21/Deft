@@ -68,7 +68,8 @@ import {
   wikiMemorySyncs,
   wikiPages,
 } from '@deft/db/schema';
-import { actionContentVisibleSql, redactReceiptContent, visibleReceiptActionSql } from '../lib/module-action-visibility.js';
+import { contentVisibleActionIds } from '../lib/action-content.js';
+import { redactReceiptContent, visibleReceiptActionSql } from '../lib/module-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
   AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -620,7 +621,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     // Filter by the same audience as the direct receipt route before LIMIT
     // so a newer hidden receipt never shadows a visible one.
     const rows = await db.execute(sql`
-      SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
+      SELECT r.*
       FROM action_receipts r
       JOIN agent_actions ON agent_actions.id = r.action_id AND agent_actions.org_id = r.org_id
       JOIN agent_session_turns turn ON turn.id = ${turn.id} AND turn.org_id = r.org_id
@@ -640,11 +641,11 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
 
     // Reuse the existing verify helper from Phase 7.
     const { verifyReceipt } = await import('../lib/receipts.js');
-    const { content_visible: contentVisible, ...receipt } = row;
-    const verified = await verifyReceipt(receipt as any);
+    const verified = await verifyReceipt(row as any);
     // M7 fix round 5: a draft tool's receipt names the document and sizes, whenever it was signed.
     // D-003 last, so it always wins: content the reader may not read is redacted.
-    return c.json({ receipt: redactReceiptContent(receiptForViewer(receipt), contentVisible), verified, action_id: row.action_id });
+    const contentVisible = await contentVisibleActionIds(user, [row.action_id]);
+    return c.json({ receipt: redactReceiptContent(receiptForViewer(row), contentVisible.has(row.action_id)), verified, action_id: row.action_id });
   } catch (err) {
     console.error('Failed to fetch turn receipt:');
     return c.json({ error: 'Failed to fetch turn receipt', code: 'INTERNAL_ERROR' }, 500);

@@ -6,7 +6,8 @@ import { captureEvidenceAvailableSql } from '../lib/capture-evidence.js';
 import { agentActions, agentEmployees, messageObservations, messages, spaces, users, workIntents } from '@deft/db/schema';
 import { getApprovalTier } from '../lib/agent-approval.js';
 import { ensureDeftyEmployee } from '../lib/ensure-defty-membership.js';
-import { canonicalDeftyActionSql, visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { contentVisibleActionIds } from '../lib/action-content.js';
+import { actionSinceWikiReadersSql, canonicalDeftyActionSql, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../lib/agent-channel-authority.js';
 import { readFrozenTarget, TARGET_KEY } from '../lib/wiki-proposal-target.js';
 import { raiseApprovalAttention } from '../lib/speed-inbox-refresh.js';
@@ -31,11 +32,12 @@ const VALID_KINDS = [
 
 type AuthedUser = { id: string; org_id: string; role?: string };
 
-function visibleWorkIntentActionSql(user: AuthedUser) {
+/** The ids of the intent's actions whose row the user may read. */
+function visibleWorkIntentActionsSql(user: AuthedUser) {
   // Work intents come from Defty capture, and only the server writes that action source,
   // so an action's own work_intent_id claim links it to an intent only when it is a capture action.
-  const actionExists = sql`exists (
-    select 1 from ${agentActions}
+  const actionIds = sql`array(
+    select ${agentActions.id} from ${agentActions}
     where ${agentActions.org_id} = ${workIntents.org_id}
       and ${agentActions.source} = 'defty_capture'
       and (
@@ -46,25 +48,36 @@ function visibleWorkIntentActionSql(user: AuthedUser) {
       and ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
   )`;
   // Nested so a single-table select keeps the table-qualified column names inside the subquery.
-  return sql<boolean>`(${actionExists})`;
+  return sql<string[]>`(${actionIds})`;
 }
 
-function projectWorkIntent<T extends {
+type ProjectedRow = {
   id: string;
   kind: string;
   status: string;
   created_at: Date;
   updated_at: Date;
-  can_read_action: boolean;
+  visible_actions: string[];
   source_message_id: string | null;
   space_id: string | null;
   source_user_id: string | null;
   source_message_content?: string | null;
   space_name?: string | null;
   source_user_name?: string | null;
-}>(row: T) {
-  const { can_read_action, ...intent } = row;
-  if (can_read_action) return intent;
+};
+
+/**
+ * An intent repeats the title and params of its action, so it is told to who
+ * is told what the action holds (`contentVisibleActionIds`).
+ */
+async function projectWorkIntents<T extends ProjectedRow>(user: AuthedUser, rows: T[]) {
+  const told = await contentVisibleActionIds(user, rows.flatMap((row) => row.visible_actions));
+  return rows.map((row) => projectWorkIntent(row, row.visible_actions.some((id) => told.has(id))));
+}
+
+function projectWorkIntent<T extends ProjectedRow>(row: T, told: boolean) {
+  const { visible_actions, ...intent } = row;
+  if (told) return intent;
   return {
     id: row.id,
     kind: row.kind,
@@ -237,7 +250,7 @@ workIntentRoutes.get('/', async (c) => {
       metadata: workIntents.metadata,
       created_at: workIntents.created_at,
       updated_at: workIntents.updated_at,
-      can_read_action: visibleWorkIntentActionSql(user),
+      visible_actions: visibleWorkIntentActionsSql(user),
     })
     .from(workIntents)
     .leftJoin(messages, visibleSourceMessageJoinSql(user))
@@ -254,7 +267,7 @@ workIntentRoutes.get('/', async (c) => {
     .orderBy(desc(workIntents.created_at))
     .limit(limit);
 
-  return c.json({ intents: rows.map(projectWorkIntent) });
+  return c.json({ intents: await projectWorkIntents(user, rows) });
 });
 
 workIntentRoutes.get('/observations', async (c) => {
@@ -329,7 +342,7 @@ workIntentRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
 
   const [row] = await db
-    .select({ ...getTableColumns(workIntents), can_read_action: visibleWorkIntentActionSql(user) })
+    .select({ ...getTableColumns(workIntents), visible_actions: visibleWorkIntentActionsSql(user) })
     .from(workIntents)
     .where(and(
       eq(workIntents.org_id, user.org_id),
@@ -342,7 +355,7 @@ workIntentRoutes.get('/:id', async (c) => {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   }
 
-  return c.json({ intent: projectWorkIntent(row) });
+  return c.json({ intent: (await projectWorkIntents(user, [row]))[0] });
 });
 
 workIntentRoutes.post('/:id/retry', async (c) => {
@@ -369,6 +382,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
       metadata: workIntents.metadata,
       agent_user_id: agentEmployees.user_id,
       agent_slug: agentEmployees.slug,
+      visible_actions: visibleWorkIntentActionsSql(user),
     })
     .from(workIntents)
     .leftJoin(agentEmployees, and(
@@ -382,7 +396,8 @@ workIntentRoutes.post('/:id/retry', async (c) => {
     ))
     .limit(1);
 
-  if (!row) {
+  // Repeated only by who is told what it holds.
+  if (!row || (await contentVisibleActionIds(user, row.visible_actions)).size === 0) {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
   }
 
@@ -428,8 +443,18 @@ workIntentRoutes.post('/:id/retry', async (c) => {
   if (row.proposed_action === 'wiki_update') {
     const proposed = asRecord(row.proposed_params);
     const jsonParam = (key: string) => JSON.stringify(proposed[key] ?? null);
+    // A proposal that repeats others is as old as the first of them.
+    const { rows: [first] } = await db.execute<{ at: string | null }>(sql`WITH RECURSIVE repeated(created_at, repeats) AS (
+      SELECT earlier.created_at, earlier.metadata->>'retry_of_work_intent_id' FROM work_intents earlier
+      WHERE earlier.org_id = ${user.org_id} AND earlier.id = ${asRecord(row.metadata).retry_of_work_intent_id ?? null}
+      UNION SELECT earlier.created_at, earlier.metadata->>'retry_of_work_intent_id' FROM repeated
+      JOIN work_intents earlier ON earlier.org_id = ${user.org_id} AND earlier.id = repeated.repeats
+    ) SELECT min(repeated.created_at)::text AS at FROM repeated`);
     const [original] = await db
-      .select({ before_state: agentActions.before_state })
+      .select({
+        before_state: agentActions.before_state,
+        since_readers: sql<boolean>`${actionSinceWikiReadersSql(user.org_id, sql`LEAST(${agentActions.created_at}, ${first?.at ?? null}::timestamp)`)}`,
+      })
       .from(agentActions)
       .where(and(
         eq(agentActions.org_id, user.org_id),
@@ -445,7 +470,8 @@ workIntentRoutes.post('/:id/retry', async (c) => {
       .orderBy(desc(agentActions.created_at))
       .limit(1);
     const target = readFrozenTarget(original?.before_state);
-    if (!target || target.mode !== 'update' || !target.page_id || !target.revision) {
+    // The words of one from before the page's present readers are not written again with a new date.
+    if (!original?.since_readers || !target || target.mode !== 'update' || !target.page_id || !target.revision) {
       return c.json(
         {
           error: 'This knowledge update cannot be retried. Capture it again against the current page.',

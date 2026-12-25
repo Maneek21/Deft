@@ -16,7 +16,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - When the server cannot renew your sign-in just then, Deft keeps it and tries again.
 - If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
 - Uploaded files are written to disk before the upload is confirmed.
-- **Run `pnpm db:upgrade` before starting the new app.** One add-only upgrade, `0.3.0-preview.171.3`, adds a column to `web_sessions`.
+- The history and the activity of a Knowledge page start when its present readers could first read it.
+- **Run `pnpm db:upgrade` before starting the new app.** Two add-only upgrades: `0.3.0-preview.171.3` adds a column to `web_sessions`, and `0.3.0-preview.171.4` adds entries and an index to `wiki_ops_log`.
 
 ## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)
 
