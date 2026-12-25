@@ -1564,3 +1564,50 @@ test('a page opened from a filtered list and closed again leaves the filter as i
   assert.match(await page.getByRole('button', { name: /^Type:/ }).innerText(), /Entit/);
   assert.deepEqual(errors, []);
 });
+
+test('leaving a page that is being edited asks only when something was typed', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages');
+  await page.locator('[data-wiki-row]').nth(1).getByRole('button').first().click();
+  const text = page.getByRole('textbox', { name: 'Content' });
+  const asked = page.getByRole('dialog', { name: 'Discard what you wrote?' });
+  const edit = () => page.getByRole('button', { name: 'Edit', exact: true }).click();
+  // Nothing typed, or typed and taken back: it closes at once.
+  await edit();
+  await text.fill('x');
+  await text.fill(DETAIL.content);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await text.waitFor({ state: 'detached' });
+  assert.equal(await asked.count(), 0);
+
+  await edit();
+  for (const name of ['Cancel', 'Back to Knowledge']) {
+    await text.fill('Two queues now.');
+    await page.getByRole('button', { name }).click();
+    await asked.waitFor();
+    assert.ok(await asked.getByRole('button', { name: 'Keep writing' }).evaluate((el: Element) => new Promise((done) => requestAnimationFrame(() => done(el === document.activeElement)))), 'the safe answer has the focus');
+    await page.keyboard.press('Escape');
+    await asked.waitFor({ state: 'detached' });
+    assert.equal(await text.inputValue(), 'Two queues now.', `${name}: the words are still there`);
+  }
+  await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await page.locator('[data-wiki-row]').first().waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('390 px: Escape on the sheet over the map asks before typed words go', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=graph&slug=page-1', { width: 390, height: 844, touch: true });
+  const sheet = page.getByRole('dialog', { name: PAGES[1]!.title });
+  await sheet.getByRole('button', { name: 'Edit', exact: true }).click();
+  const text = sheet.getByRole('textbox', { name: 'Content' });
+  await text.fill('Two queues now.');
+  await page.keyboard.press('Escape');
+  const asked = page.getByRole('dialog', { name: 'Discard what you wrote?' });
+  await asked.getByRole('button', { name: 'Keep writing' }).click();
+  await asked.waitFor({ state: 'detached' });
+  assert.equal(await text.inputValue(), 'Two queues now.');
+  await page.keyboard.press('Escape');
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await sheet.waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
+});

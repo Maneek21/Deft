@@ -419,6 +419,10 @@ export default function KnowledgePage() {
   const [editForm, setEditForm] = useState<{ title: string; content: string; summary: string; type: string; confidence: number; tags: string }>({
     title: '', content: '', summary: '', type: 'concept', confidence: 1.0, tags: '',
   });
+  /** The draft as it was opened: only what was typed since is asked about. */
+  const openedForm = useRef(editForm);
+  /** What leaves the open draft, held while the person is asked whether to throw it away. */
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const [saving, setSaving] = useState(false);
   /** The version the open draft was started from. */
   const [baseVersion, setBaseVersion] = useState(1);
@@ -764,6 +768,7 @@ export default function KnowledgePage() {
   // Fetch page detail when selected
   useEffect(() => {
     setEditing(false);
+    setLeaving(null);
     setShowDeleteConfirm(false);
     setShowHistory(false);
     setSaveError(null);
@@ -782,18 +787,26 @@ export default function KnowledgePage() {
 
   const startEditing = () => {
     if (!detail) return;
-    setEditForm({
+    const form = {
       title: detail.title,
       content: detail.content,
       summary: detail.summary || '',
       type: detail.type,
       confidence: detail.confidence,
       tags: (detail.tags ?? []).join(', '),
-    });
+    };
+    openedForm.current = form;
+    setEditForm(form);
     setBaseVersion(detail.version);
     setConflict(null);
     setShowNewer(false);
     setEditing(true);
+  };
+
+  /** Leaves the draft at once when nothing was typed, else asks first. */
+  const leaveDraft = (leave: () => void) => {
+    if (editing && JSON.stringify(editForm) !== JSON.stringify(openedForm.current)) setLeaving(() => leave);
+    else leave();
   };
 
   const cancelEditing = () => {
@@ -1138,7 +1151,7 @@ export default function KnowledgePage() {
       <div className={panel ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-3 md:p-4' : 'flex flex-col h-full p-4 md:p-6 overflow-hidden'}>
         {/* Back button + actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
-          <button type="button" onClick={panel ? closePanel : handleBackToKnowledge} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
+          <button type="button" onClick={() => leaveDraft(panel ? closePanel : handleBackToKnowledge)} data-panel-back={panel ? '' : undefined} className="deft-btn deft-btn-ghost deft-btn-sm">
             <ArrowLeft size={14} aria-hidden="true" />
             {panel ? 'Back to map' : 'Back to Knowledge'}
           </button>
@@ -1154,7 +1167,7 @@ export default function KnowledgePage() {
           )}
           {editing && (
             <div className="flex items-center gap-2">
-              <button type="button" onClick={cancelEditing} className="deft-btn deft-btn-secondary deft-btn-sm">
+              <button type="button" onClick={() => leaveDraft(cancelEditing)} className="deft-btn deft-btn-secondary deft-btn-sm">
                 <X size={12} aria-hidden="true" /> Cancel
               </button>
               <button type="button" onClick={() => void saveEdit(baseVersion)} disabled={saving} aria-busy={saving} className="deft-btn deft-btn-primary deft-btn-sm">
@@ -1163,6 +1176,11 @@ export default function KnowledgePage() {
             </div>
           )}
         </div>
+
+        {leaving && (
+          <ConfirmDialog title="Discard what you wrote?" message="Your changes to this page have not been saved." confirmLabel="Discard" cancelLabel="Keep writing" danger
+            onConfirm={() => { setLeaving(null); leaving(); }} onCancel={() => setLeaving(null)} />
+        )}
 
         {/* Delete confirmation */}
         {showDeleteConfirm && detail && (
@@ -1618,7 +1636,7 @@ export default function KnowledgePage() {
         </div>
       )}
       {mapPanel && isPhone && (
-        <AppBottomSheet open onClose={closePanel} title={detail?.title ?? 'Page'} titleHidden>
+        <AppBottomSheet open onClose={() => leaveDraft(closePanel)} title={detail?.title ?? 'Page'} titleHidden>
           <div data-map-panel className="flex max-h-[72vh] min-h-[40vh] min-w-0 flex-col">{renderDetail(true)}</div>
         </AppBottomSheet>
       )}
