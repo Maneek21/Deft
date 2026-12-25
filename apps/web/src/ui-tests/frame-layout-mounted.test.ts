@@ -436,6 +436,15 @@ test('on a phone the open menu lies over the note at the bottom, so the person\'
   assert.deepEqual(await reached(), [true, true]);
 });
 
+test('on a phone the menu closes when Settings is chosen from the person\'s own menu', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, touch: true });
+  await page.getByRole('button', { name: 'Open navigation' }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Navigation' });
+  await drawer.getByRole('button', { name: 'More options' }).tap();
+  await page.getByRole('menuitem', { name: 'Settings', exact: true }).tap();
+  await drawer.waitFor({ state: 'detached' });
+});
+
 test('a page that names itself gets one line at the top of the panel; other pages get none', async (t) => {
   const named = await open(t, { at: '/settings/apps', context: 'Settings · Apps' });
   const line = named.page.getByText('Settings · Apps', { exact: true });
@@ -458,6 +467,14 @@ for (const [theme, raised] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(42
   }
   const rest = await page.locator('aside').getByRole('link', { name: 'Tasks', exact: true }).evaluate((el: Element) => getComputedStyle(el).backgroundColor);
   assert.equal(rest, 'rgba(0, 0, 0, 0)');
+});
+
+test('the Drive part of the menu shows on every Drive page, for a document and for a file', async (t) => {
+  for (const at of ['/drive', '/drive/one', '/d/one', '/f/one']) {
+    const { page } = await open(t, { at });
+    await page.locator('aside').getByRole('navigation', { name: 'Quick access' }).waitFor();
+    await page.close();
+  }
 });
 
 test('the menu folds and opens from its own button and from the keyboard', async (t) => {

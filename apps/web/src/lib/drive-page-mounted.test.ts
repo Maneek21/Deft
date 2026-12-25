@@ -135,6 +135,8 @@ type Mode = {
   starsStatus?: number;
   /** Files in drives on, with these files in d1, the caller's starred file ids, and the starred files GET's status (200). */
   files?: { rows: Array<Record<string, unknown>>; stars: Set<string>; status?: number };
+  /** What GET /api/doc-folders/:id/contents says a chat has in the folder and the drive (nothing when not given). */
+  chatFolders?: { inside: number; in_drive: boolean };
   /** Import and New spreadsheet are offered too (GET /api/documents/capabilities). */
   importAndSheets?: boolean;
 };
@@ -208,6 +210,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
   const store = {
     folders: [...source.folders],
     documents: [...source.documents] as Array<Record<string, unknown>>,
+    folderTrash: [] as Array<Record<string, any>>,
     trash: [...(mode.trash ?? [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }])],
   };
   const personal = mode.personal === true;
@@ -300,6 +303,30 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       if (doc) store.trash.push({ id: doc.id, title: doc.title, icon: null, deleted_at: new Date().toISOString() });
       return send(200, { success: true });
     }
+    const folderMatch = /^\/api\/doc-folders\/([^/]+)(\/contents|\/trash|\/restore)?$/.exec(url.pathname);
+    if (folderMatch) {
+      const [, id, action] = folderMatch;
+      const folders = store.folders as Array<Record<string, any>>;
+      const contents = { folders: folders.filter((f) => f.parent_folder_id === id).length, documents: store.documents.filter((d) => d.folder_id === id).length, files: 0 };
+      if (action === '/contents') return send(200, { contents, chat_folders: mode.chatFolders ?? { inside: 0, in_drive: false } });
+      if (action === '/trash' && method === 'POST') {
+        store.folderTrash.push({ ...folders.find((f) => f.id === id)!, deleted_at: new Date().toISOString(), contents, kept: store.documents.filter((d) => d.folder_id === id) });
+        store.folders = folders.filter((f) => f.id !== id);
+        store.documents = store.documents.filter((d) => d.folder_id !== id);
+        return send(200, { contents });
+      }
+      if (action === '/restore' && method === 'POST') {
+        const { kept, ...folder } = store.folderTrash.find((f) => f.id === id)!;
+        store.folderTrash = store.folderTrash.filter((f) => f.id !== id);
+        store.folders.push(folder);
+        store.documents.push(...kept);
+        return send(200, { success: true, links_work_again: false });
+      }
+      if (!action && method === 'PATCH') {
+        store.folders = folders.map((f) => (f.id === id ? { ...f, ...request.postDataJSON() } : f));
+        return send(200, { folder: {} });
+      }
+    }
     if (/^\/api\/drives\/d[2-9]\/tree$/.test(url.pathname) && method === 'GET') return send(200, { folders: [], documents: [] });
     if (url.pathname.startsWith('/api/drives/d1') && method === 'GET') {
       if (mode.gone()) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
@@ -317,7 +344,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         if (status === 403) return send(403, { error: 'You need edit access to this drive', code: 'FORBIDDEN_ROLE' });
         if (status === 404) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
         if (status !== 200) return send(status, { error: 'Failed to list the trash', code: 'INTERNAL_ERROR' });
-        return send(200, { items: store.trash });
+        return send(200, { items: store.trash, folders: store.folderTrash });
       }
     }
     return route.abort();
@@ -1941,6 +1968,79 @@ test('Drives page (U10 d): at 390×844 every card is at least 44 px tall and not
     const widths = await tab.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth }));
     assert.ok(widths.doc <= 390, `documentElement.scrollWidth ${widths.doc}`);
     assert.ok(widths.body <= 390, `body.scrollWidth ${widths.body}`);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: on a phone a tap anywhere in the row of a folder opens and closes it', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'), { width: 390, height: 844, touch: true });
+    const row = tab.locator('[data-row]').filter({ has: tab.getByRole('button', { name: 'Specs', exact: true }) });
+    const retry = tab.getByRole('link', { name: 'Retry policy' });
+    const box = await row.boundingBox();
+    assert.ok(box.height >= 44);
+    await tab.touchscreen.tap(box.x + box.width / 2, box.y + 3);
+    await retry.waitFor({ state: 'detached' });
+    await tab.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 3);
+    await retry.waitFor();
+    await tab.getByRole('button', { name: 'Actions for Specs' }).tap();
+    await tab.getByRole('menuitem', { name: 'Rename' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page: a folder opens and closes by a click on its name, and is renamed, moved, deleted and restored from its menu', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, { ...still('edit'), chatFolders: { inside: 1, in_drive: true }, tree: {
+      folders: [...TREE.folders, { id: 'f-2026', parent_folder_id: 'f-specs', name: '2026', position: 0 }, { id: 'f-old', parent_folder_id: null, name: 'Archive', position: 1 }],
+      documents: TREE.documents,
+    } });
+    const choose = async (folder: string, item: string) => {
+      await tab.getByRole('button', { name: `Actions for ${folder}`, exact: true }).click();
+      await tab.getByRole('menuitem', { name: item }).click();
+    };
+    const retry = tab.getByRole('link', { name: 'Retry policy' });
+    await retry.waitFor();
+    await tab.getByRole('button', { name: 'Specs', exact: true }).click();
+    await retry.waitFor({ state: 'detached' });
+    await tab.getByRole('button', { name: 'Specs', exact: true }).click();
+    await retry.waitFor();
+
+    await choose('Specs', 'Rename');
+    await tab.getByRole('textbox', { name: 'Folder name' }).fill('Plans');
+    await tab.keyboard.press('Enter');
+    await tab.getByRole('button', { name: 'Plans', exact: true }).waitFor();
+
+    // It can't go into itself or the folder in it.
+    await choose('Plans', 'Move…');
+    const move = tab.getByRole('dialog', { name: /Move/ });
+    await move.getByText('Everything in it moves too: 1 document and 1 folder.').waitFor();
+    await move.getByText('changes who can open what is inside').waitFor();
+    await move.getByRole('button', { name: /^Folder/ }).click();
+    assert.deepEqual(await tab.getByRole('menuitemradio').allInnerTexts(), ['Top of the drive', 'Archive']);
+    await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
+    await move.getByRole('button', { name: 'Move', exact: true }).click();
+    await move.waitFor({ state: 'detached' });
+    await tab.waitForFunction(() => document.querySelectorAll('[role="treegrid"] [data-row][aria-level="1"]').length === 4);
+
+    await choose('Plans', 'Delete');
+    const remove = tab.getByRole('dialog', { name: /Delete/ });
+    await remove.getByText('with everything in it: 1 document and 1 folder.').waitFor();
+    await remove.getByText('The chat loses it, also after you restore it.').waitFor();
+    await remove.getByRole('button', { name: 'Delete' }).click();
+    await retry.waitFor({ state: 'detached' });
+    await tab.getByRole('tab', { name: 'Trash 2' }).click();
+    await tab.getByText('with 1 document and 1 folder').waitFor();
+    await tab.getByRole('button', { name: 'Restore Plans' }).click();
+    await tab.getByRole('button', { name: 'Restore Plans' }).waitFor({ state: 'detached' });
+    await openTab(tab, 'Documents');
+    await tab.getByRole('button', { name: 'Plans', exact: true }).waitFor();
     await tab.close();
   } finally {
     await browser.close();
