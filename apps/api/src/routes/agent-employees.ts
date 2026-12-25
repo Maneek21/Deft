@@ -10,6 +10,7 @@ import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentOwnerLeftSql, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner, type AgentManagementRefusal, type AgentManagementTx, type ManagedAgent } from '../lib/agent-management.js';
 import {
+  TEAM_LOSES_IT,
   AGENT_ACCESS_PRESETS,
   canActorInvokeEmployee,
   describeAgentOperatorProfile,
@@ -84,6 +85,7 @@ import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
+import { accessAudienceChange } from '../lib/agent-access-audience.js';
 import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery, isOwnAgent } from '../lib/agent-runtime-recovery.js';
 import { agentProgramStatuses } from '../lib/agent-program-status.js';
@@ -4690,7 +4692,11 @@ agentEmployeeRoutes.put('/:id/access-preset', async (c) => {
       const requestsStopped = await countRequestsStoppedBy(
         db, user.org_id, existing.id, mergeAccessPolicyIntoHeartbeatOverrides(existing.heartbeat_overrides, nextPolicy),
       );
-      return c.json({ dry_run: true, preview: { ...preview, requests_stopped: requestsStopped } });
+      const audience = await accessAudienceChange(user.org_id, user.id, existing, nextPolicy);
+      const losesNobody = audience.loses.names.length + audience.loses.more === 0;
+      return c.json({ dry_run: true, preview: {
+        ...preview, warnings: preview.warnings.filter((warning) => !losesNobody || warning !== TEAM_LOSES_IT), requests_stopped: requestsStopped, audience,
+      } });
     }
 
     let managed: Awaited<ReturnType<typeof manageAgent<{

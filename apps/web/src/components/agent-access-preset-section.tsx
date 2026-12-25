@@ -89,7 +89,12 @@ export type AccessPresetTransitionPreview = {
   changes_broad_project_access: boolean;
   /** Requests still waiting or running that stop when this is saved. */
   requests_stopped?: number;
+  /** Who would gain or lose the agent, person by person, through teams too. Absent from older servers. */
+  audience?: { gains: AudiencePeople; loses: AudiencePeople };
 };
+
+/** People by name, and how many more there are. */
+export type AudiencePeople = { names: string[]; more: number };
 
 export type AccessPresetRequestBody = {
   preset: AgentAccessPreset;
@@ -265,6 +270,12 @@ function summarizeSnapshotInvoke(snapshot: AccessPresetSnapshot): string {
   return 'Everyone in the workspace';
 }
 
+/** "Ben Park, Cleo Diaz and 3 others". */
+function formatPeople({ names, more }: AudiencePeople): string {
+  if (names.length === 0) return pluralize(more, 'person', 'people');
+  return more > 0 ? `${names.join(', ')} and ${pluralize(more, 'other', 'others')}` : names.join(', ');
+}
+
 function sortedIdsEqual(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
@@ -296,12 +307,14 @@ export function summarizeAccessPresetPreview(preview: AccessPresetTransitionPrev
   const projectsWidened = !preview.current.legacy_broad_project_access && preview.proposed.legacy_broad_project_access;
   const projectsNarrowed = preview.current.legacy_broad_project_access && !preview.proposed.legacy_broad_project_access;
 
-  const widensAccess =
+  const audience = preview.audience;
+  const count = (people: AudiencePeople) => people.names.length + people.more;
+  const widensAccess = audience ? count(audience.gains) > 0 :
     proposedRank > currentRank ||
     projectsWidened ||
     (preview.current.preset !== 'workspace' && (addedTeamIds.length > 0 || addedUserIds.length > 0));
 
-  const narrowsAccess =
+  const narrowsAccess = audience ? count(audience.loses) > 0 :
     proposedRank < currentRank ||
     projectsNarrowed ||
     removedTeamIds.length > 0 ||
@@ -602,12 +615,14 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                   className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
                   style={previewSummary.widensAccess ? BADGE_WARN : BADGE_NEUTRAL}
                 >
-                  {previewSummary.widensAccess
+                  {preview.audience && previewSummary.widensAccess && previewSummary.narrowsAccess
+                    ? 'Other people can use it'
+                    : previewSummary.widensAccess
                     ? 'More people can use it'
                     : previewSummary.narrowsAccess
                       ? 'Fewer people can use it'
                       : previewSummary.hasChanges
-                        ? 'Changed'
+                        ? preview.audience ? 'The same people can use it' : 'Changed'
                         : 'No changes'}
                 </span>
               </div>
@@ -648,7 +663,8 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
               {(previewSummary.addedTeamIds.length > 0 ||
                 previewSummary.removedTeamIds.length > 0 ||
                 previewSummary.addedUserIds.length > 0 ||
-                previewSummary.removedUserIds.length > 0) && (
+                previewSummary.removedUserIds.length > 0 ||
+                (preview.audience && (previewSummary.widensAccess || previewSummary.narrowsAccess))) && (
                 <ul className="mt-2.5 space-y-1 text-[var(--on-surface-variant)]">
                   {previewSummary.addedTeamIds.length > 0 && (
                     <li>
@@ -662,13 +678,20 @@ export function AccessPresetSection(props: AccessPresetSectionProps) {
                       {formatIds(previewSummary.removedTeamIds, teamNamesById, 'Team')}
                     </li>
                   )}
-                  {previewSummary.addedUserIds.length > 0 && (
+                  {preview.audience && ([['Will be able to use it:', preview.audience.gains], ['Will no longer be able to use it:', preview.audience.loses]] as const).map(([label, people]) =>
+                    people.names.length + people.more > 0 && (
+                      <li key={label}>
+                        <span className="font-medium text-[var(--on-surface)]">{label}</span>{' '}
+                        {formatPeople(people)}
+                      </li>
+                    ))}
+                  {!preview.audience && previewSummary.addedUserIds.length > 0 && (
                     <li>
                       <span className="font-medium text-[var(--on-surface)]">People added:</span>{' '}
                       {formatIds(previewSummary.addedUserIds, memberNamesById, 'Member')}
                     </li>
                   )}
-                  {previewSummary.removedUserIds.length > 0 && (
+                  {!preview.audience && previewSummary.removedUserIds.length > 0 && (
                     <li>
                       {/* Who is in a team is not known here, only how many are. */}
                       <span className="font-medium text-[var(--on-surface)]">{preview.proposed.allowed_team_ids.length > 0 ? 'People no longer chosen:' : 'People removed:'}</span>{' '}
