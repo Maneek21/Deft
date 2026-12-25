@@ -231,7 +231,7 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
     // Lock and re-read all live batch rows inside the transaction so:
     // 1) concurrently deleted tasks are excluded before any write or side effect,
     // 2) status transitions are revalidated against live statuses (rejecting
-    //    stale completions when a competing edit moved a task to backlog/cancelled),
+    //    stale completions when a competing edit cancelled a task),
     // 3) overlapping same-owner edits never advance the revision or queue duplicate work,
     // 4) activity old_value history reflects the live locked row rather than stale reads.
     // In id order: two edits that share tasks wait for each other instead of deadlocking.

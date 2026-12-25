@@ -1601,7 +1601,7 @@ describe('repeat task assignment vs job retry', () => {
       expectActivityOldAssignee?: string;
       expectRecurrenceSpawns: number;
     }> = [
-      { competingStatus: 'backlog', expectRejected: true, expectFinalStatus: 'backlog', expectRecurrenceSpawns: 0 },
+      { competingStatus: 'backlog', expectRejected: false, expectFinalStatus: 'done', expectActivityOldStatus: 'backlog', expectRecurrenceSpawns: 1 },
       { competingStatus: 'cancelled', expectRejected: true, expectFinalStatus: 'cancelled', expectRecurrenceSpawns: 0 },
       {
         competingStatus: 'in_review',
@@ -2266,7 +2266,8 @@ describe('repeat task assignment vs job retry', () => {
       { action: 'close_task', startStatus: 'in_progress', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'done' },
       { action: 'reopen_task', startStatus: 'done', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
       { action: 'reopen_task', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID }, expectOk: true, expectStatus: 'todo' },
-      { action: 'update_task_status', startStatus: 'backlog', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'backlog' },
+      { action: 'update_task_status', startStatus: 'backlog', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: true, expectStatus: 'done' },
+      { action: 'update_task_status', startStatus: 'todo', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: true, expectStatus: 'done' },
       { action: 'update_task_status', startStatus: 'cancelled', params: { resolved_task_id: TASK_ID, new_status: 'done' }, expectOk: false, expectStatus: 'cancelled' },
     ];
     for (const nc of nativeCases) {
