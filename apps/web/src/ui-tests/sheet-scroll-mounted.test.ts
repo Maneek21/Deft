@@ -307,7 +307,8 @@ test('scrolling is free in a filtered sheet', async (t) => {
   await cell('B5').click();
   await wheel('down');
   await shows('B50');
-  assert.equal(await selected(), 'B5');
+  // The fifth row shown is row 9 of the sheet, which holds the fifth even number.
+  assert.equal(await selected(), 'B9');
   await page.keyboard.press('ArrowDown');
   await shows('B6');
 });
