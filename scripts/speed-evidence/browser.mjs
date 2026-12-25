@@ -55,9 +55,9 @@ export class Report {
     return entry.pass;
   }
 
-  /** Something read from the page that is neither right nor wrong here, but must be the same on both sides. */
-  fact(name, value) {
-    this.facts.push({ name, value });
+  /** Something read from the page that is neither right nor wrong here, but must be the same on both sides, unless the change is on purpose. */
+  fact(name, value, { onPurpose = false } = {}) {
+    this.facts.push({ name, value, onPurpose });
     console.log(`NOTE ${name}: ${value}`);
   }
 
@@ -155,8 +155,8 @@ export async function settle(seat, quiet = 400) {
   });
 }
 
-/** Takes the photo once two in a row are the same, byte for byte. */
-export async function photo(report, seat, name) {
+/** Takes the photo once two in a row are the same, byte for byte. `onPurpose`: this place looks different after the change. */
+export async function photo(report, seat, name, { onPurpose = false } = {}) {
   await settle(seat);
   const take = async () => {
     await seat.page.evaluate(maskMoving);
@@ -178,7 +178,7 @@ export async function photo(report, seat, name) {
   const variant = seat.phone ? 'phone' : `desktop-${seat.theme}`;
   const file = `photos/${slug(name)}--${variant}.png`;
   writeFileSync(path.join(report.out, file), last);
-  report.photos.push({ name, variant, file });
+  report.photos.push({ name, variant, file, onPurpose });
   if (!still) throw new Error('the page did not come to rest');
 }
 

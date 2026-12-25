@@ -117,13 +117,19 @@ await post('omar', 'launch', '<p>Clear. I will take the posters.</p>', at(3, 70)
 
 await post('tilda', 'dm', '<p>Do you have the venue contract?</p>', at(3, 80));
 await post('omar', 'dm', '<p>Yes, signed this morning.</p>', at(2, 5));
-await post('omar', 'dm', '<p>I put the scan in the drive.</p>', at(2, 6));
-await post('june', 'support', '<p>A customer asks if tickets can be changed.</p>', at(2, 10));
+const shown = [await post('omar', 'dm', '<p>I put the scan in the drive.</p>', at(2, 6))];
+shown.push(await post('june', 'support', '<p>A customer asks if tickets can be changed.</p>', at(2, 10)));
 await post('june', 'support', `<p>${mention('tilda')} can you confirm the refund wording?</p>`, at(2, 12));
 await post('pavel', 'design', `<p>${mention('tilda')} the icons are exported.</p>`, at(2, 20));
 // Read up to a fixed point: two unread rooms and one unread direct chat for Tilda, nothing unread for the others.
 sql.push(`UPDATE space_members SET last_read_at = now(), joined_at = ${quote(at(6))};`);
 sql.push(`UPDATE space_members SET last_read_at = ${quote(at(3, 200))} WHERE user_id = ${quote(people.tilda.id)} AND space_id IN (${[spaces.dm, spaces.support, spaces.design].map(quote).join(', ')});`);
+
+// Of the rows that ordinary messages made in the Notifications lists, only those of the two newest unread ones are still
+// open, each for one message: as if everybody had cleared the older ones.
+const plain = "(dedupe_key LIKE 'message:%' OR dedupe_key LIKE 'room:%')";
+sql.push(`UPDATE attention_items SET event_count = 1 WHERE ${plain};`);
+sql.push(`UPDATE attention_items SET state = 'resolved', resolution = 'dismissed', resolved_at = now() WHERE ${plain} AND source_id NOT IN (${shown.map(quote).join(', ')});`);
 
 // ---- work ----
 const project = await as.tilda.post('/api/projects', { name: 'Spring launch', prefix: 'SPR', description: 'Doors open on Wednesday', color: '#0f766e' });

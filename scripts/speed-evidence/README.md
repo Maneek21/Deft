@@ -20,10 +20,11 @@ the same for the commit after. A last job compares both (`compare.mjs`).
 
 - `run-photos.mjs`: pages, menus, panels and dialogs, on a desktop in light and dark and on a phone.
 - `run-numbers.mjs`: per page the requests, bytes and time until the content shows, for a first visit and for a second one. Then `busy-workspace.mjs` adds more projects, tasks and messages and times work that takes long there.
-- `run-videos.mjs`: ten stories. Where two people take part, their screens are next to each other.
+- `run-videos.mjs`: eleven stories. Where two people take part, their screens are next to each other.
 
 Every step also checks for console errors, failed requests and the expected texts. A failed check is listed and the
 other steps still run. The last job fails when a check failed, a photo differs by any pixel, or a noted value differs.
+Photos and values marked `onPurpose` show what a change is meant to alter; they are listed in a part of their own.
 
 Before a photo, clock times, ages ("3 minutes ago") and random ids are replaced by fixed text. All jobs use a timezone in
 which it is about ten in the morning, so the day does not change during a run.

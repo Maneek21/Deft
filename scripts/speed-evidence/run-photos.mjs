@@ -1,6 +1,6 @@
 // The photos: every page and every icon-heavy menu, on a desktop in light and dark and on a phone.
 import { launch, open, photo, readSeed, clean, seen, Report, settle, slug } from './browser.mjs';
-import { option, until } from './lib.mjs';
+import { Session, option, until } from './lib.mjs';
 
 const out = option('out');
 const only = option('only', '');
@@ -119,5 +119,53 @@ await Promise.all(screens.map(async (screen) => {
   await seat.context.close();
   await guest.context.close();
 }));
+
+// ---- several messages in a room, then the room is read: this looks different after the change ----
+const session = Object.fromEntries(await Promise.all(Object.entries(seed.people).map(async ([key, person]) => [key, await new Session({ ...person }).login()])));
+const seats = await Promise.all(screens.map((screen) => open(browser, tilda, { ...screen, session: session.tilda })));
+const lanes = { updates: '/inbox?lane=updates', needs_you: '/inbox' };
+const say = async (room, lines) => { for (const [key, text] of lines) await session[key].post(`/api/messages/${seed.spaces[room]}`, { content: `<p>${text}</p>` }); };
+const listed = (text) => until(async () => (await Promise.all(Object.keys(lanes).map((lane) => session.tilda.get(`/api/attention?lane=${lane}&state=open&limit=50`)))).some((answer) => JSON.stringify(answer).includes(text)), `"${text}" is in a list`);
+/** The list on all three screens. It is opened once before, which marks its rows as seen. */
+const shoot = async (name, lane, text) => {
+  const { page } = seats[0];
+  await page.goto(lanes[lane]);
+  await seen(page, text);
+  await settle(seats[0], 1_500);
+  for (const seat of seats) {
+    const variant = seat.phone ? 'phone' : `desktop ${seat.theme}`;
+    await report.check(`Photo: ${name}, ${variant}`, async () => {
+      await seat.page.goto(lanes[lane]);
+      await seen(seat.page, text);
+      await photo(report, seat, name, { onPurpose: true });
+    }, seat.page);
+    await clean(report, seat, `${name}, ${variant}`);
+  }
+  const rows = await session.tilda.get(`/api/attention?lane=${lane}&state=open&limit=50`);
+  report.fact(`${name}: open rows in this list`, (rows.items ?? rows).length, { onPurpose: true });
+};
+const read = async (room, text) => {
+  const { page } = seats[0];
+  await page.goto(`/chat?space=${seed.spaces[room]}`);
+  await message(page, text).waitFor();
+  await settle(seats[0], 1_500);
+  await until(async () => (await session.tilda.get(`/api/messages/${seed.spaces[room]}/read-receipts`)).receipts
+    .some((row) => row.user_id === tilda.id && Date.parse(row.last_read_at) > Date.now() - 60_000), `${room} is read`);
+};
+await report.check('Several messages in three rooms', async () => {
+  await say('launch', [['omar', 'The posters are back from the printer.'], ['june', 'They look great.'], ['pavel', 'The page is live on the test address.'], ['june', 'I checked it on my phone.'], ['omar', 'The band confirmed for eight.'], ['june', 'Who brings the guest list?']]);
+  await say('design', [['pavel', 'The new icons are in the drive.'], ['june', 'Thanks, using them now.'], ['pavel', 'Tell me if one is too thin.']]);
+  await say('dm', [['omar', 'Are you at the venue?'], ['omar', 'The side door is open.'], ['omar', 'I have the keys.'], ['omar', 'Call me when you are here.']]);
+  await say('launch', [['omar', `<@${tilda.id}|${tilda.name}> can you bring the banner?`]]);
+  for (const text of ['Who brings the guest list?', 'Tell me if one is too thin.', 'Call me when you are here.', 'can you bring the banner?']) await listed(text);
+});
+await shoot('Several messages per room, Updates', 'updates', 'Who brings the guest list?');
+await shoot('Several messages per room, Needs you', 'needs_you', 'Call me when you are here.');
+await report.check('Two rooms are read', async () => { await read('launch', 'can you bring the banner?'); await read('dm', 'Call me when you are here.'); });
+await shoot('After reading the launch room, Updates', 'updates', 'Tell me if one is too thin.');
+await shoot('After reading the chat with Omar, Needs you', 'needs_you', 'Omar Reyes assigned you WEB-3');
+await report.check('One more message', async () => { await say('launch', [['june', 'Found it, I have the guest list.']]); await listed('Found it, I have the guest list.'); });
+await shoot('One more message in the launch room, Updates', 'updates', 'Found it, I have the guest list.');
+await Promise.all(seats.map((seat) => seat.context.close()));
 await browser.close();
 report.save();

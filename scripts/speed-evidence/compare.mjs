@@ -11,6 +11,7 @@ const commits = { before: option('before'), after: option('after') };
 const SIDES = ['before', 'after'];
 const checks = [];
 const differences = [];
+const onPurpose = [];
 
 const parts = {};
 for (const side of SIDES) {
@@ -65,15 +66,15 @@ const pairs = [];
 const files = new Map(SIDES.flatMap((side) => parts[side].photos.photos.map((entry) => [entry.file, entry])));
 const browser = await launch();
 const page = await browser.newPage();
-for (const [file, { name, variant }] of files) {
+for (const [file, { name, variant, onPurpose: wanted }] of files) {
   const sides = SIDES.map((side) => path.join(out, side, file));
   const missing = SIDES.filter((_, n) => !existsSync(sides[n]));
   if (missing.length) { differences.push(`Photo "${name}", ${variant}: missing ${missing.join(' and ')}`); continue; }
   const result = await page.evaluate(comparePair, sides.map((side) => readFileSync(side).toString('base64')));
   const picture = `side-by-side/${path.basename(file)}`;
   writeFileSync(path.join(out, picture), Buffer.from(result.png, 'base64'));
-  pairs.push({ name, variant, picture, changed: result.changed, share: result.share });
-  if (result.changed) differences.push(`Photo "${name}", ${variant}: ${result.changed} pixels differ (${(result.share * 100).toFixed(3)} %)${result.sameSize ? '' : ', and the size differs'}`);
+  pairs.push({ name, variant, picture, changed: result.changed, share: result.share, onPurpose: Boolean(wanted) });
+  if (result.changed) (wanted ? onPurpose : differences).push(`Photo "${name}", ${variant}: ${result.changed} pixels differ (${(result.share * 100).toFixed(3)} %)${result.sameSize ? '' : ', and the size differs'}`);
 }
 await browser.close();
 
@@ -83,7 +84,7 @@ const both = (part, key) => {
   return [...new Set([...left.keys(), ...right.keys()])].map((name) => ({ name, before: left.get(name), after: right.get(name) }));
 };
 for (const { name, before, after } of both('videos', 'facts')) {
-  if (before?.value !== after?.value) differences.push(`${name}: ${before?.value ?? 'missing'} before, ${after?.value ?? 'missing'} after`);
+  if (before?.value !== after?.value) (before?.onPurpose && after?.onPurpose ? onPurpose : differences).push(`${name}: ${before?.value ?? 'missing'} before, ${after?.value ?? 'missing'} after`);
 }
 for (const { name, before, after } of both('videos', 'videos')) {
   if (!before || !after) differences.push(`Video "${name}": missing ${before ? 'after' : 'before'}`);
@@ -117,6 +118,8 @@ img,video{max-width:100%;border:1px solid #d1d5db}.two{display:grid;grid-templat
 <p><strong>${pairs.length}</strong> photo pairs, <strong class="${pairs.some((entry) => entry.changed) ? 'bad' : ''}">${pairs.filter((entry) => !entry.changed).length}</strong> identical. <strong>${checks.length - failed.length}</strong> of <strong>${checks.length}</strong> checks passed.</p>
 <p><a href="#differences">Differences</a> · <a href="#failed">Failed checks</a> · <a href="#numbers">Numbers</a> · <a href="#videos">Videos</a> · <a href="#photos">Photos</a> · <a href="#checks">All checks</a></p>
 <h2 id="differences">Differences (${differences.length})</h2>${list(differences.map((text) => `<span class="bad">${esc(text)}</span>`), 'None.')}
+<h2 id="on-purpose">Changed on purpose (${onPurpose.length})</h2>${list(onPurpose.map(esc), 'None.')}
+${pairs.filter((entry) => entry.onPurpose).map((entry) => `<figure><figcaption>${esc(entry.name)}, ${entry.variant.replace('-', ', ')}</figcaption><a href="${entry.picture}"><img loading="lazy" src="${entry.picture}" alt="${esc(entry.name)}, before and after"></a></figure>`).join('\n')}
 <h2 id="failed">Failed checks (${failed.length})</h2>${list(failed.map((entry) => `<span class="bad">${entry.side}: ${esc(entry.name)}</span> ${esc(entry.detail)}${entry.picture ? ` <a href="${entry.side}/${esc(entry.picture)}">picture</a>` : ''}`), 'None.')}
 <h2 id="numbers">Numbers</h2>
 <p>Middle value of several visits, one page at a time. "First visit" has an empty browser cache. Time is from opening the address until the page's own content is on it. Both sides ran one after the other on the same machine; compare the change with the spread before reading anything into it.</p>
@@ -131,14 +134,14 @@ ${numbers.flatMap(({ name, before, after }) => ['first', 'again'].map((visit) =>
 <h2 id="videos">Videos</h2>
 ${videos.map(({ name, before, after }) => `<figure><h3>${esc(name)}</h3><button type="button" onclick="this.parentNode.querySelectorAll('video').forEach(v=>{v.currentTime=0;v.play()})">Play both</button><div class="two"><div>Before<video controls muted preload="none" src="before/${esc(before.file)}"></video></div><div>After<video controls muted preload="none" src="after/${esc(after.file)}"></video></div></div></figure>`).join('\n')}
 <h2 id="photos">Photos</h2><p>Left is before, right is after. When they differ, a third picture marks the pixels that differ in red. Clock times, ages like "3 minutes ago" and random ids are replaced by fixed text before a photo is taken.</p>
-${variants.map((variant) => `<h3>${variant.replace('-', ', ')}</h3>${pairs.filter((entry) => entry.variant === variant).sort((a, b) => b.changed - a.changed).map((entry) => `<figure><figcaption class="${entry.changed ? 'bad' : ''}">${esc(entry.name)}: ${entry.changed ? `${entry.changed} pixels differ` : 'identical'}</figcaption><a href="${entry.picture}"><img loading="lazy" src="${entry.picture}" alt="${esc(entry.name)}, before and after"></a></figure>`).join('\n')}`).join('\n')}
+${variants.map((variant) => `<h3>${variant.replace('-', ', ')}</h3>${pairs.filter((entry) => entry.variant === variant && !entry.onPurpose).sort((a, b) => b.changed - a.changed).map((entry) => `<figure><figcaption class="${entry.changed ? 'bad' : ''}">${esc(entry.name)}: ${entry.changed ? `${entry.changed} pixels differ` : 'identical'}</figcaption><a href="${entry.picture}"><img loading="lazy" src="${entry.picture}" alt="${esc(entry.name)}, before and after"></a></figure>`).join('\n')}`).join('\n')}
 <h2 id="checks">All checks</h2><details><summary>${checks.length} checks</summary>${list(checks.map((entry) => `${entry.pass ? 'pass' : '<span class="bad">FAIL</span>'} ${entry.side}: ${esc(entry.name)}`), 'None.')}</details>
 </body></html>
 `);
-const summary = { commits, photos: { pairs: pairs.length, identical: pairs.filter((entry) => !entry.changed).length }, checks: { all: checks.length, failed: failed.map(({ side, name, detail }) => ({ side, name, detail })) }, differences, numbers, work, moments };
+const summary = { commits, onPurpose, photos: { pairs: pairs.length, onPurpose: pairs.filter((entry) => entry.onPurpose).length, identical: pairs.filter((entry) => !entry.changed).length }, checks: { all: checks.length, failed: failed.map(({ side, name, detail }) => ({ side, name, detail })) }, differences, numbers, work, moments };
 writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2));
 const lines = [`## Before and after`, '', `${pairs.length} photo pairs, ${summary.photos.identical} identical. ${checks.length - failed.length} of ${checks.length} checks passed.`, '',
-  `### Differences (${differences.length})`, ...differences.map((text) => `- ${text}`), '', `### Failed checks (${failed.length})`, ...failed.map((entry) => `- ${entry.side}: ${entry.name} ${entry.detail ?? ''}`), ''];
+  `### Differences (${differences.length})`, ...differences.map((text) => `- ${text}`), '', `### Changed on purpose (${onPurpose.length})`, ...onPurpose.map((text) => `- ${text}`), '', `### Failed checks (${failed.length})`, ...failed.map((entry) => `- ${entry.side}: ${entry.name} ${entry.detail ?? ''}`), ''];
 writeFileSync(path.join(out, 'summary.md'), lines.join('\n'));
 console.log(lines.join('\n'));
 if (failed.length || differences.length) process.exitCode = 1;

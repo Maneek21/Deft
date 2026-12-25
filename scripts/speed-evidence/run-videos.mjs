@@ -1,4 +1,4 @@
-// The videos: ten short stories, each with what must be true at its end. Where two people take part, both screens
+// The videos: eleven short stories, each with what must be true at its end. Where two people take part, both screens
 // are recorded and put next to each other.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync } from 'node:fs';
@@ -10,11 +10,11 @@ const out = option('out');
 const only = option('only', '');
 const seed = readSeed(out);
 const report = new Report(out, 'videos');
-const { tilda, omar } = seed.people;
+const { tilda, omar, june } = seed.people;
 const SIZE = { width: 1280, height: 800 };
 const raw = path.join(out, 'raw');
 mkdirSync(raw, { recursive: true });
-const api = { tilda: await new Session({ ...tilda }).login(), omar: await new Session({ ...omar }).login() };
+const api = { tilda: await new Session({ ...tilda }).login(), omar: await new Session({ ...omar }).login(), june: await new Session({ ...june }).login() };
 
 const say = async (seats, text) => {
   await Promise.all(seats.map((seat) => seat.page.evaluate((words) => {
@@ -86,6 +86,11 @@ const STORIES = [
   } },
   { name: 'Two people chatting, read marks and badges', seats: [[tilda, `/chat?space=${seed.spaces.random}`], [omar, `/chat?space=${seed.spaces.general}`]], run: async (check, [one, two]) => {
     await say([one, two], 'each in another room');
+    // An older message of this chat may still have its row in the list: cleared first, so that the next one is new there.
+    for (const item of (await api.tilda.get('/api/attention?lane=needs_you&state=open&limit=100')).items) {
+      if (item.source_type === 'message' && item.link?.includes(seed.spaces.dm)) await api.tilda.post(`/api/attention/${item.id}/resolve`);
+    }
+    await sleep(1_500);
     const before = Date.now();
     const badge = one.page.locator('aside, nav').locator('a, button').filter({ hasText: 'Omar Reyes' }).filter({ visible: true }).first();
     const bell = one.page.getByRole('link', { name: /^Notifications/ }).filter({ visible: true }).first();
@@ -242,6 +247,26 @@ const STORIES = [
     await say([one], 'back, and answer');
     await send(one, 'Perfect, thank you.');
     await check('Both people see the same conversation', async () => { await inChat(two.page, 'Perfect, thank you.').waitFor(); await sameMessages(one, two); });
+  } },
+  { name: 'Six messages in a room, then reading it', seats: [[tilda, '/inbox?lane=updates'], [tilda, `/chat?space=${seed.spaces.support}`]], run: async (check, [list, chat]) => {
+    const rows = () => list.page.locator('[data-notification]').filter({ hasText: '#random' }).count();
+    await say([list, chat], 'Notifications here, chat in another tab');
+    const lines = [['omar', 'Lunch at the market today?'], ['june', 'Yes, I am in.'], ['omar', 'Noon at the fountain.'], ['june', 'I will bring the new menu.'], ['omar', 'The soup place is open again.'], ['june', 'Then soup it is.']];
+    await say([list], 'six messages come in #random');
+    for (const [key, text] of lines) {
+      await api[key].post(`/api/messages/${seed.spaces.random}`, { content: `<p>${text}</p>` });
+      await sleep(900);
+    }
+    await check('The newest message shows in the list', () => seen(list.page, 'Then soup it is.'));
+    await sleep(1_500);
+    report.fact('Rows for #random after six messages', await rows(), { onPurpose: true });
+    await say([chat], 'open #random and read it');
+    await roomLink(chat.page, 'random').click();
+    await inChat(chat.page, 'Then soup it is.').waitFor();
+    await sleep(4_000);
+    report.fact('Rows for #random after reading it', await rows(), { onPurpose: true });
+    await say([list, chat], 'the list after reading');
+    await sleep(2_000);
   } },
 ];
 
