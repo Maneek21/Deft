@@ -96,12 +96,9 @@ export default function TagsPage() {
 
   const handleCreate = async () => {
     if (!newName.trim()) return;
-    const created = await read<Omit<Tag, 'count'>>(api.post('/api/tags', { name: newName.trim(), color: newColor }));
+    const created = await send(api.post('/api/tags', { name: newName.trim(), color: newColor }));
     if (!created.ok) return failed('Could not create the tag.', created.reason);
     await loadTags();
-    // A guest's list has only tags that are on something; the one just made shows too.
-    setTags((list) => list.some((tag) => tag.id === created.data.id) ? list
-      : [...list, { ...created.data, count: 0 }].sort((a, b) => a.name.localeCompare(b.name)));
     setNewName('');
     setCreating(false);
   };

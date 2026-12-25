@@ -10,6 +10,7 @@ import { eq } from 'drizzle-orm';
 import { notifications } from '@deft/db/schema';
 import { syncNotificationToAttention } from '../src/lib/attention.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { attentionRoutes } from '../src/routes/attention.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -60,6 +61,7 @@ async function read(path: string) {
   });
   app.route('/api/notifications', notificationRoutes);
   app.route('/api/inbox', inboxRoutes);
+  app.route('/api/attention', attentionRoutes);
   const answer = await app.request(path);
   const text = await answer.text();
   assert.equal(answer.status, 200, `${path}: ${text}`);
@@ -73,9 +75,8 @@ test('the team pulse and the weekly digest are shown while the reader is an owne
     const list = await read('/api/notifications');
     assert.deepEqual(list.body.notifications.map((row: { id: string }) => row.id).sort(), [...expected].sort(), role);
     assert.equal(list.body.unread_count, expected.length, `${role}, unread`);
-    const inbox = await read('/api/inbox');
-    assert.equal((await read('/api/inbox?count_only=1')).body.unread_count, expected.length, `${role}, Inbox count`);
-    for (const { text } of [list, inbox]) {
+    assert.equal((await read('/api/inbox?kind=system&count_only=1')).body.unread_count, expected.length, `${role}, Inbox count`);
+    for (const { text } of [list, await read('/api/inbox?kind=system'), await read('/api/attention')]) {
       assert.deepEqual([text.includes('Something else'), text.includes('team pulse'), text.includes('Weekly Team Digest')], [true, leads, leads], role);
       if (!leads) assert.equal(text.includes('What everyone did'), false, role);
     }

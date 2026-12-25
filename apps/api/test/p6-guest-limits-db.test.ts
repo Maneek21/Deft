@@ -539,11 +539,11 @@ test('019 Emoji: guest POST gets 403; DELETE allowed for creator, owner, or admi
   });
   assert.equal(otherMemberDel.status, 403);
 
-  // Non-creator guest -> 403
+  // Non-creator guest -> what an unknown id answers: guests are not told of the workspace's emoji
   const guestDel = await makeApp(OTHER_GUEST_ID).request(`/api/emoji/${emoji1.id}`, {
     method: 'DELETE',
   });
-  assert.equal(guestDel.status, 403);
+  assert.equal(guestDel.status, 404);
 
   // Creator deletes own emoji -> 200
   const creatorDel = await makeApp(MEMBER_ID).request(`/api/emoji/${emoji1.id}`, {

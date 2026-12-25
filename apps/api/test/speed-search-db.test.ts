@@ -2240,7 +2240,9 @@ async function pairedCase(c: Case) {
       assert.equal(one.before.status, 200, `${where}: ${one.before.text}`);
       const expected = c.hidesTags ? JSON.stringify({ ...JSON.parse(one.before.text), tags: [] }) : one.before.text;
       assert.equal(withoutFiles(one.live.text, c.files), expected, `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
-      assert.ok(one.live.statements <= one.before.statements, `${where}: statements ${one.live.statements} <= ${one.before.statements}`);
+      // Which of the tags found a guest is told of is one statement more.
+      const allowed = one.before.statements + (c.hidesTags ? 1 : 0);
+      assert.ok(one.live.statements <= allowed, `${where}: statements ${one.live.statements} <= ${allowed}`);
       assert.equal(one.live.files, c.files > 0 ? 2 : 1, `${where}: the files group's statements`);
       assert.ok(one.live.rows <= one.before.rows, `${where}: rows ${one.live.rows} <= ${one.before.rows}`);
       assert.ok(one.live.peak <= 2, `${where}: at most two connections at once (saw ${one.live.peak})`);
@@ -2296,7 +2298,7 @@ test('someone of another workspace (a sparse answer): same bytes, no more asked 
   assert.equal(body.modules.length, 1, 'their own workspace\'s App record');
 });
 
-test('a guest (a medium answer): same bytes but for the tags, no more asked of the database', { skip }, async () => {
+test('a guest (a medium answer): same bytes but for the tags, one statement more for those', { skip }, async () => {
   const { live } = await pairedCase({
     label: 'guest, medium', viewer: () => fx.people.guest, q: WORD,
     basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 2, hidesTags: true,

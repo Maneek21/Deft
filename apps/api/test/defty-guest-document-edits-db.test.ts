@@ -510,7 +510,8 @@ test('for an agent employee every way a guest can open it counts, and with no su
         const driveId = await memberDrive();
         await fx.addDriveMember(driveId, { user: agentUser }, 'edit');
         const folderId = await fx.insertFolder({ driveId });
-        await fx.linkFolder(folderId, room, 'view');
+        // A room is linked to one folder at most.
+        await fx.linkFolder(folderId, await insertRoom([member, guest]), 'view');
         return insertItem(kind, { driveId, folderId });
       }],
       ['a share with the person', async () => {

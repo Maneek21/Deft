@@ -232,8 +232,19 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
       FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
     signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
-    leaders: sql<boolean>`(COALESCE(${metadata}->>'type' = 'manager_pulse', false) OR ${metadata}->'digest_full' IS NOT NULL)`,
+    leaders: noticeForLeadersSql(metadata),
   };
+}
+
+/** Whether a notice is a team pulse or a weekly team digest. Never null. */
+export function noticeForLeadersSql(metadata: SQL): SQL<boolean> {
+  return sql<boolean>`(COALESCE(${metadata}->>'type' = 'manager_pulse', false) OR ${metadata}->'digest_full' IS NOT NULL)`;
+}
+
+/** Those are written for the owners and the admins, and shown to a reader only while they are one. */
+export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
+  return sql`EXISTS (SELECT 1 FROM org_members notice_leader WHERE notice_leader.org_id = ${orgId}
+    AND notice_leader.user_id = ${userId} AND notice_leader.is_active = true AND notice_leader.role IN ('owner', 'admin'))`;
 }
 
 /** The shape covering every one of `rows`, read with `noticeShapeColumns`. */
@@ -347,13 +358,11 @@ function noticeAccessSql(
       `)}
       ELSE true END)` : sql``}${
     shape.work ? sql`
-    AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``}${
-    // Written while the reader was an owner or an admin: gone when they no longer are.
-    shape.leaders ? sql`
-    AND (NOT ${names.leaders} OR EXISTS (SELECT 1 FROM org_members notice_leader WHERE notice_leader.org_id = ${orgId}
-      AND notice_leader.user_id = ${userId} AND notice_leader.is_active = true AND notice_leader.role IN ('owner', 'admin')))` : sql``})`;
-  const condition = !shape.signOff ? named
+    AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
+  const withSignOff = !shape.signOff ? named
     : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
+  const condition = !shape.leaders ? withSignOff
+    : sql`(${withSignOff} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
   return {
     condition,
     left: {
