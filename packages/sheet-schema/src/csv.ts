@@ -22,6 +22,7 @@ export class CsvLimitError extends Error {
 }
 
 export type CsvImportOptions = {
+  /** Read from the first lines when left out. */
   delimiter?: ',' | ';' | '\t';
   hasHeader?: boolean;
   /** Default false: strings starting with =, @, or non-numeric +/- stay literal text. */
@@ -204,15 +205,69 @@ function inferColumnMeta(name: string, samples: readonly string[]): ColumnMeta {
   };
 }
 
+type CsvDelimiter = NonNullable<CsvImportOptions['delimiter']>;
+const DELIMITER_SAMPLE_LINES = 10;
+
+/**
+ * What separates the values of a CSV: the comma, semicolon or tab that comes equally often, and most often, in each of
+ * the first lines. When no one does, the one most common in the first line. A comma when there is none.
+ */
+export function detectCsvDelimiter(text: string): CsvDelimiter {
+  const lines: Array<Record<CsvDelimiter, number>> = [];
+  let line = { ',': 0, ';': 0, '\t': 0 };
+  let onlyDecimalCommas = true;
+  let filled = false;
+  let inQuotes = false;
+  for (let i = 0; i <= text.length && lines.length < DELIMITER_SAMPLE_LINES; i += 1) {
+    const ch = text[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (ch === undefined || (!inQuotes && (ch === '\n' || ch === '\r'))) {
+      if (filled) lines.push(line);
+      line = { ',': 0, ';': 0, '\t': 0 };
+      filled = false;
+      continue;
+    }
+    filled = true;
+    if (inQuotes || (ch !== ',' && ch !== ';' && ch !== '\t')) continue;
+    line[ch] += 1;
+    if (ch === ',' && !/^\d,\d$/.test(text.slice(Math.max(0, i - 1), i + 2))) onlyDecimalCommas = false;
+  }
+  const first = lines[0];
+  if (!first) return ',';
+  const steady = (['\t', ';', ','] as const).filter((d) => first[d] > 0 && lines.every((each) => each[d] === first[d]));
+  // On a tie a comma separates, unless every comma stands inside a number.
+  const candidates = steady.length > 0 ? steady : (['\t', ';', ','] as const);
+  return candidates.reduce((best, d) => (first[d] > first[best] || (first[d] === first[best] && !(d === ',' && onlyDecimalCommas && first[d] > 0)) ? d : best));
+}
+
+const COMMA_DECIMAL_RE = /^([+-]?[$€£₹¥]?[+-]?)(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d+))?$/;
+
+/**
+ * A file with semicolons comes from where a comma marks the decimals: "2,50" is two and a half there, and "1.250,00" more
+ * than a thousand. Writes such numbers with a point. A file that groups thousands with commas is left as it is.
+ */
+function withDecimalPoints(rows: string[][]): string[][] {
+  const values = rows.flat();
+  if (!values.some((v) => v.includes(',') && COMMA_DECIMAL_RE.test(v.trim()))) return rows;
+  if (values.some((v) => /^[+-]?[$€£₹¥]?\d{1,3}(?:,\d{3})+(?:,\d{3}|\.\d+)$/.test(v.trim()))) return rows;
+  return rows.map((row) => row.map((value) => {
+    const match = COMMA_DECIMAL_RE.exec(value.trim());
+    return match && /[.,]/.test(value) ? `${match[1]}${match[2]!.replaceAll('.', '')}${match[3] ? `.${match[3]}` : ''}` : value;
+  }));
+}
+
 /** Builds a validated `SheetSnapshotV1` from CSV text (never evaluates untrusted formulas unless `importFormulas: true`). */
 export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}): SheetSnapshotV1 {
-  const matrix = parseCsvMatrix(withoutNullCharacters(rawCsv), { delimiter: opts.delimiter });
+  const text = withoutNullCharacters(rawCsv);
+  const delimiter = opts.delimiter ?? detectCsvDelimiter(text);
+  const matrix = parseCsvMatrix(text, { delimiter });
   const hasHeader = opts.hasHeader ?? true;
   const importFormulas = opts.importFormulas ?? false;
 
   const colCount = Math.max(1, Math.min(SHEET_LIMITS.maxCols, matrix.reduce((m, r) => Math.max(m, r.length), 0)));
   const headerRow = hasHeader && matrix.length > 0 ? matrix[0]! : null;
-  const dataRows = hasHeader ? matrix.slice(1) : matrix;
+  const body = hasHeader ? matrix.slice(1) : matrix;
+  const dataRows = delimiter === ';' ? withDecimalPoints(body) : body;
 
   if (dataRows.length > SHEET_LIMITS.maxRows) {
     throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${SHEET_LIMITS.maxRows} data rows`);
