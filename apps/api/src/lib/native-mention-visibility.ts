@@ -204,15 +204,16 @@ export function nativeNotificationAccessSql(
  * names nothing outside the shape, and false on any other (fail closed). Read the shape first, on the snapshot the
  * rule runs on or on rows locked until it has run: `noticeShapeColumns`, `noticeShapeOf`.
  */
-export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff', boolean>>;
+export type NoticeShape = Readonly<Record<'wiki' | 'delivery' | 'space' | 'message' | 'document' | 'drive' | 'work' | 'signOff' | 'leaders', boolean>>;
 
 /** Any notice: the whole rule. */
 export const EVERY_NOTICE: NoticeShape = Object.freeze({
-  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true,
+  wiki: true, delivery: true, space: true, message: true, document: true, drive: true, work: true, signOff: true, leaders: true,
 });
 
 /**
  * What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql).
+ * `leaders`: the team pulse, a strain alert and the weekly team digest, which are written for who leads the workspace.
  * `space` and `message` only without a mention delivery, `drive` only without a document: the rule (noticeAccessSql) asks
  * for a place only in the ELSE of its delivery check and for a drive only after its document check, so a notice naming
  * both is answered without them, and is outside every shape that lacks the delivery or the document.
@@ -231,7 +232,19 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
         OR noticed_key IN ('taskId', 'task_ids', 'blocking_deps', 'projectId'))
       FROM jsonb_object_keys(${noticeObjectSql(metadata)}) noticed_key), false))`,
     signOff: sql<boolean>`(${named.signOffId} IS NOT NULL)`,
+    leaders: noticeForLeadersSql(metadata),
   };
+}
+
+/** Whether a notice is a team pulse, a strain alert or a weekly team digest. Never null. */
+export function noticeForLeadersSql(metadata: SQL): SQL<boolean> {
+  return sql<boolean>`(COALESCE(${metadata}->>'type' IN ('manager_pulse', 'burnout_alert'), false) OR ${metadata}->'digest_full' IS NOT NULL)`;
+}
+
+/** Those are written for the owners and the admins, and shown to a reader only while they are one. */
+export function leadsWorkspaceSql(userId: string | SQL, orgId: SQL): SQL {
+  return sql`EXISTS (SELECT 1 FROM org_members notice_leader WHERE notice_leader.org_id = ${orgId}
+    AND notice_leader.user_id = ${userId} AND notice_leader.is_active = true AND notice_leader.role IN ('owner', 'admin'))`;
 }
 
 /** The shape covering every one of `rows`, read with `noticeShapeColumns`. */
@@ -239,7 +252,7 @@ export function noticeShapeOf(rows: ReadonlyArray<Record<keyof NoticeShape, unkn
   const names = (part: keyof NoticeShape) => rows.some((row) => row[part] !== false);
   return Object.freeze({
     wiki: names('wiki'), delivery: names('delivery'), space: names('space'), message: names('message'),
-    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'),
+    document: names('document'), drive: names('drive'), work: names('work'), signOff: names('signOff'), leaders: names('leaders'),
   });
 }
 
@@ -346,8 +359,10 @@ function noticeAccessSql(
       ELSE true END)` : sql``}${
     shape.work ? sql`
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)}` : sql``})`;
-  const condition = !shape.signOff ? named
+  const withSignOff = !shape.signOff ? named
     : sql`(${named} AND (${signOffId} IS NULL OR ${signOffNoticeVisibleSql(userId, signOffId, orgId)}))`;
+  const condition = !shape.leaders ? withSignOff
+    : sql`(${withSignOff} AND (NOT ${names.leaders} OR ${leadsWorkspaceSql(userId, orgId)}))`;
   return {
     condition,
     left: {

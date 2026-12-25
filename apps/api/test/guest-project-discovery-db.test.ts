@@ -131,8 +131,8 @@ before(async () => {
     await c.query(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata)
       VALUES ($1, $2, $3, 'system', 'A project changed', $4, $5)`, [id, org, user, `/tasks?project=${P.secret.id}`, JSON.stringify({ project_id: P.secret.id })]);
   }
-  // An org-visible team linking a connected and an unconnected project.
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'gpd team', $3, 'org', $4)`, [teamId, org, `gpd-${run}`, owner]);
+  // The team of the guest's room, linking a connected and an unconnected project.
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by, default_space_id) VALUES ($1, $2, 'gpd team', $3, 'org', $4, $5)`, [teamId, org, `gpd-${run}`, owner, guestRoom]);
   for (const [p, label] of [[P.linked, nameOf(P.linked)], [P.secret, nameOf(P.secret)]] as const) {
     await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, $4)`,
       [org, teamId, p.id, label]);
