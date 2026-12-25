@@ -161,9 +161,9 @@ people in the room can see. Guests count too. These checks also apply to
 changes the agent makes or proposes. It can send a message to another room
 if everyone here can read that room.
 
-In a document comment, the agent uses only what everyone who can open the
-document can see. Ask in a direct message if you need an answer from something
-more private.
+In a document comment, Deft gives the agent only what everyone who can open the
+document can see. The agent can still repeat something it learned elsewhere. Ask in
+a direct message if you need an answer from something more private.
 
 In an open public room or on an unrestricted task, a workspace owner,
 admin or member already counts for the agents they connected. Those

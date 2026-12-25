@@ -38,7 +38,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - With an AI provider set, Deft sends messages in public and private channels to it to sort them. It sorts direct messages itself, but can still send them when Defty looks for an answer to someone who can read them, or shortly before a meeting to prepare the brief. See [AI data flow](self-hosting.md#ai-data-flow).
 - An agent gets no notice of the next copy of a repeating task until someone assigns it to the agent or mentions it.
 - In a public room, other people's agents can read an answer even if they cannot open the document it came from. Ask in a direct message for private information.
-- In a document comment, an agent uses only what everyone who can open the document can see, so its answer may leave something out. Ask in a direct message if you need more.
+- When an agent answers in a document comment, Deft gives it only what everyone who can open the document can see, so the answer may leave something out. The agent can still repeat something it learned elsewhere.
 - In a workspace with just one person and their agents, Defty may use that person's documents in a public room. People who join later can read the answers.
 - Deft refuses an agent's edits to a document or sheet after your request expires.
 - If an agent leaves out who asked for a proposal, Deft can associate an unrelated proposal with the person whose request the agent is working on. Check the details before deciding.
