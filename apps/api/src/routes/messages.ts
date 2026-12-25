@@ -40,6 +40,7 @@ import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { roomMessageDeleted } from '../lib/room-notices.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 
@@ -771,6 +772,7 @@ messageRoutes.delete('/:id', async (c) => {
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
+  if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id });
 
   const io = getIO();
   if (io) {
