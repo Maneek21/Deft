@@ -90,7 +90,8 @@ export function tableFilterConditions(query: TaskTableQuery, user: { id: string;
     where ${taskLabels.task_id} = ${tasks.id}
       and ${inArray(taskLabels.label_id, query.labelIds)}
   )`);
-  if (query.due === 'overdue') conditions.push(overdueSql(days.today));
+  // As on Home, a finished or cancelled task is not overdue.
+  if (query.due === 'overdue') conditions.push(overdueSql(days.today), sql`${tasks.status} NOT IN ('done', 'cancelled')`);
   if (query.due === 'today') conditions.push(sql`${dueDaySql} = ${days.today}::date`);
   if (query.due === 'this_week') conditions.push(sql`${dueDaySql} >= ${days.today}::date and ${dueDaySql} < ${days.weekEnd}::date`);
   if (query.dateFrom) conditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);

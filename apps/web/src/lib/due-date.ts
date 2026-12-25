@@ -60,6 +60,14 @@ export function dueDateMatches(
   return offset >= 0 && offset <= 7;
 }
 
+/** Whether a task is in a list filtered by due date. As on Home, a finished or cancelled task is not overdue. */
+export function taskMatchesDue(
+  task: { status: string; due_date: string | null }, filter: 'overdue' | 'today' | 'this_week', now: Date = new Date(),
+): boolean {
+  if (filter === 'overdue' && (task.status === 'done' || task.status === 'cancelled')) return false;
+  return dueDateMatches(task.due_date, filter, now);
+}
+
 /**
  * Whole days from the viewer's local today to the due date: 0 is due today,
  * -1 was due yesterday (overdue), 1 is due tomorrow. Null when there is none.

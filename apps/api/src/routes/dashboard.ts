@@ -95,7 +95,8 @@ dashboardRoutes.get('/', async (c) => {
     const tomorrow = calendarDayInZone(viewerTz, 1, now);
     const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
-    // My Work includes co-assignees. The four lists below include only the primary assignee.
+    // The person's open tasks, by the rule of My Tasks (lib/my-tasks.ts): theirs alone or with others, no templates.
+    // My Tasks lists no subtasks, so each row says whether it is one and the web counts them apart.
     const workRows = await db.select({
       id: tasks.id, number: tasks.number, title: tasks.title,
       status: tasks.status, priority: tasks.priority, due_date: tasks.due_date,
@@ -105,18 +106,20 @@ dashboardRoutes.get('/', async (c) => {
       dueThisWeek: sql<boolean>`(${dueDaySql} between ${tomorrow}::date and ${weekLastDay}::date) is true`,
       overdue: sql<boolean>`(${overdueSql(today)}) is true`,
       inProgress: sql<boolean>`${tasks.status} = 'in_progress'`,
+      is_subtask: sql<boolean>`${tasks.parent_task_id} is not null`,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
         eq(tasks.org_id, user.org_id),
         eq(tasks.is_deleted, false),
+        eq(tasks.is_template, false),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
         sql`(${tasks.assignee_id} = ${user.id} OR ${tasks.id} IN (SELECT ${taskAssignees.task_id} FROM ${taskAssignees} WHERE ${taskAssignees.user_id} = ${user.id}))`,
       ))
-      .orderBy(tasks.priority, tasks.due_date);
+      .orderBy(tasks.priority, tasks.due_date, tasks.id);
     const myWork = [];
     const dueToday = [];
     const dueThisWeek = [];
@@ -124,7 +127,6 @@ dashboardRoutes.get('/', async (c) => {
     const overdue = [];
     for (const { dueToday: todayTask, dueThisWeek: weekTask, overdue: late, inProgress: started, ...task } of workRows) {
       myWork.push(task);
-      if (task.assignee_id !== user.id || !(todayTask || weekTask || late || started)) continue;
       const { assignee_id, ...own } = task;
       if (started) inProgress.push(own);
       const { updated_at, ...dated } = own;
@@ -132,7 +134,7 @@ dashboardRoutes.get('/', async (c) => {
       if (weekTask) dueThisWeek.push(dated);
       if (late) overdue.push(dated);
     }
-    // The stable sort keeps the database's priority order for tasks due at the same time.
+    // The stable sort keeps the database's order for tasks due at the same time.
     dueThisWeek.sort((a, b) => a.due_date!.getTime() - b.due_date!.getTime());
 
     // The other reads do not depend on each other; each gives the same rows whatever order they finish in. With
@@ -686,14 +688,11 @@ dashboardRoutes.get('/my-insights', async (c) => {
         eq(peoplePatterns.user_id, user.id),
       ));
 
-    // 7. Pace — tasks completed per week for last 4 weeks
+    // 7. Pace — tasks completed per week for the last 4 weeks. The last one is the week of tasks_completed, today included.
     const pace: Array<{ week: string; completed: number }> = [];
     for (let i = 3; i >= 0; i--) {
-      const weekStart = new Date(now);
-      weekStart.setDate(weekStart.getDate() - (i + 1) * 7);
-      weekStart.setHours(0, 0, 0, 0);
-      const weekEnd = new Date(weekStart);
-      weekEnd.setDate(weekEnd.getDate() + 7);
+      const weekStart = new Date(now.getTime() - (i + 1) * 7 * 24 * 60 * 60 * 1000);
+      const weekEnd = new Date(now.getTime() - i * 7 * 24 * 60 * 60 * 1000);
 
       const [weekRow] = await db
         .select({ count: sql<number>`count(*)::int` })
@@ -705,7 +704,7 @@ dashboardRoutes.get('/my-insights', async (c) => {
           eq(taskActivity.action, 'status_changed'),
           sql`${taskActivity.new_value} = 'done'`,
           gte(taskActivity.created_at, weekStart),
-          lt(taskActivity.created_at, weekEnd),
+          i === 0 ? undefined : lt(taskActivity.created_at, weekEnd),
         ));
 
       pace.push({
