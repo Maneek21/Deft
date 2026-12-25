@@ -28,7 +28,7 @@ import { agentOwnerLeftSql, ownerOnlyAgentUsers, manageAgent, refuseAgentManagem
 import { logAuditEvent } from './audit.js';
 import { DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { workspaceAgentNames } from './agent-names.js';
-import { recordOlderKeysEndedInTx } from './mcp-token.js';
+import { keyIsOnSql, recordOlderKeysEndedInTx } from './mcp-token.js';
 import type { PendingAccessLoss } from './document-access-change.js';
 
 /** The agents that stop when this person goes: the ones they own, and their own account when it is an agent. */
@@ -122,7 +122,7 @@ export async function previewDepartureOfAgents(orgId: string, memberId: string) 
       inArray(mcpTokens.agent_employee_id, theirs),
       and(eq(mcpTokens.created_by, memberId), isNotNull(mcpTokens.agent_employee_id)),
     ))),
-    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), eq(apiKeys.is_active, true), or(
+    db.select({ total }).from(apiKeys).where(and(eq(apiKeys.org_id, orgId), keyIsOnSql, or(
       eq(apiKeys.created_by, memberId), inArray(apiKeys.agent_employee_id, theirs),
     ), sql`not exists (select 1 from ${mcpTokens} where ${mcpTokens.org_id} = ${apiKeys.org_id}
       and ${mcpTokens.token_hash} = ${apiKeys.key_hash} and ${mcpTokens.revoked_at} is null)`)),

@@ -45,6 +45,7 @@ export default function ApiAccessPage() {
   // The button that asked last: it has the keyboard again when its question closes.
   const [asked, setAsked] = useState<typeof confirming>(null);
   const askedBy = (id: string, what: 'delete' | 'end') => asked?.id === id && asked.what === what;
+  const ask = (id: string, what: 'delete' | 'end') => { setAsked(null); setConfirming({ id, what }); };
   const closeQuestion = () => { setAsked(confirming); setConfirming(null); };
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
@@ -221,7 +222,7 @@ export default function ApiAccessPage() {
                   confirming?.id === k.id && confirming.what === 'end' ? (
                     <Question label={`End ${k.name}`} text={endQuestion(k)} onConfirm={() => handleToggleActive(k)} onKeep={closeQuestion} />
                   ) : (
-                    <button type="button" autoFocus={askedBy(k.id, 'end')} onClick={() => setConfirming({ id: k.id, what: 'end' })} className="deft-btn deft-btn-secondary deft-btn-sm">
+                    <button type="button" autoFocus={askedBy(k.id, 'end')} onClick={() => ask(k.id, 'end')} className="deft-btn deft-btn-secondary deft-btn-sm">
                       End key
                     </button>
                   )
@@ -254,7 +255,7 @@ export default function ApiAccessPage() {
                   <button
                     type="button"
                     autoFocus={askedBy(k.id, 'delete')}
-                    onClick={() => setConfirming({ id: k.id, what: 'delete' })}
+                    onClick={() => ask(k.id, 'delete')}
                     className="deft-icon-button"
                     title="Delete key"
                   >

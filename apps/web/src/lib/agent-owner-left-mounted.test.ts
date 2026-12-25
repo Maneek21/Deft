@@ -290,6 +290,15 @@ test("an agent's key is ended after a question, and an ended key points to a new
       await group.waitFor({ state: 'detached' });
       assert.equal(await focused(), 'End key');
     }
+    // A question opened while another is open has the keyboard, whichever row asked before.
+    const endKey = (name: string) => row(name).getByRole('button', { name: 'End key' }).click();
+    await endKey('Left on');
+    await tab.keyboard.press('Enter');
+    await endKey('Left on');
+    await endKey('Robin on');
+    await row('Left on').getByRole('group').waitFor({ state: 'detached' });
+    assert.equal(await tab.evaluate(() => document.activeElement?.closest('[role="group"]')?.getAttribute('aria-label')), 'End Robin on');
+    await tab.keyboard.press('Enter');
     await row('Script').getByTitle('Delete key').click();
     await row('Script').getByRole('group', { name: 'Delete Script' }).waitFor();
     assert.equal(await focused(), 'Keep this key');

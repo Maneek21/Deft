@@ -179,6 +179,20 @@ test('an older key that has ended is still listed as a key of its agent, and is 
   }
 });
 
+test('a removal counts the key that is on, and not an older one it replaced', async () => {
+  const lena = await ws.person('Lena', 'admin');
+  const agent = await ws.agent('Swift', lena);
+  await olderKey(agent);
+  // The page shows the sum.
+  const ending = async () => {
+    const { active_mcp_tokens, active_api_keys } = (await ok(as(owner, 'GET', `/api/members/${lena}/offboarding-preview`))).revoke_now;
+    return active_mcp_tokens + active_api_keys;
+  };
+  assert.equal(await ending(), 1);
+  await issueScopedEmployeeMcpToken({ orgId: ws.orgId, employeeId: agent.id, bcryptRounds: 4 });
+  assert.equal(await ending(), 1);
+});
+
 test('ending one key leaves every other key alone', async () => {
   const agent = await ws.agent('Wren', maya), other = await ws.agent('Jay', maya);
   const first = await newKey(maya, agent), others = await newKey(maya, other);

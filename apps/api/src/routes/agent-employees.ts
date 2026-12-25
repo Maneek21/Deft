@@ -2996,6 +2996,7 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: agent.userId });
       await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: agent.userId, locked, change: { isActive: false } });
       const removedAt = new Date();
+      await tx.select({ id: agentEmployees.id }).from(agentEmployees).where(eq(agentEmployees.id, id)).for('update');
       await recordOlderKeysEndedInTx(tx, { orgId: user.org_id, employeeIds: [id], at: removedAt });
       await tx
         .update(agentEmployees)
