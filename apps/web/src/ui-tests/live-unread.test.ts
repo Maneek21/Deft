@@ -5,6 +5,7 @@ import test, { before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
 import { createLiveUnread, withinUnread } from '../hooks/use-live-unread';
+import { onConnectionReturn } from '../lib/connection-return';
 
 // The unread numbers of the real app layout follow messages in rooms that are not open, without a reload.
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -120,11 +121,12 @@ test('a message that comes while the numbers are read is settled by reading once
   await app.until('the right number', () => app.count('design') === '5');
 });
 
-function tracker(known = ['a']) {
+function tracker(known = ['a'], onScreen = '') {
   const counts = { unread: new Map<string, number>(), mentions: new Map<string, number>() };
   const live = createLiveUnread({
     knows: (id) => known.includes(id),
     shown: (id) => counts.unread.get(id) ?? 0,
+    onScreen: (id) => id === onScreen,
     bump: () => {},
     setUnread: (next) => { counts.unread = typeof next === 'function' ? next(counts.unread) : next; },
     setMentions: (next) => { counts.mentions = typeof next === 'function' ? next(counts.mentions) : next; },
@@ -172,4 +174,69 @@ test('mentions never exceed what is unread', () => {
   const same = new Map([['a', 1]]);
   assert.equal(withinUnread(same, new Map([['a', 3]])), same);
   assert.deepEqual([...withinUnread(new Map([['a', 4], ['b', 1]]), new Map([['a', 2]]))], [['a', 2]]);
+});
+
+function fakeSocket() {
+  const listeners = new Map<string, Set<(data?: any) => void>>();
+  const socket: any = {
+    on: (event: string, listener: () => void) => { listeners.set(event, (listeners.get(event) ?? new Set()).add(listener)); return socket; },
+    off: (event: string, listener: () => void) => { listeners.get(event)?.delete(listener); return socket; },
+  };
+  return { socket, tell: (event: string, data?: unknown) => { for (const one of [...(listeners.get(event) ?? [])]) one(data); }, left: () => [...listeners.values()].reduce((sum, one) => sum + one.size, 0) };
+}
+
+test('many windows read at different moments after a break and after a new name; the room on screen is read soon', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0.5);
+  const { live } = tracker(['a', 'b'], 'b');
+  let reads = 0;
+  await live.track(async () => { reads += 1; });
+  const { socket, tell, left } = fakeSocket();
+  const stop = live.listen(socket, () => {});
+  const after = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 10; i += 1) await Promise.resolve(); return reads; };
+  tell('presence:init');
+  assert.equal(await after(1), 2, 'the first connection of the page reads at once');
+  tell('disconnect');
+  tell('presence:init');
+  assert.equal(await after(1_400), 2);
+  assert.equal(await after(200), 3);
+  tell('space:updated', { id: 'a' });
+  assert.equal(await after(1_600), 3);
+  assert.equal(await after(200), 4);
+  tell('space:updated', { id: 'a' });
+  tell('space:updated', { id: 'b' });
+  assert.equal(await after(200), 5, 'the one on screen');
+  assert.equal(await after(10_000), 5, 'and both with one read');
+  stop();
+  assert.equal(left(), 0);
+});
+
+test('a page that opened without a connection loads again once it is there, once, and spread', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  t.mock.method(Math, 'random', () => 0.5);
+  const { socket, tell, left } = fakeSocket();
+  let returns = 0;
+  const stop = onConnectionReturn(socket, () => { returns += 1; });
+  const settle = async (ms: number) => { t.mock.timers.tick(ms); await Promise.resolve(); return returns; };
+  tell('presence:init');
+  assert.equal(await settle(10_000), 0, 'nothing was missed');
+  tell('connect_error', new Error('websocket error'));
+  tell('connect_error', new Error('websocket error'));
+  tell('presence:init');
+  assert.equal(await settle(1_000), 0);
+  assert.equal(await settle(2_500), 1);
+  // Lost again before its turn came: only the last return counts.
+  tell('disconnect');
+  tell('presence:init');
+  await settle(500);
+  tell('disconnect');
+  assert.equal(await settle(10_000), 1);
+  tell('presence:init');
+  assert.equal(await settle(10_000), 2);
+  tell('disconnect');
+  tell('presence:init');
+  await settle(0);
+  stop();
+  assert.equal(await settle(10_000), 2, 'not for a part that has gone');
+  assert.equal(left(), 0);
 });

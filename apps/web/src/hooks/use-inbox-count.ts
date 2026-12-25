@@ -21,6 +21,7 @@ import { useEffect } from 'react';
 import type { Socket } from 'socket.io-client';
 import useSWR, { mutate as globalMutate } from 'swr';
 import { api } from '@/lib/api';
+import { spreadDelay } from '@/lib/connection-return';
 import { getSocket } from '@/lib/socket';
 
 /** `count_only` leaves the list out; a server that does not know it answers with one row and the same counts. */
@@ -102,8 +103,6 @@ const DOWN_FALLBACK_MS = 15_000;
 
 const setLive = (live: boolean) => { void globalMutate(SOCKET_LIVE_KEY, live, { revalidate: false }); };
 
-/** After a restart every tab rejoins at about the same time: the badge's and the approvals' reads are spread over this long. */
-const REJOIN_SPREAD_MS = 3_000;
 let joinRead: ReturnType<typeof setTimeout> | null = null;
 /** The server has joined this connection's rooms: read both once for what was sent before that. */
 function joined(socket: Socket, again: boolean) {
@@ -116,7 +115,7 @@ function joined(socket: Socket, again: boolean) {
     if (socket !== current) return;
     if (countDue && !pending) void globalMutate(INBOX_COUNT_KEY);
     void globalMutate(PENDING_KEY);
-  }, EVENT_DELAY_MS + (again ? Math.random() * REJOIN_SPREAD_MS : 0));
+  }, EVENT_DELAY_MS + (again ? spreadDelay() : 0));
 }
 
 /** The connection is gone, signing out included: the next join reads both. */
