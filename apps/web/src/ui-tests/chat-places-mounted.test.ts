@@ -394,3 +394,33 @@ test('a file nobody can open is named before it is sent', async (t) => {
   await page.getByRole('button', { name: /^Remove/ }).first().click();
   await said.waitFor({ state: 'detached' });
 });
+
+const CLOCK = (at: Date, timeZone: string) => new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short', timeStyle: 'short' }).format(at).replace(' ', 'T');
+test('sending later: times are the person’s own, a past one is refused beside the field, and a notice leads to the list', async (t) => {
+  const zone = 'Asia/Kolkata';
+  const page = await open(t, { zone });
+  await page.locator('.deft-composer-editor, [contenteditable="true"]').first().click();
+  await page.keyboard.type('Doors open at nine');
+  await page.getByRole('button', { name: 'Schedule send' }).click();
+  const popup = page.getByRole('dialog', { name: 'Schedule send' });
+  const field = popup.getByLabel('Custom time');
+  const earliest = await field.getAttribute('min');
+  assert.ok([1, 2].some((minutes) => earliest === CLOCK(new Date(Date.now() + minutes * 60_000), zone)) || earliest === CLOCK(new Date(), zone), `${earliest} is a minute from now in ${zone}`);
+  await field.fill(CLOCK(new Date(Date.now() - 3_600_000), zone));
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  await popup.getByRole('alert').filter({ hasText: 'This time has passed. Choose a later one.' }).waitFor();
+  assert.equal(await field.getAttribute('aria-invalid'), 'true');
+  assert.equal(await page.evaluate(() => (window as any).__asked.includes('POST /api/scheduled-messages')), false);
+  assert.ok(await page.getByText('Doors open at nine').isVisible(), 'the text is still in the box');
+  const later = new Date(Date.now() + 2 * 86_400_000);
+  await field.fill(CLOCK(later, zone));
+  assert.equal(await popup.getByRole('alert').count(), 0);
+  await popup.getByRole('button', { name: 'Send', exact: true }).click();
+  const said = page.getByText(/^Your message will be sent /);
+  await said.waitFor();
+  const sentFor = new Date(await page.evaluate(() => (window as any).__deftLastPost.scheduled_for));
+  assert.equal(CLOCK(sentFor, zone), CLOCK(later, zone));
+  assert.match(await said.innerText(), new RegExp(new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(later).replace(/\s/g, '\\s')));
+  await page.getByRole('button', { name: 'See scheduled' }).click();
+  await page.getByRole('dialog', { name: 'Scheduled messages' }).waitFor();
+});

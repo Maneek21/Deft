@@ -59,7 +59,7 @@ import {
   Forward,
   ScrollText,
 } from 'lucide-react';
-import { dateKeyInUserTimezone, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
+import { dateKeyInUserTimezone, formatDateTime, formatMessageTime, getUserTimezone, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader } from './space-chat-header';
 import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -1525,6 +1525,10 @@ export function SpaceChat({
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to schedule message'));
       }
+      toast({
+        message: `Your message will be sent ${formatDateTime(scheduledFor)}.`,
+        action: { label: 'See scheduled', run: async () => { setShowScheduled(true); } },
+      });
     } catch (error) {
       outbox.change(filesBack(files, at));
       throw error;
