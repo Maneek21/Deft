@@ -137,7 +137,7 @@ const open: Array<() => Promise<void>> = [];
 after(async () => { for (const close of open) await close(); });
 
 async function show(page: string, options: {
-  api: (method: string, path: string) => Reply | undefined;
+  api: (method: string, path: string, body?: unknown) => Reply | undefined;
   role?: 'owner' | 'admin' | 'member' | 'guest';
   /** For a part of a page rather than a page. */
   props?: Record<string, unknown>;
@@ -155,7 +155,7 @@ async function show(page: string, options: {
   window.__api = (method: string, full: string, body?: unknown, key?: string) => {
     const bare = full.split('?')[0]!;
     calls.push({ method, path: bare, body, ...(key ? { key } : {}) });
-    return options.api(method, bare) ?? { body: [] };
+    return options.api(method, bare, body) ?? { body: [] };
   };
   const problems: string[] = [];
   window.console.error = (...args: unknown[]) => { problems.push(args.map(String).join(' ').slice(0, 400)); };
@@ -1562,4 +1562,73 @@ test('task rules: the project of a rule that was deleted is shown as such, and a
 test('task rules: the page says who a rule acts for', async () => {
   const page = await show(RULE_PAGE, { api: ruleApi([RULE]) });
   await page.until('it says so', () => page.text().includes('A rule acts for the person who saved it last.'));
+});
+
+/** Types into a field of React's, or picks in a select. */
+function enter(page: Awaited<ReturnType<typeof show>>, field: any, value: string) {
+  const proto = field.tagName === 'SELECT' ? page.window.HTMLSelectElement : field.tagName === 'TEXTAREA' ? page.window.HTMLTextAreaElement : page.window.HTMLInputElement;
+  Object.getOwnPropertyDescriptor(proto.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new page.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+}
+const labelled = (page: Awaited<ReturnType<typeof show>>, label: string): any =>
+  page.all('label').find((element) => element.querySelector('.deft-label')?.textContent === label)?.querySelector('input, textarea, select');
+
+test('mention groups: name, handle and description change in place, and only what changed is sent', async () => {
+  let saved = { ...GROUP };
+  let taken = true;
+  const page = await show(GROUPS, {
+    api: (method, at, body) => {
+      if (method !== 'PATCH') return at === '/api/groups' ? { body: [saved] } : undefined;
+      if (taken) return { status: 409, body: { error: 'Handle already taken', code: 'HANDLE_TAKEN' } };
+      saved = { ...saved, ...(body as object) };
+      return { body: saved };
+    },
+  });
+  await page.click('Edit Press crew');
+  const handle = await page.until('the handle', () => labelled(page, 'Handle'));
+  assert.equal(labelled(page, 'Name').value, 'Press crew');
+  assert.equal(labelled(page, 'Who can see it'), undefined, 'a mention group has no such choice');
+  enter(page, handle, 'Press-Desk');
+  await page.until('the word about the old handle', () => page.text().includes('@press will no longer notify this group.'));
+  await page.click('Save');
+  await page.until('the refusal', () => page.all('[role="alert"]').some((alert) => alert.textContent.includes('Handle already taken')));
+  assert.equal(labelled(page, 'Handle').value, 'press-desk', 'what was typed stays');
+  taken = false;
+  await page.click('Save');
+  await page.until('the form closes', () => !labelled(page, 'Handle'));
+  assert.ok(page.text().includes('@press-desk') && page.text().includes('2 members'));
+  const sent = page.calls.filter((call) => call.method === 'PATCH').map((call) => call.body);
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ handle: 'press-desk' }, { handle: 'press-desk' }]));
+});
+
+test('teams: an open team is made private after a sentence about who still sees it', async () => {
+  let shown = { ...team('ta', 'Alpha'), current_user_role: 'lead' };
+  const page = await show(TEAMS, {
+    api: (method, at, body) => {
+      if (method === 'PATCH') { shown = { ...shown, ...(body as object) }; return { body: shown }; }
+      return at === '/api/teams' ? { body: [shown] } : at === '/api/teams/ta' ? { body: { ...teamDetail('ta', 'Alpha'), team: shown } }
+        : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined;
+    },
+  });
+  await page.click('Edit team');
+  const who = await page.until('the choice', () => labelled(page, 'Who can see it'));
+  const words = 'Only its members and the workspace’s owners and admins will still see this team.';
+  assert.ok(!page.text().includes(words));
+  enter(page, who, 'private');
+  await page.until('the sentence', () => page.text().includes(words));
+  enter(page, labelled(page, 'Name'), 'Alpha crew');
+  await page.click('Save');
+  await page.until('the saved team', () => !labelled(page, 'Name') && page.all('h3[title]').some((title) => title.textContent === 'Alpha crew'));
+  const sent = page.calls.filter((call) => call.method === 'PATCH');
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ method: 'PATCH', path: '/api/teams/ta', body: { name: 'Alpha crew', visibility: 'private' } }]));
+});
+
+test('teams: a member who does not lead the team is not offered to edit it', async () => {
+  const page = await show(TEAMS, {
+    role: 'member',
+    api: (_method, at) => at === '/api/teams' ? { body: TWO_TEAMS } : at === '/api/teams/ta' ? { body: teamDetail('ta', 'Alpha') }
+      : at.endsWith('/dashboard') ? { status: 500, body: {} } : undefined,
+  });
+  await page.until('the team', () => page.all('h3[title]').length === 1);
+  assert.equal(page.button('Edit team'), undefined);
 });
