@@ -21,7 +21,7 @@ import { db } from '../../lib/db.js';
 import {
   workflowRules, workflowRuns,
   tasks, taskComments, taskLabels, labels,
-  taskRelationships, orgMembers,
+  taskRelationships, orgMembers, projects,
 } from '@deft/db/schema';
 import { workflowRuleSettings } from '@deft/db/task-rules';
 import { eq, and, or, sql } from 'drizzle-orm';
@@ -61,6 +61,14 @@ async function isActiveMember(orgId: string, userId: string, executor: Pick<type
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true)))
     .limit(1);
   return Boolean(member);
+}
+
+/** The address that opens one task. */
+async function taskLink(orgId: string, taskId: string, executor: Pick<typeof db, 'select'>): Promise<string> {
+  const [task] = await executor.select({ number: tasks.number, prefix: projects.prefix }).from(tasks)
+    .innerJoin(projects, eq(tasks.project_id, projects.id))
+    .where(and(eq(tasks.id, taskId), eq(tasks.org_id, orgId))).limit(1);
+  return task ? `/tasks?task=${task.prefix}-${task.number}` : '/tasks';
 }
 
 async function assertActiveMember(orgId: string, userId: string, executor: Pick<typeof db, 'select'>): Promise<void> {
@@ -240,7 +248,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                 type: 'system',
                 title,
                 body: task.title,
-                link: `/tasks`,
+                link: await taskLink(rule.org_id, task.id, tx),
                 metadata: { workflow_id, task_id: task.id },
               }, { channel: 'tasks' }, tx);
               if (notif) notices.push(notif);
@@ -292,7 +300,7 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
                   body: unblockerVisible
                     ? `"${task.title}" is done — you can start on this now.`
                     : 'A task blocking this one is done — you can start on this now.',
-                  link: `/tasks`,
+                  link: await taskLink(rule.org_id, dep.id, tx),
                   metadata: {
                     workflow_id,
                     task_id: dep.id,
