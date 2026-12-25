@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { eq, and, desc, gt, gte, ne, sql, or, ilike, inArray, getTableColumns, isNull, isNotNull } from 'drizzle-orm';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR, nativeMentionIdsAmong } from '@deft/shared';
 import { alias } from 'drizzle-orm/pg-core';
+import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
+import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
@@ -22,7 +24,6 @@ import {
   visibleMessageCitationPredicateSql,
   visibleWikiCitationCountSql,
 } from '../lib/wiki-provenance.js';
-import { lockWikiPageForLinkWrite } from '../lib/wiki-page-link-lock.js';
 import { escapeSearchLike } from '../lib/search-like.js';
 import { retrieveContext } from '../lib/retrieve-context.js';
 import { llm } from '../lib/llm.js';
@@ -1239,7 +1240,7 @@ wikiRoutes.post('/', async (c) => {
       slug = `${slug}-${Date.now().toString(36)}`;
     }
 
-    const page = await db.transaction(async (tx) => {
+    const createPage = async (tx: CoreDatabaseTransaction) => {
       const [created] = await tx.insert(wikiPages).values({
         org_id: user.org_id,
         scope,
@@ -1257,50 +1258,54 @@ wikiRoutes.post('/', async (c) => {
         confidence: confidence ?? 1.0,
         tags: tags && tags.length > 0 ? tags : [],
       }).returning();
+      if (!created) throw new Error('Page insert returned no row');
       // A person tagged in the new page is told without a separate action.
-      if (created) {
-        await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
-          { kind: 'wiki_page', id: created.id }, created.content, { previous: null });
-      }
-      return created;
-    });
+      await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+        { kind: 'wiki_page', id: created.id }, created.content, { previous: null });
 
-    // Create links to related pages
-    if (related_slugs && related_slugs.length > 0) {
-      const relatedPages = await db.select({ id: wikiPages.id, slug: wikiPages.slug })
-        .from(wikiPages)
-        .where(and(
-          eq(wikiPages.org_id, user.org_id),
-          eq(wikiPages.is_deleted, false),
-          visibleWikiPageCondition(user.id),
-          inArray(wikiPages.slug, related_slugs),
-        ));
-
-      await db.transaction(async (tx) => {
-        await lockWikiPageForLinkWrite(tx, user.org_id, page!.id);
+      // Links and the log entry are saved with the page: a request sent again does not write them. No other writer can
+      // hold the new page before this commits, so its links need no lock.
+      if (related_slugs && related_slugs.length > 0) {
+        const relatedPages = await tx.select({ id: wikiPages.id })
+          .from(wikiPages)
+          .where(and(
+            eq(wikiPages.org_id, user.org_id),
+            eq(wikiPages.is_deleted, false),
+            visibleWikiPageCondition(user.id),
+            inArray(wikiPages.slug, related_slugs),
+          ));
         for (const related of relatedPages) {
           await tx.insert(wikiLinks).values({
             org_id: user.org_id,
-            source_page_id: page!.id,
+            source_page_id: created.id,
             target_page_id: related.id,
           }).onConflictDoNothing();
         }
+      }
+      await tx.insert(wikiOpsLog).values({
+        org_id: user.org_id,
+        operation: 'create',
+        page_id: created.id,
+        details: { title, type, scope },
+        performed_by: user.id,
       });
-    }
-
-    // Log operation
-    await db.insert(wikiOpsLog).values({
-      org_id: user.org_id,
-      operation: 'create',
-      page_id: page!.id,
-      details: { title, type, scope },
-      performed_by: user.id,
+      return created;
+    };
+    // A request sent again with its Idempotency-Key is answered with the page the first one made.
+    const { value: page, replayed } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
+      orgId: user.org_id, userId: user.id, operation: 'wiki_page',
+      key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data, create: createPage,
+      replay: async (tx, id) => (await tx.select(pageColumns).from(wikiPages).where(and(
+        eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id),
+      )).limit(1))[0],
     });
+    if (replayed) return c.json(page, 201);
 
-    await notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug, page!.id);
+    await notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug, page.id);
 
     return c.json(page, 201);
   } catch (err) {
+    if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
     console.error('Failed to create wiki page:');
     return c.json({ error: 'Failed to create page', code: 'INTERNAL_ERROR' }, 500);
   }

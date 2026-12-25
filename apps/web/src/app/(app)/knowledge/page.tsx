@@ -12,6 +12,7 @@ import { loadWikiDetail, type WikiDetailSnapshot } from '@/lib/wiki-detail-loade
 import { loadWikiHistory, type WikiHistorySnapshot } from '@/lib/wiki-history-loader';
 import { WikiDetailStateCard } from '@/components/wiki-detail-state-card';
 import { formatRelative } from '@/lib/time';
+import { createNativeCreateIntent } from '@/lib/native-create-intent';
 
 const KnowledgeGraph = lazy(() => import('./graph'));
 import {
@@ -193,6 +194,8 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [tags, setTags] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // One key for one written text: pressing Create again after a lost answer does not make a second page.
+  const createIntent = useRef(createNativeCreateIntent('wiki:create-page'));
   // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
   const dirty = Boolean(title || content || summary || tags);
 
@@ -202,7 +205,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     setError(null);
     const parsedTags = tags.split(',').map(t => t.trim()).filter(Boolean).filter((t, i, arr) => arr.indexOf(t) === i);
     try {
-      const res = await api.post('/api/wiki', {
+      const body = {
         title: title.trim(),
         content: content.trim(),
         type,
@@ -210,8 +213,11 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         summary: summary.trim() || null,
         confidence,
         tags: parsedTags,
-      });
+      };
+      const key = await createIntent.current.keyFor(body);
+      const res = await api.post('/api/wiki', body, { headers: { 'Idempotency-Key': key } });
       if (res.ok) {
+        createIntent.current.acknowledgeSuccess(key);
         onCreated();
         onClose();
       } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
@@ -233,8 +239,10 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         </button>
       }
       footer={
-        // The line shows that the form goes on below it: on a phone a field is cut at this edge.
-        <div className="-mx-5 flex justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
+        // The line shows that the form goes on below it: on a phone a field is cut at this edge. What went wrong is said
+        // here, beside the buttons, where it is seen however far the form is scrolled.
+        <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
+          {error && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
           <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
             Cancel
           </button>
@@ -303,8 +311,6 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
             className={`w-full accent-[var(--accent-fill)] ${TOUCH_SLIDER}`} />
         </div>
-
-        {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
       </div>
     </AppDialog>
   );

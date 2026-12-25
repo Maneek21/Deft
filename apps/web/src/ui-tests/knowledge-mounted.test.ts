@@ -1450,3 +1450,63 @@ test('Ask\'s channel on the Pages tab does not write the map\'s scope into the a
   assert.deepEqual(asked, [], 'the hidden map is not fetched');
   assert.deepEqual(errors, []);
 });
+
+/** A server that keeps one page for each Idempotency-Key, and can lose its answer after the page is stored. */
+async function storingServer(page: any) {
+  const stored = new Map<string, any>();
+  const state = { lose: false, sent: 0 };
+  await page.route('**/api/wiki', async (route: any) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const key = await route.request().headerValue('idempotency-key') ?? `none-${state.sent}`;
+    state.sent += 1;
+    if (!stored.has(key)) stored.set(key, route.request().postDataJSON());
+    if (state.lose) return route.abort();
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: key, slug: 'new' }) });
+  });
+  return { stored, state };
+}
+
+for (const { width, height, touch, theme } of [{ width: 390, height: 844, touch: true, theme: 'light' }, { width: 1440, height: 700, touch: false, theme: 'dark' }] as const) {
+  test(`${width} px: a new page whose answer was lost says so above the buttons, and pressing Create again makes no second one`, async (t) => {
+    const { page, errors } = await open(t, '/knowledge?view=pages', { width, height, touch, theme });
+    const { stored, state } = await storingServer(page);
+    for (let round = 1; round <= 5; round += 1) {
+      stored.clear();
+      state.lose = true;
+      await page.getByRole('button', { name: 'New', exact: true }).click();
+      const form = page.getByRole('dialog');
+      const create = form.getByRole('button', { name: 'Create', exact: true });
+      await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
+      await form.getByRole('textbox', { name: 'Content' }).fill('The desk opens at nine.');
+      await form.getByRole('textbox', { name: 'Title' }).scrollIntoViewIfNeeded();
+      await create.click();
+      const said = form.getByRole('alert').filter({ hasText: 'The page could not be created. What you wrote is still here.' });
+      await said.waitFor();
+      // Seen without scrolling: nothing lies over its middle, and it ends above the buttons.
+      const at = await box(said);
+      assert.ok(await said.evaluate((el: Element) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return top === el || el.contains(top); }), 'the words are not covered');
+      assert.ok(at.y >= 0 && at.y + at.height <= (await box(create)).y + 1, 'they stand above the buttons');
+      await create.click();
+      await page.waitForFunction(() => !document.querySelector('[role="dialog"] [aria-busy="true"]'));
+      assert.equal(stored.size, 1, `round ${round}: the same text is the same request`);
+
+      // A changed text is a new page, and it too is made once.
+      await form.getByRole('textbox', { name: 'Content' }).fill('The desk opens at ten.');
+      await create.click();
+      await page.waitForFunction(() => !document.querySelector('[role="dialog"] [aria-busy="true"]'));
+      state.lose = false;
+      await create.click();
+      await form.waitFor({ state: 'detached' });
+      assert.deepEqual([...stored.values()].map((body) => body.content), ['The desk opens at nine.', 'The desk opens at ten.'], `round ${round}`);
+      assert.equal(state.sent, 4 * round);
+    }
+    // Made and answered: the same words written once more are another page.
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
+    await page.getByRole('textbox', { name: 'Content' }).fill('The desk opens at ten.');
+    await page.getByRole('dialog').getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(stored.size, 3);
+    assert.deepEqual(errors, []);
+  });
+}
