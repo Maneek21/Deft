@@ -1265,7 +1265,7 @@ test('a message waiting for another box\'s is kept for the next page until it is
   const page = await open(t);
   const stored = (start: string): Promise<string[]> => page.evaluate((from: string) => Object.keys(sessionStorage).filter((key) => key.startsWith(from)).map((key) => sessionStorage.getItem(key)!), start);
   const onTheirWay = async () => (await stored('deft-chat-send')).map((one) => JSON.parse(one)).sort((x, y) => x.n - y.n)
-    .map((one) => [one.post.content.replace(/<[^>]+>/g, ''), one.failed ?? false]);
+    .map((one) => [one.post.content.split(/<[^>]+>/).join(''), one.failed ?? false]);
   const both = [['One', false], ['Two', false]];
   await send(page, 'One');
   await backAgain(page);

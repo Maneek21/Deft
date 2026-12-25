@@ -90,7 +90,7 @@ for (const [typed, expected] of [
     await keys.press('Enter');
     const [message] = await sent();
     assert.deepEqual(links(message!.html), expected);
-    assert.equal(message!.html.replace(/<[^>]+>/g, ''), typed);
+    assert.equal(message!.html.split(/<[^>]+>/).join(''), typed);
   });
 }
 
@@ -103,7 +103,7 @@ test('an address before a new line of the same paragraph is a link, and one afte
   await keys.press('Enter');
   const [message] = await sent();
   assert.deepEqual(links(message!.html), [['https://example.com/a', 'https://example.com/a'], ['https://example.com', 'example.com'], ['https://example.com/b', 'https://example.com/b']]);
-  assert.equal(message!.html.replace(/<br[^>]*>/g, '|').replace(/<[^>]+>/g, ''), 'See https://example.com/a|and example.com.||https://example.com/b?');
+  assert.equal(message!.html.split(/<br[^>]*>/).join('|').split(/<[^>]+>/).join(''), 'See https://example.com/a|and example.com.||https://example.com/b?');
 });
 
 test('Enter that accepts a word of an input method leaves the link window open', async (t) => {
