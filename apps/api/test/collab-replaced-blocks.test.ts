@@ -763,13 +763,30 @@ test('an undo is a replacement like any other: what its page had seen is as Yjs 
   }
 });
 
-test('a block that gets back the kind and text it had, where it was, has the words that were typed again', () => {
-  const { step, ana, ben, shown: now } = together([p('a', 'Hello world'), p('b', 'end')]);
-  step(replace(ana, 'a', 'heading'), ana);
-  step(change(ben, () => run(ben, 'a').delete(5, 6)), ben);
-  step(change(ana, () => run(ana, 'a').insert(5, ' world')), ana);
-  step(replace(ana, 'a', 'paragraph'), ana);
-  assert.equal(now(), 'paragraph#a(Hello world) | paragraph#b(end)');
+test('an item that is indented and back has the words that were typed again in between', () => {
+  const { step, ana, ben, shown: now } = together([list('l', p('a', 'One'), p('b', 'Hello world')), p('z', 'end')]);
+  const itemOf = (block: Y.XmlElement) => {
+    const item = new Y.XmlElement('listItem');
+    item.insert(0, [block.clone()]);
+    return item;
+  };
+  step(change(ana, () => {
+    const items = found(ana, 'l');
+    const nested = new Y.XmlElement('bulletList');
+    nested.setAttribute('id', 'n');
+    nested.insert(0, [itemOf(found(ana, 'b'))]);
+    items.delete(1, 1);
+    (items.get(0) as Y.XmlElement).insert(1, [nested]);
+  }), ana);
+  step(change(ben, () => run(ben, 'b').delete(5, 6)), ben);
+  step(change(ana, () => run(ana, 'b').insert(5, ' world')), ana);
+  step(change(ana, () => {
+    const items = found(ana, 'l');
+    const back = itemOf(found(ana, 'b'));
+    (items.get(0) as Y.XmlElement).delete(1, 1);
+    items.insert(1, [back]);
+  }), ana);
+  assert.equal(now(), 'bulletList#l(listItem(paragraph#a(One)), listItem(paragraph#b(Hello world))) | paragraph#z(end)');
 });
 
 test('a text that was written anew gives what moves a place, and loses nothing to what others delete in the old one', () => {
