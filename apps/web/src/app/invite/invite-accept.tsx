@@ -6,7 +6,6 @@ import { api } from '@/lib/api';
 import { clearSessionLocalData } from '@/lib/session-local-data';
 import { readTwoStepPending, storeEnrolToken } from '@/lib/two-step';
 import { useAuth } from '@/lib/auth-context';
-import { storeReturnAddress } from '@/lib/return-address';
 import { Logo } from '@/components/brand/logo';
 import { WorkspaceLogoTile } from '@/components/workspace-logo';
 import { AuthAlert, AuthCard, AuthScreen, RevealButton } from '@/components/auth-screen';
@@ -141,7 +140,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
         // setup and drops any older setup token, so the new one is stored after it.
         const signedOut = logout({ revokeServer: false, destination: '/two-step-setup' });
         storeEnrolToken(pending.token);
-        storeReturnAddress('/welcome');
+        sessionStorage.setItem('deft-redirect-after-login', '/welcome');
         await signedOut;
         return;
       }

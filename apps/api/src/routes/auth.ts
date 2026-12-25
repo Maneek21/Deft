@@ -781,11 +781,14 @@ authRoutes.patch('/me', async (c) => {
     const updated = await db.transaction(async (tx) => {
       const updates: Record<string, string | string[] | boolean | null | UserNotificationPreferences> = {};
       const [existingProfile] = await tx
-        .select({ notification_preferences: users.notification_preferences })
+        .select({ notification_preferences: users.notification_preferences, timezone: users.timezone })
         .from(users)
         .where(eq(users.id, payload.id))
         .limit(1)
         .for('no key update');
+      // The same zones as the workspace's. The one a person already has may be sent back with other fields.
+      if (parsed.data.timezone !== undefined && parsed.data.timezone !== existingProfile?.timezone
+        && !workspaceTimezoneSchema.safeParse(parsed.data.timezone).success) return 'unknown_zone' as const;
       if (parsed.data.name !== undefined) updates.name = parsed.data.name;
       if (parsed.data.title !== undefined) updates.title = parsed.data.title || null;
       if (parsed.data.profile_summary !== undefined) updates.profile_summary = parsed.data.profile_summary || null;
@@ -834,6 +837,7 @@ authRoutes.patch('/me', async (c) => {
       if (updates.timezone !== undefined) await reschedulePersonZone(payload.id, tx);
       return row!;
     });
+    if (updated === 'unknown_zone') return c.json({ error: 'Choose a time zone from the list.', code: 'VALIDATION_ERROR' }, 400);
     if (!updated) return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
 
     if (parsed.data.name !== undefined) await renamePersonalAgents(payload.id);
