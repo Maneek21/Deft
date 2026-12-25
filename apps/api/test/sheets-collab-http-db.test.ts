@@ -470,6 +470,63 @@ test('TODAY() is the date in the workspace\'s time zone, open or closed, for peo
   });
 });
 
+test('an open sheet is stored in the time zone the workspace has now', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    const setZone = (zone: string) => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+    t.after(() => setZone(org.timezone));
+    // These two never have the same date.
+    const [first, second] = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'] as const;
+    const dateIn = (zone: string) => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+    await setZone(first);
+    const sheet = await openSheetFor(t, 'Zone');
+    const stored = async () => (await fx!.client.query(
+      'SELECT d.content_text, s.snapshot_json, s.computed_json FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [sheet.id],
+    )).rows[0] as { content_text: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 };
+    /** Types `text` next to the date, and gives what is stored once the text is. */
+    const edit = async (text: string) => {
+      sheet.cells.set(sheet.b1, text);
+      await pollUntil(async () => (await stored()).snapshot_json.cells[sheet.b1] === text, `${text} is stored`, 20_000);
+      return stored();
+    };
+    sheet.cells.set(sheet.a1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    const before = dateIn(first);
+    const opened = await edit('opened');
+    if (before === dateIn(first)) assert.equal(opened.computed_json.values[sheet.a1]?.d, before);
+
+    await setZone(second);
+    const date = dateIn(second);
+    const row = await edit('moved');
+    const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+    const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+    if (date === dateIn(second)) {
+      assert.equal(row.computed_json.values[sheet.a1]?.d, date, 'the stored values');
+      assert.ok(row.content_text.includes(date), 'the search text');
+      assert.equal(body.sheet.computed.values[sheet.a1]?.d, date, 'the sheet that is read');
+      assert.ok(csv.includes(date), 'the exported file');
+    }
+
+    // The zone can't be read: the sheet is stored all the same, in the zone it has.
+    await setZone(first);
+    const select = db.select.bind(db) as (...args: unknown[]) => unknown;
+    let refused = 0;
+    const mocked = t.mock.method(db, 'select', (...args: unknown[]) => {
+      if (Object.keys(args[0] ?? {}).join() === 'workspaceTimeZone') {
+        refused += 1;
+        throw new Error('no connection');
+      }
+      return select(...args);
+    });
+    const kept = await edit('kept');
+    mocked.mock.restore();
+    assert.ok(refused > 0);
+    if (date === dateIn(second)) assert.equal(kept.computed_json.values[sheet.a1]?.d, date, 'the zone it has');
+  });
+});
+
 test('pre-apply collab validation rejects disallowed root keys and malformed ColumnMeta without mutating live doc (spec §1.4)', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
 

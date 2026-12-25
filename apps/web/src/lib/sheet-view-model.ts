@@ -8,6 +8,7 @@ import {
   formatA1RangeLabel,
   formatA1Ref,
   parseUserInputToRaw,
+  pinnedRowCount,
   SHEET_LIMITS,
   type ComputedCellValue,
   type SheetCommentAnchorInput,
@@ -20,7 +21,7 @@ export type SortDirection = 'asc' | 'desc';
 export type SheetSortSpec = {
   colId: string;
   direction: SortDirection;
-  /** Whether row 0 is a heading and stays at the top. Left out, it is one while the sheet keeps it fixed. */
+  /** Whether the fixed rows, and at least row 0, stay at the top. Left out, the fixed rows do. */
   preserveHeaderRow?: boolean;
 };
 
@@ -206,12 +207,12 @@ export function computeVisibleRowIndices(
   sort: SheetSortSpec | null,
 ): number[] {
   const rowCount = snapshot.rows.length;
-  const preserveHeader = sort?.preserveHeaderRow ?? snapshot.meta.frozenRows > 0;
+  const pinnedCount = pinnedRowCount(snapshot, sort?.preserveHeaderRow);
   const indices: number[] = [];
 
   for (let r = 0; r < rowCount; r += 1) {
-    if (r === 0 && preserveHeader) {
-      indices.push(0);
+    if (r < pinnedCount) {
+      indices.push(r);
       continue;
     }
     const rowId = snapshot.rows[r]!;
@@ -227,15 +228,14 @@ export function computeVisibleRowIndices(
   }
 
   if (sort) {
-    const startAt = preserveHeader && indices[0] === 0 ? 1 : 0;
-    const sortable = indices.slice(startAt);
+    const sortable = indices.slice(pinnedCount);
     sortable.sort((riA, riB) => {
       const valA = computed.values[cellKey(snapshot.rows[riA]!, sort.colId)];
       const valB = computed.values[cellKey(snapshot.rows[riB]!, sort.colId)];
       const cmp = compareComputedForSort(valA, valB, sort.direction);
       return cmp !== 0 ? cmp : riA - riB; // stable tie-break
     });
-    return startAt === 1 ? [0, ...sortable] : sortable;
+    return [...indices.slice(0, pinnedCount), ...sortable];
   }
 
   return indices;

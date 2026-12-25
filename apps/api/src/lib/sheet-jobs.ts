@@ -12,6 +12,7 @@ import {
   evaluateSheet,
   generateColId,
   generateRowId,
+  pinnedRowCount,
   planRowSort,
   removeNullCharacters,
   SHEET_LIMITS,
@@ -210,11 +211,7 @@ function sortJob(job: Extract<SheetJob, { kind: 'sort' }>, limits: SheetJobLimit
     const computed = finished(evaluateSheet(snapshot, limits), limits);
     // The formulas a cut-off calculation did not reach have no value to sort by.
     if (computed.incomplete) throw new SheetJobRefusal(400, 'CALCULATION_INCOMPLETE', SORT_INCOMPLETE_MESSAGE);
-    const pinnedCount = job.preserveHeaderRow === false
-      ? 0
-      : job.preserveHeaderRow === true
-        ? Math.min(snapshot.rows.length, Math.max(1, snapshot.meta.frozenRows))
-        : Math.min(snapshot.rows.length, snapshot.meta.frozenRows);
+    const pinnedCount = pinnedRowCount(snapshot, job.preserveHeaderRow);
     const plan = planRowSort({ snapshot, values: computed.values, colId: job.colId, direction: job.direction, pinnedCount });
     rowCount = plan.rows.length;
     doc.transact(() => {

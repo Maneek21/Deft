@@ -200,6 +200,12 @@ const sheetColumns = (orgId: string) => ({
   time_zone: sql<string>`(${db.select({ timezone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId))})`,
 });
 
+/** The workspace's time zone as it is now; undefined when the workspace is gone. */
+export async function readTimeZone(orgId: string): Promise<string | undefined> {
+  const [row] = await db.select({ workspaceTimeZone: orgs.timezone }).from(orgs).where(eq(orgs.id, orgId)).limit(1);
+  return row?.workspaceTimeZone;
+}
+
 /**
  * The document's kind and the encoded size of its live state, read without
  * the state itself; before the first load, an upper estimate from the JSON it

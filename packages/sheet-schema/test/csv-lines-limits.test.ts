@@ -46,6 +46,9 @@ describe('parseCsvMatrix lines and limits', () => {
       ['10,00\t2,50\n20,00\t5,00\n', '\t'],
       ['Prices\n10,00;2,50\n', ';'],
       ['1,2,3;4\n5,6,7;8\n', ','],
+      // A semicolon in one line only separates nothing.
+      ['2026-01-01,10\n2026-01-02,20;note', ','],
+      ['1,2\n3,4\n5,6;note', ','],
       // Quoted text does not count, over lines too.
       ['"Smith; John; Jr",1\n"a\n;b",2\n', ','],
       ['"Smith, John";1\r\n"Doe, Jane";2\r\n', ';'],
