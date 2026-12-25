@@ -27,7 +27,7 @@ import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
-import { teamNamedSql } from '../lib/guest-names.js';
+import { linkedAgentOrFeedNamedSql, teamNamedSql } from '../lib/guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
@@ -171,6 +171,16 @@ function withVisibleTeamPeople<T extends { lead_user_id: string | null; created_
   };
 }
 
+/** Any row with its creator's id kept only when the viewer may see them. */
+function withVisibleMaker<T extends { created_by: string | null }>(row: T, visiblePeople: ReadonlySet<string> | null): T {
+  return canSeePerson(visiblePeople, row.created_by) ? row : { ...row, created_by: null };
+}
+
+/** Whether a guest who leads a team is not told that this person is in it. Never for anyone else. */
+async function memberHiddenFromLead(viewer: PeopleViewer, userId: string): Promise<boolean> {
+  return !canSeePerson(await visiblePersonIds(viewer), userId);
+}
+
 async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
   const viewer = await peopleViewer(user.org_id, user.id);
   const team = await getTeamFor(viewer, teamId);
@@ -299,16 +309,17 @@ async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id
 }
 
 /**
- * False for a linked project or workspace task template the viewer, as a
- * guest, may not see (lib/project-visibility.ts, lib/task-templates.ts): it
- * is left out of resource lists and counts, as if it were not linked. True for every other resource and every
+ * False for a linked project, workspace task template, agent or calendar feed
+ * the viewer, as a guest, may not see (lib/project-visibility.ts,
+ * lib/task-templates.ts, lib/guest-names.ts): it is left out of resource lists
+ * and counts, as if it were not linked. True for every other resource and every
  * non-guest.
  */
 function teamResourceVisibleSql(viewerId: string, orgId: string) {
   return sql`(CASE ${teamResources.resource_type}
     WHEN 'project' THEN NOT ${listedProjectHiddenFromGuestSql(viewerId, teamResources.resource_id, orgId)}
     WHEN 'task_template' THEN NOT ${templateHiddenFromGuestSql(viewerId, teamResources.resource_id, sql`${orgId}`)}
-    ELSE true END)`;
+    ELSE true END AND ${linkedAgentOrFeedNamedSql(viewerId, orgId)})`;
 }
 
 async function decorateResourcesForUser(
@@ -822,10 +833,10 @@ teamRoutes.get('/:id', async (c) => {
   const resources = await db
     .select()
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, user.org_id), eq(teamResources.team_id, visible.team.id)))
+    .where(and(eq(teamResources.org_id, user.org_id), eq(teamResources.team_id, visible.team.id), teamResourceVisibleSql(user.id, user.org_id)))
     .orderBy(teamResources.resource_type, teamResources.created_at);
 
-  const decoratedResources = await decorateResourcesForUser(user.org_id, user.id, resources);
+  const decoratedResources = (await decorateResourcesForUser(user.org_id, user.id, resources)).map((resource) => withVisibleMaker(resource, visiblePeople));
 
   return c.json({
     team: withVisibleTeamPeople(visible.team, visiblePeople),
@@ -923,7 +934,7 @@ teamRoutes.patch('/:id', async (c) => {
       });
   }
 
-  return c.json(updated);
+  return c.json(updated && withVisibleTeamPeople(updated, await visiblePersonIds(manager.viewer)));
 });
 
 teamRoutes.post('/:id/archive', async (c) => {
@@ -931,7 +942,8 @@ teamRoutes.post('/:id/archive', async (c) => {
   const manager = await requireTeamManager(c, user, c.req.param('id'));
   if ('response' in manager) return manager.response;
 
-  return c.json(await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() }));
+  const updated = await updateTeam(user.org_id, manager.team.id, { is_archived: true, updated_at: new Date() });
+  return c.json(updated && withVisibleTeamPeople(updated, await visiblePersonIds(manager.viewer)));
 });
 
 teamRoutes.post('/:id/members', async (c) => {
@@ -980,6 +992,7 @@ teamRoutes.patch('/:id/members/:userId', async (c) => {
     return c.json({ error: 'Invalid member role payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const userId = c.req.param('userId');
+  if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const refused = await refusePersonalAgents(c, user, [userId]);
   if (refused) return refused;
   const [updated] = await db
@@ -1004,6 +1017,7 @@ teamRoutes.delete('/:id/members/:userId', async (c) => {
   if ('response' in manager) return manager.response;
 
   const userId = c.req.param('userId');
+  if (await memberHiddenFromLead(manager.viewer, userId)) return c.json({ error: 'Team member not found', code: 'NOT_FOUND' }, 404);
   const { deleted, stopped } = await db.transaction(async (tx) => {
     const [deleted] = await tx
       .delete(teamMembers)
@@ -1063,7 +1077,7 @@ teamRoutes.post('/:id/resources', async (c) => {
       ),
     )
     .limit(1);
-  return c.json(existing, 200);
+  return c.json(existing && withVisibleMaker(existing, await visiblePersonIds(manager.viewer)), 200);
 });
 
 teamRoutes.delete('/:id/resources/:resourceType/:resourceId', async (c) => {
@@ -1082,6 +1096,7 @@ teamRoutes.delete('/:id/resources/:resourceType/:resourceId', async (c) => {
         eq(teamResources.team_id, manager.team.id),
         eq(teamResources.resource_type, asStoredResourceType(resourceType.data)),
         eq(teamResources.resource_id, c.req.param('resourceId')),
+        manager.viewer.guest ? teamResourceVisibleSql(user.id, user.org_id) : undefined,
       ),
     )
     .returning({ id: teamResources.id });

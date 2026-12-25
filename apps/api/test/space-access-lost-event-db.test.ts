@@ -59,6 +59,8 @@ async function call(actor: string, method: string, path: string, body?: unknown)
 
 before(async () => {
   if (unavailable) return;
+  // Before any connection is open: loading them takes a slow computer longer than a connection waits for an answer.
+  await Promise.all([import('../src/routes/spaces.js'), import('../src/routes/members.js')]);
   client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
   try { await client.connect(); } catch (error) { unavailable = String(error); return; }
   const q = (text: string, values: unknown[]) => client!.query(text, values);
@@ -253,7 +255,7 @@ test('an archived channel: members who read it without being in it hear of it, g
       getIO()!.to(`org:${ORG}`).emit('workspace:updated', { id: 'last' });
       await waitFor(() => named(one.events, 'workspace:updated').length >= marks, 'the last event');
     };
-    await archive();
+    await Promise.all([archive(), archive()]);
     await waitFor(() => named(reader.events, 'space:deleted').length > 0, 'the reader hears of it');
     await archive();
     await last(guest, 1);

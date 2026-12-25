@@ -1021,7 +1021,8 @@ spaceRoutes.delete('/:id', async (c) => {
     // the room's row lock, which every approval claim takes (shared) before
     // its claiming statement, so no claim commits on a pre-archive snapshot;
     // the pending actions that lose their room close in the same transaction.
-    const { closedActions, documentLoss } = await db.transaction(async (tx) => {
+    const { closedActions, documentLoss, open } = await db.transaction(async (tx) => {
+      const [before] = await tx.select({ is_archived: spaces.is_archived }).from(spaces).where(eq(spaces.id, spaceId)).for('no key update');
       await tx.update(spaces)
         .set({ is_archived: true })
         .where(eq(spaces.id, spaceId));
@@ -1029,7 +1030,7 @@ spaceRoutes.delete('/:id', async (c) => {
       // Drives and documents (rule C3). An archived chat keeps granting its
       // members (rule C7), so this re-checks rather than takes anything away.
       const change = { orgId: user.org_id, spaceId };
-      return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) } };
+      return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) }, open: before?.is_archived === false };
     });
     await finishLostRoomCancellations(user.org_id, closedActions);
     await finishAccessLoss(documentLoss.change, documentLoss.result);
@@ -1041,7 +1042,7 @@ spaceRoutes.delete('/:id', async (c) => {
     });
 
     // Who could open it until now. Archived once more, there is nobody to tell.
-    if (!space.is_archived) emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
+    if (open) emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
 
     return c.json({ success: true });
   } catch (err) {

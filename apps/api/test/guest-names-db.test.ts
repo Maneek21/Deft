@@ -209,13 +209,64 @@ test('teams: a guest who leads one can’t find out by it about others, people, 
   const link = (resource_type: string, resource_id: string) => call(guest, `/api/teams/${T.led}/resources`, 'POST', { resource_type, resource_id });
   assert.deepEqual(await link('space', roomB), await link('space', unknown));
   assert.equal((await link('space', roomB)).status, 400);
-  // What is theirs works: a person and a room they share.
+  // No answer names who made the team or leads another one.
+  for (const answer of [own, await call(guest, `/api/teams/${T.led}/archive`, 'POST'), await change({ is_archived: false })]) {
+    assert.deepEqual([answer.status, answer.body.created_by, answer.body.lead_user_id], [200, null, guest]);
+  }
+  const lou = randomUUID(), feed = randomUUID(), hers = randomUUID();
+  const q = (text: string, values: unknown[]) => c.query(text, values);
+  await q(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_active, created_by) VALUES ($1, $2, $3, 'gn agent', $4, 'custom', 'x', true, $5)`,
+    [lou, org, agent, `gn-${run}`, owner]);
+  for (const [id, person] of [[feed, owner], [hers, guest]]) {
+    await q(`INSERT INTO ics_subscriptions (id, org_id, user_id, ics_url, label) VALUES ($1, $2, $3, 'https://calendar.example.test/x.ics', 'x')`, [id, org, person]);
+  }
   try {
+    for (const [type, there] of [['agent_employee', lou], ['calendar_feed', feed], ['project', projectB]] as const) {
+      const answer = await link(type, there);
+      assert.deepEqual(answer, await link(type, unknown), type);
+      assert.equal(answer.status, 400, type);
+    }
+    // What is theirs works: a person and a room they share, their own feed.
     assert.equal((await add(member)).status, 201);
     assert.equal((await link('space', roomA)).status, 201);
+    assert.equal((await link('calendar_feed', hers)).status, 201);
+    // The owner puts in what the guest is not told of: they can't find, change or take out any of it.
+    for (const person of [owner, agent]) await q(`INSERT INTO team_members (id, org_id, team_id, user_id) VALUES (gen_random_uuid()::text, $1, $2, $3)`, [org, T.led, person]);
+    const linked = [['agent_employee', lou], ['calendar_feed', feed], ['project', projectB]] as const;
+    for (const [type, there] of linked) {
+      await q(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label, created_by) VALUES (gen_random_uuid()::text, $1, $2, $3, $4, $5, $6)`,
+        [org, T.led, type, there, `${hidden} linked`, owner]);
+    }
+    await q(`UPDATE team_resources SET created_by = $2 WHERE team_id = $1 AND resource_id = $3`, [T.led, owner, roomA]);
+    const page = await call(guest, `/api/teams/${T.led}`);
+    assert.deepEqual(page.body.resources.map((one: any) => [one.resource_id, one.created_by]).sort(), [[roomA, null], [hers, guest]].sort());
+    assert.deepEqual(page.body.summary.resources_by_type, { space: 1, calendar_feed: 1 });
+    assert.equal((await link('space', roomA)).body.created_by, null, 'linked already, by somebody they are not told of');
+    const inAssistant = textOf(await humanTeamGet({ team_id: T.led }, mcp(guest))) + textOf(await humanTeamContext({ team_id: T.led }, mcp(guest)));
+    for (const id of [lou, feed, projectB, 'gn agent']) assert.equal(inAssistant.includes(id), false, id);
+    for (const [method, body] of [['PATCH', { role: 'member' }], ['DELETE', undefined]] as const) {
+      const person = (id: string) => call(guest, `/api/teams/${T.led}/members/${id}`, method, body);
+      for (const there of [owner, agent]) assert.deepEqual(await person(there), await person(unknown), method);
+      assert.equal((await person(unknown)).status, 404);
+      assert.equal((await person(member)).status, 200, `${method}, somebody they see`);
+    }
+    for (const [type, there] of linked) {
+      const take = (id: string) => call(guest, `/api/teams/${T.led}/resources/${type}/${id}`, 'DELETE');
+      assert.deepEqual(await take(there), await take(unknown), type);
+    }
+    // The owner, the agent, and the guest as the one who leads.
+    assert.equal((await q('SELECT count(*)::int AS n FROM team_members WHERE team_id = $1', [T.led])).rows[0].n, 3);
+    assert.equal((await q('SELECT count(*)::int AS n FROM team_resources WHERE team_id = $1', [T.led])).rows[0].n, 5);
+    // The owner sees all of it, and takes it out.
+    const forOwner = await call(owner, `/api/teams/${T.led}`);
+    assert.deepEqual([forOwner.body.resources.length, forOwner.body.members.length], [5, 3]);
+    for (const [type, there] of linked) assert.equal((await call(owner, `/api/teams/${T.led}/resources/${type}/${there}`, 'DELETE')).status, 200, type);
   } finally {
-    await c.query('DELETE FROM team_members WHERE team_id = $1', [T.led]);
-    await c.query('DELETE FROM team_resources WHERE team_id = $1', [T.led]);
+    await q('DELETE FROM team_members WHERE team_id = $1', [T.led]);
+    await q('DELETE FROM team_resources WHERE team_id = $1', [T.led]);
+    await q('DELETE FROM ics_subscriptions WHERE org_id = $1', [org]);
+    await q('DELETE FROM agent_employees WHERE id = $1', [lou]);
+    await q('UPDATE teams SET is_archived = false, lead_user_id = $2 WHERE id = $1', [T.led, guest]);
   }
   // An owner names everybody and everything, as before.
   const byOwner = await call(owner, `/api/teams/${T.other}/resources`, 'POST', { resource_type: 'space', resource_id: roomA });

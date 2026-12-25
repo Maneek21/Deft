@@ -21,9 +21,9 @@
 // `true`, so their statements stay as they are.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
-  agentEmployeeSkills, agentEmployees, labels, skills, spaceMembers, spaces, tasks, taskLabels, teamMembers, teams, userGroupMembers, userGroups,
+  agentEmployeeSkills, agentEmployees, icsSubscriptions, labels, skills, spaceMembers, spaces, tasks, taskLabels, teamMembers, teamResources, teams, userGroupMembers, userGroups,
 } from '@deft/db/schema';
-import { personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
+import { fullWorkspaceViewSql, personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 const ALL = sql`true`;
@@ -41,6 +41,19 @@ export function guestTeamSql(userId: string | SQLWrapper): SQL {
 /** For a query over `teams`: the ones the caller may be told of. A private team's own rule comes on top. */
 export function teamNamedSql(viewer: PeopleViewer): SQL {
   return viewer.guest ? guestTeamSql(viewer.userId) : ALL;
+}
+
+/**
+ * For a query over `team_resources`: false for a guest when it links an agent
+ * that is in none of their rooms or a calendar feed that is not theirs: it is
+ * left out as if it were not linked. True for every other one and everyone else.
+ */
+export function linkedAgentOrFeedNamedSql(userId: string, orgId: string): SQL {
+  return sql`(${teamResources.resource_type}::text NOT IN ('agent_employee', 'calendar_feed') OR ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
+    OR EXISTS (SELECT 1 FROM ${agentEmployees} linked_agent WHERE linked_agent.id = ${teamResources.resource_id} AND linked_agent.org_id = ${orgId}
+      AND ${personVisibleSql({ orgId, userId, guest: true }, sql`linked_agent.user_id`)})
+    OR EXISTS (SELECT 1 FROM ${icsSubscriptions} linked_feed WHERE linked_feed.id = ${teamResources.resource_id} AND linked_feed.org_id = ${orgId}
+      AND linked_feed.user_id = ${userId}))`;
 }
 
 /** For a query over `user_groups`: the ones the caller may be told of. */
