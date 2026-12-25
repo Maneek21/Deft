@@ -949,3 +949,27 @@ test('text pasted from a menu arrives also where the browser does not insert it 
   assert.equal(await at(0, 0), '字Milk!');
   assert.deepEqual(errors, []);
 });
+
+test('a change by someone else that is drawn just as typing begins never gets into the typed text', async (t) => {
+  const { cell, at, bar, editor, page, errors, keyboard } = await open(t);
+  await cell('A1').click();
+  // The first key comes right after the other value is drawn, before the grid has finished with it.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    const target = document.querySelector<HTMLElement>('[data-cell="0:0"]')!;
+    const drawn = new MutationObserver(() => {
+      if (!target.textContent!.includes('C-0001')) return;
+      drawn.disconnect();
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'A', bubbles: true, cancelable: true }));
+      resolve();
+    });
+    drawn.observe(target, { childList: true, characterData: true, subtree: true });
+    (window as any).__write(0, 0, 'C-0001');
+  }));
+  await editor.waitFor();
+  assert.equal(await editor.inputValue(), 'A');
+  await keyboard.type('-0001');
+  assert.equal(await bar(), 'A-0001');
+  await keyboard.press('Enter');
+  assert.equal(await at(0, 0), 'A-0001');
+  assert.deepEqual(errors, []);
+});

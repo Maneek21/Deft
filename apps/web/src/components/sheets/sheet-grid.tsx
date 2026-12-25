@@ -227,9 +227,9 @@ export function SheetGrid({
     return model.getCellDisplayFormulaOrRaw(activeRowId, activeColId);
   }, [activeRowId, activeColId, model]);
 
-  // Keep draft synced when moving selection while not editing
+  // Keep draft synced when moving selection while not editing. An edit may have begun after this render: its text stays.
   useEffect(() => {
-    if (!editing) {
+    if (!editing && !editingRef.current) {
       cancellingRef.current = false;
       setDraft(activeCellFormulaOrRaw);
     }
