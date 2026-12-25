@@ -347,3 +347,15 @@ test('820 px: with no room for both, the thread takes all of it', async (t) => {
   const panel = (await page.locator('[data-side-panel] > *').boundingBox())!;
   assert.deepEqual([panel.x, panel.x + panel.width], [240, 820]);
 });
+
+test('forwarding a message with files says that they stay', async (t) => {
+  const page = await open(t, { pictures: [159] });
+  await menu(page, 'a159', 'Forward');
+  const dialog = page.getByRole('dialog', { name: 'Forward to...' });
+  await dialog.getByText('Only the words are forwarded. The file stays in this chat.').waitFor();
+  await dialog.getByRole('button', { name: 'design' }).click();
+  await page.getByText('Forwarded to #design, without its file').waitFor();
+  await menu(page, 'a158', 'Forward');
+  await dialog.waitFor();
+  assert.equal(await dialog.getByText('Only the words').count(), 0, 'nothing is said about a message without files');
+});

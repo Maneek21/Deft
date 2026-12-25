@@ -138,6 +138,8 @@ function parseLegacyFileMarkers(content: string): { text: string; files: FileAtt
   return { text: content.replace(pattern, '').trim(), files };
 }
 
+const fileCount = (message: Message | undefined) => (message ? new Set([...(message.file_ids ?? []), ...(message.files ?? []).map((file) => file.id), ...parseLegacyFileMarkers(message.content).files.map((file) => file.id)]).size : 0);
+
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -1291,7 +1293,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         />
       )}
       {forwardMsgId && (
-        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter((space) => space.id !== spaceId)}
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} fileCount={fileCount(replies.find((reply) => reply.id === forwardMsgId))} spaces={(spaces ?? []).filter((space) => space.id !== spaceId)}
           onClose={() => setForwardMsgId(null)} />
       )}
     </div>

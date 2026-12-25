@@ -506,6 +506,8 @@ function parseClipMarker(content: string): { clipId: string; status: string } | 
   return match ? { clipId: match[1]!, status: match[2]! } : null;
 }
 
+const fileCount = (msg: Message | undefined) => (msg ? new Set([...(msg.file_ids ?? []), ...(msg.files ?? []).map((file) => file.id), ...getEmbeddedFiles(msg.content).map((file) => file.id)]).size : 0);
+
 function ApprovalContinuationControl({
   show,
   disabled,
@@ -2393,7 +2395,7 @@ export function SpaceChat({
       )}
       </div>
       {forwardMsgId && (
-        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
+        <ForwardDialog key={forwardMsgId} messageId={forwardMsgId} fileCount={fileCount(messages.find((message) => message.id === forwardMsgId))} spaces={(spaces ?? []).filter(s => s.id !== spaceId)}
           onClose={() => setForwardMsgId(null)} />
       )}
     </FileDropZone>
