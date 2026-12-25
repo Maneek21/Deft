@@ -45,7 +45,6 @@ allowBuilds:
   esbuild: true
   msgpackr-extract: true
   sharp: true
-  tsc-rs: false
   unrs-resolver: true
 # This exact release is the audited security update that brings native Sharp
 # 0.35 support and patched PostCSS. Permit it through pnpm release-age gates.
