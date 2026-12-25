@@ -63,17 +63,27 @@ export function taskSelectionContent(task: { project_prefix: string; number: num
 }
 
 export function mentionQueryAtCursor(text: string) {
-  const match = text.match(/(?:^|[\s(>])(@+([\w-]*))$/);
+  const match = text.match(/(?:^|[\s(>])(@+([^\s@]*))$/);
   return match ? { query: match[2], length: match[1].length } : null;
 }
 
+/** The words an @ list looks for: any letters and signs (José, O'Neil, Dr.), a space between them and one after the last. */
+const SPOKEN_WORDS = '[^\\s@]+(?: [^\\s@]+)* ?';
+/** The most characters of several words: what goes on longer is no name. */
+const MOST_WORDS = 80;
+
+/** The words after an @ that ends `text`, where `start` is what comes before them, the @ included. */
+export function mentionWordsAtEnd(text: string, start: string): { query: string; length: number } | null {
+  const match = text.match(new RegExp(`${start}(${SPOKEN_WORDS})$`));
+  return match && match[2]!.length <= MOST_WORDS ? { query: match[2]!, length: match[1]!.length + match[2]!.length } : null;
+}
+
 /**
- * The words after the last @, a space between them and one after the last included: "@Jonah B" looks for "Jonah B". Whether
+ * The words after the last @ (mentionWordsAtEnd): "@Jonah B" looks for "Jonah B". Whether
  * the @ list is open for them is up to what still fits (`fitsMentionQuery`).
  */
 export function mentionLookupAtCursor(text: string) {
-  const match = text.match(/(?:^|[\s(>])(@+([\w-]+(?: [\w-]+)* ?))$/);
-  return mentionQueryAtCursor(text) ?? (match ? { query: match[2]!, length: match[1]!.length } : null);
+  return mentionQueryAtCursor(text) ?? mentionWordsAtEnd(text, '(?:^|[\\s(>])(@+)');
 }
 
 /** One word is found anywhere in a name. More words, or a word and a space, are found where a word of the name begins. */

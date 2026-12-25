@@ -26,7 +26,7 @@ before(async () => {
       import { nativeMentionsAvailable } from '@/lib/native-mentions';
 
       localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'me', org_id: 'o', sid: 's' })) + '.x');
-      const people = [['jo', 'Jo'], ['berg', 'Jonah Berg'], ['lind', 'Jonah Lind'], ['mara', 'Mara Launcher']];
+      const people = [['jo', 'Jo'], ['berg', 'Jonah Berg'], ['lind', 'Jonah Lind'], ['mara', 'Mara Launcher'], ...(window.people ?? [])];
       const row = (kind, id, label, group) => ({ ref: { resource_type: kind, resource_id: id }, state: 'available', label, group });
       const everything = [...people.map(([id, name]) => row('person', id, name, 'People')),
         row('task', 't1', 'LAU-1 · Launch checklist', 'Tasks'), row('task', 't2', 'LAU-2 · Recall customers', 'Tasks'),
@@ -40,7 +40,11 @@ before(async () => {
         if (url.startsWith('/api/native-mentions/search?')) {
           const words = new URL(url, 'http://words.test').searchParams.get('q').toLowerCase();
           window.asked.push(words);
-          await new Promise(resolve => setTimeout(resolve, window.wait ?? 0));
+          const slow = window.slow?.[words]?.shift();
+          await new Promise(resolve => setTimeout(resolve, slow ?? window.wait ?? 0));
+          if (slow) { window.late = true; return Response.json({ items: [] }); }
+          if (window.fails === 'offline') throw new TypeError('Failed to fetch');
+          if (window.fails) return new Response('{}', { status: 500 });
           return Response.json({ items: everything.filter(item => item.label.toLowerCase().includes(words)) });
         }
         return Response.json([]);
@@ -69,13 +73,13 @@ after(async () => { await browser?.close(); });
 
 const GROUPS = [{ id: 'g1', name: 'Launch crew', handle: 'launch-crew', member_count: 3 }, { id: 'g2', name: 'Editors', handle: 'launch', member_count: 2 }];
 
-async function open(t: TestContext, { native = true, groups = GROUPS as object[] | null, wait = 0 } = {}) {
+async function open(t: TestContext, { native = true, groups = GROUPS as object[] | null, wait = 0, ...more }: Record<string, unknown> & { native?: boolean; groups?: object[] | null; wait?: number } = {}) {
   const page = await browser.newPage({ viewport: { width: 820, height: 640 } });
   t.after(() => page.close());
   page.setDefaultTimeout(6000);
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
   await page.goto('http://words.test/chat');
-  await page.evaluate(data => { Object.assign(window, data); }, { native, groups, wait });
+  await page.evaluate(data => { Object.assign(window, data); }, { native, groups, wait, ...more });
   await page.addScriptTag({ content: bundle });
   await page.waitForFunction(() => (window as any).ready);
   const editor = page.locator('.deft-composer-editor');
@@ -164,7 +168,99 @@ for (const native of [true, false]) {
       await at.page.waitForFunction(words => (window as any).sent?.trim() === words, written);
     }
   });
+
+  test(`${which} finds names with other letters and signs`, async t => {
+    const people = [['brg', 'José Braga'], ['nl', "Rhys O'Neil Ward"], ['ptl', 'Dr. Patel'], ['ptr', 'Dr. Peters']];
+    const at = await open(t, { native, people });
+    for (const [words, name] of [['José B', 'José Braga'], ["O'Neil W", "O'Neil Ward"], ['Dr. Pa', 'Dr. Patel']] as const) {
+      await at.type(`@${words}`);
+      await at.shows(name);
+      await at.press('Enter');
+      await at.shows();
+    }
+    assert.match(await at.text(), /José Braga.*O'Neil Ward.*Dr\. Patel/s);
+    assert.equal(await at.sent(), undefined);
+  });
+
+  test(`${which} stays closed for a group that was picked and after Escape, and opens for the next @`, async t => {
+    const at = await open(t, { native, groups: [{ id: 'g3', name: 'Ops lead', handle: 'ops' }] });
+    await at.type('@op');
+    await at.shows('@ops');
+    await at.press('Enter');
+    await at.type('lead');
+    await at.page.waitForTimeout(150);
+    await at.shows();
+    await at.type(' and @Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.press('Escape');
+    await at.shows();
+    await at.type(' B');
+    await at.page.waitForTimeout(150);
+    await at.shows();
+    await at.type(' or @Jonah L');
+    await at.shows('Jonah Lind');
+    await at.press('Escape');
+    await at.press('Backspace');
+    await at.page.waitForTimeout(150);
+    await at.shows();
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === '@ops lead and @Jonah B or @Jonah ' || (window as any).sent === '@ops lead and @Jonah B or @Jonah');
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+  });
 }
+
+test('a lookup that failed says so, leaves Enter alone, and the next letter looks again', async t => {
+  for (const fails of ['offline', 'refused']) {
+    const at = await open(t);
+    const alert = at.page.getByRole('listbox').getByRole('alert');
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.page.evaluate(value => { (window as any).fails = value; }, fails);
+    await at.type(' ');
+    await alert.waitFor();
+    await at.type('L');
+    await alert.waitFor();
+    await at.page.evaluate(() => { (window as any).fails = undefined; });
+    await at.type('i');
+    await at.shows('Jonah Lind');
+    await at.page.evaluate(value => { (window as any).fails = value; }, fails);
+    await at.type('n');
+    await alert.waitFor();
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === '@Jonah Lin');
+  }
+});
+
+test('an older answer changes nothing after a newer one, after Escape, or for the next @', async t => {
+  const late = async (at: Awaited<ReturnType<typeof open>>) => {
+    await at.page.waitForFunction(() => (window as any).late);
+    await at.page.waitForTimeout(100);
+    await at.shows('Jonah Lind');
+  };
+  const at = await open(t, { slow: { 'jonah l': [500] } });
+  await at.type('@Jonah L');
+  await at.press('Backspace');
+  await at.type('L');
+  await at.shows('Jonah Lind');
+  await late(at);
+
+  const closed = await open(t, { slow: { 'jonah l': [700] } });
+  await closed.type('@Jonah L');
+  await closed.press('Escape');
+  await closed.type(' @Jonah L');
+  await closed.shows('Jonah Lind');
+  await late(closed);
+});
+
+test('what was picked for one @ does not close the list of the next', async t => {
+  const at = await open(t);
+  await at.type('@launch');
+  await at.shows('@launch', '@launch-crew', 'Mara Launcher', 'Launch checklist', 'Launch blog');
+  await at.press('Enter');
+  await at.type('see @launch b');
+  await at.shows('Launch blog');
+});
 
 test('a title of several words is found and put in', async t => {
   const at = await open(t);
