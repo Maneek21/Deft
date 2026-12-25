@@ -22,6 +22,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - Automatic sorting of chat messages with your AI provider covers channels only. Direct messages are sorted by Deft's own rules, on your server.
 - “Don’t save this” and “don’t create a task” also work with a curly apostrophe.
 - Defty suggests changes in documents that guests can open.
+- Defty's confirmations are shorter in shared rooms.
 - **Run `pnpm db:upgrade` before starting the new app.** Two add-only upgrades: `0.3.0-preview.171.3` adds a column to `web_sessions`, and `0.3.0-preview.171.4` adds entries and an index to `wiki_ops_log`.
 
 ## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)

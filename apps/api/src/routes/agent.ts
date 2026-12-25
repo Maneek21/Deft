@@ -374,6 +374,8 @@ function rejectedActionLabel(action: { action: string; params: unknown }): strin
   if (action.action === 'write_canvas') return 'Defty\'s canvas draft';
   if (action.action === 'edit_document') return 'Defty\'s document edit';
   const actionLabel = action.action.replace(/_/g, ' ');
+  // Nor is a Knowledge page (lib/agent-action-confirmation.ts).
+  if (['wiki_write', 'add_knowledge', 'note_to_wiki'].includes(action.action)) return actionLabel;
   const target = actionParamString(action.params, 'title')
     ?? actionParamString(action.params, 'task_identifier')
     ?? actionParamString(action.params, 'resource_id');

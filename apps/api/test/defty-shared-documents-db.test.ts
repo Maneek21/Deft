@@ -506,11 +506,12 @@ test('the legacy search_notes alias in a public room is held the same way', { sk
   const room = await insertChat([member, guest], 'public');
 
   const held = await executeToolCall('search_notes', { query: phrase }, fx.orgId, member, room);
-  assert.deepEqual((held.result as any).notes, [{ id: doc.id, withheld: true }], text(held.result));
+  assert.deepEqual(held.result, { notes: [], count: 0, some_left_out: true }, text(held.result));
   assert.equal(held.withheld, true, 'the reply would end with the left-out line');
   assert.deepEqual(held.withheldDocuments, [{ type: 'document', id: doc.id }]);
   assert.deepEqual(held.citations, [], 'no citation names it');
   assert.ok(!text(held).includes(phrase), 'neither its title nor a snippet');
+  assert.ok(!text(held.result).includes(doc.id), 'nor its id');
 
   // Through the reply worker, the alias ends the reply with the line too.
   const call: Call = { id: `toolu_m629_notes_${run}`, name: 'search_notes', input: { query: phrase } };
@@ -523,6 +524,110 @@ test('the legacy search_notes alias in a public room is held the same way', { sk
   assert.deepEqual((shown.result as any).notes.map((row: { id: string }) => row.id), [doc.id]);
   assert.ok(String((shown.result as any).notes[0].snippet).includes(phrase));
   assert.equal(shown.withheld, undefined);
+});
+
+// A list in a shared conversation leaves out the rows not every reader can
+// open, and says only that it did (owner, 25 Dec).
+
+test('a list in a shared room says that something was left out, not what or how many; the asker\'s notice names every item', { skip }, async () => {
+  const { member, guest } = fx.people;
+  const phrase = token('leftout');
+  const room = await insertChat([member, guest], 'private');
+  // Everyone in the room can open what is in this drive.
+  const roomDrive = await fx.insertDrive({ kind: 'private', name: `Room ${token('rd')}` });
+  await fx.addDriveMember(roomDrive, { space: room }, 'view');
+  const shown = await twoBlocks(roomDrive, token('lo'), `Shown ${phrase}`, phrase);
+  const hidden: Array<{ drive: string; driveName: string; id: string; title: string }> = [];
+  const hide = async (count: number) => {
+    while (hidden.length < count) {
+      const driveName = `Kept ${token('hd')}x${hidden.length}`;
+      const title = `Kept ${token('ht')}x${hidden.length} ${phrase}`;
+      const drive = await fx.insertDrive({ kind: 'private', name: driveName });
+      await fx.addDriveMember(drive, { user: member }, 'full');
+      const { id } = await twoBlocks(drive, token(`hb${hidden.length}`), title, phrase);
+      hidden.push({ drive, driveName, id, title });
+    }
+  };
+  const calls: Call[] = [
+    { id: `toolu_m629_lodocs_${run}`, name: 'search_documents', input: { query: phrase, limit: 20 } },
+    { id: `toolu_m629_lonotes_${run}`, name: 'search_notes', input: { query: phrase, limit: 20 } },
+    { id: `toolu_m629_lodrives_${run}`, name: 'list_drive', input: {} },
+  ];
+  const ask = async (spaceId: string) => {
+    const asked = await askDefty({ asker: member, spaceId, content: '@Defty what do we have?', calls });
+    return { ...asked, given: calls.map((call) => text(asked.results.get(call.id)?.content)) };
+  };
+
+  // Nothing left out: nothing is said.
+  for (const [name, list] of [['search_documents', 'documents'], ['search_notes', 'notes']] as const) {
+    const all = await executeToolCall(name, { query: phrase }, fx.orgId, member, room);
+    assert.deepEqual((all.result as any)[list].map((row: { id: string }) => row.id), [shown.id]);
+    assert.equal((all.result as any).count, 1);
+    assert.ok(!('some_left_out' in (all.result as any)), text(all.result));
+    assert.equal(all.withheld, undefined);
+  }
+
+  await hide(1);
+  const one = await ask(room);
+  await hide(7);
+  const seven = await ask(room);
+  assert.deepEqual(seven.given, one.given, 'one or seven left out: the model is given the same, byte for byte');
+  for (const [at, given] of seven.given.entries()) {
+    const { result } = JSON.parse(given);
+    assert.equal(result.some_left_out, true, given);
+    if (at < 2) assert.deepEqual([(result.documents ?? result.notes).map((row: { id: string }) => row.id), result.count], [[shown.id], 1]);
+    else assert.deepEqual([result.drives.map((row: { id: string }) => row.id), result.truncated], [[roomDrive], false]);
+  }
+  for (const item of hidden) {
+    for (const leaked of Object.values(item)) assert.ok(!text(providerCalls).includes(leaked), `the model is given no ${leaked}`);
+  }
+  assert.equal(seven.reply?.content, `Here is what I found.\n\n_${LEFT_OUT_LINE}_`);
+
+  // The asker is still told of each one, in their own DM.
+  const jobs = await noticeJobs(room, seven.triggerId);
+  assert.equal(jobs.length, 1);
+  for (const item of hidden) {
+    for (const ref of [{ type: 'document', id: item.id }, { type: 'drive', id: item.drive }]) {
+      assert.equal(jobs[0].withheld.filter((held: { type: string; id: string }) => held.type === ref.type && held.id === ref.id).length, 1, text(ref));
+    }
+  }
+  const { handleDeftyDocumentNotice } = await import('../src/workers/handlers/defty-document-notice.js');
+  await handleDeftyDocumentNotice({ id: randomUUID(), name: 'defty-document-notice', data: jobs[0], attempts: 1, orgId: fx.orgId });
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const { rows: notices } = await fx.client.query('SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND content LIKE $3',
+    [fx.orgId, dm, `%${token('ht')}x6%`]);
+  assert.equal(notices.length, 1);
+  for (const item of hidden) for (const name of [item.title, item.driveName]) assert.ok(notices[0].content.includes(name), notices[0].content);
+
+  // In that DM every list is whole.
+  const own = await ask(dm);
+  for (const [at, given] of own.given.entries()) {
+    const { result } = JSON.parse(given);
+    assert.ok(!('some_left_out' in result), given);
+    const listed = new Set((result.documents ?? result.notes ?? result.drives).map((row: { id: string }) => row.id));
+    for (const item of hidden) assert.ok(listed.has(at < 2 ? item.id : item.drive), given);
+    if (at < 2) assert.equal(result.count, 8);
+  }
+});
+
+test('a list in a shared room says there are more only from the rows it shows', { skip }, async () => {
+  const { holdDocumentToolResponse } = await import('../src/lib/document-audience.js');
+  const { member, guest } = fx.people;
+  const room = await insertChat([member, guest], 'private');
+  const roomDrive = await fx.insertDrive({ kind: 'private', name: `Room ${token('md')}` });
+  await fx.addDriveMember(roomDrive, { space: room }, 'view');
+  const shown = await twoBlocks(roomDrive, token('ms'), 'Shown', 'shown');
+  const hidden = await twoBlocks(await memberMyDrive(), token('mh'), 'Kept', 'kept');
+  const hold = async (result: Record<string, unknown>) => (await holdDocumentToolResponse({
+    orgId: fx.orgId, askerId: member, conversationId: room, toolName: 'list_drive', response: { result, citations: [] },
+  })).result;
+  const row = (doc: { id: string }) => ({ id: doc.id, title: 'A title' });
+  const folder = { drive: { id: roomDrive, name: 'Room' }, folder: null, folders: [], truncated: true };
+  assert.deepEqual(await hold({ ...folder, documents: [row(shown), row(hidden)] }),
+    { ...folder, documents: [row(shown)], truncated: false, some_left_out: true });
+  assert.deepEqual(await hold({ ...folder, documents: [row(shown)] }), { ...folder, documents: [row(shown)] }, 'a whole page still says there are more');
+  const drives = { drives: [{ id: roomDrive, name: 'Room' }, { id: await memberMyDrive(), name: 'Mine' }], truncated: true };
+  assert.deepEqual(await hold(drives), { drives: [{ id: roomDrive, name: 'Room' }], truncated: false, some_left_out: true });
 });
 
 // Review C1 (gpt-6.1-sol on the #629 merge): what is held back without a

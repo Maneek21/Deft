@@ -1,0 +1,165 @@
+/**
+ * The line posted in a room after an approval says what was done with a
+ * Knowledge page, not its title or slug. Checked on what a guest of the room
+ * gets: the room, the thread, the live events and their notifications.
+ *
+ * Run only against a disposable DB:
+ *   pnpm --filter @deft/api test test/approval-line-page-titles-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { after, before, mock, test } from 'node:test';
+import { closeDb } from '../src/lib/db.js';
+import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
+import { FAIL_APPROVAL_FINAL_MARKER, TEST_FAILURE_SWITCHES_SETTING } from '../src/lib/test-failure-switches.js';
+import { wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
+import { agentRoutes } from '../src/routes/agent.js';
+import { messageRoutes } from '../src/routes/messages.js';
+import { getIO, setupSocket } from '../src/socket.js';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const skip = !safeTestDatabaseUrl();
+const run = randomUUID().replace(/-/g, '').slice(0, 10);
+let fx: DrivesFixture;
+let deftyId: string;
+/** What is sent live, and to whom. */
+const emitted: Array<{ to: string; event: string; data: unknown }> = [];
+
+const q = (text: string, values: unknown[] = []) => fx.client.query(text, values);
+const text = (value: unknown) => JSON.stringify(value) ?? '';
+
+before(async () => {
+  if (skip) return;
+  fx = await setupDrivesFixture('approval-line', { routes: [{ path: '/api/agent', app: agentRoutes }, { path: '/api/messages', app: messageRoutes }] });
+  deftyId = await ensureDeftyMembership(fx.orgId);
+  if (!getIO()) setupSocket(createServer());
+  const send = (to: string) => ({ emit: (event: string, data: unknown) => { emitted.push({ to, event, data }); return true; } });
+  mock.method(getIO()!, 'to', send);
+  // A message with run details goes to each connected person on their own: here the guest is connected.
+  const own = `org-user:${fx.orgId}:${fx.people.guest}`;
+  mock.method(getIO()!, 'in', () => ({ fetchSockets: async () => [{ rooms: new Set([own]), ...send(own) }] }));
+});
+
+after(async () => {
+  if (skip) return;
+  mock.restoreAll();
+  if (fx) {
+    for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions', 'attention_events', 'attention_items', 'notifications', 'job_queue',
+      'wiki_ops_log', 'wiki_pages']) await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
+    await q('DELETE FROM messages WHERE org_id = $1 AND parent_id IS NOT NULL', [fx.orgId]);
+    await q('DELETE FROM messages WHERE org_id = $1', [fx.orgId]);
+    await fx.teardown();
+  }
+  await closeDb();
+});
+
+/** A room with a guest, and Defty's message in it proposing `actions` for the member. */
+async function propose(actions: Array<{ action: string; params: Record<string, unknown> }>) {
+  const { member, guest } = fx.people;
+  const room = randomUUID();
+  await q('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [room, fx.orgId, `line-${room.slice(0, 6)}`, 'private', fx.people.owner]);
+  for (const user of [member, guest, deftyId]) await q('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, user]);
+  const source = randomUUID();
+  await q('INSERT INTO messages (id, org_id, space_id, user_id, content, metadata) VALUES ($1, $2, $3, $4, $5, $6::jsonb)',
+    [source, fx.orgId, room, deftyId, 'I can do this once you approve it.', JSON.stringify({ is_agent_reply: true })]);
+  const ids: string[] = [];
+  for (const { action, params } of actions) {
+    const id = randomUUID();
+    const { before_state } = await wikiProposalTargetValues(action, params, fx.orgId, member);
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, conversation_id, message_id, tool_use_id, source, action, params, approval_tier, approval_status, before_state)
+      VALUES ($1, $2, $3, $4, $5, $6, 'chat', $7, $8::jsonb, 'quick', 'pending', $9::jsonb)`,
+    [id, fx.orgId, member, room, source, `toolu_${id}`, action, JSON.stringify(params), before_state ? JSON.stringify(before_state) : null]);
+    ids.push(id);
+  }
+  return { room, source, ids };
+}
+
+/** The line posted for `source`. */
+async function lineOf(source: string): Promise<string> {
+  const { rows } = await q(`SELECT content FROM messages WHERE org_id = $1 AND metadata->>'approval_confirmation_for_message_id' = $2`, [fx.orgId, source]);
+  assert.equal(rows.length, 1);
+  return rows[0].content;
+}
+
+/** Everything the guest gets of the room: its messages, the thread, what was sent live, and their notifications. */
+async function guestGets(room: string, source: string): Promise<Record<string, string>> {
+  const { guest } = fx.people;
+  const read = async (path: string) => {
+    const response = await fx.request(guest, 'GET', path);
+    assert.equal(response.status, 200, `${path}: ${await response.clone().text()}`);
+    return response.text();
+  };
+  const rooms = new Set([`space:${room}`, `org:${fx.orgId}`, `org-user:${fx.orgId}:${guest}`, `user:${guest}`]);
+  const live = emitted.filter((sent) => rooms.has(sent.to));
+  assert.ok(live.some((sent) => sent.event === 'message:new'), 'the line is sent live');
+  const { rows: notes } = await q('SELECT * FROM notifications WHERE org_id = $1 AND user_id = $2', [fx.orgId, guest]);
+  const { rows: items } = await q('SELECT * FROM attention_items WHERE org_id = $1 AND user_id = $2', [fx.orgId, guest]);
+  return { room: await read(`/api/messages/${room}`), thread: await read(`/api/messages/${source}/thread`), live: text(live), notifications: text([notes, items]) };
+}
+
+const approve = (id: string) => fx.request(fx.people.member, 'POST', `/api/agent/actions/${id}/approve`, {});
+const errorOf = async (id: string) => (await q('SELECT error FROM agent_actions WHERE id = $1', [id])).rows[0].error as string | null;
+
+test('the line for each approved page action names no title or slug, in anything the guest gets', { skip }, async () => {
+  emitted.length = 0;
+  const word = `pgdone${run}`;
+  const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `Note ${word}`,
+    json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Body' }] }] } });
+  const { room, source, ids } = await propose([
+    { action: 'wiki_write', params: { title: `Page ${word}`, content: 'Body', type: 'fact' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: 'team' } },
+    { action: 'note_to_wiki', params: { note_id: note, type: 'fact' } },
+  ]);
+  for (const id of ids) {
+    const response = await approve(id);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal(await errorOf(id), null);
+  }
+  const { rows: pages } = await q('SELECT title, slug FROM wiki_pages WHERE org_id = $1 AND title LIKE $2', [fx.orgId, `%${word}`]);
+  assert.equal(pages.length, 3, 'all three pages were written');
+  assert.equal(await lineOf(source), ['Done - completed 3 approved actions.', '- Created a wiki page.', '- Saved the item to knowledge.',
+    '- Published the document to Knowledge for the whole workspace.'].join('\n'));
+  const got = await guestGets(room, source);
+  assert.ok(got.thread.includes('Created a wiki page.'), 'the guest reads the line');
+  for (const [where, value] of Object.entries(got)) assert.ok(!value.includes(word), `${where} gives the guest no title or slug`);
+});
+
+test('the line for declined page actions names no title or slug either', { skip }, async () => {
+  emitted.length = 0;
+  const word = `pgdeclined${run}`;
+  const { room, source, ids } = await propose([
+    { action: 'wiki_write', params: { title: `Page ${word}`, content: 'Body', type: 'fact' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content: 'Body', type: 'note', space_name: 'team' } },
+    { action: 'note_to_wiki', params: { note_id: randomUUID(), title: `Note ${word}`, type: 'fact' } },
+  ]);
+  for (const id of ids) {
+    const response = await fx.request(fx.people.member, 'POST', `/api/agent/actions/${id}/reject`, {});
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  assert.equal(await lineOf(source), ['Done - rejected 3 proposed actions.', '- wiki write.', '- add knowledge.', '- note to wiki.'].join('\n'));
+  for (const [where, value] of Object.entries(await guestGets(room, source))) assert.ok(!value.includes(word), `${where} gives the guest no title or slug`);
+});
+
+test('the line for page actions that did not complete names no title or slug either', { skip }, async (t) => {
+  emitted.length = 0;
+  const word = `pgfail${run}`;
+  // Ends each of them for good: one that can be tried again waits, and posts no line.
+  process.env[TEST_FAILURE_SWITCHES_SETTING] = 'on';
+  t.after(() => { delete process.env[TEST_FAILURE_SWITCHES_SETTING]; });
+  const content = FAIL_APPROVAL_FINAL_MARKER;
+  const { room, source, ids } = await propose([
+    { action: 'wiki_write', params: { title: `Page ${word}`, content, type: 'fact' } },
+    { action: 'add_knowledge', params: { title: `Item ${word}`, content, type: 'note', space_name: 'team' } },
+    { action: 'note_to_wiki', params: { note_id: randomUUID(), title: `Note ${word}`, content, type: 'fact' } },
+  ]);
+  for (const id of ids) {
+    await approve(id);
+    assert.ok(await errorOf(id), 'it did not complete');
+  }
+  assert.equal(await lineOf(source), ['Failed - 3 approved actions did not complete.', '- Wiki write did not complete.', '- Add knowledge did not complete.',
+    '- Note to wiki did not complete.'].join('\n'));
+  for (const [where, value] of Object.entries(await guestGets(room, source))) assert.ok(!value.includes(word), `${where} gives the guest no title or slug`);
+});

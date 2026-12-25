@@ -237,7 +237,7 @@ async function executeToolCallFor(
 
   // A document tool's response, held to the conversation's readers before the
   // model sees it (lib/document-audience.ts): what not every reader can open
-  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`;
+  // comes back as `{ id, withheld: true }`, or not at all in a list, and is listed in `withheldDocuments`;
   // `withheld` is set when the hold took anything out (review C1).
   const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
     const { withheld, leftOut, ...held } = await holdDocumentToolResponse({
