@@ -126,3 +126,49 @@ test('Week and Day open on the day that was looked at', async () => {
   await openView(march.page, 'Day', '?view=day&date=2026-04-02');
   await march.done();
 });
+
+/** The cell of a day of the month shown. */
+const cell = (page: any, day: number) => page.locator('[role="tabpanel"] .cursor-pointer:not([data-outside])').filter({ hasText: new RegExp(`^${day}(?!\\d)`) });
+
+test('a press on an event opens only the event; a double press on a day opens that day', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01', { events: [event('talk', 'Budget talk', '2026-03-24T10:00:00.000Z', '2026-03-24T11:00:00.000Z')],
+    reminders: [{ id: 'r', message: 'Call the hotel', remind_at: '2026-03-25T09:00:00.000Z', is_sent: false }] });
+  const panel = page.locator('aside');
+  await page.getByRole('button', { name: /Budget talk/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Budget talk' });
+  await dialog.waitFor();
+  assert.equal(await panel.count(), 0, 'the list of the day stays closed');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await dialog.waitFor({ state: 'detached' });
+
+  // The list of the day slides in after the first press, so another day is under the pointer at the second one.
+  for (const [day, name] of [[27, 'Friday, March 27, 2026'], [28, 'Saturday, March 28, 2026']] as const) {
+    const box = await cell(page, day).boundingBox();
+    const [x, y] = [box.x + 20, box.y + box.height - 10];
+    await page.mouse.move(x, y);
+    await page.mouse.down({ clickCount: 1 });
+    await page.mouse.up({ clickCount: 1 });
+    await panel.getByText(name).waitFor();
+    // Another day, or for the last column the list itself.
+    assert.notEqual(await page.evaluate(([left, top]: number[]) => document.elementFromPoint(left!, top!)?.closest('.cursor-pointer')?.textContent, [x, y]), String(day));
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForFunction(() => window.location.search.startsWith('?view=day'));
+    assert.equal(await address(page), `?view=day&date=2026-03-${day}`);
+    await openView(page, 'Month', '?view=month&date=2026-03-01');
+  }
+  await done();
+});
+
+test('one press shows the list of a day, the next one another day or closes it', async () => {
+  const { page, done } = await calendar('view=month&date=2026-03-01', { reminders: [{ id: 'r', message: 'Call the hotel', remind_at: '2026-03-25T09:00:00.000Z', is_sent: false }] });
+  const panel = page.locator('aside');
+  await cell(page, 24).click();
+  await panel.getByText('Tuesday, March 24, 2026').waitFor();
+  // A press on what cannot be opened is one on its day.
+  await page.getByRole('button', { name: /Call the hotel/ }).click();
+  await panel.getByText('Wednesday, March 25, 2026').waitFor();
+  await cell(page, 25).click({ position: { x: 5, y: 90 } });
+  await panel.waitFor({ state: 'detached' });
+  await done();
+});

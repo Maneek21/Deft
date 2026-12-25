@@ -1,5 +1,6 @@
 'use client';
 
+import type { MouseEvent } from 'react';
 import { ITEM_TINTS, type ItemTint } from '@/lib/calendar';
 import { FileText } from 'lucide-react';
 
@@ -14,7 +15,7 @@ export function CalendarItem({
   hasBrief?: boolean;
   /** An event's source colours; the other types have their own. */
   tint?: ItemTint;
-  onClick?: () => void;
+  onClick?: (event: MouseEvent) => void;
 }) {
   const tint = overrideTint ?? ITEM_TINTS[type];
 
