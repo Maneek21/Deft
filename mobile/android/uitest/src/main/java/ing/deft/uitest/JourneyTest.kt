@@ -677,9 +677,14 @@ class JourneyTest {
     }.getOrDefault("?")
 
     /** Every web view on the phone has a process of the same name; the phone knows which one serves this app. */
+    /**
+     * Each record names its service in its first line. After the last record the list goes on, for one with the services
+     * that are to start again, so a word further down may belong to another app. The process must have the right name too.
+     */
     private fun pageProcess(): String? = shell("dumpsys activity services").split("* ServiceRecord{")
-        .filter { "SandboxedProcessService" in it && APP in it }
+        .filter { record -> record.lineSequence().first().let { "SandboxedProcessService" in it && APP in it } }
         .firstNotNullOfOrNull { Regex("""\bapp=ProcessRecord\{\S+ (\d+):""").find(it)?.groupValues?.get(1) }
+        ?.takeIf { "sandboxed_process" in shell("ps -o NAME -p $it") }
 
     private val ended = mutableSetOf<String>()
 
