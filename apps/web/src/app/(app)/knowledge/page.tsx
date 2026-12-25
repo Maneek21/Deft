@@ -36,7 +36,7 @@ import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
-import { graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { addressWithoutPage, graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 
@@ -462,6 +462,7 @@ export default function KnowledgePage() {
   // ?view=graph&slug=…, so Back closes the page and a link opens it the same way. A bare ?slug= opens the whole page.
   const [inPanel, setInPanel] = useState(() => Boolean(searchParams.get('slug')) && searchParams.get('view') === 'graph');
   const pushedPanel = useRef(false);
+  const addressBefore = useRef(addressWithoutPage(searchParams));
   const addressSlug = useRef<string | null>(null);
   const isPhone = useIsPhone();
   // A page opened from the map stands beside it (a sheet on a phone); any other opens as the whole page.
@@ -572,9 +573,14 @@ export default function KnowledgePage() {
 
   // Sync deep-link state from URL params.
   useEffect(() => {
+    // A page opened from a list, or closed again, leaves what was chosen over that list as it is.
+    const address = addressWithoutPage(searchParams);
+    const onlyPage = address === addressBefore.current && viewOfAddress(searchParams) !== 'graph';
+    addressBefore.current = address;
+
     const typeParam = searchParams.get('type');
     const validTypes = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'];
-    if (typeParam && validTypes.includes(typeParam)) {
+    if (!onlyPage && typeParam && validTypes.includes(typeParam)) {
       setFilter(typeParam);
     }
 
@@ -595,7 +601,7 @@ export default function KnowledgePage() {
     if (landed) scopeAfterBack.current = null;
     if (held && landed && addressView === 'graph') {
       router.replace(`/knowledge?${withGraphScope(searchParams, held).toString()}`);
-    } else {
+    } else if (!onlyPage) {
       const scope = scopeOfAddress(searchParams);
       if (scope.mode) setGraphMode(scope.mode);
       if (scope.spaceId) setGraphSpaceId(scope.spaceId);
@@ -716,14 +722,20 @@ export default function KnowledgePage() {
     if (slug) window.setTimeout(() => document.querySelector<SVGGElement>(`[data-graph-node="${CSS.escape(slug)}"]`)?.focus(), 0);
   }, [router, searchParams, selectedSlug]);
 
-  /** A linked page opened from a page: beside the map it takes the place in the panel and in the address. */
+  /**
+   * Opens a page and writes it to the address, so that a copied link and a reload come back to it. Beside the map a
+   * linked page takes the place in the panel; anywhere else the page is a step, which the browser's Back undoes.
+   */
   const openPage = (slug: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    next.set('slug', slug);
     if (showGraph && inPanel) {
-      const next = new URLSearchParams(searchParams.toString());
-      next.set('slug', slug);
       router.replace(`/knowledge?${next.toString()}`);
       // The row pressed goes with the page it was on: the focus starts the new page.
       focusPanel.current = true;
+    } else {
+      if (!showGraph) next.set('view', viewMode);
+      router.push(`/knowledge?${next.toString()}`);
     }
     setSelectedSlug(slug);
   };
@@ -1634,7 +1646,7 @@ export default function KnowledgePage() {
                         {entry.operation}
                       </span>
                       {entry.page_title && (
-                        <button type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(entry.page_slug); }}
+                        <button type="button" onClick={() => openPage(entry.page_slug)}
                           className={`inline-flex min-w-0 items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
                           style={{ color: 'var(--primary)' }}>
                           {entry.page_title}
@@ -1721,7 +1733,7 @@ export default function KnowledgePage() {
                   </h3>
                   <div className="space-y-1">
                     {stats.needs_review.map((p: any) => (
-                      <button key={p.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(p.slug); }}
+                      <button key={p.id} type="button" onClick={() => openPage(p.slug)}
                         className="deft-list-row block w-full text-left !text-[13px] [overflow-wrap:anywhere]">
                         {p.title} — {Math.round(p.confidence * 100)}% confidence
                       </button>
@@ -1789,7 +1801,7 @@ export default function KnowledgePage() {
                     ) : (
                       <div className="space-y-1">
                         {rows.map((row: any) => (
-                          <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.slug); }}
+                          <button key={row.id} type="button" onClick={() => openPage(row.slug)}
                             className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
                             <span className="text-[13px] font-medium">{row.title}</span>{' '}
                             <span className="deft-num ml-2 text-[11px]" style={{ color: 'var(--outline)' }}>
@@ -1825,7 +1837,7 @@ export default function KnowledgePage() {
                         </>
                       );
                       return row.page_slug ? (
-                        <button key={row.id} type="button" onClick={() => { setViewMode('pages'); setSelectedSlug(row.page_slug); }}
+                        <button key={row.id} type="button" onClick={() => openPage(row.page_slug)}
                           className="deft-list-row block w-full text-left [overflow-wrap:anywhere]">
                           {about}
                         </button>
@@ -1937,7 +1949,7 @@ export default function KnowledgePage() {
                         </span>
                         <div className="min-w-0 flex-1">
                           {source.slug ? (
-                            <button type="button" onClick={() => setSelectedSlug(source.slug)}
+                            <button type="button" onClick={() => openPage(source.slug!)}
                               className={`inline-flex items-center text-left text-[13px] font-medium hover:underline [overflow-wrap:anywhere] ${TOUCH_LINK}`}
                               style={{ color: 'var(--primary)' }}>
                               {source.title}
@@ -2018,7 +2030,7 @@ export default function KnowledgePage() {
               const facts = getMemoryProvenanceLabels(entry);
               return (
                 <div key={entry.id} data-wiki-row className="flex items-start hover:bg-[var(--bg-hover)]">
-                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => setSelectedSlug(entry.slug)}>
+                  <button type="button" className="block min-w-0 flex-1 px-3 py-2.5 text-left focus-visible:[outline-offset:-2px] md:p-4" onClick={() => openPage(entry.slug)}>
                     <span className="flex items-start gap-3">
                       <WikiTypeTile type={entry.type} />
                       <span className="block min-w-0 flex-1">

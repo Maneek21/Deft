@@ -1510,3 +1510,57 @@ for (const { width, height, touch, theme } of [{ width: 390, height: 844, touch:
     assert.deepEqual(errors, []);
   });
 }
+
+/** What Activity, Stats, Doctor and Ask name, each a way to a page. */
+const namesPages: Answers = (method, url) => {
+  const row = { id: 'w1', slug: 'page-1', title: PAGES[1]!.title, type: 'entity', scope: 'org', confidence: 0.3 };
+  if (url.pathname === '/api/wiki/log') return { body: { entries: [{ id: 'l1', operation: 'update', page_title: row.title, page_slug: row.slug, details: null, performed_by: 'u-priya', performed_by_name: 'Priya Shah', created_at: PAGES[1]!.updated_at }] } };
+  if (url.pathname === '/api/wiki/stats') return { body: { total: 8, total_links: 2, by_type: {}, by_confidence: {}, recent_ops: {}, needs_review: [row] } };
+  if (url.pathname === '/api/wiki/doctor') return { body: { summary: {}, issues: { low_confidence: [row], stale: [], orphaned: [], contradictions: [] } } };
+  if (method === 'POST' && url.pathname === '/api/wiki/ask') return { body: { answer: 'One queue [1].', mode: 'answered', model: null, sources: [{ index: 1, source_type: 'wiki_page', source_id: 'w1', title: row.title, excerpt: '', score: 0.9, scope: 'org', confidence: 1, slug: row.slug, type: 'entity', summary: null, space_id: null, origin_space_id: null, origin_message_id: null, created_via: null }] } };
+  return undefined;
+};
+
+for (const view of ['pages', 'ask', 'activity', 'stats', 'doctor'] as const) test(`a page opened from ${view} has its own address: a reload keeps it, and Back returns to ${view}`, async (t) => {
+  const tab = view === 'ask' ? 'pages' : view;
+  const { page, errors } = await open(t, `/knowledge?view=${tab}`, { answers: namesPages });
+  if (view === 'ask') {
+    await page.getByRole('textbox', { name: 'Ask what the workspace knows' }).fill('What about queues?');
+    await page.keyboard.press('Enter');
+  }
+  const way = view === 'pages' ? page.locator('[data-wiki-row]').nth(1).getByRole('button').first()
+    : view === 'ask' ? page.locator('.deft-soft-card').getByRole('button', { name: PAGES[1]!.title, exact: true }).first()
+    : page.getByRole('button', { name: new RegExp(PAGES[1]!.title) }).first();
+  await way.click();
+  const heading = page.getByRole('heading', { level: 1, name: PAGES[1]!.title });
+  await heading.waitFor();
+  const address = () => page.evaluate(() => Object.fromEntries(new URLSearchParams(window.location.search)));
+  await page.waitForFunction(() => window.location.search.includes('slug='));
+  assert.deepEqual(await address(), { view: tab, slug: 'page-1' });
+  await page.reload();
+  await heading.waitFor();
+  await page.goBack();
+  await heading.waitFor({ state: 'detached' });
+  assert.deepEqual(await address(), { view: tab });
+  assert.equal(await page.getByRole('tab', { selected: true }).innerText(), { pages: 'Pages', activity: 'Activity', stats: 'Stats', doctor: 'Doctor' }[tab]);
+  assert.deepEqual(errors, []);
+});
+
+test('a page opened from a filtered list and closed again leaves the filter as it was chosen; a linked page is a step of its own', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?type=decision', { answers: (_m, url) => (url.pathname === '/api/wiki/page-1'
+    ? { body: { ...DETAIL, linked_pages: [{ slug: 'page-2', title: 'Launch plan', type: 'concept', summary: null }] } }
+    : url.pathname === '/api/wiki/page-2' ? { body: { ...DETAIL, slug: 'page-2', title: 'Launch plan' } } : undefined) });
+  await page.getByRole('button', { name: /^Type:/ }).click();
+  await page.getByRole('menu').getByText('Entities').click();
+  await page.locator('[data-wiki-row]').nth(1).getByRole('button').first().click();
+  await page.getByRole('heading', { level: 1, name: PAGES[1]!.title }).waitFor();
+  await page.getByRole('button', { name: /Launch plan/ }).click();
+  await page.getByRole('heading', { level: 1, name: 'Launch plan' }).waitFor();
+  await page.waitForFunction(() => window.location.search.includes('slug=page-2'));
+  await page.goBack();
+  await page.getByRole('heading', { level: 1, name: PAGES[1]!.title }).waitFor();
+  await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await page.locator('[data-wiki-row]').first().waitFor();
+  assert.match(await page.getByRole('button', { name: /^Type:/ }).innerText(), /Entit/);
+  assert.deepEqual(errors, []);
+});
