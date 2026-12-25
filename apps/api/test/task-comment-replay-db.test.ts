@@ -7,7 +7,7 @@ import { serve, type ServerType } from '@hono/node-server';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Hono } from 'hono';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { jobQueue, nativeCreateRequests, notifications, orgMembers, orgs, projects, projectSpaces, spaceMembers, spaces, taskActivity, taskComments, tasks, users } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
@@ -101,12 +101,40 @@ test('a comment whose first answer is lost is stored once and told once, five ti
   }
 });
 
-test('the same comment sent several times at once is one comment', async () => {
+const noticesOf = async (taskId: string) => (await db.select({ user: notifications.user_id, type: notifications.type }).from(notifications)
+  .where(sql`${notifications.metadata}->>'task_id' = ${taskId}`)).map((row) => `${row.type} ${row.user}`).sort();
+
+test('a comment sent again after the server stopped tells everyone who was not told, once', async () => {
+  for (const kept of [[], [assignee], [named]]) {
+    const taskId = await makeTask({ assignee_id: assignee }), content = '<p>@Nia Named please look</p>', key = randomUUID();
+    assert.equal((await send(taskId, content, key)).status, 201);
+    const all = [`mention ${named}`, `task_updated ${assignee}`].sort();
+    assert.deepEqual(await noticesOf(taskId), all);
+    // As the server leaves it when it stops before these notices.
+    await db.delete(notifications).where(and(sql`${notifications.metadata}->>'task_id' = ${taskId}`, notInArray(notifications.user_id, kept.length ? kept : [''])));
+    await Promise.all(Array.from({ length: 4 }, () => send(taskId, content, key)));
+    assert.deepEqual(await noticesOf(taskId), all);
+    // Someone who gets the task later is not told of the comment before.
+    await db.update(tasks).set({ assignee_id: named }).where(eq(tasks.id, taskId));
+    assert.equal((await send(taskId, content, key)).status, 201);
+    assert.deepEqual(await noticesOf(taskId), all);
+  }
+});
+
+test('the same words written twice as two comments tell twice', async () => {
+  const taskId = await makeTask({ assignee_id: assignee });
+  for (let i = 0; i < 2; i += 1) assert.equal((await send(taskId, '<p>Ping</p>', randomUUID())).status, 201);
+  assert.deepEqual(await noticesOf(taskId), [`task_updated ${assignee}`, `task_updated ${assignee}`]);
+});
+
+test('the same comment sent several times at once is one comment, told once', async () => {
   const content = '<p>All at once</p>', key = randomUUID();
+  const before = await told(assignee);
   const answers = await Promise.all(Array.from({ length: 5 }, () => send(task, content, key)));
   assert.deepEqual([...new Set(answers.map((answer) => answer.status))], [201]);
   assert.equal(new Set(answers.map((answer) => answer.body.id)).size, 1);
   assert.equal((await stored(content)).length, 1);
+  assert.equal(await told(assignee), before + 1);
 });
 
 test('a key is for one text of one person on one task, and a comment without a key is always new', async () => {
