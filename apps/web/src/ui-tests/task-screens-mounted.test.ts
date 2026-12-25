@@ -4349,3 +4349,31 @@ test('a number field with something else in it sends nothing and shows the saved
     assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
   }
 });
+
+test('Delete pressed again while the task is being deleted asks the server nothing', async (t) => {
+  const { page } = await open(t, { at: AT_T4 });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const press = async () => {
+    await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+  };
+  const calls = () => page.evaluate(() => (window as any).__deftApiCalls.length);
+  // While the question is being prepared.
+  await hold(page, 'GET /api/tasks/t4');
+  await press();
+  const asked = await calls();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.waitForTimeout(100);
+  assert.equal(await calls(), asked);
+  await letGo(page);
+  // While the delete is on its way.
+  await hold(page, 'DELETE /api/tasks/t4');
+  await dialogOf(page, 'Delete this task?').getByRole('button', { name: 'Delete task' }).click();
+  await dialogOf(page, 'Delete this task?').waitFor({ state: 'detached' });
+  const running = await calls();
+  await press();
+  await page.waitForTimeout(100);
+  assert.equal(await calls(), running);
+  await letGo(page);
+  await panelOf(page).waitFor({ state: 'detached' });
+});

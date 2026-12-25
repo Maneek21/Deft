@@ -1246,16 +1246,20 @@ export default function TasksPage() {
     toast({ message: `The task was not copied. ${answer.reason}`, tone: 'error' });
   };
 
+  /** Tasks whose question before deleting is on its way. */
+  const asking = useRef(new Set<string>());
+  /** Tasks whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDeleteTask = async (taskId: string) => {
+    if (asking.current.has(taskId) || deleting.current.has(taskId)) return;
+    asking.current.add(taskId);
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
     // Read now: someone may have added one since the list was read.
     const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
-    if (deleting.current.has(taskId)) return;
+    asking.current.delete(taskId);
     setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
-  /** Tasks whose delete is on its way or done: a second one would only be refused. */
-  const deleting = useRef(new Set<string>());
   const runPendingDelete = async () => {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
