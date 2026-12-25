@@ -150,6 +150,11 @@ export function openAlone(name: string, clientId: number, start: number[], send:
     saved: () => textOf(editor.schema.nodeFromJSON(yDocToJson(ydoc))),
     json: () => yDocToJson(ydoc),
     cursor: () => editor.state.selection.head - 1,
+    typeAtEnd(text: string) { editor.commands.insertContentAt(editor.state.doc.content.size, { type: 'paragraph', content: [{ type: 'text', text }] }); },
+    /** The document for someone who may only read it. */
+    onlyRead() { editor.setEditable(false); },
+    /** What the page does once the names of the people have loaded: a transaction that changes nothing. */
+    redraw() { refreshCarets(editor); },
   };
 }
 

@@ -82,10 +82,10 @@ export async function eventsQuery(
     if (untilDate instanceof Error) return errorResult(untilDate.message);
 
     // The dates of repeating events, by the same conditions but the time.
-    const repeating = (await repeatingEventsAroundNow(db, and(...conditions), limit, seriesRange(sinceDate, untilDate)))
+    const repeating = (await repeatingEventsAroundNow(db, and(...conditions), limit, seriesRange(sinceDate, untilDate, zone)))
       .map(({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }) =>
         ({ id, source, event_type, external_id, title, body, url, actor, timestamp, user_id, connected_account_id, event_date }));
-    if (sinceDate || untilDate) conditions.push(eventsStartingInSql(sinceDate, untilDate));
+    if (sinceDate || untilDate) conditions.push(eventsStartingInSql(sinceDate, untilDate, zone));
     const rows = await db
       .select({
         id: events.id,

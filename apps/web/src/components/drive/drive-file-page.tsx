@@ -20,6 +20,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { ChevronRight, Download, Lock, MoreHorizontal } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { usePageTitle } from '@/lib/use-page-title';
 import { driveWrite, fetchJson, isNoAccess } from '@/lib/drive-actions';
 import { namesWithDefty } from '@/lib/collab-people';
 import { formatDateTime, formatRelative } from '@/lib/time';
@@ -141,6 +142,7 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   // Files switched off (DEFT_DRIVE_FILES_ENABLED): no request, and nothing cached is shown.
   const fileCaps = useDriveFilesCapabilities();
   const detail = useSWR<DriveFileDetail>(driveFilePageKey(fileId, fileCaps.enabled), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
+  usePageTitle(detail.data && !detail.error && fileCaps.enabled ? detail.data.file.name : null);
   const versions = useSWR<{ versions: DriveFileVersion[] }>(detail.data?.can_see_versions ? driveFileVersionsKey(fileId) : null, fetchJson);
   // Links outside: edit on the drive, and not a guest, as for versions. The card reads the same key.
   const canShareOutside = Boolean(detail.data?.can_edit && detail.data.can_see_versions);
