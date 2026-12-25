@@ -1168,6 +1168,8 @@ export function SheetGrid({
                 : 'var(--surface)',
           borderColor: 'var(--outline-variant)',
           color: isError ? 'var(--danger)' : 'var(--on-surface)',
+          // The cells around it would cut off a focus ring outside: it lies on the edge of the chosen cell.
+          outlineOffset: -2,
           boxShadow: isAnchor
             ? 'inset 0 0 0 2px var(--primary-container)'
             : remote
@@ -1265,6 +1267,7 @@ export function SheetGrid({
                 if (!formulaPickRef.current) commitEdit(false, false);
               }}
               className="h-full w-full bg-transparent font-mono text-[13px] outline-none"
+              style={{ outline: 'none' }}
             />
           )
         ) : meta?.type === 'checkbox' ? (

@@ -1132,3 +1132,19 @@ test('a new row or column lands where it was asked for, also when a deleted one 
   assert.deepEqual([await cell('A2').innerText(), await cell('A3').innerText(), await cell('A4').innerText()], ['Tea', '', '42']);
   assert.deepEqual(errors, []);
 });
+
+test('the focus ring of a cell lies inside it, where the cells around it do not cut it off', async (t) => {
+  const { cell, page, editor, errors, keyboard } = await open(t);
+  await cell('B2').click();
+  await keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:2');
+  const ring = () => cell('C2').evaluate((el: HTMLElement) => {
+    const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(el);
+    return [el.matches(':focus-visible'), outlineStyle, outlineWidth, outlineOffset];
+  });
+  assert.deepEqual(await ring(), [true, 'solid', '2px', '-2px']);
+  await cell('F2').click();
+  await keyboard.press('F2');
+  assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle), 'none', 'the open cell has its own ring');
+  assert.deepEqual(errors, []);
+});
