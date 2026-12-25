@@ -42,7 +42,7 @@ Signing out: the page calls `push.disable` at once, then deletes this device wit
 
 `GET /api/push/status` names the account's endpoints by their hashes: in `devices` those that work, in `expired` those whose device token has ended (`410` below). The server keeps an expired one until the phone replaces it.
 
-Removed on another device: at its next start, or at the next sign-in of its person, the page sees that the hash of its endpoint is in neither list, forgets the subscription and calls `push.disable`. Notifications stay off here too. When it is in `expired`, the page makes and saves a new subscription as soon as the app has a new token.
+Removed on another device: at its next start, or at the next sign-in of its person, the page sees that the hash of its endpoint is in neither list, forgets the subscription and calls `push.disable`. Notifications stay off here too. When it is in `expired`, the page calls `push.enable`. The app then asks the phone for its device token again: with a new one it makes a new subscription, which the page saves; with the same one it answers with the subscription it has.
 
 An answer to `POST /api/push/subscribe` can be lost after the server saved the device. So the page notes the endpoint before it asks, and at its next start or at a sign-out it either finds the device on the server or deletes it.
 

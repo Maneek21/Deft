@@ -156,8 +156,7 @@ async function removeOldRows(app: DeftApp, account: string, session: string | nu
 }
 
 /** What this phone had under other accounts and may still be on the server. */
-const othersEndpoints = (account: string): string[] =>
-  [...rowsToRemove(), readOwnDevice()].flatMap((row) => (row && row.account !== account ? [row.endpoint] : []));
+const othersRows = (account: string): SavedRow[] => [...rowsToRemove(), readOwnDevice()].filter((row) => row !== null && row.account !== account) as SavedRow[];
 
 /** Saves the app's subscription for this account, and removes the row it replaces. */
 async function saveSubscription(app: DeftApp, account: string, session: string | null, subscription: AppSubscription): Promise<void> {
@@ -169,15 +168,17 @@ async function saveSubscription(app: DeftApp, account: string, session: string |
   }
   // First, because the server may save it and the answer never come: a sign-out then still knows what to remove.
   removeLater({ account, endpoint, hash, unsure: true });
+  const others = othersRows(account);
   const response = await api.fetch('/api/push/subscribe', {
     method: 'POST',
-    body: JSON.stringify({ endpoint, keys, device_name: appDeviceName(app), replaces: othersEndpoints(account) }),
+    body: JSON.stringify({ endpoint, keys, device_name: appDeviceName(app), replaces: others.map((row) => row.endpoint) }),
     requestTimeoutMs: REQUEST_MS,
   });
   const body = await response.json().catch(() => ({})) as { error?: string; device?: { id?: string } };
   if (!response.ok || !body.device?.id) throw new Error(body.error || 'Could not register this phone');
   // Also when its person has signed out meanwhile: the sign-out waits its turn and removes this row too.
   rememberDevice({ account, id: body.device.id, endpoint, hash });
+  for (const row of others) forgetRow(row.hash); // The server has just removed them.
   await removeOldRows(app, account, session);
 }
 
@@ -290,14 +291,12 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
     await pushDisable(app);
     subscription = null;
   }
-  if (!subscription) {
+  if (!subscription || expired) {
+    // For an ended device token as well: the app then asks the phone for the new one, and keeps what it has if there is none.
     if (typeof server.public_key !== 'string') return;
     ({ subscription } = await pushEnable(app, server.public_key));
-  } else if (subscription.endpoint === own.endpoint) {
-    // Current. If its device token ended, the app hears that from the phone and tells (PUSH_CHANGED).
-    return;
   }
-  await saveSubscription(app, account, session, subscription);
+  if (subscription.endpoint !== own.endpoint) await saveSubscription(app, account, session, subscription);
 }
 
 /**

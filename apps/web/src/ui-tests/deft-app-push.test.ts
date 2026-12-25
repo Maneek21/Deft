@@ -116,6 +116,8 @@ function fakeApp(platform: 'ios' | 'android' = 'ios') {
     answer: 'granted' as 'granted' | 'denied',
     fail: null as null | { code: string; message: string },
     disableFails: false,
+    /** The device token changed, and the app finds out when it is asked for a subscription. */
+    stale: false,
     /** The app is slow to make a subscription. */
     enabling: null as null | Promise<void>,
     subscription: null as null | ReturnType<typeof next>,
@@ -129,6 +131,8 @@ function fakeApp(platform: 'ios' | 'android' = 'ios') {
         if (app.permission === 'denied') throw { code: 'PERMISSION_DENIED', message: 'native text' };
         if (app.fail) throw app.fail;
         await app.enabling;
+        if (app.stale) app.tokenChanged();
+        app.stale = false;
         app.subscription ??= next();
         return { subscription: app.subscription };
       }
@@ -620,6 +624,7 @@ for (const next of ['ben', 'ana/two']) test(`a row a sign-out left behind goes a
   assert.deepEqual(f.server.rows.map((row) => row.user), ['ana']);
   await f.click('Enable');
   assert.deepEqual(f.server.rows.map((row) => row.user), [next], 'or this phone would still be sent what is for Ana');
+  assert.equal(f.page.stored('deft-app-push-remove'), null, 'and nothing of hers is kept here');
   await f.run(() => f.seen.auth.logout());
   assert.deepEqual(f.server.rows, []);
   await f.signIn('ana');
@@ -738,7 +743,7 @@ test('a phone removed on another device while its session here had ended stays o
   assert.ok(f.button('Enable'));
 });
 
-for (const knows of ['before the page starts', 'only after it']) test(`a device token that ended while Deft was closed, and the app hears of it ${knows}: this phone is registered again`, async (t) => {
+for (const knows of ['before the page starts', 'when the page asks', 'only after it']) test(`a device token that ended while Deft was closed, and the app hears of it ${knows}: this phone is registered again`, async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
@@ -747,6 +752,7 @@ for (const knows of ['before the page starts', 'only after it']) test(`a device 
   const old = app.endpoint();
   f.server.rows[0]!.expired = true;
   if (knows === 'before the page starts') app.tokenChanged();
+  app.stale = knows === 'when the page asks';
   await f.open();
   if (knows === 'only after it') {
     assert.equal(app.endpoint(), old, 'an ended token is not a removal');
