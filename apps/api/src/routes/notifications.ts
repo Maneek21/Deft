@@ -10,6 +10,7 @@ import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js'
 import { withoutHiddenRequesters } from '../lib/access-request-notice-people.js';
 import { withoutUnreadablePreps } from '../lib/meeting-prep-access.js';
 import { withMentionNames } from '../lib/mention-preview-text.js';
+import { parseRoomAlertId } from '../lib/room-notice-ids.js';
 
 export const notificationRoutes = new Hono();
 
@@ -60,13 +61,16 @@ notificationRoutes.get('/', async (c) => {
 notificationRoutes.patch('/:id/read', async (c) => {
   try {
     const user = c.get('user');
-    const notificationId = c.req.param('id');
+    // The live notice of a room's message has an id of its own: the room's notice, while it is about that message.
+    const alert = parseRoomAlertId(c.req.param('id'));
+    const notificationId = alert?.noticeId ?? c.req.param('id');
 
     const [existing] = await db.select()
       .from(notifications)
       .where(
         and(
           eq(notifications.id, notificationId),
+          alert ? sql`${notifications.metadata}->>'message_id' = ${alert.messageId}` : undefined,
           eq(notifications.user_id, user.id),
           eq(notifications.org_id, user.org_id),
           nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
@@ -80,7 +84,9 @@ notificationRoutes.patch('/:id/read', async (c) => {
 
     const [updated] = await db.update(notifications)
       .set({ is_read: true })
+      // Asked again: a newer message may have taken the notice since it was read above.
       .where(and(eq(notifications.id, notificationId), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id),
+        alert ? sql`${notifications.metadata}->>'message_id' = ${alert.messageId}` : undefined,
         nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)))
       .returning();
 
@@ -94,11 +100,53 @@ notificationRoutes.patch('/:id/read', async (c) => {
 
 const shownBody = z.object({ ids: z.array(z.string().min(1).max(128)).min(1).max(100) });
 
+/** The messages of a room whose pop-ups a notice remembers, the newest ones: their browser alerts may still wait. */
+const SHOWN_MESSAGES_KEPT = 50;
+
+/**
+ * Marks those of these room messages (lib/room-notice-ids.ts, roomAlertId) that the caller was told of and may see as
+ * shown in the app, on their notice of the room; the first time is kept. Answers how many there are.
+ */
+async function markRoomMessagesShown(user: { id: string; org_id: string }, alerts: Array<{ noticeId: string; messageId: string }>): Promise<number> {
+  if (alerts.length === 0) return 0;
+  return db.transaction(async (tx) => {
+    const own = and(inArray(notifications.id, alerts.map((alert) => alert.noticeId)), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id));
+    const stored = await tx.select({ id: notifications.id, metadata: notifications.metadata, ...notificationShapeColumns })
+      .from(notifications).where(own).orderBy(notifications.id).for('no key update');
+    if (stored.length === 0) return 0;
+    const visible = await tx.select({ id: notifications.id }).from(notifications).where(and(own,
+      nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`, undefined, undefined, noticeShapeOf(stored))));
+    const now = new Date().toISOString();
+    let marked = 0;
+    for (const { id } of visible) {
+      const metadata = stored.find((row) => row.id === id)!.metadata as { message_id?: unknown; shown_messages?: Record<string, string>; shown_in_app_at?: string };
+      const shown = { ...metadata.shown_messages };
+      for (const { messageId } of alerts.filter((alert) => alert.noticeId === id)) {
+        shown[messageId] ??= now;
+        marked += 1;
+      }
+      const kept = Object.entries(shown).sort(([, one], [, other]) => one < other ? 1 : -1).slice(0, SHOWN_MESSAGES_KEPT);
+      await tx.update(notifications).set({ metadata: {
+        ...metadata, shown_messages: Object.fromEntries(kept),
+        // Of the message the notice shows, also in the place every other notice has it.
+        ...(typeof metadata.message_id === 'string' && shown[metadata.message_id] ? { shown_in_app_at: metadata.shown_in_app_at ?? shown[metadata.message_id] } : {}),
+      } }).where(eq(notifications.id, id));
+    }
+    return marked;
+  });
+}
+
 /**
  * Marks those of these notifications that are the caller's own and that they may see as shown in the app; the first
  * time is kept. Answers how many of them there are, marked before or now.
  */
-async function markShown(user: { id: string; org_id: string }, ids: string[]): Promise<number> {
+async function markShown(user: { id: string; org_id: string }, asked: string[]): Promise<number> {
+  const rooms = await markRoomMessagesShown(user, asked.flatMap((id) => parseRoomAlertId(id) ?? []));
+  const ids = asked.filter((id) => !parseRoomAlertId(id));
+  return ids.length === 0 ? rooms : rooms + await markOwnShown(user, ids);
+}
+
+async function markOwnShown(user: { id: string; org_id: string }, ids: string[]): Promise<number> {
   const own = and(inArray(notifications.id, ids), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id));
   return db.transaction(async (tx) => {
     // Locked, so what a notification names cannot change before the access rule, planned for that alone, runs on it.

@@ -40,6 +40,7 @@ import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 import { notADriveFileSql } from '../lib/drive-file-guards.js';
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { roomMessageDeleted, roomMessageEdited } from '../lib/room-notices.js';
 import { closeDeletedMessageProposalsInTx } from '../lib/agent-stopped-work.js';
 import { finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 
@@ -734,6 +735,7 @@ messageRoutes.patch('/:id', async (c) => {
     });
     return row;
   });
+  if (updated && !existing.parent_id) await roomMessageEdited({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
   if (io && updated) {
@@ -761,7 +763,8 @@ messageRoutes.delete('/:id', async (c) => {
   const { deleted, closedProposals } = await db.transaction(async (tx) => {
     const [deleted] = await tx.update(messages)
       .set({ is_deleted: true })
-      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id)))
+      // Of two deletes at once, only one takes the message from the Inbox entries that count it.
+      .where(and(eq(messages.id, messageId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
       .returning({
         parent_id: messages.parent_id,
         // Match getReplyStats exactly, without parsing a zone-less date in the server's local time.
@@ -771,6 +774,7 @@ messageRoutes.delete('/:id', async (c) => {
   });
   await finishLostRoomCancellations(user.org_id, closedProposals);
   await refreshDeliveryLines(user.org_id, { questionId: messageId });
+  if (deleted && !deleted.parent_id) await roomMessageDeleted({ orgId: user.org_id, spaceId: existing.space_id, messageId });
 
   const io = getIO();
   if (io) {
