@@ -1,6 +1,6 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, desc, inArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -15,12 +15,14 @@ import { escapeSearchLike } from '../lib/search-like.js';
 import {
   filterSuggestions, hasMessageFilter, messageFilterConditions, messageFiltersSchema, suggestionQuerySchema, type MessageFilters,
 } from '../lib/message-search-filters.js';
+import { directChatLabelSql, isDirectChatSql } from '../lib/direct-chat-people.js';
 import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { tagForGuest, tagNamedToGuestSql } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
@@ -68,16 +70,17 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
 /**
  * The messages group of search, one page at a time, newest first (ties by id):
  * messages of the caller's org whose text contains `q`, spaces around it left
- * out (any text when `q` is blank: a filter without words), never a deleted one,
+ * out (any text when `q` is blank and a filter is set; without one, nothing), never a deleted one,
  * only in a space the caller may read (a space they are in, or a public space
  * a member of the workspace, never a guest, may read before joining: the same
  * rule as the spaces group). Optional filters: author, space, dates
  * (lib/message-search-filters.ts). With a cursor, the page starts after that row. Fetches one row more than `limit`
- * to tell whether another page follows.
+ * to tell whether another page follows. `space_label` names a direct chat for
+ * the reader (lib/direct-chat-people.ts).
  */
 export async function searchMessagesPage(i: {
   user: MessageSearchUser; q: string; filters?: MessageFilters; cursor?: MessageCursor | null; limit: number;
-}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
+}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; space_type: string; space_label: string | null; created_at: Date }>; next_cursor: string | null }> {
   const { user, q, filters = {}, cursor, limit } = i;
   const words = q.trim();
   const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
@@ -85,7 +88,7 @@ export async function searchMessagesPage(i: {
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
     isConversationMessageSql(messages.metadata),
-    ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words || q)] : []),
+    ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words)] : []),
     ...await messageFilterConditions(user, filters),
   ];
   if (cursor) conditions.push(sql`(${messages.created_at}, ${messages.id}) < (${cursor.at}::timestamp, ${cursor.id})`);
@@ -93,7 +96,7 @@ export async function searchMessagesPage(i: {
   const rows = await db.select({
     id: messages.id, content: messages.content,
     user_name: users.name, user_kind: users.kind, space_id: messages.space_id,
-    space_name: spaces.name,
+    space_name: spaces.name, space_type: spaces.type, space_label: directChatLabelSql(user),
     created_at: messages.created_at,
     cursor_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
   })
@@ -241,7 +244,7 @@ searchRoutes.get('/messages', async (c) => {
     const q = c.req.query('q') || '';
     const parsed = messageFiltersSchema.safeParse(c.req.query());
     if (!parsed.success) return c.json(FILTERS_REFUSED, 400);
-    if (q.length < 1 && !hasMessageFilter(parsed.data)) return c.json({ messages: [], next_cursor: null });
+    if (!q.trim() && !hasMessageFilter(parsed.data)) return c.json({ messages: [], next_cursor: null });
     // Postgres text can't hold NUL.
     if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
     const rawLimit = c.req.query('limit');
@@ -290,7 +293,7 @@ searchRoutes.get('/', async (c) => {
       wiki: [], privateNotes: [], decisions: [], modules: [], files: [],
     };
 
-    if (q.length < 1 && !filtered) return c.json(nothing);
+    if (!q.trim() && !filtered) return c.json(nothing);
     // Postgres text can't hold NUL.
     if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
 
@@ -337,15 +340,20 @@ searchRoutes.get('/', async (c) => {
     // spaces a member of the workspace (never a guest) may read before joining.
     const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
 
+    // A direct chat is found by, and shown under, the names of the other people
+    // in it (`label`), after the channels, so it takes no channel's place.
+    const label = directChatLabelSql(user);
     const spacesRead = read(() => db.select({
-      id: spaces.id, name: spaces.name, type: spaces.type,
+      id: spaces.id, name: spaces.name, type: spaces.type, label,
     })
       .from(spaces)
       .leftJoin(spaceMembers, and(
         eq(spaces.id, spaceMembers.space_id),
         eq(spaceMembers.user_id, user.id),
       ))
-      .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), ilike(spaces.name, pattern), readableSpace))
+      .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), readableSpace,
+        sql`CASE WHEN ${isDirectChatSql} THEN ${label} ILIKE ${pattern} ELSE ${spaces.name} ILIKE ${pattern} END`))
+      .orderBy(isDirectChatSql, sql`COALESCE(${label}, ${spaces.name})`, spaces.id)
       .limit(5));
 
     // Search tasks (by title or prefix-number)
@@ -397,11 +405,22 @@ searchRoutes.get('/', async (c) => {
 
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
-    const tagsRead = read(() => db.select({
-      id: tags.id, name: tags.name, color: tags.color,
-    }).from(tags)
-      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
-      .limit(5));
+    const tagsRead = read(async () => {
+      const pattern = `%${escapeSearchLike(tagQuery)}%`;
+      const matching = and(eq(tags.org_id, user.org_id), ilike(tags.name, pattern));
+      // For a guest also what kinds of item the matching tags are on; null for everyone else.
+      const rows = await db.select({
+        id: tags.id, name: tags.name, color: tags.color,
+        on: sql<string[] | null>`CASE WHEN ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)} THEN NULL
+          ELSE ARRAY(SELECT DISTINCT tagged.entity_type::text FROM entity_tags tagged JOIN tags found_tag ON found_tag.id = tagged.tag_id
+            WHERE found_tag.org_id = ${user.org_id} AND found_tag.name ILIKE ${pattern}) END`,
+      }).from(tags).where(matching).limit(5);
+      const on = rows[0]?.on;
+      if (!on) return rows.map(({ on: _on, ...tag }) => tag);
+      // A guest finds only tags on something they can see, by name: the order they were made in would tell which was there before.
+      return on.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
+        .where(and(matching, tagNamedToGuestSql(user, on))).orderBy(tags.name).limit(5)).map(tagForGuest);
+    });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
     // clients that still read it.

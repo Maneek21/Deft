@@ -3,7 +3,7 @@
 import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskLabels, tasks, users } from '@deft/db/schema';
 import { assignedToUserSql, liveProjectSql } from './my-tasks.js';
-import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, dueDaySql, openTaskSql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import type { parseTaskTableQuery, TaskTableSort, TaskTableSortField } from './task-table-query.js';
 import { visibleTaskCondition } from './task-visibility.js';
 
@@ -36,7 +36,7 @@ export function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
     return sql`case
       when ${tasks.due_date} is null then 'No due date'
-      when ${overdueSql(days.today)} then 'Overdue'
+      when ${overdueSql(days.today)} then case when ${openTaskSql} then 'Overdue' else 'Earlier' end
       when ${dueDaySql} < ${days.tomorrow}::date then 'Today'
       when ${dueDaySql} < ${days.weekEnd}::date then 'Next 7 days'
       else 'Later'
@@ -91,7 +91,7 @@ export function tableFilterConditions(query: TaskTableQuery, user: { id: string;
       and ${inArray(taskLabels.label_id, query.labelIds)}
   )`);
   // As on Home, a finished or cancelled task is not overdue.
-  if (query.due === 'overdue') conditions.push(overdueSql(days.today), sql`${tasks.status} NOT IN ('done', 'cancelled')`);
+  if (query.due === 'overdue') conditions.push(overdueSql(days.today), openTaskSql);
   if (query.due === 'today') conditions.push(sql`${dueDaySql} = ${days.today}::date`);
   if (query.due === 'this_week') conditions.push(sql`${dueDaySql} >= ${days.today}::date and ${dueDaySql} < ${days.weekEnd}::date`);
   if (query.dateFrom) conditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);

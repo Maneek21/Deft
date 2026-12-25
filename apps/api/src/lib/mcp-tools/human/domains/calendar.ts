@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, or, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { events, users } from '@deft/db/schema';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -6,9 +6,9 @@ import { eventDistanceSql, liveHumanCalendarEventCondition } from '../../../cale
 import { deleteOwnEventDate, deleteOwnNativeEvent } from '../../../native-event-delete.js';
 import { changeOwnNativeEvent } from '../../../native-event-update.js';
 import { withMeetingChannels } from '../../../meeting-link.js';
-import { eventOn, eventRepeat, nextOrLastDate, notRepeatingSql, rawRow, rawTime, repeatingEvents, repeatingEventsAroundNow, type EventRow } from '../../../event-repeat.js';
+import { eventOn, eventRepeat, nextOrLastDate, notRepeatingSql, rawRow, rawTime, repeatingEventsAroundNow, repeatingRows, type EventRow } from '../../../event-repeat.js';
 import { type HumanToolContext, requireScope, userCanSeeEvent, requireAnyScope, type HumanToolDescriptor } from '../shared.js';
-import { eventsStartingInSql, eventWhen, localIso, readCalendarTime, readEventTime, seriesRange, timeZoneFacts, type CalendarTime } from '../../../calendar-local-time.js';
+import { eventsLastingIntoSql, eventsStartingInSql, eventWhen, localIso, readCalendarTime, readEventTime, seriesDatesIn, timeZoneFacts, type CalendarTime } from '../../../calendar-local-time.js';
 import { savedTimezone, type SavedTimezone } from '../../../task-dates.js';
 import { withIdempotency } from '../idempotency.js';
 import { read, write, id, limit, iso } from '../schema-helpers.js';
@@ -46,19 +46,20 @@ function parseRequiredDate(value: unknown, field: 'start' | 'end', zone: string,
   return readEventTime(value, zone, field, allDay) ?? errorResult(`${field} must be a valid ISO timestamp`);
 }
 
-async function eventsInRange(args: { from?: string; until?: string; limit?: number }, ctx: HumanToolContext, zone: SavedTimezone) {
+/** What is in a time range, earliest first, with what began before it and lasts into it; at most `take`. */
+async function eventsInRange(args: { from?: string; until?: string }, take: number, ctx: HumanToolContext, zone: SavedTimezone) {
   const exact = (ms: number): CalendarTime => ({ instant: new Date(ms), wall: null });
   const from = args.from ? readCalendarTime(args.from, zone.time_zone) : exact(Date.now() - 2 * 60 * 60 * 1000);
   const until = args.until ? readCalendarTime(args.until, zone.time_zone) : exact(Date.now() + 30 * 24 * 60 * 60 * 1000);
   if (!from || !until || until.instant <= from.instant) return null;
-  const take = Math.min(Math.max(1, args.limit ?? 100), 200);
   const visible = and(liveHumanCalendarEventCondition(ctx.org_id, ctx.user_id), eq(events.event_type, 'calendar_event'));
   const single = await db.select().from(events)
-    .where(and(visible, notRepeatingSql, eventsStartingInSql(from, until)))
+    .where(and(visible, notRepeatingSql, or(eventsStartingInSql(from, until, zone.time_zone), eventsLastingIntoSql(from, zone.time_zone))))
     .orderBy(asc(events.timestamp))
     .limit(take);
   // Each date of a repeating event is an entry of its own: event_date says which.
-  const repeating = await repeatingEvents(db, visible, seriesRange(from, until), take);
+  const repeating = (await repeatingRows(db, visible))
+    .flatMap((row) => seriesDatesIn(row, from, until, zone.time_zone, take).map((day) => eventOn(row, day)));
   const rows = [...single, ...repeating].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()).slice(0, take);
   return { from: from.instant, until: until.instant, rows: rows.map((row) => ({ ...row, when: eventWhen(row, zone) })) };
 }
@@ -75,7 +76,7 @@ export async function humanCalendarList(args: { from?: string; until?: string; l
   const scopeError = requireScope(ctx, 'read:calendar');
   if (scopeError) return scopeError;
   const zone = await callersTimezone(ctx);
-  const found = await eventsInRange(args, ctx, zone);
+  const found = await eventsInRange(args, Math.min(Math.max(1, args.limit ?? 100), 200), ctx, zone);
   return found ? textResult(await withMeetingChannels(readerOf(ctx), found.rows)) : invalidRange();
 }
 
@@ -87,15 +88,20 @@ export async function humanCalendarGet(args: { event_id?: string }, ctx: HumanTo
   return textResult(row && { ...row, ...whenFacts(row, await callersTimezone(ctx)) });
 }
 
+/** The most busy times in one answer: fewer than the 1,000 dates one repeating event gives at most (event-repeat.ts). */
+const MAX_BUSY = 900;
+
 export async function humanCalendarAvailability(args: { from?: string; until?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:calendar');
   if (scopeError) return scopeError;
   const zone = await callersTimezone(ctx);
-  const found = await eventsInRange({ from: args.from, until: args.until, limit: 200 }, ctx, zone);
+  const found = await eventsInRange(args, MAX_BUSY, ctx, zone);
   if (!found) return invalidRange();
+  const last = found.rows.length >= MAX_BUSY ? found.rows.at(-1) : undefined;
   return textResult({
     from: args.from ?? null, until: args.until ?? null,
     range: { from: localIso(found.from, zone.time_zone), until: localIso(found.until, zone.time_zone), ...timeZoneFacts(zone) },
+    ...(last ? { complete_until: localIso(last.timestamp, zone.time_zone), note: 'There can be more after complete_until, which are not in this answer. Ask again from there.' } : {}),
     busy: found.rows.map((row) => {
       const metadata = row.metadata as { start?: unknown; end?: unknown } | null;
       return { event_id: row.id, title: row.title, when: row.when, start: metadata?.start ?? row.timestamp, end: metadata?.end ?? row.timestamp, source: row.source };

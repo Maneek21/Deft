@@ -2,7 +2,7 @@ import { personalWorkAllowedSql } from './agent-personal-work.js';
 import { and, asc, desc, eq, gte, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { labels, projects, taskAssignees, taskLabels, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { calendarDayInZone, dueDaySql, overdueSql, resolveViewerTimezone } from './task-dates.js';
+import { calendarDayInZone, dueDaySql, openTaskSql, overdueSql, resolveViewerTimezone } from './task-dates.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { allowedNextStatuses, ENGINEERING_DEFAULTS } from './task-status-machine.js';
@@ -89,7 +89,8 @@ export async function queryCompactTasks(
     // The reader's own day, as in the task table (lib/task-dates.ts).
     const tz = await resolveViewerTimezone({ userId: actor.userId, orgId: actor.orgId });
     const today = calendarDayInZone(tz, 0);
-    if (input.due === 'overdue') conditions.push(overdueSql(today));
+    // A finished or cancelled task is overdue only for who asks for that status by name.
+    if (input.due === 'overdue') conditions.push(overdueSql(today), ...(statuses.length ? [] : [openTaskSql]));
     if (input.due === 'today') conditions.push(sql`${dueDaySql} = ${today}::date`);
     if (input.due === 'this_week') conditions.push(sql`${dueDaySql} between ${today}::date and ${calendarDayInZone(tz, 7)}::date`);
   }

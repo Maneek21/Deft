@@ -183,29 +183,35 @@ export function calendarRange(from: string, to: string, tz: string) {
 /** An all-day event stored at midnight UTC: it stands for that date in every time zone. */
 export const dateOnlyEventSql: SQL = sql`(coalesce(${events.metadata}->>'all_day', ${events.metadata}->>'allDay') = 'true' and ${events.timestamp}::time = '00:00')`;
 
+const endText = sql`(${events.metadata}->>'end')`;
+/**
+ * An all-day event that lasts past `day` (YYYY-MM-DD): its end is the day after
+ * its last. The date is validated and compared as text, so that malformed
+ * metadata cannot throw a cast error. Without a usable end it is one day.
+ */
+export const dateOnlyLastsPastSql = (day: string): SQL => sql`(${endText} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T00:00:00([.]0+)?Z)?$'
+  AND pg_input_is_valid(left(${endText}, 10), 'date') AND left(${endText}, 10) > ${day})`;
+
+/** When an event with times ends, or null when it has no usable end. */
+export const eventEndSql: SQL = sql`(CASE WHEN ${endText} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:?[0-9]{2})$'
+  AND pg_input_is_valid(${endText}, 'timestamptz') THEN ${endText}::timestamptz AT TIME ZONE 'UTC' END)`;
+
+/** An event with times that lasts past `instant`. */
+export const lastsPastSql = (instant: Date): SQL => sql`(${eventEndSql} > ${instant.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
+
 /**
  * Calendar events on the days `from` to `to` (calendarDayInZone), which start
- * and end at the instants `start` and `end` (getDayBoundaries). An all-day
- * event is stored at midnight UTC and stands for that date in every time zone.
+ * and end at the instants `start` and `end` (getDayBoundaries), with those that
+ * began earlier and last into them. An all-day event is stored at midnight UTC
+ * and stands for that date in every time zone.
  */
 export function eventOnDaysSql(days: { start: Date; end: Date; from: string; to: string }): SQL {
-  const dateOnly = dateOnlyEventSql;
-  // ICS DTEND is exclusive. A span may start long before this window.
-  // Validate the ISO date and compare as text so malformed metadata cannot
-  // throw a cast error. Missing or invalid ends leave just the start day.
-  const end = sql`(${events.metadata}->>'end')`;
-  const overlaps = and(
-    eq(events.source, 'ics'),
-    sql`${end} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T00:00:00([.]0+)?Z)?$'`,
-    sql`pg_input_is_valid(left(${end}, 10), 'date')`,
-    sql`left(${end}, 10) > ${days.from}`,
-  );
   return or(
-    and(sql`${dateOnly} is true`,
+    and(sql`${dateOnlyEventSql} is true`,
       sql`${events.timestamp} < ${days.to}::date + 1`,
-      or(sql`${events.timestamp} >= ${days.from}::date`, overlaps),
+      or(sql`${events.timestamp} >= ${days.from}::date`, dateOnlyLastsPastSql(days.from)),
     ),
-    and(sql`${dateOnly} is not true`, gte(events.timestamp, days.start), lt(events.timestamp, days.end)),
+    and(sql`${dateOnlyEventSql} is not true`, lt(events.timestamp, days.end), or(gte(events.timestamp, days.start), lastsPastSql(days.start))),
   )!;
 }
 
@@ -216,6 +222,9 @@ export function dueDay(due: Date): string {
 
 /** The calendar date a task is due, in SQL. Null when it has no due date. */
 export const dueDaySql: SQL = sql`(${tasks.due_date})::date`;
+
+/** A finished or cancelled task is not overdue. */
+export const openTaskSql: SQL = sql`${tasks.status} NOT IN ('done', 'cancelled')`;
 
 /** isOverdue in SQL: the due day is before `today` (calendarDayInZone). */
 export function overdueSql(today: string): SQL {

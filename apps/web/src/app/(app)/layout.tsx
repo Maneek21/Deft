@@ -3,8 +3,8 @@
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
-import { useAuth } from '@/lib/auth-context';
-import { useOwnStatus, useOwnStatusEnd } from '@/hooks/use-own-status';
+import { signedInUserId, useAuth } from '@/lib/auth-context';
+import { NO_STATUS, useOwnStatus, useOwnStatusEnd, type OwnStatus } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -18,6 +18,7 @@ import { AppHeaderProvider, useAppHeaderContext } from '@/components/app-header-
 import { ExperienceNavigationProvider } from '@/components/apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
+import { rememberLinkAddress } from '@/lib/return-address';
 import { getSocket } from '@/lib/socket';
 import { forgetBoards } from '@/lib/task-board-memory';
 import { followSpaceSections } from '@/hooks/use-space-sections';
@@ -98,7 +99,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
   useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
-  useOwnStatusEnd();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -128,6 +128,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { data: members, mutate: refreshOrgMembers, isValidating: loadingMembers, error: membersError } =
     useSWR<OrgMember[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson);
   const orgMembers = members ?? [];
+  const showMemberStatus = useCallback((id: string, { status_emoji, status_text }: OwnStatus) => {
+    void refreshOrgMembers(prev => prev?.map(m => m.id === id ? { ...m, status_emoji, status_text } : m), { revalidate: members => !members });
+  }, [refreshOrgMembers]);
+  useOwnStatusEnd(() => { if (user) showMemberStatus(user.id, NO_STATUS); });
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const pendingChord = useRef<string | null>(null);
@@ -209,7 +213,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!loading && !user) {
       // Mid-setup (a recovery-code sign-in, or an owner or admin who must
       // enrol): back to setup. A dead token there offers sign-in.
-      router.push(signedOutDestination());
+      const destination = signedOutDestination();
+      // An unfinished setup already knows where it ends.
+      if (destination === '/login') rememberLinkAddress(signedInUserId());
+      router.push(destination);
     }
   }, [user, loading, router]);
 
@@ -424,9 +431,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
         confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text, status_expires_at: data.status_expires_at });
       }
-      void refreshOrgMembers(prev => prev?.map(m =>
-        m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m
-      ), { revalidate: members => !members });
+      showMemberStatus(data.user_id, data);
     };
     socket.on('user:status_changed', handleStatusChanged);
     // A new workspace name or logo (Settings, Workspace) shows for everybody at once.
@@ -466,7 +471,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('keydown', resetIdleTimer);
       window.removeEventListener('click', resetIdleTimer);
     };
-  }, [user?.id, confirmStatus, refreshOrgMembers, liveUnread, shownReceipts]);
+  }, [user?.id, confirmStatus, showMemberStatus, liveUnread, shownReceipts]);
 
   // The chat open on screen is read as messages arrive while the person is
   // at it (visible, focused, touched within a minute), so a delayed phone

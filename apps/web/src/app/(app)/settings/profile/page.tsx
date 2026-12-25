@@ -15,6 +15,7 @@ import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { DO_NOT_DISTURB } from '@/hooks/use-own-status';
 import { TwoStepSettings } from '@/components/two-step-settings';
 import { SignIns } from '@/components/sign-ins';
+import { firstWholeCharacters } from '@/lib/whole-characters';
 import { changedProfile, changedStatus, EMPTY_PROFILE, followAccount, profileOf, type NotificationChannels, type ProfileForm } from '@/lib/profile-form';
 
 const COMMON_TIMEZONES = [
@@ -92,6 +93,8 @@ export default function ProfileSettingsPage() {
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
+  /** Two-step set-ups finished here: each ends the other sign-ins, so their list is read again. */
+  const [enrolments, setEnrolments] = useState(0);
 
   const timezoneOptions = useMemo(() => {
     const browserTz = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
@@ -334,7 +337,7 @@ export default function ProfileSettingsPage() {
                 </div>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status marker</span>
-                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(e.target.value)} placeholder="Optional short marker" maxLength={8} className="deft-input w-full" />
+                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(firstWholeCharacters(e.target.value, 2))} placeholder="Optional short marker" className="deft-input w-full" />
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status text</span>
@@ -454,8 +457,8 @@ export default function ProfileSettingsPage() {
                 </button>
               </form>
             </div>
-            {section === 'security' && <TwoStepSettings />}
-            {section === 'security' && <SignIns onOpenNotifications={openNotifications} />}
+            {section === 'security' && <TwoStepSettings onEnrolled={() => setEnrolments((count) => count + 1)} />}
+            {section === 'security' && <SignIns key={enrolments} onOpenNotifications={openNotifications} />}
         </section>
       </div>
     </div>

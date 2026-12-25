@@ -52,5 +52,8 @@ test('a status shows on the card with a picture, without one, and not at all whe
     }
     const text = window.document.body.textContent;
     assert.equal(text, `KKai Morenomember${shown ?? ''}OfflineMessage`);
+    // A long one keeps to three lines, with the picture at the first.
+    const words = [...window.document.querySelectorAll('span')].find((el: any) => status_text && el.textContent === status_text) as any;
+    if (status_text) assert.ok(words.className.includes('line-clamp-3') && words.parentElement.className.includes('items-start'));
   }
 });
