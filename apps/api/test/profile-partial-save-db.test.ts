@@ -121,7 +121,7 @@ test('a save changes only what it sends', { skip: !databaseUrl && 'needs DEFT_TE
 
   await t.test('a time zone is one the workspace takes too', async () => {
     assert.equal((await save('/api/auth/me', { timezone: 'Asia/Kolkata' })).status, 200);
-    for (const timezone of ['Moon', 'Mars/Olympus', '+05:30', 'Europe/Paris; --', '']) {
+    for (const timezone of ['Nowhere/City', 'Mars/Olympus', '+05:30', 'Europe/Paris; --', '']) {
       const answer = await save('/api/auth/me', { title: 'Not saved', timezone });
       assert.deepEqual([answer.status, answer.json.code], [400, 'VALIDATION_ERROR'], timezone);
     }
@@ -129,11 +129,11 @@ test('a save changes only what it sends', { skip: !databaseUrl && 'needs DEFT_TE
   });
 
   await t.test('someone who already has an unknown time zone can save the rest', async () => {
-    await db.update(users).set({ timezone: 'Moon' }).where(eq(users.id, userId));
+    await db.update(users).set({ timezone: 'Nowhere/City' }).where(eq(users.id, userId));
     assert.equal((await save('/api/auth/me', { title: 'Lead buyer' })).status, 200);
-    assert.equal((await save('/api/auth/me', { name: 'Priya R.', timezone: 'Moon' })).status, 200);
+    assert.equal((await save('/api/auth/me', { name: 'Priya R.', timezone: 'Nowhere/City' })).status, 200);
     assert.equal((await save('/api/auth/me', { timezone: 'Sun' })).status, 400);
-    assert.deepEqual([(await stored()).timezone, (await stored()).name], ['Moon', 'Priya R.']);
+    assert.deepEqual([(await stored()).timezone, (await stored()).name], ['Nowhere/City', 'Priya R.']);
     assert.equal((await save('/api/auth/me', { timezone: 'Europe/Paris' })).status, 200);
   });
 
