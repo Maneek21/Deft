@@ -19,7 +19,7 @@ import { documents } from '@deft/db/documents';
 import { embedQuiet, EMBED_DIMS } from './embed.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibility.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
-import { decisionState, wikiWeightSql } from './wiki-low-confidence.js';
+import { wikiWeightSql } from './wiki-low-confidence.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { visibleDocumentKindCondition } from './sheets-flag.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
@@ -906,7 +906,8 @@ async function fetchDecisions(
         slug: row.slug,
         summary: row.summary ?? null,
         type: 'decision',
-        ...decisionState({ type: 'decision', tags: row.tags }),
+        // Only a decision that was taken back carries it.
+        ...(row.tags?.includes('reversed') ? { is_reversed: true } : {}),
       },
     }));
   };

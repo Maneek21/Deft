@@ -998,7 +998,7 @@ wikiRoutes.post('/ask', async (c) => {
         score: hit.score,
         scope: hit.scope ?? null,
         confidence: hit.confidence ?? null,
-        ...(typeof hit.metadata?.is_reversed === 'boolean' ? { is_reversed: hit.metadata.is_reversed } : {}),
+        ...(hit.source_type === 'decision' ? { is_reversed: hit.metadata?.is_reversed === true } : {}),
         slug: typeof hit.metadata?.slug === 'string' ? hit.metadata.slug : null,
         type: typeof hit.metadata?.type === 'string' ? hit.metadata.type : hit.source_type,
         summary: typeof hit.metadata?.summary === 'string' ? hit.metadata.summary : null,
