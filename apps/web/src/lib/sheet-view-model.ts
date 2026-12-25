@@ -146,14 +146,15 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
   if (filter.op === 'is_not_empty') return !isEmpty;
 
   const display = val ? val.d : '';
-  const needle = (filter.value ?? '').toLowerCase();
+  const typed = filter.value ?? '';
+  const needle = typed.toLowerCase();
 
   if (filter.op === 'contains') {
     return display.toLowerCase().includes(needle);
   }
   if (filter.op === 'equals') {
     // A number is found by its value however it is written, and by what the cell shows.
-    return display.toLowerCase() === needle || (val?.t === 'number' && val.v === parseUserInputToRaw(needle));
+    return display.toLowerCase() === needle || (val?.t === 'number' && val.v === parseUserInputToRaw(typed));
   }
   if (filter.op === 'in') {
     const allowed = new Set((filter.values ?? []).map((v) => v.toLowerCase()));
@@ -161,9 +162,11 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
     return allowed.has(display.toLowerCase()) || allowed.has(rawVal);
   }
   if (filter.op === 'gt' || filter.op === 'lt') {
+    // Without a value yet it filters nothing, as "contains" does.
+    if (typed.trim() === '') return true;
     if (isEmpty) return false;
-    const typed = parseUserInputToRaw(needle);
-    const target = typeof typed === 'number' ? typed : Number(needle);
+    const read = parseUserInputToRaw(typed);
+    const target = typeof read === 'number' ? read : Number(typed);
     if (!Number.isFinite(target)) return false;
     const cellNum = val?.t === 'number' ? val.v : Number(display.replace(/,/g, ''));
     if (!Number.isFinite(cellNum)) return false;

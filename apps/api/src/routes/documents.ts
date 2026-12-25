@@ -441,7 +441,7 @@ documentRoutes.post('/import-csv', async (c) => {
 
     // Nobody gets a turn at the heavy work for a place they can't write to.
     if (body.drive_id) await requireCreatePlace({ orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id });
-    const content = await readCsvAsNewSheet({
+    const content = await readCsvAsNewSheet(user.org_id, {
       csv: body.csv,
       delimiter: body.delimiter,
       hasHeader: body.has_header ?? true,

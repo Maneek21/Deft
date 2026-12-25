@@ -829,7 +829,7 @@ export function SheetGrid({
       requestAnimationFrame(() => {
         const active = document.activeElement;
         // Not when the focus went on to something else.
-        if (!active || active === document.body || active.closest('button')?.parentElement?.getAttribute('role') === 'row') focusActiveCellRef.current();
+        if (!active || active === document.body || active.closest('[role="row"] > button, [role="columnheader"] button')) focusActiveCellRef.current();
       });
     };
   }, [menuOpen]);
