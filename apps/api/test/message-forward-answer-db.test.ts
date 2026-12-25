@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
-import { messageVersions, messages, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
+import { messageVersions, messages, notifications, orgMembers, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { nativeChatForwardBroadcast } from '../src/lib/native-chat-forward.js';
@@ -45,6 +45,7 @@ before(async () => {
 after(async () => {
   const sent = await db.select({ id: messages.id }).from(messages).where(eq(messages.org_id, orgId));
   for (const { id } of sent) await db.delete(messageVersions).where(eq(messageVersions.message_id, id));
+  await db.delete(notifications).where(eq(notifications.org_id, orgId));
   await db.delete(messages).where(eq(messages.org_id, orgId));
   for (const id of [room, other]) await db.delete(spaceMembers).where(eq(spaceMembers.space_id, id));
   await db.delete(spaces).where(eq(spaces.org_id, orgId));

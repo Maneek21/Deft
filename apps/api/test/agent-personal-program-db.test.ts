@@ -18,6 +18,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { keyHashing } from '../src/lib/password-hashing.js';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { and, eq, sql } from 'drizzle-orm';
@@ -912,7 +913,7 @@ test('a key withdrawn while it is compared gets no answer and shows no sign of l
   await db.execute(sql`UPDATE agent_channel_tokens SET token_hash = ${await bcrypt.hash(bearer, 4)}
     WHERE agent_employee_id = ${employeeId} AND is_active`);
   const compare = bcrypt.compare.bind(bcrypt) as (key: string, hash: string) => Promise<boolean>;
-  const compared = t.mock.method(bcrypt, 'compare', async (key: string, hash: string) => {
+  const compared = t.mock.method(keyHashing, 'compare', async (key: string, hash: string) => {
     const same = await compare(key, hash);
     await db.execute(sql`UPDATE agent_channel_tokens SET is_active = false, revoked_at = now() WHERE agent_employee_id = ${employeeId}`);
     return same;
@@ -929,7 +930,7 @@ test('a wrong key with a known prefix is compared once per request and refused a
   bearer = original.slice(0, -1) + (original.endsWith('a') ? 'b' : 'a');
   const wrong = program('wrong');
   bearer = original;
-  const compare = t.mock.method(bcrypt, 'compare');
+  const compare = t.mock.method(keyHashing, 'compare');
   const refusal = { status: 401, body: { error: 'Invalid channel bearer token', code: 'UNAUTHORIZED' } };
   assert.deepEqual(await wrong.look(), refusal);
   assert.equal(compare.mock.calls.length, 1);

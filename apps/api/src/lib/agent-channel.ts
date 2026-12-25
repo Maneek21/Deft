@@ -1,7 +1,7 @@
 import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import bcrypt from 'bcryptjs';
+import { keyHashing } from './password-hashing.js';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
 import { personalAgentBlockedSql, channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
@@ -59,9 +59,9 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
   'accepted_event_rehydration_v1',
 ] as const;
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
-export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.171';
+export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.171.3';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
-export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172.22';
+export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172.23';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
@@ -353,7 +353,7 @@ async function matchesChannelKey(
   const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
   const recent = verifiedKeys.get(row.token_id);
   if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return 'remembered';
-  if (!await bcrypt.compare(bearer, row.token_hash)) {
+  if (!await keyHashing.compare(bearer, row.token_hash)) {
     refused?.set(row.token_id, row.token_hash);
     return false;
   }
@@ -469,7 +469,7 @@ export async function resolveAgentChannelBearer(
   for (const row of ended) {
     if (refused.get(row.token_id) === row.token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
-    if (await bcrypt.compare(bearer, row.token_hash)) throw agentRemovedError();
+    if (await keyHashing.compare(bearer, row.token_hash)) throw agentRemovedError();
   }
 
   throw new McpAuthError(401, 'unauthorized', 'Invalid channel bearer token');
@@ -821,6 +821,20 @@ export async function listPendingChannelEvents(params: {
   const stateFilter = params.adapterMode === 'autonomous_platform'
     ? sql`AND agent_channel_events.status IN ('pending', 'delivered')`
     : sql`AND agent_channel_events.status IN ('pending', 'delivered', 'acknowledged', 'running', 'approval_pending')`;
+  const leaseFilter = sql`AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())`;
+  // Agents ask every second, and mostly nothing waits. Planning the claim below costs far more than running it,
+  // so first look for any row it could take. This only skips work: every rule is still decided by the claim.
+  const candidates = await executor.execute(sql`
+    SELECT 1 FROM agent_channel_events
+    WHERE agent_channel_events.org_id = ${params.principal.org_id}
+      AND agent_channel_events.agent_employee_id = ${params.principal.employee_id}
+      ${stateFilter}
+      ${kindFilter}
+      ${leaseFilter}
+      ${cursorFilter}
+    LIMIT 1
+  `);
+  if (resultRows(candidates).length === 0) return [];
   const claim = async (tx: DbTransaction) => {
     const slots = params.onlyKind ? limit : await remainingWorkSlots(tx, params.principal.org_id, params.principal.employee_id);
     // The cursor and daily budget locks can outlast the HTTP caller.
@@ -840,7 +854,7 @@ export async function listPendingChannelEvents(params: {
         AND ${canTakeWorkSql(sql`agent_channel_events`, sql`agent_ctx`)}
         ${stateFilter}
         ${slots ? kindFilter : sql`AND agent_channel_events.kind = 'certification.challenge'`}
-        AND (agent_channel_events.claim_token IS NULL OR agent_channel_events.lease_expires_at IS NULL OR agent_channel_events.lease_expires_at <= now())
+        ${leaseFilter}
         ${cursorFilter}
         AND ${currentTaskAssignmentEventSql('agent_channel_events')}
         AND NOT ${acceptedAutonomousEventSql('agent_channel_events')}

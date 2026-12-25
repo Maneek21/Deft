@@ -16,7 +16,8 @@
  * (the live route's files group, one statement and a second when it finds any,
  * came later and is counted and timed on its own), and the live route asks no more of the database: statements, rows, time in
  * the database, time a connection is held, and connections held at once (at
- * most two, and never more than the route as it was). The time in the database
+ * most two, and never more than the route as it was); and its answer takes no
+ * longer. The time in the database
  * is taken by sending each route's statements again, one at a time: statements
  * that overlap wait for the same processor, so their times in the request add
  * up to more although nothing more is asked. A query too short to
@@ -2181,7 +2182,7 @@ const median = (values: number[]) => {
 /** Requests of each side per case: the first ones only warm the connections; which side goes first alternates. */
 const WARM = 2;
 const ROUNDS = 8;
-/** Time in the database and time held are measured, so they carry noise: the live route may be this much over. */
+/** Times are measured, so they carry noise: the live route may be this much over. */
 const NOISE = (base: number) => base * 0.2 + 3;
 /** The files group's statements together, at the median: a few ms on a quiet machine. */
 const FILES_MS = 60;
@@ -2270,6 +2271,7 @@ async function pairedCase(c: Case) {
   assert.ok(ms.live <= ms.before + NOISE(ms.before), `${c.label}: time in the database`);
   assert.ok(m(sides.live, 'idle') <= m(sides.before, 'idle') + NOISE(m(sides.before, 'idle')), `${c.label}: time a connection is held beyond its statements`);
   assert.ok(m(sides.live, 'filesMs') <= FILES_MS, `${c.label}: time in the database for the files group`);
+  assert.ok(m(sides.live, 'wall') <= m(sides.before, 'wall') + NOISE(m(sides.before, 'wall')), `${c.label}: time until the answer`);
   if (c.hidesMarker) {
     for (const one of [...sides.before, ...sides.live]) assert.ok(!one.text.includes(MARKER), `${c.label}: no page this viewer may not read`);
   }

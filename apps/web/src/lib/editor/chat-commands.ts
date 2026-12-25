@@ -55,7 +55,7 @@ const commands: SlashCommand[] = [
     id: 'chat-remind',
     group: 'commands',
     label: 'Remind',
-    description: 'Set a reminder — type a duration and message (e.g. 30m check email)',
+    description: 'Set a reminder — type a duration, or a day and a time (e.g. 30m check email, tomorrow 9am check email)',
     keywords: ['reminder', 'remember'],
     surfaces: CHAT_ONLY,
     icon: Clock,

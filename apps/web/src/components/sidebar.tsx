@@ -25,6 +25,8 @@ import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
+import { onProjectChange } from '@/lib/project-changes';
+import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -61,6 +63,7 @@ import {
   Compass,
   FolderOpen,
   LifeBuoy,
+  Archive,
   type LucideIcon,
 } from 'lucide-react';
 import { GetHelpDialog, ReportProblemDialog, useSupportConfig } from './report-problem-dialog';
@@ -71,6 +74,8 @@ import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
 import { ProjectHealthPill, useProjectHealth } from './project-health';
+import { ProjectSettingsModal } from './project-settings-modal';
+import { OverflowMenu } from './overflow-menu';
 import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
@@ -109,16 +114,6 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
-};
-
-type Project = {
-  id: string;
-  name: string;
-  prefix: string;
-  color: string | null;
-  task_counter: number;
-  total_tasks: number;
-  done_tasks: number;
 };
 
 type CoreNavigationItem = {
@@ -490,20 +485,17 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList(sessionCacheScope).projects ?? [];
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
   const currentView = searchParams.get('view');
   const currentProjectId = searchParams.get('project');
 
-  useEffect(() => {
-    if (!user) return;
-    async function load() {
-      const res = await api.get('/api/projects');
-      if (res.ok) setProjects(await res.json());
-    }
-    load();
-  }, [user]);
+  useEffect(() => onProjectChange(({ id, action }) => {
+    if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
+    readProjectList(sessionCacheScope).catch(() => {});
+  }), [sessionCacheScope]);
 
   const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
@@ -532,33 +524,47 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
           </button>
         )}>Projects</GroupLabel>
         {projects.map((project) => { const mark = projectHealth.get(project.id); return (
-          <button
-            key={project.id}
-            onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
-            aria-current={activeProjectId === project.id ? 'page' : undefined}
-            className="deft-nav-row"
-          >
-            <span
-              aria-hidden="true"
-              className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[11px] font-semibold text-white"
-              style={{ background: project.color || 'var(--outline)' }}
+          <div key={project.id} className="flex items-center gap-px">
+            <button
+              onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
+              aria-current={activeProjectId === project.id ? 'page' : undefined}
+              className="deft-nav-row"
             >
-              {project.prefix.charAt(0)}
-            </span>
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
-            <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
-              {project.total_tasks}
-            </span>
-          </button>
+              <span
+                aria-hidden="true"
+                className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[11px] font-semibold text-white"
+                style={{ background: project.color || 'var(--outline)' }}
+              >
+                {project.prefix.charAt(0)}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{project.name}</span>
+              {mark && <ProjectHealthPill health={mark.health} since={mark.created_at} short />}
+              <span className="deft-num flex-shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>
+                {project.total_tasks}
+              </span>
+            </button>
+            {/* A guest changes nothing about a project (the API refuses them). */}
+            {user?.role !== 'guest' && (
+              <OverflowMenu
+                className="flex-shrink-0"
+                label={`More for ${project.name}`}
+                items={[
+                  { label: 'Project settings', icon: <Settings size={14} />, onClick: () => setSettingsProject(project) },
+                  { label: 'Archived and deleted projects', icon: <Archive size={14} />, onClick: () => { router.push('/settings/projects'); onNav?.(); } },
+                ]}
+              />
+            )}
+          </div>
         ); })}
       </div>
 
+      {settingsProject && <ProjectSettingsModal project={settingsProject} onClose={() => setSettingsProject(null)} onRemoved={onNav} />}
       {createProjectOpen && typeof document !== 'undefined' && createPortal(
         <CreateProjectModal
           onClose={() => setCreateProjectOpen(false)}
           onCreated={(p) => {
-            setProjects((prev) => [...prev, p]);
+            changeProjectList(sessionCacheScope, (now) => [...now, p]);
+            readProjectListAgain(sessionCacheScope).catch(() => {});
             setCreateProjectOpen(false);
             router.push(taskProjectHref(searchParams, p.id));
           }}

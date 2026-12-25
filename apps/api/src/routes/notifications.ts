@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { eq, and, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { notifications } from '@deft/db/schema';
 import {
@@ -90,31 +91,53 @@ notificationRoutes.patch('/:id/read', async (c) => {
   }
 });
 
-// POST /api/notifications/:id/shown — the web app showed this notification as an in-app pop-up in a tab that was
-// visible and focused (169). Its browser alert, still waiting to leave, is then held (lib/web-push.ts
-// shownInApp), as one for a message already read is. Only the caller's own notification; the first time is kept;
-// the answer carries nothing. Under the default /api limiter, like the other notification routes.
+const shownBody = z.object({ ids: z.array(z.string().min(1).max(128)).min(1).max(100) });
+
+/**
+ * Marks those of these notifications that are the caller's own and that they may see as shown in the app; the first
+ * time is kept. Answers how many of them there are, marked before or now.
+ */
+async function markShown(user: { id: string; org_id: string }, ids: string[]): Promise<number> {
+  const own = and(inArray(notifications.id, ids), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id));
+  return db.transaction(async (tx) => {
+    // Locked, so what a notification names cannot change before the access rule, planned for that alone, runs on it.
+    // In the order of their ids (the first column), so two requests naming the same ones never wait for each other.
+    const stored = await tx.select({
+      id: notifications.id, shown_at: sql<string | null>`${notifications.metadata}->>'shown_in_app_at'`, ...notificationShapeColumns,
+    }).from(notifications).where(own).orderBy(sql`1`).for('no key update');
+    if (stored.length === 0) return 0;
+    const visibleAmong = (rows: typeof stored) => and(own, inArray(notifications.id, rows.map((row) => row.id)),
+      nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`, undefined, undefined, noticeShapeOf(rows)));
+    const before = stored.filter((row) => row.shown_at !== null);
+    const now = stored.filter((row) => row.shown_at === null);
+    const known = before.length === 0 ? [] : await tx.select({ id: notifications.id }).from(notifications).where(visibleAmong(before));
+    const marked = now.length === 0 ? [] : await tx.update(notifications)
+      .set({ metadata: sql`COALESCE(${notifications.metadata}, '{}'::jsonb) || jsonb_build_object('shown_in_app_at', now())` })
+      .where(visibleAmong(now)).returning({ id: notifications.id });
+    return known.length + marked.length;
+  });
+}
+
+// POST /api/notifications/shown { ids } — the web app showed these notifications as in-app pop-ups in a tab that was
+// visible and focused (169). Their browser alerts, still waiting to leave, are then held (lib/web-push.ts
+// shownInApp), as one for a message already read is. Only the caller's own notifications; the answer carries nothing
+// and is the same whatever the ids are. Under the default /api limiter, like the other notification routes.
+notificationRoutes.post('/shown', async (c) => {
+  try {
+    const body = shownBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    await markShown(c.get('user'), body.data.ids);
+    return c.body(null, 204);
+  } catch {
+    console.error('Failed to mark notifications as shown:');
+    return c.json({ error: 'Failed to update notifications', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// POST /api/notifications/:id/shown — the same for one notification, for web pages from before the address above.
 notificationRoutes.post('/:id/shown', async (c) => {
   try {
-    const user = c.get('user');
-    const notificationId = c.req.param('id');
-    const own = and(eq(notifications.id, notificationId), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id));
-    const found = await db.transaction(async (tx) => {
-      // Locked, so what the notification names cannot change before the access rule, planned for that alone, runs on it.
-      const [stored] = await tx.select({
-        shown: sql<boolean>`(${notifications.metadata}->>'shown_in_app_at') IS NOT NULL`, ...notificationShapeColumns,
-      }).from(notifications).where(own).for('no key update');
-      if (!stored) return false;
-      const visible = and(own, nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`,
-        undefined, undefined, noticeShapeOf([stored])));
-      const rows = stored.shown
-        ? await tx.select({ id: notifications.id }).from(notifications).where(visible)
-        : await tx.update(notifications)
-          .set({ metadata: sql`COALESCE(${notifications.metadata}, '{}'::jsonb) || jsonb_build_object('shown_in_app_at', now())` })
-          .where(visible).returning({ id: notifications.id });
-      return rows.length > 0;
-    });
-    if (!found) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
+    if (await markShown(c.get('user'), [c.req.param('id')]) === 0) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
     return c.body(null, 204);
   } catch {
     console.error('Failed to mark notification as shown:');

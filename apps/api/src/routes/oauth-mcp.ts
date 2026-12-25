@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { oauthClients, oauthGrants, oauthAccessTokens, oauthRefreshTokens, oauthAuditEvents } from '@deft/db/schema';
+import { oauthClients, oauthGrants, oauthAccessTokens, oauthRefreshTokens, oauthAuditEvents, orgMembers, orgs, users } from '@deft/db/schema';
 import {
   OAuthMcpError,
   REMOTE_MCP_AUTHORIZATION_SCOPES,
@@ -89,6 +89,25 @@ const authorizeSchema = z.object({
   code_challenge_method: z.string(),
   resource: z.string().url().optional(),
 });
+
+// What the page showed when the person pressed the button. The session alone
+// decides the workspace and the person; these can only refuse, never choose.
+const approveSchema = authorizeSchema.extend({
+  shown_workspace_id: z.string().min(1).max(256).optional(),
+  shown_user_id: z.string().min(1).max(256).optional(),
+});
+
+/** The workspace and the person a grant made with this session is for. */
+async function consentIdentity(user: { id: string; org_id: string; role?: string }) {
+  const [[workspace], [person], [other]] = await Promise.all([
+    db.select({ id: orgs.id, name: orgs.name, logo_url: orgs.logo_url }).from(orgs).where(eq(orgs.id, user.org_id)).limit(1),
+    db.select({ id: users.id, name: users.name, email: users.email }).from(users).where(eq(users.id, user.id)).limit(1),
+    // Only whether there is another one: it is not named here.
+    db.select({ id: orgMembers.id }).from(orgMembers)
+      .where(and(eq(orgMembers.user_id, user.id), ne(orgMembers.org_id, user.org_id), eq(orgMembers.is_active, true))).limit(1),
+  ]);
+  return { workspace: workspace ?? null, person: person ? { ...person, role: user.role ?? 'guest' } : null, has_other_workspaces: Boolean(other) };
+}
 
 async function requestBody(c: any): Promise<Record<string, any>> {
   const contentType = c.req.header('content-type') ?? '';
@@ -281,7 +300,8 @@ oauthProtectedRoutes.get('/readiness', async (c) => {
 
 oauthProtectedRoutes.get('/authorize/preview', async (c) => {
   try {
-    const role = c.get('user')?.role;
+    const user = c.get('user');
+    const role = user.role;
     const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
     const parsed = authorizeSchema.safeParse(query);
     if (!parsed.success) {
@@ -308,6 +328,7 @@ oauthProtectedRoutes.get('/authorize/preview', async (c) => {
         client_uri: client.client_uri,
         logo_uri: client.logo_uri,
       },
+      ...await consentIdentity(user),
       resource,
       scopes,
       available_scopes: personalScopesForRole(selection.availableScopes, role),
@@ -323,9 +344,13 @@ oauthProtectedRoutes.post('/authorize', async (c) => {
   try {
     const user = c.get('user');
     const body = await c.req.json().catch(() => ({}));
-    const parsed = authorizeSchema.safeParse(body);
+    const parsed = approveSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Invalid authorization request', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    }
+    const { shown_workspace_id: shownWorkspace, shown_user_id: shownUser } = parsed.data;
+    if ((shownWorkspace && shownWorkspace !== user.org_id) || (shownUser && shownUser !== user.id)) {
+      return c.json({ error: 'You are now signed in to another workspace or account. Check the page and choose again.', code: 'SESSION_CHANGED' }, 409);
     }
     const { client, resource } = await validateAuthorizeRequest({
       clientId: parsed.data.client_id,

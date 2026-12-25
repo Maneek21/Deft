@@ -134,6 +134,7 @@ import {
   parseSheetEditOps,
   rowCellsHash,
   SheetEditRefused,
+  shownValue,
   type SheetEditOp,
   type SheetSuggestionEntryV1,
   type SheetSuggestionPayloadV1,
@@ -1334,7 +1335,7 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
         const ck = cellKey(entry.rowId, entry.colId);
         const liveExists = Boolean(liveSnap && liveSnap.rows.includes(entry.rowId) && liveSnap.cols.includes(entry.colId));
         const liveRaw = liveExists ? (liveSnap!.cells[ck] ?? null) : null;
-        const liveDisp = liveExists ? (liveComp?.values[ck]?.d ?? '') : '';
+        const liveDisp = liveExists ? (liveComp ? shownValue(liveComp, ck) : '') : '';
         const conflict = entry.baseHash !== cellHash(liveRaw);
         // G2 guest redaction: guests NEVER receive historical base_json values/displays or settled after values.
         const beforeText = guest

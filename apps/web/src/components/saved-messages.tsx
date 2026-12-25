@@ -15,6 +15,8 @@ type SavedMessage = {
   id: string;
   message_id: string;
   space_id: string;
+  /** The message whose thread it is a reply in, if it is one. */
+  parent_id?: string | null;
   message_content: string;
   message_created_at: string;
   author_name: string;
@@ -47,7 +49,7 @@ export function SavedMessages({ onClose }: { onClose: () => void }) {
   };
 
   const handleJump = (item: SavedMessage) => {
-    router.push(`/chat?space=${item.space_id}&message=${item.message_id}`);
+    router.push(`/chat?space=${item.space_id}&message=${item.message_id}${item.parent_id ? `&thread=${item.parent_id}` : ''}`);
     onClose();
   };
 

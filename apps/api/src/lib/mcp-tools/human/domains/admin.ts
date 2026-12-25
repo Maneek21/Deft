@@ -24,7 +24,7 @@ export async function humanWorkspaceCapabilities(_args: Record<string, never>, c
   if (scopeError) return scopeError;
   const { humanCatalog } = await import('../catalog.js');
   const { humanToolScopeError } = await import('../registry.js');
-  const { profile, available, authorized, native } = await humanCatalog(ctx);
+  const { profile, hasApps, available, authorized, native } = await humanCatalog(ctx);
   const names = (tools: readonly { name?: unknown }[]) => tools.map(tool => String(tool.name)).sort();
   const visible = new Set(names(available));
   const granted = new Set(names(authorized));
@@ -42,6 +42,7 @@ export async function humanWorkspaceCapabilities(_args: Record<string, never>, c
     additional_tools_by_profile: additional,
     requires_permission: Object.fromEntries(names(native).filter(name => !granted.has(name))
       .map(name => [name, humanToolScopeError(name)])),
+    ...(hasApps ? {} : { app_tools: 'No App is installed. The tools for Apps and their records are listed once one is; list the tools again then.' }),
     guidance: 'Ask for updates each time. This connection does not push updates. A larger profile shows more tools without granting access. For tools that need permission, use ?profile=full and reconnect with the listed permissions. Access to each item still applies. Confirm exact IDs before writing. Reuse idempotency_key only for the same intent. Open Deft for actions listed in ui_only.',
   });
 }

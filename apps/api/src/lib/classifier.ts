@@ -154,11 +154,16 @@ function localMemoryHints(content: string): Partial<ClassificationResult> {
   };
 }
 
+/** Written to an agent by name. Every classification of such a message says agent_mentioned. */
+export function namesAgent(content: string): boolean {
+  return /(^|\s)@(agent|deft|defty)\b/i.test(plainText(content));
+}
+
 function localClassificationHints(content: string): Partial<ClassificationResult> {
   const text = plainText(content);
   const lower = text.toLowerCase();
   const taskRefs = Array.from(text.matchAll(/\b[A-Z][A-Z0-9]+-\d+\b/g), (m) => m[0]);
-  const agentMentioned = /(^|\s)@(agent|deft|defty)\b/i.test(text);
+  const agentMentioned = namesAgent(content);
   const blocked = hasBlockedSignal(text) && !hasNegatedBlockedSignal(text);
   const explicitTask = /\b(create|add|make|open|track)\b.{0,40}\b(task|todo|ticket)\b/i.test(text);
   const actionable = blocked || explicitTask || /\b(need to|should|please|can someone|follow up)\b/i.test(lower);

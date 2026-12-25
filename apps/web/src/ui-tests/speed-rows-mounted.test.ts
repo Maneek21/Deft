@@ -247,20 +247,20 @@ const marksAsked = (page: any): Promise<number[]> => page.evaluate(() => (window
   .filter((call: { path: string }) => call.path.startsWith('/api/spaces/s1/knowledge/sources?ids='))
   .map((call: { path: string }) => call.path.split('?ids=')[1]!.split(',').length));
 
-test('Knowledge marks: opening asks about the 50 messages once, and a new message about itself only', async (t) => {
+test('Knowledge marks: opening asks about the 50 messages once, and about a new one with the others after a notice', async (t) => {
   const page = await open(t);
   assert.deepEqual(await marksAsked(page), [50]);
   await arrive(page, 51);
   await row(page, 'm51').waitFor();
   await page.waitForTimeout(200);
-  assert.deepEqual(await marksAsked(page), [50, 1]);
+  assert.deepEqual(await marksAsked(page), [50]);
   // What the room hears about a page still reads them all, and only that room's.
   await deliver(page, 'knowledge:created', { id: 'p1', space_id: 's1', source_message_id: 'm51' });
   await page.waitForTimeout(200);
-  assert.deepEqual(await marksAsked(page), [50, 1, 51]);
+  assert.deepEqual(await marksAsked(page), [50, 51]);
   await deliver(page, 'knowledge:created', { id: 'p2', space_id: 's2', source_message_id: 'x' });
   await page.waitForTimeout(200);
-  assert.equal((await marksAsked(page)).length, 3);
+  assert.equal((await marksAsked(page)).length, 2);
 });
 
 test('Knowledge marks: read again every 2 minutes, every 30 seconds without a connection, and not in a hidden tab', async (t) => {

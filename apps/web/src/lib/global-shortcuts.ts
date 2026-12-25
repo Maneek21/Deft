@@ -70,11 +70,15 @@ export function isNativeFormFieldTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
-/** True when a keyboard event originated inside an input, textarea, select, or contentEditable element. */
+/**
+ * True when a keyboard event originated inside an input, textarea, select, or contentEditable element.
+ * A chosen spreadsheet cell can take text but is no text field: the app's shortcuts work on it.
+ */
 export function isEditableEventTarget(target: EventTarget | null): boolean {
   if (isNativeFormFieldTarget(target)) return true;
   if (!target || typeof target !== 'object') return false;
-  const el = target as { isContentEditable?: boolean; closest?: (sel: string) => unknown };
+  const el = target as { isContentEditable?: boolean; closest?: (sel: string) => unknown; getAttribute?: (name: string) => string | null };
+  if (typeof el.getAttribute === 'function' && el.getAttribute('role') === 'gridcell') return false;
   if (el.isContentEditable === true) return true;
   if (typeof el.closest === 'function' && el.closest('[contenteditable="true"]')) return true;
   return false;

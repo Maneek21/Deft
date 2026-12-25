@@ -1,5 +1,4 @@
-import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { Hono, type Context } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
@@ -13,28 +12,128 @@ import {
   authorizeAttachmentDownload,
   AttachmentDownloadAuthorityError,
 } from '../lib/attachment-access.js';
-import { deliverWithRelease } from '../lib/drive-file-store.js';
+import {
+  deliverWithRelease, discardDriveFile, DriveFileStreamError, waitForDriveUploadSlot, writeDriveFileStream, type StreamedFile,
+} from '../lib/drive-file-store.js';
 import { localFileStore, StoredFileChangedError } from '../lib/file-store.js';
 import { logId } from '../lib/log-metadata.js';
-import { MAX_ATTACHMENT_BYTES, processAttachment } from '../lib/attachment-processor.js';
+import { createTextCheck, MAX_ATTACHMENT_BYTES, processAttachmentHead } from '../lib/attachment-processor.js';
 import { canHavePicturePreview, enqueuePicturePreview, readPicturePreview } from '../lib/picture-preview.js';
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
-import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { readUploadForm, streamOf, UploadFormTooLargeError, type FormFile } from '../lib/upload-form.js';
+import { isDiskFullError, storageFullError, WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
 import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
 export const UPLOAD_MAX_BODY_BYTES = MAX_ATTACHMENT_BYTES + 1024 * 1024;
+/** A request of at most this many bytes, by its Content-Length, takes no upload slot. */
+const SMALL_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 /** What every document id looks like (they are crypto.randomUUID()); anything else is malformed. */
 const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,200}$/;
 
+type UploadTarget = { taskId: string | null; messageId: string | null; documentId: string | null };
+
+/** What the file is for, from the query, or the 400 for a query that names no one thing. */
+function uploadTarget(c: Context): UploadTarget | Response {
+  const taskId = c.req.query('task_id') || null;
+  const messageId = c.req.query('message_id') || null;
+  if (taskId && messageId) {
+    return c.json({ error: 'A file can target either a task or a message', code: 'VALIDATION_ERROR' }, 400);
+  }
+  // Present, document_id must be one document id; an empty or malformed one
+  // is refused rather than taken for no document.
+  const documentIds = c.req.queries('document_id');
+  if (documentIds && (documentIds.length !== 1 || !DOCUMENT_ID.test(documentIds[0]!))) {
+    return c.json({ error: 'document_id must be a document id', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const documentId = documentIds?.[0] ?? null;
+  if (documentId && (taskId || messageId)) {
+    return c.json({ error: 'A file in a document can’t also target a task or a message', code: 'VALIDATION_ERROR' }, 400);
+  }
+  return { taskId, messageId, documentId };
+}
+
+/** The refusal when the caller may not add a file to the target now, else null. */
+async function refuseTarget(c: Context, { taskId, messageId, documentId }: UploadTarget): Promise<Response | null> {
+  const user = c.get('user');
+  if (taskId && !(await canAccessAttachmentTask(taskId, user.org_id, user.id))) {
+    return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
+  }
+  if (taskId && await inDeletedProject([taskId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
+  if (messageId && !(await canAccessAttachmentMessage(messageId, user.org_id, user.id))) {
+    return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+  }
+  if (documentId) {
+    const role = await documentRoleFor(user.id, user.org_id, documentId);
+    if (!role) return c.json({ error: 'Document not found', code: 'NOT_FOUND' }, 404);
+    if (!roleAtLeast(role, 'edit')) return c.json({ error: 'You need edit access to this document', code: 'FORBIDDEN_ROLE' }, 403);
+  }
+  return null;
+}
+
+type ReceivedFile = FormFile & { originalName: string; storageKey: string; stored: StreamedFile; isText: boolean };
+
+/**
+ * Streams the request's form to disk and answers its `file` (the last one,
+ * when there are several), 'none' when it holds none or 'too_large' when the
+ * file is. The caller removes the stored file when it is not recorded; when
+ * this throws, nothing is left on disk.
+ */
+async function receiveFile(c: Context, declaredBytes: number | null): Promise<ReceivedFile | 'none' | 'too_large'> {
+  let found: ReceivedFile | 'none' | 'too_large' = 'none';
+  const drop = async () => {
+    if (typeof found === 'object') await discardDriveFile(found.storageKey);
+    found = 'none';
+  };
+  try {
+    await readUploadForm(c.req.raw.body, c.req.header('Content-Type') ?? '', {
+      field: 'file',
+      maxBytes: UPLOAD_MAX_BODY_BYTES,
+      signal: c.req.raw.signal,
+      onEntry: async (file, bytes) => {
+        await drop();
+        if (!file) return;
+        const originalName = basename(file.name).replace(/[^\w.\-]/g, '_');
+        const storageKey = `${randomUUID()}-${originalName}`;
+        const text = createTextCheck();
+        const checked = async function* () {
+          for await (const chunk of bytes) {
+            text.add(chunk);
+            yield chunk;
+          }
+        };
+        try {
+          // The form is a little longer than its file. Without a declared length, room for the largest file is held.
+          const stored = await writeDriveFileStream(storageKey, streamOf(checked()), {
+            atMost: MAX_ATTACHMENT_BYTES,
+            reserve: Math.min(declaredBytes ?? MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES),
+          }, c.req.raw.signal);
+          found = { ...file, originalName, storageKey, stored, isText: text.isText() };
+        } catch (error) {
+          if (!(error instanceof DriveFileStreamError && error.code === 'TOO_LARGE')) throw error;
+          found = 'too_large';
+        }
+      },
+    });
+  } catch (error) {
+    await drop();
+    throw isDiskFullError(error) ? storageFullError(null) : error;
+  }
+  return found;
+}
+
 // POST /api/upload — multipart file upload (protected)
+//
+// The file is streamed to disk (lib/upload-form.ts, lib/drive-file-store.ts)
+// under one of the upload slots drives use, unless it is small. Whether the caller may add it is
+// checked before anything is read, and again once the file has arrived.
 //
 // With `document_id` (plan Task F10) the file is an image in that document:
 // it needs edit on the document (404 when the caller can't open it, 403 for a
@@ -54,67 +153,51 @@ uploadRoutes.post(
     }
     return next();
   },
-  bodyLimit({
-    maxSize: UPLOAD_MAX_BODY_BYTES,
-    onError: (c) => c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
-  }),
   async (c) => {
+  let releaseSlot: (() => void) | null = null;
   try {
     const user = c.get('user');
     if (!user?.id || !user.org_id) {
       return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
     }
-    const body = await c.req.parseBody();
-    const file = body['file'];
+    // A length counts only when it is what ends the body. Without one the bytes are counted as they arrive.
+    const length = c.req.header('Content-Length') ?? '';
+    const declaredBytes = c.req.header('Transfer-Encoding') === undefined && /^\d+$/.test(length) ? Number(length) : null;
+    if (declaredBytes !== null && declaredBytes > UPLOAD_MAX_BODY_BYTES) throw new UploadFormTooLargeError();
+    const target = uploadTarget(c);
+    if (target instanceof Response) return target;
+    const refused = await refuseTarget(c, target);
+    if (refused) return refused;
 
-    if (!file || typeof file === 'string') {
-      return c.json({ error: 'No file provided', code: 'VALIDATION_ERROR' }, 400);
+    // A small file needs no slot: it is not held up by large ones, and holds up none.
+    const small = declaredBytes !== null && declaredBytes <= SMALL_UPLOAD_BYTES;
+    if (!small) releaseSlot = await waitForDriveUploadSlot(user.id, c.req.raw.signal);
+    if (!small && !releaseSlot) {
+      c.header('Retry-After', '5');
+      return c.json({ error: 'Too many uploads are running. Wait for one to finish.', code: 'TOO_MANY_UPLOADS' }, 429);
     }
-
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      return c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 400);
-    }
-
-    const taskId = c.req.query('task_id') || null;
-    const messageId = c.req.query('message_id') || null;
-    if (taskId && messageId) {
-      return c.json({ error: 'A file can target either a task or a message', code: 'VALIDATION_ERROR' }, 400);
-    }
-    // Present, document_id must be one document id; an empty or malformed one
-    // is refused rather than taken for no document.
-    const documentIds = c.req.queries('document_id');
-    if (documentIds && (documentIds.length !== 1 || !DOCUMENT_ID.test(documentIds[0]!))) {
-      return c.json({ error: 'document_id must be a document id', code: 'VALIDATION_ERROR' }, 400);
-    }
-    const documentId = documentIds?.[0] ?? null;
-    if (documentId && (taskId || messageId)) {
-      return c.json({ error: 'A file in a document can’t also target a task or a message', code: 'VALIDATION_ERROR' }, 400);
-    }
-    if (taskId && !(await canAccessAttachmentTask(taskId, user.org_id, user.id))) {
-      return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
-    }
-    if (taskId && await inDeletedProject([taskId], user.org_id, user.id)) return c.json(PROJECT_DELETED, 409);
-    if (messageId && !(await canAccessAttachmentMessage(messageId, user.org_id, user.id))) {
-      return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
-    }
-    if (documentId) {
-      const role = await documentRoleFor(user.id, user.org_id, documentId);
-      if (!role) return c.json({ error: 'Document not found', code: 'NOT_FOUND' }, 404);
-      if (!roleAtLeast(role, 'edit')) return c.json({ error: 'You need edit access to this document', code: 'FORBIDDEN_ROLE' }, 403);
-    }
-
-    const originalName = basename(file.name).replace(/[^\w.\-]/g, '_');
-    const uniqueName = `${randomUUID()}-${originalName}`;
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const processing = processAttachment({
-      filename: originalName,
-      declaredMimeType: file.type,
-      bytes: buffer,
-    });
-    await localFileStore.put(uniqueName, buffer);
+    const file = await receiveFile(c, declaredBytes);
+    if (file === 'none') return c.json({ error: 'No file provided', code: 'VALIDATION_ERROR' }, 400);
+    if (file === 'too_large') return c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 400);
+    const { originalName, storageKey } = file;
+    const { taskId, messageId, documentId } = target;
 
     let inserted: typeof files.$inferSelect | undefined;
     try {
+      // The upload may have taken minutes: the caller's access is what it is now.
+      const refusedNow = await refuseTarget(c, target);
+      if (refusedNow) {
+        await discardDriveFile(storageKey);
+        return refusedNow;
+      }
+      const processing = processAttachmentHead({
+        filename: originalName,
+        declaredMimeType: file.type,
+        head: file.stored.head,
+        totalBytes: file.stored.size,
+        contentSha256: file.stored.contentSha256,
+        wholeIsText: file.isText,
+      });
       inserted = await db.transaction(async (tx) => {
         // The document's write locks come first: the actor, its drive, then
         // the document (lib/drive-locks.ts's order), before the file row.
@@ -124,8 +207,8 @@ uploadRoutes.post(
           uploaded_by: user.id,
           filename: originalName,
           mime_type: file.type || 'application/octet-stream',
-          size_bytes: file.size,
-          storage_key: uniqueName,
+          size_bytes: file.stored.size,
+          storage_key: storageKey,
           detected_mime_type: processing.detectedMimeType,
           attachment_kind: processing.kind,
           content_sha256: processing.contentSha256,
@@ -185,7 +268,7 @@ uploadRoutes.post(
         return row;
       });
     } catch (error) {
-      await localFileStore.delete(uniqueName);
+      await discardDriveFile(storageKey);
       throw error;
     }
 
@@ -205,8 +288,15 @@ uploadRoutes.post(
   } catch (err) {
     if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
     if (err instanceof DocumentRefusal) return c.json({ error: err.message, code: err.code }, err.status);
+    if (err instanceof UploadFormTooLargeError) return c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413);
+    if (err instanceof DriveFileStreamError) {
+      return err.code === 'STALLED' ? c.json({ error: err.message, code: 'UPLOAD_STALLED' }, 408)
+        : c.json({ error: err.message, code: 'UPLOAD_CANCELLED' }, 400);
+    }
     console.error('Failed to upload file:');
     return c.json({ error: 'Failed to upload file', code: 'INTERNAL_ERROR' }, 500);
+  } finally {
+    releaseSlot?.();
   }
 });
 

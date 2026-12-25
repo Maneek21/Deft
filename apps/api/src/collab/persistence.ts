@@ -29,32 +29,29 @@
 //
 // Logs are fixed text: nothing a person wrote, and no ids.
 import { isDeepStrictEqual } from 'node:util';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/documents';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
+import { finishStoredValuesSoon } from '../lib/sheet-values.js';
 import { writeBackBlockIds } from './block-ids.js';
 import {
   applySpreadsheetSnapshotToDoc,
   deriveSpreadsheetContent,
   spreadsheetDerivedIsBehind,
 } from './format-adapter.js';
-import { COLLAB_LIMITS } from './limits.js';
+import { UNSTORED_STATE_FACTOR } from './limits.js';
+import { SYSTEM_ORIGIN } from './size-warning.js';
+
+export { hasSizeWarning, markSizeWarning, SIZE_WARNING_BYTES, SYSTEM_ORIGIN } from './size-warning.js';
 
 export type JSONContent = Parameters<typeof jsonToText>[0];
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Writer = Pick<typeof db, 'update' | 'select'> | Tx;
-
-/**
- * The transaction origin of the server's own changes to a live document (block
- * ids written back, the size warning). Hocuspocus schedules no store for them
- * (`skipStoreHooks`): the store that makes them writes them.
- */
-export const SYSTEM_ORIGIN = { source: 'local', skipStoreHooks: true, context: { deft: 'system' } } as const;
 
 /**
  * The origin of a non-socket write applied to a live document after it was
@@ -191,11 +188,25 @@ const stateColumns = {
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
 
-/** The document's kind in `orgId`, or null when missing. Used to size cold write memory reservations. */
-export async function readDocumentKind(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentKind | null> {
-  const [row] = await reader.select({ kind: documents.kind }).from(documents)
+/**
+ * The document's kind and the encoded size of its live state, read without
+ * the state itself; before the first load, an upper estimate from the JSON it
+ * will be built from (`documents.size_bytes` may not have been written yet).
+ * Null when it isn't in `orgId`.
+ */
+export async function readStoredSize(documentId: string, orgId: string): Promise<{ kind: DocumentKind; bytes: number } | null> {
+  const isSheet = sql`${documents.kind} = 'spreadsheet'`;
+  const state = sql`CASE WHEN ${isSheet} THEN ${documentSpreadsheets.ydoc_state} ELSE ${documents.ydoc_state} END`;
+  const [row] = await db.select({
+    kind: documents.kind,
+    state_bytes: sql<number | null>`octet_length(${state})`,
+    json_bytes: sql<number | null>`CASE WHEN ${state} IS NULL
+      THEN octet_length((CASE WHEN ${isSheet} THEN ${documentSpreadsheets.snapshot_json} ELSE ${documents.content_json} END)::text) END`,
+  }).from(documents)
+    .leftJoin(documentSpreadsheets, and(eq(documentSpreadsheets.document_id, documents.id), eq(documentSpreadsheets.org_id, documents.org_id)))
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
-  return row?.kind ?? null;
+  if (!row) return null;
+  return { kind: row.kind, bytes: row.state_bytes ?? Math.ceil((row.json_bytes ?? 0) * UNSTORED_STATE_FACTOR) };
 }
 
 /** The document's row in `orgId`, or null. */
@@ -297,7 +308,8 @@ export async function writeInitialState(
 export type DerivedContent = {
   json: JSONContent;
   text: string;
-  sheet?: { snapshot: SheetSnapshotV1; computed: SheetComputedV1 };
+  /** `stored`: both already as the JSON a store writes (collab/prepared-sheet-change.ts), so it isn't made here. */
+  sheet?: { snapshot: SheetSnapshotV1 } & ({ computed: SheetComputedV1; stored?: undefined } | { stored: { snapshot: SQL; computed: SQL } });
 };
 
 /**
@@ -369,28 +381,6 @@ export function derivedIsBehind(doc: Y.Doc, storedJson: JSONContent): boolean {
   }
 }
 
-const SIZE_WARNING_MAP = 'deft_meta';
-
-/**
- * The most the size warning adds to a document's encoded state: one item with
- * its root type, key and value, and at most one deletion (the value it
- * replaces). Under 100 bytes with the largest client ids and clocks.
- */
-export const SIZE_WARNING_BYTES = 128;
-
-/** True when the document already carries the size warning. */
-export function hasSizeWarning(doc: Y.Doc): boolean {
-  return doc.getMap(SIZE_WARNING_MAP).get('size_warning') === true;
-}
-
-/** Turns on `deft_meta.size_warning` in the live document once its state reaches docWarnBytes. */
-export function markSizeWarning(doc: Y.Doc, encodedBytes: number): void {
-  if (encodedBytes < COLLAB_LIMITS.docWarnBytes) return;
-  if (hasSizeWarning(doc)) return;
-  const meta = doc.getMap(SIZE_WARNING_MAP);
-  doc.transact(() => meta.set('size_warning', true), SYSTEM_ORIGIN);
-}
-
 /**
  * Writes a store: the live state, its size and a revision bump, the derived
  * copies when given, and who edited last when someone did. Returns the new
@@ -429,9 +419,12 @@ export async function writeStore(writer: Writer, i: {
         updated_at: new Date(),
       };
       if (i.derived?.sheet) {
-        const { snapshot, computed } = i.derived.sheet;
-        sheetSet.snapshot_json = snapshot;
-        sheetSet.computed_json = computed;
+        const { sheet } = i.derived;
+        const { snapshot } = sheet;
+        sheetSet.snapshot_json = sheet.stored?.snapshot ?? snapshot;
+        sheetSet.computed_json = sheet.stored ? sheet.stored.computed : sheet.computed;
+        // A store never waits for a long calculation: its values are finished after it.
+        if (!sheet.stored && sheet.computed.incomplete === 'time') finishStoredValuesSoon(i.orgId, i.documentId);
         sheetSet.row_count = snapshot.rows.length;
         sheetSet.col_count = snapshot.cols.length;
         sheetSet.populated_cell_count = Object.keys(snapshot.cells).length;

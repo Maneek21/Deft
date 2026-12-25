@@ -23,7 +23,7 @@ import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
-import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
+import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
 import { peopleVisibleToAudience, teamVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
@@ -160,7 +160,7 @@ async function resourceCounts(
       activeProjectCondition,
       // A linked project a guest may not see is not counted (lib/project-visibility.ts).
       access.user_id
-        ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${projectHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
+        ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${listedProjectHiddenFromGuestSql(access.user_id, teamResources.resource_id, access.org_id)}`)
         : undefined,
       // Nor is a workspace task template, which no guest may see (lib/task-templates.ts).
       access.user_id
@@ -383,7 +383,7 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
         inArray(projects.id, scopedProjectIds),
         eq(projects.is_deleted, false),
         // A guest sees only connected projects (lib/project-visibility.ts).
-        access.user_id ? visibleProjectSql(access.user_id) : undefined,
+        access.user_id ? visibleListedProjectSql(access.user_id, access.org_id) : undefined,
       ))
     : [];
   const visibleProjectIds = new Set(activeProjectRows.map((project) => project.id));
@@ -459,7 +459,7 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       is_archived: projects.is_archived,
       is_deleted: projects.is_deleted,
     }).from(projects).where(and(eq(projects.org_id, access.org_id), inArray(projects.id, projectIds), eq(projects.is_deleted, false),
-      access.user_id ? visibleProjectSql(access.user_id) : undefined));
+      access.user_id ? visibleListedProjectSql(access.user_id, access.org_id) : undefined));
     rows.forEach((row) => put('project', row.id, row));
   }
 

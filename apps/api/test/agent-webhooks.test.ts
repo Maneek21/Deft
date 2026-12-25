@@ -33,7 +33,7 @@ const publicApp = new Hono();
 publicApp.route('/api/agent-webhooks', publicAgentWebhookRoutes);
 
 before(async () => {
-  // A workspace and an admin of its own: the first ones found depend on the tests that ran before.
+  // Its own workspace and admin: the first ones in the database may be another test's.
   testOrgId = crypto.randomUUID();
   await db.insert(orgs).values({ id: testOrgId, name: 'b33', slug: `b33-${testOrgId}` });
   testUserId = crypto.randomUUID();

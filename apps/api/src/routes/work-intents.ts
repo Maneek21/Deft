@@ -9,6 +9,7 @@ import { ensureDeftyEmployee } from '../lib/ensure-defty-membership.js';
 import { canonicalDeftyActionSql, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql } from '../lib/agent-channel-authority.js';
 import { readFrozenTarget, TARGET_KEY } from '../lib/wiki-proposal-target.js';
+import { actionNamesWorkIntentSql } from '../lib/work-intents.js';
 import { raiseApprovalAttention } from '../lib/speed-inbox-refresh.js';
 import {
   WIKI_CREATE_TARGET_UNAVAILABLE_ERROR,
@@ -41,7 +42,7 @@ function visibleWorkIntentActionSql(user: AuthedUser) {
       and (
         ${agentActions.id} = ${workIntents.converted_action_id}
         or (${workIntents.converted_action_id} is null
-          and ${agentActions.params}->>'work_intent_id' = ${workIntents.id})
+          and ${actionNamesWorkIntentSql(workIntents.id)})
       )
       and ${visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id })}
   )`;
@@ -436,7 +437,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
         eq(agentActions.source, 'defty_capture'),
         eq(agentActions.action, 'wiki_update'),
         eq(agentActions.agent_employee_id, employeeId),
-        sql`${agentActions.params}->>'work_intent_id' = ${row.id}`,
+        actionNamesWorkIntentSql(row.id),
         sql`coalesce(${agentActions.params}->'page_id', 'null'::jsonb) = ${jsonParam('page_id')}::jsonb`,
         sql`coalesce(${agentActions.params}->'slug', 'null'::jsonb) = ${jsonParam('slug')}::jsonb`,
         sql`coalesce(${agentActions.params}->'patch', 'null'::jsonb) = ${jsonParam('patch')}::jsonb`,
@@ -572,7 +573,7 @@ workIntentRoutes.post('/:id/retry', async (c) => {
         eq(agentActions.org_id, user.org_id),
         eq(agentActions.source, 'defty_capture'),
         eq(agentActions.approval_status, 'pending'),
-        sql`${agentActions.params}->>'work_intent_id' = ${intent.id}`,
+        actionNamesWorkIntentSql(intent.id),
         sql`${agentActions.params}->>'retry_of_work_intent_id' = ${row.id}`,
       ))
       .orderBy(desc(agentActions.created_at))

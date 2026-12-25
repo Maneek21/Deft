@@ -46,7 +46,7 @@ api.getAccessToken = () => ${JSON.stringify(TOKEN)};
 localStorage.setItem('deft-access-token', api.getAccessToken());
 const root = createRoot(document.getElementById('root'));
 // Another page in its place, and back: \`null\` leaves Tasks.
-window.__deftTasks = (shown) => root.render(createElement(SWRConfig, { value: { dedupingInterval: 0 } },
+window.__deftTasks = (shown) => root.render(createElement(SWRConfig, { value: { dedupingInterval: window.__deftTestData.sharesReads ? 2000 : 0 } },
   createElement('div', { id: 'panel', style: { width: window.__deftTestData.width + 'px', height: '760px', overflow: 'hidden' } }, shown && createElement(TasksPage)),
   createElement(Toasts)));
 window.__deftSessionEnds = () => { clearSessionLocalData(); };
@@ -141,8 +141,8 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string } };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {} }: Options = {}) {
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false }: Options = {}) {
   const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -157,8 +157,9 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
     (window as any).__deftOffline = data.offline;
     (window as any).__deftTestUser = data.user;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user, sharesReads });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
+  if (held) await hold(page, held);
   await page.addScriptTag({ content: js });
   return { page, errors };
 }
@@ -534,6 +535,75 @@ test('a linked task whose read fails offers Retry, and opens then', async (t) =>
   await page.getByRole('button', { name: 'Retry' }).click();
   await heading(page, 'Proof the cover').waitFor();
   await page.locator('[data-task-card="t4"]').first().waitFor();
+});
+
+test('a link to a task draws the task first, and its list right after in the same screen', async (t) => {
+  for (const view of ['board', 'table']) {
+    const { page, errors } = await open(t, { at: `/tasks?project=p1&view=${view}&task=FEST-4`, held: 'GET /api/tasks/t4' });
+    const row = page.locator('#task-view').getByText('Print run on Press 2').first();
+    await panelOf(page).getByRole('status', { name: 'Loading the task' }).waitFor();
+    await page.locator('#task-view [aria-busy="true"]').getByRole('status', { name: 'Loading tasks' }).waitFor();
+    assert.equal(await row.count(), 0);
+    assert.doesNotMatch(await page.locator('#task-view').textContent(), /no tasks/i);
+    // The moment the task is there, its Close button gets the keyboard; the list comes after that.
+    await page.evaluate(() => {
+      const steps: string[] = (window as any).__steps = [];
+      new MutationObserver(() => {
+        const panel = document.querySelector<any>('section[aria-label="Task"]');
+        if (steps.length === 0 && panel?.textContent.includes('Saddle stitch and trim')) {
+          steps.push('task');
+          panel.__first = true;
+          panel.querySelector('button').focus();
+        }
+        if (!steps.includes('list') && document.getElementById('task-view')!.textContent!.includes('Print run on Press 2')) steps.push('list');
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await letGo(page);
+    await row.waitFor();
+    assert.deepEqual(await page.evaluate(() => (window as any).__steps), ['task', 'list']);
+    assert.equal(await panelOf(page).evaluate((panel: any) => panel.__first && panel.contains(document.activeElement)), true);
+    assert.equal(await page.locator('#task-view [aria-busy="true"]').count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a linked task closed before its list shows the list at once, with the keyboard on its card or the project', async (t) => {
+  for (const [view, control] of [['board', 'Open FEST-4: Saddle stitch and trim'], ['table', 'Harbor Lit Fest']] as const) {
+    const { page } = await open(t, { at: `/tasks?project=p1&view=${view}&task=FEST-4`, held: 'GET /api/tasks/t4' });
+    await panelOf(page).getByRole('status', { name: 'Loading the task' }).waitFor();
+    await panelOf(page).getByRole('button', { name: 'Close task' }).press('Enter');
+    await page.locator('#task-view').getByText('Print run on Press 2').first().waitFor({ timeout: 1000 });
+    await page.waitForFunction((name: string) => (document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent) === name, control);
+    await letGo(page);
+  }
+});
+
+test('the page and its open task read the people of the workspace together', async (t) => {
+  const people = [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }, { id: 'u-mei', name: 'Mei Tan', avatar_url: null, kind: 'human' }];
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', answers: { 'GET /api/members': people }, sharesReads: true });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await card(page, 't3').waitFor();
+  // The filters read their own list, with a Retry of its own.
+  assert.equal(await sent(page, 'GET', '/api/members'), 2);
+  await panelOf(page).getByRole('group', { name: 'Assignee' }).getByRole('button').click();
+  await page.getByRole('dialog', { name: 'Assignee' }).getByRole('button', { name: 'Mei Tan' }).waitFor();
+});
+
+test('the list waits only for the task of the link it was opened with, and not for long', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', held: 'GET /api/tasks/t4' });
+  await panelOf(page).getByRole('status', { name: 'Loading the task' }).waitFor();
+  assert.equal(await card(page, 't3').count(), 0);
+  await card(page, 't3').waitFor({ timeout: 4000 });
+  assert.equal(await panelOf(page).getByRole('status', { name: 'Loading the task' }).count(), 1);
+
+  const missing = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-99' });
+  await missing.page.getByRole('alert').getByText(NOT_HERE).waitFor();
+  await card(missing.page, 't3').waitFor({ timeout: 1000 });
+  await missing.page.getByRole('button', { name: 'Dismiss' }).click();
+  await hold(missing.page, 'GET /api/tasks/t4');
+  await missing.page.getByRole('button', { name: 'Open FEST-4: Saddle stitch and trim' }).click();
+  await panelOf(missing.page).waitFor();
+  assert.equal(await card(missing.page, 't3').count(), 1);
 });
 
 test('Next moves when its rows are there; a page that fails says so and offers Retry', async (t) => {
@@ -1239,6 +1309,18 @@ test('plain Tasks whose remembered first project is gone opens the first one the
   await card(page, 'b1').waitFor();
   assert.equal(await page.evaluate(() => new URLSearchParams(location.search).get('project')), 'p2');
   assert.deepEqual([await boardReads(page, before), await page.evaluate(() => (window as any).__said)], [[], 0], 'the gone project was not asked for');
+  assert.deepEqual(errors, []);
+});
+
+test('opening a board asks for the projects once, and for nothing about their updates', async (t) => {
+  const listed = { ...PROJECT, can_post_update: true, newest_update: { id: 'n1', health: 'at_risk', note: '<p>Proofs are late</p>', created_at: new Date().toISOString(), edited_at: null, author_id: 'u-priya', author_name: 'Priya Shah' } };
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=board', projects: [listed] });
+  await card(page, 't4').waitFor();
+  const line = page.getByRole('region', { name: 'How this project is doing' });
+  await line.getByText('Proofs are late').waitFor();
+  await line.getByRole('button', { name: 'Add an update' }).waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual([await sent(page, 'GET', '/api/projects'), await sent(page, 'GET', '/api/project-health'), await sent(page, 'GET', '/api/projects/p1/updates')], [1, 0, 0]);
   assert.deepEqual(errors, []);
 });
 
@@ -2922,7 +3004,7 @@ test('a slow task read cannot replace a newer description in the conflict box', 
   await hold(page, 'GET /api/tasks/t4');
   const reads = await sent(page, 'GET', '/api/tasks/t4');
   await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
-  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path === '/api/tasks/t4').length > before, reads);
+  await page.waitForFunction((before: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.split('?')[0] === '/api/tasks/t4').length > before, reads);
   await typeAtEnd(page, ' Mine.');
   await elsewhere(page, { description: '<p>New version from a teammate.</p>' }, '');
   const conflict = otherVersion(page);
@@ -3249,6 +3331,121 @@ test('after a change here the open task and its card say Changed since, without 
     await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
     assert.deepEqual(errors, []);
   }
+});
+
+// A task as a server gives it that puts the sign-offs and hours in its answer.
+const HOURS = { can_log: true, my_minutes: 60, entries: [{ id: 'e1', day: '2026-12-01', minutes: 60, note: null }], older: 0 };
+const TOGETHER = { ...TASKS[0], sign_off: { state: 'signed_off', person_name: 'Priya Shah' }, sign_offs: { requests: [{ ...SIGNED, file: null }], can_ask: true }, time: HOURS };
+const patchTask = (page: any, change: Record<string, unknown>) => page.evaluate((fields: any) => {
+  Object.assign((window as any).__deftTestData.tasks.find((row: any) => row.id === 't4'), fields);
+}, change);
+const panelReads = async (page: any) => [await sent(page, 'GET', '/api/tasks/t4'), await sent(page, 'GET', '/api/tasks/t4/sign-offs'), await sent(page, 'GET', '/api/time/tasks/t4')];
+
+test('an open task is one read with its sign-offs and hours, and one more after a change made here', async (t) => {
+  for (const connected of [true, false]) {
+    const { page, errors } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+    const panel = panelOf(page);
+    await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+    await panel.getByRole('button', { name: /1h/ }).waitFor();
+    await page.waitForTimeout(200);
+    const [opened, ...others] = await panelReads(page);
+    assert.deepEqual(others, [0, 0]);
+    await page.evaluate((on: boolean) => { (window as any).__deftSocket.connected = on; }, connected);
+    await hold(page, 'PATCH /api/tasks/t4');
+    await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+    await panel.getByLabel('Task title').fill('Fold and trim');
+    await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH'));
+    const after = { title: 'Fold and trim', sign_off: { state: 'changed', person_name: 'Priya Shah' }, sign_offs: { requests: [{ ...SIGNED, file: null, changed: 'text' }], can_ask: true } };
+    await patchTask(page, after);
+    // The message goes out before the answer.
+    if (connected) await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['title'] }));
+    await letGo(page);
+    await panel.getByText(/Changed since/).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-task-card="t4"] [data-sign-off]')?.getAttribute('data-sign-off') === 'changed');
+    await page.waitForTimeout(1800);
+    assert.deepEqual(await panelReads(page), [opened + 1, 0, 0], connected ? 'connected' : 'not connected');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a change that no message tells of is read on its own, and a lost connection reads the task once', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await panel.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+  await page.waitForTimeout(200);
+  const [opened] = await panelReads(page);
+  await hold(page, 'PATCH /api/tasks/t4');
+  await panel.getByRole('heading', { name: 'Saddle stitch and trim', exact: true }).click();
+  await panel.getByLabel('Task title').fill('Fold and trim');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.method === 'PATCH'));
+  await patchTask(page, { title: 'Fold and trim', sign_offs: { requests: [{ ...SIGNED, file: null, changed: 'text' }], can_ask: true } });
+  await letGo(page);
+  await panel.getByText(/Changed since/).waitFor();
+  assert.deepEqual(await panelReads(page), [opened + 1, 0, 0]);
+  await patchTask(page, { sign_offs: { requests: [SIGNED], can_ask: true } });
+  await page.evaluate(() => (window as any).__deftDeliver('presence:init', []));
+  await panel.getByText(/For this file/).waitFor();
+  assert.deepEqual(await panelReads(page), [opened + 2, 0, 0]);
+  // A read that fails says so, and can be tried again.
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4']; });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await panel.getByText('This may be out of date.').waitFor();
+  await works(page);
+  await panel.getByRole('button', { name: 'Try again' }).click();
+  await panel.getByText('This may be out of date.').waitFor({ state: 'detached' });
+});
+
+test('an answer to a sign-off shows with one read of the task', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [{ ...TOGETHER, sign_offs: { requests: [REQUEST], can_ask: false } }, ...TASKS.slice(1)] });
+  const part = panelOf(page).getByRole('region', { name: 'Sign-off' });
+  await part.getByText('Waiting for Priya Shah to sign off.').waitFor();
+  await page.waitForTimeout(200);
+  const [opened] = await panelReads(page);
+  await hold(page, 'POST /api/tasks/t4/sign-offs/r1/answer');
+  await part.getByRole('button', { name: 'Sign off', exact: true }).click();
+  await patchTask(page, { sign_offs: { requests: [SIGNED], can_ask: false } });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1', changed_fields: ['sign_off'] }));
+  await letGo(page);
+  await part.getByText(/^Signed off by Priya Shah on Dec 2/).waitFor();
+  await page.waitForTimeout(1800);
+  assert.deepEqual(await panelReads(page), [opened + 1, 0, 0]);
+});
+
+test('hours logged on an open task show at once, and an older read of the task does not take them back', async (t) => {
+  const { page } = await open(t, { at: OPEN_TASK, tasks: [TOGETHER, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await panel.getByRole('button', { name: /1h/ }).waitFor();
+  // A read of the task begins before the hours are saved and ends after.
+  await page.evaluate(() => {
+    const w = window as any, before = { ...w.__deftTestData.tasks.find((row: any) => row.id === 't4') };
+    w.__late = new Promise((resolve) => { w.__letLate = () => resolve({ body: before }); });
+    const answer = w.__deftApiOverride;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => { if (method === 'GET' && bare === '/api/tasks/t4' && !w.__held) { w.__held = true; return w.__late; } return answer(method, bare, full); };
+    w.__deftDeliver('task:updated', { id: 't4', project_id: 'p1' });
+  });
+  await page.waitForFunction(() => (window as any).__held);
+  await answers(page, { 'POST /api/time/tasks/t4': { entry: { id: 'e2', day: '2026-12-02', minutes: 30, note: null } }, 'GET /api/time/tasks/t4': { ...HOURS, my_minutes: 90, entries: [{ id: 'e2', day: '2026-12-02', minutes: 30, note: null }, ...HOURS.entries] } });
+  await panel.getByRole('button', { name: 'Log time' }).click();
+  await page.getByRole('dialog').getByLabel('Length').fill('30m');
+  await page.getByRole('dialog').getByRole('button', { name: 'Log time' }).click();
+  await panel.getByRole('button', { name: /1h 30m/ }).waitFor();
+  await page.evaluate(() => (window as any).__letLate());
+  await page.waitForTimeout(300);
+  assert.equal(await panel.getByRole('button', { name: /1h 30m/ }).count(), 1);
+  // A read that begins afterwards counts.
+  await patchTask(page, { time: { ...HOURS, my_minutes: 120 } });
+  await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4', project_id: 'p1' }));
+  await panel.getByRole('button', { name: /2h/ }).waitFor();
+});
+
+test('hours and sign-offs that are not for this person are not drawn', async (t) => {
+  const { page, errors } = await open(t, { at: OPEN_TASK, tasks: [{ ...TOGETHER, sign_off: null, sign_offs: null, time: null }, ...TASKS.slice(1)] });
+  const panel = panelOf(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await page.waitForTimeout(200);
+  assert.deepEqual([await panel.getByRole('button', { name: 'Log time' }).count(), await panel.getByText('Ask for sign-off').count()], [0, 0]);
+  assert.deepEqual((await panelReads(page)).slice(1), [0, 0]);
+  assert.deepEqual(errors, []);
 });
 
 test('a guest who is asked finds the file and the two buttons on the task, and signs off', async (t) => {

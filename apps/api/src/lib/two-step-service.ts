@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import { keyHashing } from './password-hashing.js';
 import { and, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { notifications, orgMembers, users, webSessions } from '@deft/db/schema';
 import { twoStepChallenges, userTwoStep, userTwoStepRecoveryCodes } from '@deft/db/two-step';
@@ -303,7 +303,8 @@ export async function startTwoStepEnrolment(user: { id: string; email: string; s
     let revoked: string[] = [];
     if (!row?.confirmed_at && !proof.passwordProven) {
       const [account] = await tx.select({ password_hash: users.password_hash }).from(users).where(eq(users.id, user.id)).limit(1);
-      if (!proof.currentPassword || !account?.password_hash || !(await bcrypt.compare(proof.currentPassword, account.password_hash))) {
+      // The rows stay locked meanwhile, so this never waits in a long line.
+      if (!proof.currentPassword || !account?.password_hash || !(await keyHashing.compare(proof.currentPassword, account.password_hash))) {
         throw new PasswordRequired();
       }
     }

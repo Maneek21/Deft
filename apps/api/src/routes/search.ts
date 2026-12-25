@@ -381,7 +381,7 @@ searchRoutes.get('/', async (c) => {
       })
         .from(tasks)
         .innerJoin(projects, eq(tasks.project_id, projects.id))
-        .where(and(...taskConditions, visibleTaskCondition(user.id)))
+        .where(and(...taskConditions, visibleTaskCondition(user.id, user.org_id)))
         .orderBy(desc(tasks.updated_at))
         .limit(5);
     });

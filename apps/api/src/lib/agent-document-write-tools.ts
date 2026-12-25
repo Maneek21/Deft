@@ -59,7 +59,8 @@ import { agentActions, agentEmployees, orgs } from '@deft/db/schema';
 import { documents, documentSuggestions, documentVersions, drives } from '@deft/db/documents';
 import { blockHash, EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
-import { readCurrentDocument } from '../collab/server.js';
+import { topLevelBlockIds } from '../collab/block-ids.js';
+import { readCurrentDocument, readFromLiveDocument } from '../collab/server.js';
 import type { executeAction as ExecuteActionFn, executeActionDirect as ExecuteActionDirectFn } from './agent-actions.js';
 import { isDestructiveAction, type TrustLevel } from './agent-approval.js';
 import { getActiveAgentToolPolicy, stoppedAgentMessage } from './agent-tool-policy.js';
@@ -263,6 +264,35 @@ export async function liveDocumentState(orgId: string, documentId: string): Prom
     .update(nodes.map((node) => `${typeof node.attrs?.id === 'string' ? node.attrs.id : ''}:${blockHash(node)}`).join('\u0000'))
     .digest('hex');
   return { revision: row.revision, json, blockIds, contentHash };
+}
+
+/**
+ * liveDocumentState's `blockIds`, or null where it is null. Read from the
+ * ids alone when they can tell (topLevelBlockIds): from the live copy when
+ * the document is open here, else from its stored state.
+ */
+export async function liveBlockIds(orgId: string, documentId: string): Promise<Set<string> | null> {
+  const [row] = await db.select({ id: documents.id }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!row) return null;
+  const live = readFromLiveDocument(documentId, orgId, ({ document }) => ({ ids: topLevelBlockIds(document) }));
+  if (live?.ids) return live.ids;
+  if (!live) {
+    const stored = await readCurrentDocument(documentId, orgId);
+    if (!stored) return null;
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, stored);
+      const ids = topLevelBlockIds(doc);
+      if (ids) return ids;
+    } catch {
+      return null;
+    } finally {
+      doc.destroy();
+    }
+  }
+  const state = await liveDocumentState(orgId, documentId);
+  return state ? new Set(state.blockIds) : null;
 }
 
 /** M8 consult O-F2: true when the edit `input` would leave `json`'s content as it is (block by block, ids aside). */
