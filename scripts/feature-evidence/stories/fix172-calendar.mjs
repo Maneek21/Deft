@@ -1,5 +1,5 @@
 // The calendar page: events of several days, the day that is kept, single and double presses, reminders, links in the
-// all-day row, the hour before midnight, and adding a calendar by its address.
+// all-day row, the hour before midnight, a night with more than fits, and adding a calendar by its address.
 // STORY_PHASE=before takes the same photos of an older commit, for a comparison; it asserts what was shown then.
 import { API } from '../lib.mjs';
 
@@ -18,6 +18,10 @@ const at = (day, hour = 0, minute = 0) => new Date(first.getFullYear(), first.ge
 const key = (date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 const long = (date) => date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 const later = new Date(now.getFullYear(), now.getMonth() + 2, 1);
+// A night on which more is on than fits side by side.
+const night = new Date(later.getFullYear(), later.getMonth(), 17, 22);
+const morning = new Date(later.getFullYear(), later.getMonth(), 18, 5);
+const NIGHT = ['Night train to Porto', 'Stage build', 'Lamp delivery', 'Sound check', 'Bakery shift', 'Server move', 'Security round', 'Flower market'];
 const month = `/calendar?view=month&date=${key(first)}`;
 const week = `/calendar?view=week&date=${key(at(tuesday))}`;
 
@@ -25,6 +29,7 @@ export async function setup({ api, db, company }) {
   const event = (name, start, end, more = {}) => api('member', 'POST', '/api/events', { title: name, start: start.toISOString(), end: end.toISOString(), ...more });
   await event('Trip to Porto', at(tuesday, 9), at(tuesday + 2, 16));
   await event('Budget talk', at(tuesday + 3, 14), at(tuesday + 3, 15), { location: 'Café Linde, Room 2' });
+  for (const name of NIGHT) await event(name, night, morning);
   await api('member', 'PATCH', `/api/tasks/${company.tasks['Order the name badges']}`, { due_date: key(at(tuesday + 1)) });
   await api('member', 'POST', '/api/reminders', { content: 'Call the hotel', remind_at: at(tuesday + 1, 14, 30).toISOString() });
   // An event of a connected calendar, as a sync writes it.
@@ -139,6 +144,17 @@ export async function run({ open, photo, video, step, check, seen, api }) {
     await own.getByRole('button', { name: theme === 'light' ? 'Preview' : 'Add subscription' }).click();
     await check(`An address that is none is answered in words, ${theme}`, () => seen(own, after ? 'Enter the whole address of the calendar.' : theme === 'light' ? /"code"/ : 'Invalid input'));
     await shot(own, theme === 'light' ? 'wrong address in Preview' : 'wrong address when adding');
+  }
+
+  for (const [view, screen] of [['week', {}], ['day', { theme: 'dark', phone: true }]]) {
+    const own = await open('member', screen);
+    await own.goto(`/calendar?view=${view}&date=${key(morning)}`);
+    const column = view === 'week' ? own.locator(`[data-day-column="${key(morning)}"]`) : own.getByTestId('day-time-grid');
+    const more = column.getByTestId(`${view}-event-more`);
+    await more.waitFor();
+    await more.evaluate((box) => { let up = box; while (up && !/auto|scroll/.test(getComputedStyle(up).overflowY)) up = up.parentElement; if (up) up.scrollTop = 0; });
+    await check(`"+N more" on the second day of a night says the time there, ${view}`, async () => new RegExp(`^\\d+ more events at ${after ? '12:00 AM' : '10:00 PM'}$`).test(await more.getAttribute('aria-label')));
+    await shot(own, `more than fits on the morning after, ${view}`);
   }
 
   await check('The personal calendar link gives the place', async () => {
