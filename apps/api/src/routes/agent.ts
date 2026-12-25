@@ -1554,7 +1554,7 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
         // A failed execution is an answer, not a server error. A failure that
         // left the action pending can be approved again.
         const settled = await loadOrgAction(actionId, user.org_id);
-        if (settled?.approval_status === 'pending') return c.json(approvalRetryableBody(result.message));
+        if (settled?.approval_status === 'pending') return c.json(approvalRetryableBody(result.message, action.action));
         return c.json(approvedButFailedBody(result.message, action.action, settled?.result));
       }
       // A document edit suggestion that wasn't applied is still pending: the
@@ -1881,7 +1881,7 @@ async function ownedApprovalResponse(
   if (!execResult.success) {
     const error = execResult.error ?? 'Action failed';
     // A retryable failure left the action pending: it can be approved again.
-    if (outcome.kind === 'reopened') return c.json(approvalRetryableBody(error));
+    if (outcome.kind === 'reopened') return c.json(approvalRetryableBody(error, action.action));
     // A typed refusal ended the approval: answer with the failed result a replay gives.
     const refusal = wikiProposalRefusalCode(action.action, execResult.result, execResult.error);
     return c.json(approvedButFailedBody(refusal ? WIKI_PROPOSAL_REFUSALS[refusal] : error, action.action, execResult.result));
@@ -2106,11 +2106,18 @@ function approvedButFailedBody(error: string, actionName: string, result?: unkno
  * Answer for an approval whose execution failed in a way that can be retried:
  * the action is still pending, and approving it again runs it again.
  */
-function approvalRetryableBody(error: string) {
+/** A status change refused for the task as it is: running it again gives the same answer. */
+const sameAnswerAgain = (actionName: string, error: string) =>
+  ['update_task_status', 'close_task', 'reopen_task'].includes(actionName) && /^(?:Task not found|Invalid status\b)/.test(error);
+
+function approvalRetryableBody(error: string, actionName: string) {
+  const noUse = sameAnswerAgain(actionName, error);
   return {
     status: 'pending' as const,
     retryable: true as const,
-    message: 'approved, but it did not complete; it is still pending and can be approved again',
+    message: noUse ? 'approved, but it did not complete; it is still pending, and approving it again would not change that'
+      : 'approved, but it did not complete; it is still pending and can be approved again',
+    ...(noUse ? { approve_again: false as const } : {}),
     error: clientSafeErrorText(error, 'approval retry'),
   };
 }
