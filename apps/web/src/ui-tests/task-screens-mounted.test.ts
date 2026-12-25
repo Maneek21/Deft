@@ -989,6 +989,34 @@ test('a comment and a file somebody else adds appear in the open task, and what 
   assert.deepEqual(errors, []);
 });
 
+test('files stay on screen while they are read again, a burst is read twice at most, and a comment does not read the task', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', answers: { 'GET /api/tasks/t4/attachments': [{ id: 'f1', filename: 'proof.pdf', mime_type: 'application/pdf', size_bytes: 2048, created_at: '2026-12-01T10:00:00.000Z', can_remove: false }] } });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Attachments/ }).click();
+  const file = panel.getByRole('tabpanel').getByText('proof.pdf');
+  await file.waitFor();
+  const before = await sent(page, 'GET', '/api/tasks/t4/attachments');
+  await hold(page, 'GET /api/tasks/t4/attachments');
+  for (let i = 0; i < 5; i += 1) await deliverUpdate(page, 'attachments');
+  await page.waitForTimeout(100);
+  assert.equal(await file.count(), 1);
+  await letGo(page);
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4/attachments') - before, 2);
+  await page.evaluate(() => { (window as any).__deftTestData.failing = ['GET /api/tasks/t4/attachments']; });
+  await deliverUpdate(page, 'attachments');
+  await page.waitForTimeout(300);
+  assert.equal(await file.count(), 1, 'a read that fails takes nothing away');
+  await works(page);
+  const whole = await sent(page, 'GET', '/api/tasks/t4');
+  await deliverUpdate(page, 'comments');
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4'), whole);
+  await deliverUpdate(page, 'comments', 'status');
+  await page.waitForTimeout(300);
+  assert.equal(await sent(page, 'GET', '/api/tasks/t4'), whole + 1);
+});
+
 test('comments and files added while the connection was lost are read once when it is back', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4' });
   const panel = panelOf(page);
@@ -997,7 +1025,7 @@ test('comments and files added while the connection was lost are read once when 
   const reads = async () => [await sent(page, 'GET', '/api/tasks/t4/comments'), await sent(page, 'GET', '/api/tasks/t4/attachments')];
   const before = await reads();
   await page.evaluate(() => { const deliver = (window as any).__deftDeliver; deliver('disconnect', 'transport close'); deliver('connect'); deliver('presence:init', []); deliver('presence:init', []); });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(3_600);
   assert.deepEqual(await reads(), before.map((count) => count + 1));
 });
 

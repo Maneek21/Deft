@@ -17,7 +17,7 @@ import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
-import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventIds, taskOnlyCommented, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
 import { saveSubtaskStatus, taskActivitySummary, taskCommentIdentity, loadScopedTaskComments, taskCommentsNeedRefresh, type TaskCommentIdentity } from '@/lib/task-detail-updates';
 import { useTaskDescription } from '@/lib/use-task-description';
@@ -1019,7 +1019,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     commentEditor?.view.dom.scrollIntoView({ block: 'nearest' });
   };
   // The list the app around this panel reads too, so it is asked for once.
-  const { data: members = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false });
+  const { data: members = NO_MEMBERS } = useSWR<Member[]>(membersKey(user ? sessionCacheScope : null), fetchScopedJson, { revalidateOnFocus: false, revalidateOnReconnect: false });
   /** Also the paused ones: their work keeps their face. Only the active ones are offered (`agentsToChoose`). */
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployee[]>([]);
   /** An agent is drawn as a square, also a paused or removed one: the row's own kind says it, else the lists do. */
@@ -1303,9 +1303,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     setActivity([]);
   }, [taskId]);
 
-  const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void) => {
-    const settle = (state: 'ready' | 'error') => setSections((current) => ({ ...current, [section]: state }));
-    setSections((current) => ({ ...current, [section]: 'loading' }));
+  // In the background a part that is shown stays as it is until the answer is there, also when it fails.
+  const readSection = useCallback(async (section: TaskSection, apply: (data: any) => void, background = false) => {
+    const settle = (state: 'loading' | 'ready' | 'error') => setSections((current) => (background && current[section] === 'ready' ? current : { ...current, [section]: state }));
+    settle('loading');
     try {
       const res = await api.get(`/api/tasks/${taskId}/${section}`);
       const data = res.ok ? await res.json() : null;
@@ -1343,7 +1344,8 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const socket = getSocket(token);
 
     const onUpdated = (payload: { id: string } & Record<string, unknown>) => {
-      if (payload.id !== taskId) return;
+      // The comments are read on their own.
+      if (payload.id !== taskId || taskOnlyCommented(payload)) return;
       // Refetch for canonical shape (includes joined fields like assignee_name, labels, subtasks)
       told.current = { at: Date.now(), read: readNow() };
     };
@@ -1411,7 +1413,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [loadTaskTags]);
 
   // Load attachments
-  const loadAttachments = useCallback(() => {
+  const readAttachments = useCallback((background: boolean) => {
     const read = { arrived: new Set<string>() };
     attachmentRead.current = read;
     return readSection('attachments', (rows: TaskAttachment[]) => {
@@ -1419,8 +1421,17 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
       const left = rows.filter((row) => !removedFiles.current.has(row.id));
       // A file that arrived while the list was read is not lost from it.
       setAttachments((current) => [...left, ...current.filter((file) => read.arrived.has(file.id) && !left.some((row) => row.id === file.id))]);
-    });
+    }, background);
   }, [readSection]);
+  // One read at a time, and one more for all that came meanwhile. After the task's first one the shown files stay.
+  const loadAttachments = useMemo(() => {
+    let first = true;
+    return createCoalescedRefresh(() => {
+      const background = !first;
+      first = false;
+      return readAttachments(background);
+    });
+  }, [readAttachments]);
 
   useEffect(() => {
     void loadAttachments();

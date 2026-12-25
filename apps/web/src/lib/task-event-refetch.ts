@@ -48,6 +48,11 @@ function changedOnly(payload: TaskEventPayload | null | undefined, fields: reado
   return Array.isArray(changed) && changed.length > 0 && changed.every((field) => fields.includes(field));
 }
 
+/** Only the comments changed. */
+export function taskOnlyCommented(payload: TaskEventPayload | null | undefined): boolean {
+  return changedOnly(payload, ['comments']);
+}
+
 /** Only the place on the board changed, or the comments, which no other screen shows. */
 export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boolean {
   return changedOnly(payload, ['sort_order', 'comments']);
@@ -56,7 +61,7 @@ export function taskOnlyMoved(payload: TaskEventPayload | null | undefined): boo
 /** Whether a task event may change what the list shows. Unknown shapes answer true. */
 export function taskEventConcernsList(payload: TaskEventPayload | null | undefined, scope: TaskListScope): boolean {
   // Only the open task shows comments.
-  if (changedOnly(payload, ['comments'])) return false;
+  if (taskOnlyCommented(payload)) return false;
   const ids = taskEventIds(payload);
   if (ids.some((id) => scope.shownIds.has(id))) return true;
   if (scope.dependsOnTaskFields) {
