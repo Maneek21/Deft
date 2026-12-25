@@ -6,7 +6,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../../db.js';
 import { projectNameSchema } from '../../../input-text.js';
 import { enqueueNativeMentionPublication } from '../../../native-mentions.js';
-import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews } from '@deft/db/schema';
+import { orgMembers, projects, taskActivity, taskComments, tasks, savedViews, users } from '@deft/db/schema';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { taskAliasColumns, visibleTaskSql } from '../../../task-visibility.js';
 import { projectAliasColumns, visibleListedProjectSql, visibleProjectSql } from '../../../project-visibility.js';
@@ -33,7 +33,9 @@ import { buildTaskAssignmentRevisionMetadataSql, withoutTaskAssignmentMetadata }
 import { getProjectResolvedConfig } from '../../../project-resolved-config.js';
 import { spawnNextRecurringTaskIfNeeded } from '../../../task-recurrence-service.js';
 import { allowedNextStatuses, isValidTransition } from '../../../task-status-machine.js';
-import { emailFor, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { emailFor, noticeSenderName, peopleViewer, personVisibleSql } from '../../../people-visibility.js';
+import { emitVisibleNotification } from '../../../notification-delivery.js';
+import { createNotificationIfAllowed } from '../../../notification-policy.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../../../project-lead.js';
 import { personalAccountRefusal } from '../../../agent-management.js';
 import { GUEST_PROJECT_EDIT_REFUSAL, projectLifecycleRefusal, projectLifecycleWriteCondition } from '../../../project-lifecycle.js';
@@ -342,6 +344,32 @@ async function dispatchAssignment(params: Parameters<typeof dispatchAgentEmploye
   return notice ? { agent_dispatch_notice: notice } : {};
 }
 
+/** What a task made by hand sends: it appears on open boards, and whoever it is for is told. The tasks stand either way. */
+async function announceNewTasks(created: CreatedTaskSummary[], prefix: string | null, ctx: HumanToolContext) {
+  try {
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    for (const task of created) emitOrgTaskEvent(ctx.org_id, 'task:created', { id: task.id, project_id: task.project_id });
+    const assigned = created.filter((task) => task.assignee_id && task.assignee_id !== ctx.user_id);
+    if (assigned.length === 0) return;
+    const [creator] = await db.select({ name: users.name }).from(users).where(eq(users.id, ctx.user_id)).limit(1);
+    for (const task of assigned) {
+      const key = `${prefix}-${task.number}`;
+      const notification = await createNotificationIfAllowed({
+        org_id: ctx.org_id,
+        user_id: task.assignee_id!,
+        type: 'task_assigned',
+        title: `${await noticeSenderName(ctx.org_id, { id: ctx.user_id, name: creator?.name }, task.assignee_id!)} assigned you ${key}`,
+        body: task.title,
+        link: `/tasks?task=${key}`,
+        metadata: { task_id: task.id },
+      }, { channel: 'tasks' });
+      if (notification) await emitVisibleNotification(notification);
+    }
+  } catch {
+    console.error('[human task_create] Failed to announce the new tasks:');
+  }
+}
+
 export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:tasks');
   if (scopeError) return scopeError;
@@ -402,6 +430,7 @@ export async function humanTaskCreate(args: HumanTaskCreateArgs, ctx: HumanToolC
       const msg = err instanceof Error ? err.message : String(err);
       return errorResult(msg);
     }
+    await announceNewTasks(bundle.allTasks, project.prefix, ctx);
     const forSender = async ({ assignment_revision_id, ...task }: CreatedTaskSummary) => {
       if (!task.assignee_id) return task;
       const notice = await dispatchAssignment({
@@ -803,6 +832,8 @@ export async function humanCommentOnTask(args: { task_id?: string; content?: str
       return inserted;
     });
     await db.insert(taskActivity).values({ org_id: ctx.org_id, task_id: taskId, user_id: ctx.user_id, action: 'commented' });
+    const { emitOrgTaskEvent } = await import('../../../../socket.js');
+    emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: taskId, project_id: task.project_id, changed_fields: ['comments'] });
     const mentionedAgentUserIds = await extractMentionedAgentUserIds({
       orgId: ctx.org_id,
       content,

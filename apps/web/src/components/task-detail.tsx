@@ -1,5 +1,6 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
+import { AgentCommentText } from '@/components/agent-comment-text';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
@@ -13,7 +14,7 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import type { TaskReference } from '@/lib/task-references';
 import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
-import { hasTaskDescription, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
+import { hasTaskDescription, isRichText, taskDescriptionHtml, taskDescriptionText } from '@deft/shared/rich-text';
 import { stripHtml } from '@/lib/strip-html';
 import { taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { api, isSameWebSession } from '@/lib/api';
@@ -917,6 +918,12 @@ function TaskWorkRecordHandoffSection({
   );
 }
 
+/** A person's comment reads as they typed it; an agent writes Markdown, as in chat. */
+function CommentText({ content, byAgent }: { content: string; byAgent: boolean }) {
+  const text = <div className="deft-editor text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(content)} /></div>;
+  return <div className="mt-0.5">{byAgent && !isRichText(content) ? <AgentCommentText content={content} asWritten={text} /> : text}</div>;
+}
+
 export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, onUpdated, onDuplicate, canAddTasks = true, onDelete, onTaskNavigate }: Props) {
   const { user, org, sessionCacheScope } = useAuth();
   const mentionsEnabled = useNativeMentionsCapability();
@@ -1418,18 +1425,6 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     void loadAttachments();
   }, [loadAttachments]);
 
-  // Someone removed a file from this task on another screen.
-  useEffect(() => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
-    if (!token) return;
-    const socket = getSocket(token);
-    const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
-      if (payload.id === taskId && payload.changed_fields?.includes('attachments') && !access.current.refused) void loadAttachments();
-    };
-    socket.on('task:updated', onUpdated);
-    return () => { socket.off('task:updated', onUpdated); };
-  }, [taskId, loadAttachments]);
-
   /** The file leaves the list only once the server has removed it. */
   const removeFile = async ({ taskId: from, file }: { taskId: string; file: TaskAttachment }) => {
     setFileToRemove(null);
@@ -1471,16 +1466,54 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   }, [loadReferences]);
 
   // Load comments
-  const loadComments = useCallback(async () => {
+  const commentRead = useRef(0);
+  const wentToComment = useRef<string | null>(null);
+  // In the background the shown comments stay as they are until the answer is there, also when it fails.
+  const loadComments = useCallback(async (background = false) => {
     if (!commentIdentity.sessionScope || commentIdentityRef.current !== commentIdentity) return;
-    setCommentState(previous => ({ identity: commentIdentity, rows: previous.identity === commentIdentity ? previous.rows : [], status: 'loading' }));
-    const outcome = await loadScopedTaskComments<Comment>(commentIdentity, () => commentIdentityRef.current,
+    const read = ++commentRead.current;
+    const change = (status: 'loading' | 'error') => setCommentState(previous => {
+      const rows = previous.identity === commentIdentity ? previous.rows : [];
+      return background && previous.identity === commentIdentity && previous.status === 'loaded' ? previous : { identity: commentIdentity, rows, status };
+    });
+    change('loading');
+    const outcome = await loadScopedTaskComments<Comment>(commentIdentity, () => read === commentRead.current ? commentIdentityRef.current : null,
       () => api.get(`/api/tasks/${commentIdentity.taskId}/comments`),
       rows => setCommentState({ identity: commentIdentity, rows, status: 'loaded' }));
-    if (outcome === 'error' && commentIdentityRef.current === commentIdentity) {
-      setCommentState(previous => ({ identity: commentIdentity, rows: previous.identity === commentIdentity ? previous.rows : [], status: 'error' }));
-    }
+    if (outcome === 'error') change('error');
   }, [commentIdentity]);
+  const refreshComments = useMemo(() => createCoalescedRefresh(async () => {
+    if (!access.current.refused) await loadComments(true);
+  }), [loadComments]);
+
+  // Someone else, or an agent, changed the comments or the files of this task. What changed while the connection was
+  // lost was told to nobody here, so both are read once when it is back.
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
+    if (!token) return;
+    const socket = getSocket(token);
+    let lost = !socket.connected;
+    const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
+      if (payload.id !== taskId || access.current.refused) return;
+      if (payload.changed_fields?.includes('attachments')) void loadAttachments();
+      if (payload.changed_fields?.includes('comments')) void refreshComments();
+    };
+    const onLost = () => { lost = true; };
+    const onBack = () => {
+      if (!lost || access.current.refused) return;
+      lost = false;
+      void loadAttachments();
+      void refreshComments();
+    };
+    socket.on('task:updated', onUpdated);
+    socket.on('disconnect', onLost);
+    socket.on('presence:init', onBack);
+    return () => {
+      socket.off('task:updated', onUpdated);
+      socket.off('disconnect', onLost);
+      socket.off('presence:init', onBack);
+    };
+  }, [taskId, loadAttachments, refreshComments]);
 
   const commentEntryRef = useRef<{ identity: TaskCommentIdentity; tab: TabKey } | null>(null);
   useEffect(() => {
@@ -1503,7 +1536,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   useEffect(() => {
     if (activeTab !== 'comments') return;
     const id = new URLSearchParams(window.location.search).get('comment');
-    if (id && comments.some(comment => comment.id === id)) {
+    if (!id) wentToComment.current = null;
+    // Once: a comment that arrives later does not take the person back there.
+    if (id && id !== wentToComment.current && comments.some(comment => comment.id === id)) {
+      wentToComment.current = id;
       document.getElementById('task-comment-' + id)?.scrollIntoView({ block: 'center' });
     }
   }, [activeTab, comments]);
@@ -1723,7 +1759,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     if (!problem) {
       // What was typed while it was on its way stays.
       commentEditor.view.dispatch(sent.remove(commentEditor.state.tr));
-      loadComments();
+      void loadComments();
     }
     setCommentProblem(problem);
     setSubmittingComment(false);
@@ -2813,7 +2849,7 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
                             })}
                           </span>
                         </div>
-                        <div className="deft-editor mt-0.5 text-[14px]"><NativeMentionContent mode="task-description" html={taskDescriptionHtml(c.content)} /></div>
+                        <CommentText content={c.content} byAgent={senderOf(c.user_id, c.user_kind).kind === 'agent'} />
                       </div>
                     </div>
                   ))}

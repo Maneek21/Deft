@@ -1562,6 +1562,7 @@ taskRoutes.post('/:id/comments', async (c) => {
       user_id: user.id,
       action: 'commented',
     });
+    emitOrgTaskEvent(user.org_id, 'task:updated', { id: taskId, project_id: task.project_id, changed_fields: ['comments'] });
 
     // Get user info for response
     const [userData] = await db.select({

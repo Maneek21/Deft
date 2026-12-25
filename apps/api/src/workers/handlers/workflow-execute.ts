@@ -27,7 +27,7 @@ import { workflowRuleSettings } from '@deft/db/task-rules';
 import { eq, and, or, sql } from 'drizzle-orm';
 import { isTaskCommentTooLong, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
-import { emitToUser } from '../../socket.js';
+import { emitOrgTaskEvent, emitToUser } from '../../socket.js';
 import { createNotificationIfAllowed } from '../../lib/notification-policy.js';
 import { pauseForSaver, queueWebSend, stillManagesRules, WEB_SEND_STEP } from '../../lib/task-rule-web-sends.js';
 import type { TaskRuleEvent } from '../../lib/task-rules.js';
@@ -340,6 +340,9 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
     return true;
   });
   if (!ran) return;
+  if (results.some((step) => step.kind === 'add_comment' && step.ok)) {
+    emitOrgTaskEvent(rule.org_id, 'task:updated', { id: task.id, changed_fields: ['comments'] });
+  }
   for (const notice of notices) emitToUser(notice.org_id, notice.user_id, 'notification:new', notice);
 
   console.log(`[workflow-execute] rule=${logId(rule.id)} task=${logId(task.id)} actions=${logNumber(results.length)} ok=<redacted>`

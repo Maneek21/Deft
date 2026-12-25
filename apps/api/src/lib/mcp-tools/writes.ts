@@ -991,6 +991,8 @@ export async function executeTaskUpdate(
         old_value: null,
         new_value: createdCommentId,
       });
+      const { emitOrgTaskEvent } = await import('../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: row.id, project_id: row.project_id, changed_fields: ['comments'] });
     }
 
     if (activityEntries.length > 0) {

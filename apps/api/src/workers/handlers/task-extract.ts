@@ -20,6 +20,7 @@ import type { TriggerInvocation } from './employee-trigger.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { queueDeftyCreateTaskCapture } from '../../lib/defty-capture.js';
 import { hasNoTaskDirective } from '../../lib/chat-observation.js';
+import { emitOrgTaskEvent } from '../../socket.js';
 
 const TASK_EXTRACT_TRIGGER_KIND = 'event:task-extract';
 const ENABLE_BACKGROUND_TASK_CAPTURE = process.env.DEFT_ENABLE_BACKGROUND_TASK_CAPTURE === '1';
@@ -442,6 +443,7 @@ export async function postAutoAcceptedExtractComment(params: {
       user_id: employee.user_id,
       content: body,
     });
+    emitOrgTaskEvent(orgId, 'task:updated', { id: taskId, changed_fields: ['comments'] });
   } catch (err) {
     console.error(`[task-extract] Failed to post auto-accept comment on task ${logId(params.taskId)}:`
     );
