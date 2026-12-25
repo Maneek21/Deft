@@ -3563,3 +3563,196 @@ test('a person\'s list that is not this reader\'s to open says so, and leads to 
   await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
   await page.getByText('Saddle stitch and trim').first().waitFor();
 });
+
+const messages = (page: any) => page.getByRole('region', { name: 'Messages' });
+const refuse = (page: any, refused: Record<string, unknown>) => page.evaluate((r: unknown) => { (window as any).__deftTestData.refused = r; }, refused);
+const kept = (page: any, id = 't4') => page.evaluate((one: string) => (window as any).__deftTestData.tasks.find((row: any) => row.id === one), id);
+const pick = async (page: any, field: string, value: string) => {
+  await panelOf(page).getByRole('group', { name: field, exact: true }).getByRole('button').click();
+  await page.getByRole('dialog', { name: field }).getByRole('button', { name: value, exact: true }).click();
+};
+const fieldOf = (page: any, field: string) => panelOf(page).getByRole('group', { name: field, exact: true });
+const titleBox = (page: any) => panelOf(page).getByRole('textbox', { name: 'Task title' });
+/** Opens the title for writing, with other words in it. */
+const retitle = async (page: any, words: string) => {
+  await heading(page, 'Saddle stitch and trim').click();
+  await titleBox(page).fill(words);
+};
+const TITLE_NOT_SAVED = /This title is not saved\./;
+
+test('a comment sent again after a lost answer carries the key of the first, and other words carry their own', async (t) => {
+  const { page } = await open(t, { at: AT_T4 });
+  // This server keeps every comment by its key, and the first answer to each never arrives.
+  await page.evaluate(() => {
+    const before = (window as any).__deftApiOverride;
+    (window as any).__comments = [];
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      const all = (window as any).__comments;
+      if (method !== 'POST' || bare !== '/api/tasks/t4/comments') return bare === '/api/tasks/t4/comments' ? { body: all.map(({ key, ...row }: any) => row) } : before(method, bare, full);
+      const key = (window as any).__deftLastPostKey;
+      const known = all.find((row: any) => key && row.key === key);
+      if (known) return { status: 201, body: known };
+      all.push({ key, id: `c${all.length}`, content: (window as any).__deftLastPost.content, user_id: 'u-priya', user_name: 'Priya Shah', user_avatar: null, created_at: '2026-12-01T09:00:00.000Z' });
+      return 'network-error';
+    };
+  });
+  const panel = panelOf(page);
+  await panel.getByRole('tab', { name: /^Comments/ }).click();
+  for (let round = 1; round <= 5; round += 1) {
+    await panel.getByRole('textbox', { name: 'Add a comment' }).click();
+    await page.keyboard.type(round === 5 ? 'Round 4' : `Round ${round}`); // the last two are the same words, written twice
+    await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+    await panel.getByText(NOT_SAVED).waitFor();
+    await panel.getByRole('button', { name: 'Retry' }).click();
+    await panel.getByText(NOT_SAVED).waitFor({ state: 'detached' });
+    await page.waitForFunction((count: number) => document.querySelectorAll('[id^="task-comment-"]').length === count, round);
+  }
+  const keys: string[] = await page.evaluate(() => (window as any).__comments.map((row: any) => row.key));
+  assert.equal(keys.length, 5, 'one comment for each one written');
+  assert.equal(new Set(keys).size, 5);
+});
+
+test('a choice that is refused or lost is named with its reason, the field shows what is saved, and Try again saves it', async (t) => {
+  const invalid = { status: 400, body: { error: 'Invalid status transition', code: 'INVALID_TRANSITION', current_status: 'backlog', requested_status: 'done', allowed_next_statuses: ['todo'] } };
+  for (const [refused, reason] of [
+    ['network-error', 'Check your connection and try again.'],
+    [{ status: 500, body: { error: 'Failed to update task', code: 'INTERNAL_ERROR' } }, 'The server could not do it. Try again.'],
+    [invalid, "A task in Backlog can't go straight to Done. It can go to To Do."],
+  ] as const) {
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': refused } });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await pick(page, 'Status', 'Done');
+    await messages(page).getByText(`Status “Done” was not saved. ${reason}`).waitFor();
+    await fieldOf(page, 'Status').getByText('To Do').waitFor();
+    await messages(page).getByRole('button', { name: 'Try again' }).click();
+    await messages(page).getByText(`“Try again” did not work. ${reason}`).waitFor();
+    await works(page);
+    await messages(page).getByRole('button', { name: 'Try again' }).click();
+    await fieldOf(page, 'Status').getByText('Done').waitFor();
+    assert.equal((await kept(page)).status, 'done');
+    assert.equal(await messages(page).getByText('was not saved').count(), 0);
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a later choice of the same field takes the place of the one that was not saved', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await pick(page, 'Repeats', 'Weekly');
+  await messages(page).getByText('Repeats “Weekly” was not saved.').waitFor();
+  await panelOf(page).getByRole('group', { name: 'Size', exact: true }).getByRole('button', { name: 'XL', exact: true }).click();
+  await messages(page).getByText('Size “XL” was not saved.').waitFor();
+  await works(page);
+  await panelOf(page).getByRole('group', { name: 'Size', exact: true }).getByRole('button', { name: 'S', exact: true }).click();
+  await messages(page).getByText('Size saved.').waitFor();
+  assert.equal(await messages(page).getByText('Size “XL”').count(), 0, 'nothing offers the older choice any more');
+  assert.equal(await messages(page).getByText('Repeats “Weekly” was not saved.').count(), 1);
+});
+
+test('a change the server holds already, because only its answer was lost, is no refusal', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+  await retitle(page, 'Saddle stitch by Friday');
+  await titleBox(page).press('Enter');
+  await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+  await page.evaluate(() => { (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').title = 'Saddle stitch by Friday'; });
+  await refuse(page, { 'PATCH /api/tasks/t4': { status: 400, body: { error: 'No fields to update', code: 'NO_CHANGE' } } });
+  await panelOf(page).getByRole('button', { name: 'Try again' }).click();
+  await heading(page, 'Saddle stitch by Friday').waitFor();
+  assert.equal(await panelOf(page).getByText(TITLE_NOT_SAVED).count(), 0);
+});
+
+test('a title that is refused or lost stays in the box with its reason, and Try again saves it', async (t) => {
+  const sentence = 'Only Mara can rename this task';
+  for (const [refused, reason] of [['network-error', 'Check your connection and try again.'], [{ status: 403, body: { error: sentence, code: 'FORBIDDEN' } }, `${sentence}.`]] as const) {
+    const { page, errors } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': refused } });
+    await retitle(page, 'Saddle stitch by Friday');
+    await titleBox(page).press('Enter');
+    await panelOf(page).getByRole('alert').getByText(`This title is not saved. ${reason}`).waitFor();
+    assert.equal(await titleBox(page).inputValue(), 'Saddle stitch by Friday');
+    // A read in the background leaves it alone.
+    await page.evaluate(() => (window as any).__deftDeliver('task:updated', { id: 't4' }));
+    await page.waitForTimeout(100);
+    assert.equal(await titleBox(page).inputValue(), 'Saddle stitch by Friday');
+    await works(page);
+    await panelOf(page).getByRole('button', { name: 'Try again' }).click();
+    await heading(page, 'Saddle stitch by Friday').waitFor();
+    assert.equal((await kept(page)).title, 'Saddle stitch by Friday');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('a title that is not saved when the task is closed or another one opened is kept in a message', async (t) => {
+  for (const leave of ['close', 'another']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+    await retitle(page, 'Saddle stitch by Friday');
+    if (leave === 'close') await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    else await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+    await messages(page).getByText('The title “Saddle stitch by Friday” was not saved. Check your connection and try again.').waitFor();
+    await works(page);
+    await messages(page).getByRole('button', { name: 'Try again' }).click();
+    await messages(page).getByText('was not saved').waitFor({ state: 'detached' });
+    assert.equal((await kept(page)).title, 'Saddle stitch by Friday');
+    if (leave === 'close') assert.equal(await panelOf(page).count(), 0, 'the closed task stays closed');
+    else assert.equal(await heading(page, 'Print run on Press 2').count(), 1, 'the other task stays open');
+  }
+});
+
+test('Escape in the title saves nothing, and takes back what was saved while it was typed', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await retitle(page, 'Something else');
+  await titleBox(page).press('Escape');
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await page.waitForTimeout(700);
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  assert.equal(await panelOf(page).count(), 1, 'the task stays open');
+
+  await retitle(page, 'Half a new');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.title === 'Half a new');
+  await titleBox(page).press('Escape');
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  assert.equal((await kept(page)).title, 'Saddle stitch and trim');
+
+  // Also while that save is still on its way.
+  await hold(page, 'PATCH /api/tasks/t4');
+  await retitle(page, 'Half another');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.title === 'Half another');
+  await titleBox(page).press('Escape');
+  await letGo(page);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  assert.equal((await kept(page)).title, 'Saddle stitch and trim');
+});
+
+test('Enter saves the title at once, and leaving the page sends what still waits', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await retitle(page, 'Saddle stitch by Friday');
+  const waited = Date.now();
+  await titleBox(page).press('Enter');
+  await heading(page, 'Saddle stitch by Friday').waitFor();
+  assert.ok(Date.now() - waited < 450, 'it does not wait for the pause in typing');
+  await heading(page, 'Saddle stitch by Friday').click();
+  await titleBox(page).fill('Saddle stitch by Monday');
+  const title = await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); return (window as any).__deftLastPatch.title; });
+  assert.equal(title, 'Saddle stitch by Monday');
+});
+
+test('Enter that takes over a word from an input method does not close the title', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await retitle(page, 'Saddle にほん');
+  for (const how of [{ isComposing: true }, { keyCode: 229 }]) {
+    await titleBox(page).evaluate((box: Element, init: object) => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init })), how);
+    assert.equal(await titleBox(page).count(), 1);
+    assert.equal(await titleBox(page).evaluate((box: Element) => box === document.activeElement), true);
+  }
+  await titleBox(page).press('Enter');
+  await heading(page, 'Saddle にほん').waitFor();
+});
+
+test('an open task that is part of a change of many shows the change', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true });
+  await fieldOf(page, 'Status').getByText('To Do').waitFor();
+  await page.evaluate(() => {
+    (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').status = 'in_progress';
+    (window as any).__deftDeliver('task:bulk_updated', { task_ids: ['t3', 't4'], project_id: 'p1', changed_fields: ['status'] });
+  });
+  await fieldOf(page, 'Status').getByText('In Progress').waitFor();
+});
