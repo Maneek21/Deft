@@ -3749,3 +3749,25 @@ test('the table of My Tasks sorts, changes a task and takes its density without 
   await page.waitForFunction(() => document.querySelectorAll('.task-table-row').length === 2);
   assert.deepEqual(errors, []);
 });
+
+test('typing over a date of the filter uses no date on the way, and a menu that closes keeps the finished one', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
+  const keys = await dateKeys(page);
+  const asked = () => page.evaluate(() => [...new Set((window as any).__deftApiCalls.map((c: any) => /date_from=([^&]*)/.exec(c.path)?.[1]).filter(Boolean))]);
+  await page.getByRole('button', { name: /^Due/ }).first().click();
+  const from = page.getByLabel('From', { exact: true });
+  await from.focus();
+  // With its first number typed, a day or a month is already a whole date.
+  await page.keyboard.type(keys('2027-11-15'), { delay: 120 });
+  assert.equal(await from.inputValue(), '2027-11-15');
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2027-11-15')));
+  assert.deepEqual(await asked(), ['2026-12-26', '2027-11-15']);
+  await page.getByLabel('To', { exact: true }).focus();
+  await from.focus();
+  await page.keyboard.type(keys('2028-10-12'), { delay: 20 });
+  await page.mouse.click(5, 5);
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2028-10-12')));
+  assert.deepEqual(await asked(), ['2026-12-26', '2027-11-15', '2028-10-12']);
+  assert.deepEqual(errors, []);
+});

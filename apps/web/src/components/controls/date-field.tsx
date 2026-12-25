@@ -1,16 +1,19 @@
 'use client';
 
-import { useRef, useState, type InputHTMLAttributes, type JSX } from 'react';
+import { useEffect, useRef, useState, type InputHTMLAttributes, type JSX } from 'react';
 import { beginsWithYear, LAST_DATE, typedDate, typedWith, yearFirstDate } from '@/lib/typed-date';
 
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'onFocus' | 'onBlur' | 'onKeyDown' | 'onPointerDown' | 'max'> & {
   value: string;
   onCommit: (value: string | null) => void;
-  /** Also gives every whole date on the way, for a list that follows the typing. */
+  /** Also gives a whole date once no key was pressed for a moment, for a list that follows the typing. */
   live?: boolean;
   /** The typing ended without a date: half of one, or a day that does not exist. The field shows what was there. */
   onUnfinished?: () => void;
 };
+
+/** How long after the last key a date counts as typed: the number of a day or a year can still go on before that. */
+const TYPED_MS = 700;
 
 /**
  * A date that is saved where it stands. One chosen in the calendar is given at once; one that is typed is given when the
@@ -23,7 +26,26 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
   // Typed year first: the field is a text field until the typing ends.
   const [asText, setAsText] = useState(false);
   const read = (field: HTMLInputElement) => asText && field.value.trim() ? yearFirstDate(field.value) : typedDate(field);
+  /** With `live`: the whole date that waits for the next key, and what gives it. */
+  const waiting = useRef<{ timer: number; give: () => void } | null>(null);
+  const stopWaiting = () => {
+    if (waiting.current) window.clearTimeout(waiting.current.timer);
+    waiting.current = null;
+  };
+  const giveSoon = (date: string | null) => {
+    stopWaiting();
+    if (!date || date === value) return;
+    const give = () => { waiting.current = null; onCommit(date); };
+    waiting.current = { timer: window.setTimeout(give, TYPED_MS), give };
+  };
+  // The menu around the field can close before the field is left.
+  useEffect(() => () => {
+    const last = waiting.current;
+    stopWaiting();
+    last?.give();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const end = (field: HTMLInputElement, date: string | null) => {
+    stopWaiting();
     typing.current = false;
     typed.current = null;
     setDraft(null);
@@ -64,13 +86,12 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
         const field = event.currentTarget;
         if (asText) {
           setDraft(field.value);
-          const date = live && field.value.trim().length === 10 ? yearFirstDate(field.value) : null;
-          if (date) onCommit(date);
+          if (live) giveSoon(field.value.trim().length === 10 ? yearFirstDate(field.value) : null);
           return;
         }
         if (!typing.current) { end(field, typedDate(field)); return; }
         setDraft(field.value);
-        if (live && field.value >= '1000') onCommit(field.value);
+        if (live) giveSoon(field.value >= '1000' ? field.value : null);
       }}
       onBlur={(event) => finish(event.currentTarget)}
     />
