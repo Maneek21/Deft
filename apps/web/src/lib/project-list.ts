@@ -91,10 +91,10 @@ export function marksOf(rows: readonly ListedProject[]): HealthMark[] {
   return rows.flatMap(({ id, newest_update: update }) => (update ? [{ project_id: id, health: update.health, created_at: update.created_at, edited_at: update.edited_at }] : []));
 }
 
-/** The stored list, read when nobody has just done so. */
+/** The stored list, read when nobody has just done so. After a lost connection the app's frame asks for it (announceProjectsAgain). */
 export function useProjectList(scope: SessionScope): { projects: ListedProject[] | undefined; failed: boolean; olderServer: boolean } {
   const key = listKey(scope);
-  const { data, error } = useSWR<ListedProject[]>(key, (asked: string) => readRows(asked, true), { revalidateOnFocus: false });
+  const { data, error } = useSWR<ListedProject[]>(key, (asked: string) => readRows(asked, true), { revalidateOnFocus: false, revalidateOnReconnect: false });
   const olderServer = Boolean(data?.length) && data!.every((project) => project.can_post_update === undefined);
   useEffect(() => {
     showing += 1;

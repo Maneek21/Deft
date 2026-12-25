@@ -9,6 +9,8 @@ import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
 import { ChatContext, type OrgMember } from '@/lib/chat-context';
+import { onConnectionReturn } from '@/lib/connection-return';
+import { announceProjectsAgain } from '@/lib/project-changes';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { Sidebar } from '@/components/sidebar';
 import { CommandPalette } from '@/components/command-palette';
@@ -309,7 +311,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }), [user, notificationLevels, liveUnread]);
 
   useEffect(() => {
-    loadSpaces();
+    // Without a connection: read again once it is back.
+    void loadSpaces().catch(() => undefined);
   }, [loadSpaces]);
 
   const markSpaceRead = useCallback(
@@ -510,6 +513,19 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       reader.dispose();
     };
   }, [user?.id, markSpaceRead]);
+
+  // The connection is back after a loss. The rooms are read again by liveUnread; the members here unless a read since
+  // then has them, and the projects by whoever shows them.
+  const membersReadAt = useRef(0);
+  useEffect(() => { if (members && !membersError && !loadingMembers) membersReadAt.current = Date.now(); }, [members, membersError, loadingMembers]);
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    return onConnectionReturn(getSocket(token), (lostAt) => {
+      if (membersReadAt.current < lostAt) void refreshOrgMembers().catch(() => undefined);
+      announceProjectsAgain();
+    });
+  }, [user?.id, refreshOrgMembers]);
 
   // Their channel sections, changed on another page or device.
   useEffect(() => {

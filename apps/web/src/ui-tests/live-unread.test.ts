@@ -124,6 +124,7 @@ function tracker(known = ['a']) {
   const counts = { unread: new Map<string, number>(), mentions: new Map<string, number>() };
   const live = createLiveUnread({
     knows: (id) => known.includes(id),
+    shown: (id) => counts.unread.get(id) ?? 0,
     bump: () => {},
     setUnread: (next) => { counts.unread = typeof next === 'function' ? next(counts.unread) : next; },
     setMentions: (next) => { counts.mentions = typeof next === 'function' ? next(counts.mentions) : next; },

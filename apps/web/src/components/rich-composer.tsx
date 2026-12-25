@@ -340,12 +340,13 @@ export function RichComposer({
   const personTaggedRef = useRef<(id: string) => void>(() => {});
   const mentionSpaceRef = useRef(spaceId);
   mentionSpaceRef.current = spaceId;
+  const placeholderRef = useRef(placeholder);
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
       ...createBaseExtensions({
         surface: 'chat',
-        placeholder: placeholder ?? 'Message #channel… Type / for commands.',
+        placeholder: () => placeholderRef.current,
         disable: ['link', 'codeBlock', 'heading'],
         onChatCommand: (name, args) => forwardMenuCommand(onSlashCommandRef.current, slashOnlyRef.current, name, args, (message) => sendErrorRef.current(message)),
         onMenuStateChange: (open) => { slashMenuOpenRef.current = open; },
@@ -478,6 +479,12 @@ export function RichComposer({
       // (Slash command discovery is handled by the unified BlockSlashMenu now.)
     },
   });
+  // Another name for the room: an empty box says it at once.
+  useEffect(() => {
+    if (placeholderRef.current === placeholder) return;
+    placeholderRef.current = placeholder;
+    if (editor) editor.view.dispatch(editor.state.tr);
+  }, [placeholder, editor]);
   const mentionReachState = useMentionReach(editor, mentionReach);
   personTaggedRef.current = mentionReachState.tagged;
 

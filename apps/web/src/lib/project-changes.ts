@@ -7,6 +7,11 @@ export function announceProjectChange(change: ProjectChange): void {
   for (const listener of [...listeners]) listener(change);
 }
 
+/** Any of them may have changed, or could not be read, while the connection was lost: whoever shows the list reads it again. */
+export function announceProjectsAgain(): void {
+  announceProjectChange({ id: '', action: 'updated' });
+}
+
 /** Subscribes; returns the unsubscribe. */
 export function onProjectChange(listener: (change: ProjectChange) => void): () => void {
   listeners.add(listener);

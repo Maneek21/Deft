@@ -7,7 +7,7 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, emitToRoomReaders, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, emitToRoomReaders, emitToUser, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
@@ -644,6 +644,8 @@ spaceRoutes.patch('/:id', async (c) => {
       .where(eq(spaces.id, spaceId))
       .returning();
 
+    // Whoever can open the room reads its new name; the event holds the id only.
+    emitToRoomReaders(user.org_id, spaceId, 'space:updated', { id: spaceId });
     return c.json(updated);
   } catch (err) {
     console.error('Failed to update space:');
@@ -855,6 +857,7 @@ spaceRoutes.post('/:id/read', async (c) => {
       }
       // A mention read here is seen in the Inbox too (168 M1), and the room's entry closes; never fails the read.
       await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
+      emitToUser(user.org_id, user.id, 'space:read', { space_id: spaceId });
       return c.json({ success: true });
     }
 
@@ -881,6 +884,8 @@ spaceRoutes.post('/:id/read', async (c) => {
       .returning({ id: spaceMembers.id });
     if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
+    // Their other windows and devices count again.
+    emitToUser(user.org_id, user.id, 'space:read', { space_id: spaceId });
 
     return c.json({ success: true });
   } catch (err) {

@@ -1,6 +1,7 @@
 'use client';
 import { NativeMentionContent } from '@/components/native-mention-content';
 import { AgentCommentText } from '@/components/agent-comment-text';
+import { onConnectionReturn } from '@/lib/connection-return';
 import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 import { agentAccessNotice, askForAccess, personFieldOption } from '@/lib/agent-access';
@@ -1492,26 +1493,20 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
     const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
     if (!token) return;
     const socket = getSocket(token);
-    let lost = !socket.connected;
     const onUpdated = (payload: { id: string; changed_fields?: string[] }) => {
       if (payload.id !== taskId || access.current.refused) return;
       if (payload.changed_fields?.includes('attachments')) void loadAttachments();
       if (payload.changed_fields?.includes('comments')) void refreshComments();
     };
-    const onLost = () => { lost = true; };
-    const onBack = () => {
-      if (!lost || access.current.refused) return;
-      lost = false;
+    socket.on('task:updated', onUpdated);
+    const stop = onConnectionReturn(socket, () => {
+      if (access.current.refused) return;
       void loadAttachments();
       void refreshComments();
-    };
-    socket.on('task:updated', onUpdated);
-    socket.on('disconnect', onLost);
-    socket.on('presence:init', onBack);
+    });
     return () => {
       socket.off('task:updated', onUpdated);
-      socket.off('disconnect', onLost);
-      socket.off('presence:init', onBack);
+      stop();
     };
   }, [taskId, loadAttachments, refreshComments]);
 
