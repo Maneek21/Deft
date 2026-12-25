@@ -2459,7 +2459,7 @@ taskRoutes.patch('/:id', async (c) => {
     let committedAssignmentRevisionId: string | null = null;
     // Telling others about the new status is a job written with the change. It
     // is held while the request still does what comes first: closing Inbox
-    // items, making the next recurring task, handing the task to its agent.
+    // items, handing the task to its agent.
     const statusActivityId = crypto.randomUUID();
     const statusNoticeId = crypto.randomUUID();
     let heldEffectsJobId: string | null = null;
@@ -2495,7 +2495,8 @@ taskRoutes.patch('/:id', async (c) => {
         const [lockedTask] = await tx.select()
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)))
-          .for('update');
+          // The next repeating task waits for its project below, and whoever holds that may be adding a subtask here.
+          .for(existingTask.recurrence && ['done', 'cancelled'].includes(updateData.status) ? 'no key update' : 'update');
         if (!lockedTask || lockedTask.is_deleted) {
           taskDeleted = true;
           return null;
@@ -2566,6 +2567,8 @@ taskRoutes.patch('/:id', async (c) => {
           }
         }
         await writeActivity(tx);
+        // Finishing a repeating task and making the next one: both, or neither.
+        await spawnNextRecurringTaskIfNeeded({ task: updated, nextStatus: updateData.status, actorUserId: user.id }, tx);
         const ruleChanges: TaskRuleChange[] = [];
         if (typeof updateData.status === 'string') ruleChanges.push({ taskId, start: 'task.status_changed', status: updateData.status });
         if (assigneeActuallyChanged && updated.assignee_id) ruleChanges.push({ taskId, start: 'task.assigned' });
@@ -2684,15 +2687,6 @@ taskRoutes.patch('/:id', async (c) => {
       } catch (err) {
         console.error('Description mention dispatch error:');
       }
-    }
-
-    // After the task update is committed, check for recurring task
-    if (updatedTask) {
-      await spawnNextRecurringTaskIfNeeded({
-        task: updatedTask,
-        nextStatus: updateData.status,
-        actorUserId: user.id,
-      });
     }
 
     // Notify assignee (if changed)

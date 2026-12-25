@@ -253,7 +253,9 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       ))
       .orderBy(tasks.id);
     const lockedRows = typeof (lockQuery as { for?: unknown }).for === 'function'
-      ? await (lockQuery as { for: (mode: 'update') => Promise<LockedBulkTaskRow[]> }).for('update')
+      // The next repeating tasks wait for their project below, and whoever holds that may be adding a subtask here.
+      ? await (lockQuery as { for: (mode: 'update' | 'no key update') => Promise<LockedBulkTaskRow[]> })
+        .for(isRecurrenceTerminalStatus(updates.status) && targetTasks.some((task) => task.recurrence) ? 'no key update' : 'update')
       : await lockQuery;
     liveById = new Map(lockedRows.map((row) => [row.id, row]));
 
@@ -414,6 +416,22 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
         row.action === 'status_changed' ? [{ taskId: row.task_id, start: 'task.status_changed', status: updates.status }]
           : row.action === 'assigned' && row.new_value ? [{ taskId: row.task_id, start: 'task.assigned' }] : []),
     });
+    // Finishing repeating tasks and making the next ones: all, or none. Project by project, so that two of these never
+    // wait for each other.
+    if (isRecurrenceTerminalStatus(updates.status)) {
+      for (const task of [...targetTasks].sort((a, b) => (a.project_id < b.project_id ? -1 : a.project_id > b.project_id ? 1 : 0))) {
+        if (!committedUpdatedIds.has(task.id)) continue;
+        const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
+        if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
+          await spawnNextRecurringTaskIfNeeded({
+            task,
+            nextStatus: updates.status,
+            actorUserId: actor.userId,
+            finishedBy: by,
+          }, tx);
+        }
+      }
+    }
   });
 
   if (!finalUpdatedIds.length) {
@@ -433,21 +451,6 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
       });
       const notice = await taskDispatchNotice(dispatch, { orgId: actor.orgId, assignedBy: actor.userId, assigneeUserId: nextAssigneeId });
       if (notice) agentDispatchNotices.push({ task_id: task.id, ...notice });
-    }
-  }
-
-  if (isRecurrenceTerminalStatus(updates.status)) {
-    for (const task of targetTasks) {
-      if (!committedUpdatedIds.has(task.id)) continue;
-      const liveStatusBeforeUpdate = liveById.get(task.id)?.status ?? task.status;
-      if (task.recurrence && liveStatusBeforeUpdate !== updates.status) {
-        await spawnNextRecurringTaskIfNeeded({
-          task,
-          nextStatus: updates.status,
-          actorUserId: actor.userId,
-          finishedBy: by,
-        });
-      }
     }
   }
 
