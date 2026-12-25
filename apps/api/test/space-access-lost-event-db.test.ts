@@ -12,7 +12,7 @@
  *   - a member made a guest hears it for the general room, which they leave,
  *     before their connections are closed for the new role;
  *   - archiving keeps announcing `space:deleted` `{ id }` (the client treats it
- *     the same way).
+ *     the same way), to the people who could open the room and nobody else.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/space-access-lost-event-db.test.ts
@@ -25,7 +25,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
-import { setupSocket } from '../src/socket.js';
+import { getIO, setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
@@ -223,12 +223,30 @@ test('W2-LIFE-003: archiving announces space:deleted with the id only', async (t
   const realtime = await harness();
   try {
     const member = await realtime.open(U.member);
+    const outside = [await realtime.open(U.guest), await realtime.open(U.leaver), await realtime.open(U.guest, OTHER_ORG)];
     const archived = await call(U.creator, 'DELETE', `/api/spaces/${S.doomed}`);
     assert.equal(archived.status, 200, archived.text);
     await waitFor(() => named(member.events, 'space:deleted').length > 0, 'member space:deleted');
+    // One that everyone gets, sent after it: what was on its way before it is there by then.
+    getIO()!.to([`org:${ORG}`, `org:${OTHER_ORG}`]).emit('workspace:updated', { id: 'last' });
+    for (const one of outside) {
+      await waitFor(() => named(one.events, 'workspace:updated').length > 0, 'the last event');
+      assert.deepEqual(named(one.events, 'space:deleted'), [], 'who was not in the room does not hear of it');
+    }
     assert.deepEqual(named(member.events, 'space:deleted'), [{ id: S.doomed }]);
     assert.doesNotMatch(JSON.stringify(spaceEvents(member.events)), new RegExp(CANARY));
   } finally {
     await realtime.close();
   }
+});
+
+test('two people who add the same person at one moment: one adds them, the other hears that they are there', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const add = (actor: string) => call(actor, 'POST', `/api/spaces/${S.other}/members`, { user_id: U.owner });
+  for (let round = 0; round < 5; round += 1) {
+    await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, U.owner]);
+    const answers = await Promise.all([add(U.creator), add(U.member), add(U.creator)]);
+    assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409], answers.map((answer) => answer.text).join());
+  }
+  await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, U.owner]);
 });

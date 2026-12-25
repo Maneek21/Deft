@@ -7,7 +7,7 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, emitToRoomReaders, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
@@ -240,12 +240,9 @@ spaceRoutes.post('/', async (c) => {
       return space;
     });
 
-    // The org room receives the new space's id only; clients read names,
+    // Who can open the new space receives its id only; clients read names,
     // types and members through the membership-checked GET /api/spaces.
-    const io = getIO();
-    if (io) {
-      io.to(`org:${user.org_id}`).emit('space:created', { id: space!.id });
-    }
+    emitToRoomReaders(user.org_id, space!.id, 'space:created', { id: space!.id });
 
     return c.json(space, 201);
   } catch (err) {
@@ -759,12 +756,15 @@ spaceRoutes.post('/:id/members', async (c) => {
       for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
       const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
-        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true))).limit(1);
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true),
+          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), orgMembers.user_id))).limit(1);
       if (!target) return undefined;
-      const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).returning();
+      const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).onConflictDoNothing().returning();
+      if (!added) return 'there' as const;
       if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
-      return added!;
+      return added;
     });
+    if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
     if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
@@ -1041,10 +1041,7 @@ spaceRoutes.delete('/:id', async (c) => {
     });
 
     // Notify connected clients
-    try {
-      const io = getIO();
-      if (io) io.to(`org:${user.org_id}`).emit('space:deleted', { id: spaceId });
-    } catch {}
+    emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
 
     return c.json({ success: true });
   } catch (err) {
