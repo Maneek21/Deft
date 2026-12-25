@@ -5,6 +5,8 @@
  * - deleting takes everything inside along, at every depth, and the trash shows one row for it; restoring brings back
  *   exactly what went with it, in its place, and nothing that was deleted before or restored on its own;
  * - a chat's folder in it is unlinked, and the people of the chat lose what is inside, as with any deleted folder.
+ * - the numbers are of what the person can see, and a folder with very many files is deleted and brought back in as
+ *   many queries as a small one.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/doc-folder-trash-http-db.test.ts
@@ -12,6 +14,7 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
+import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { localFileStore } from '../src/lib/file-store.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
@@ -190,4 +193,104 @@ test('a chat loses its folder and what is inside, and does not get it back by a 
   await call(member, 'POST', `/api/doc-folders/${p.top}/restore`, undefined, 200);
   await call(member, 'GET', `/api/documents/${p.deep}`, undefined, 200);
   await call(fx.people.member2, 'GET', `/api/documents/${p.deep}`, undefined, 404);
+});
+
+test('while spreadsheets are switched off they are not counted, and still go and come back with their folder', options, async () => {
+  const p = await plans();
+  for (const place of [{ folder_id: p.top }, { folder_id: p.inner }]) await call(member, 'POST', '/api/documents', { drive_id: p.drive, title: 'Budget', kind: 'spreadsheet', ...place }, 201);
+  const before = await tree(p.drive);
+  const was = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'false';
+  try {
+    const seen = { folders: 1, documents: 3, files: 2 };
+    assert.deepEqual((await call(member, 'GET', `/api/doc-folders/${p.top}/contents`, undefined, 200)).contents, seen);
+    assert.deepEqual((await call(member, 'POST', `/api/doc-folders/${p.top}/trash`, undefined, 200)).contents, seen);
+    assert.deepEqual((await trash(p.drive)).folders.map((f: any) => f.contents), [seen]);
+    const { rows } = await fx.client.query('SELECT count(*)::int AS n FROM documents WHERE drive_id = $1 AND is_deleted', [p.drive]);
+    assert.equal(rows[0].n, 5);
+    await call(member, 'POST', `/api/doc-folders/${p.top}/restore`, undefined, 200);
+  } finally {
+    if (was === undefined) delete process.env.DEFT_SHEETS_ENABLED; else process.env.DEFT_SHEETS_ENABLED = was;
+  }
+  assert.deepEqual(await tree(p.drive), before);
+});
+
+test('what is in a folder is read at one moment', options, async (t) => {
+  const p = await plans();
+  const query = pg.Client.prototype.query;
+  let linked = false;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const run = () => (query as any).apply(this, args);
+    if (linked || !/inside_folder/.test(args[0]?.text ?? '')) return run();
+    linked = true;
+    // Someone links a folder to a chat between the first and the last thing that is read.
+    return fx.linkFolder(p.inner, fx.spaces.other, 'view').then(run);
+  });
+  assert.deepEqual((await call(member, 'GET', `/api/doc-folders/${p.top}/contents`, undefined, 200)).chat_folders, { inside: 0, in_drive: false });
+  assert.equal(linked, true);
+});
+
+test('a folder with 8,000 files is deleted and brought back whole, in as many queries as one with 3', options, async (t) => {
+  let texts: string[] = [];
+  let mostValues = 0;
+  const query = pg.Client.prototype.query;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+    if (this !== fx.client && !/^SET jit/.test(text)) {
+      texts.push(text);
+      const values = Array.isArray(args[1]) ? args[1] : args[0]?.values ?? [];
+      mostValues = Math.max(mostValues, values.length);
+    }
+    return (query as any).apply(this, args);
+  });
+  const isAudit = (text: string) => /^insert into "audit_log"/i.test(text);
+  const measured = async (count: number) => {
+    const drive = await fx.insertDrive({ kind: 'private' });
+    await fx.addDriveMember(drive, { user: member }, 'edit');
+    const folder = await fx.insertFolder({ driveId: drive });
+    const small = await fx.insertFolder({ driveId: drive });
+    await fx.client.query(`WITH made AS (SELECT gen_random_uuid()::text AS id, gen_random_uuid()::text AS file_id, n FROM generate_series(1, $4::int) n),
+      bytes AS (INSERT INTO files (id, org_id, filename, storage_key, mime_type, size_bytes, uploaded_by)
+        SELECT file_id, $1, 'f' || n, 'none/' || file_id, 'text/plain', 1, $5 FROM made),
+      placed AS (INSERT INTO drive_files (id, org_id, drive_id, folder_id, name, current_file_id, created_by) SELECT id, $1, $2, $3, 'f' || n || '.txt', file_id, $5 FROM made)
+      INSERT INTO drive_file_versions (id, org_id, drive_file_id, file_id, version_number, created_by) SELECT gen_random_uuid()::text, $1, id, file_id, 1, $5 FROM made`,
+    [fx.orgId, drive, folder, count, member]);
+    const counts: Record<string, number> = {};
+    const step = async (name: string, method: string, path: string) => {
+      texts = [];
+      const answer = await call(member, method, path, undefined, 200);
+      const audits = texts.filter(isAudit).length;
+      if (method === 'POST') assert.equal(audits, Math.ceil(count / 500), name);
+      counts[name] = texts.length - audits;
+      return answer;
+    };
+    const before = await tree(drive);
+    assert.equal(Object.keys(before.files).length, count);
+    assert.equal((await step('contents', 'GET', `/api/doc-folders/${folder}/contents`)).contents.files, count);
+    assert.equal((await step('delete', 'POST', `/api/doc-folders/${folder}/trash`)).contents.files, count);
+    assert.deepEqual((await tree(drive)).files, {});
+    // The trash asks as often for two folders as for one.
+    assert.deepEqual((await step('trash', 'GET', `/api/drives/${drive}/trash`)).folders.map((f: any) => f.contents), [{ folders: 0, documents: 0, files: count }]);
+    await call(member, 'POST', `/api/doc-folders/${small}/trash`, undefined, 200);
+    const once = counts.trash;
+    assert.deepEqual((await step('trash', 'GET', `/api/drives/${drive}/trash`)).folders.map((f: any) => f.contents.files), [0, count]);
+    assert.equal(counts.trash, once);
+    await call(member, 'POST', `/api/doc-folders/${small}/restore`, undefined, 200);
+
+    assert.equal((await step('restore', 'POST', `/api/doc-folders/${folder}/restore`)).links_work_again, false);
+    assert.deepEqual(await tree(drive), before);
+    const { rows } = await fx.client.query(`SELECT action, count(DISTINCT entity_id)::int AS n FROM audit_log
+      WHERE metadata->>'with_folder' = $1 GROUP BY action ORDER BY action`, [folder]);
+    assert.deepEqual(rows, [{ action: 'drive_file.restore', n: count }, { action: 'drive_file.trash', n: count }]);
+
+    // One working link among all of them is found.
+    await fx.client.query(`INSERT INTO drive_file_links (id, org_id, drive_file_id, file_id, token_hash, created_by, expires_at)
+      SELECT gen_random_uuid()::text, org_id, id, current_file_id, repeat(md5(id), 2), $2, now() + interval '7 days' FROM drive_files WHERE folder_id = $1 ORDER BY id DESC LIMIT 1`, [folder, member]);
+    await call(member, 'POST', `/api/doc-folders/${folder}/trash`, undefined, 200);
+    assert.equal((await step('restore with a link', 'POST', `/api/doc-folders/${folder}/restore`)).links_work_again, true);
+    return counts;
+  };
+  const few = await measured(3);
+  assert.deepEqual(await measured(8_000), few);
+  assert.ok(mostValues <= 500 * 12, `${mostValues} values in one query`);
 });

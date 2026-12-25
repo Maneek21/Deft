@@ -75,7 +75,7 @@
 // The breadcrumb shows each run of ancestors they can't see as one "Shared
 // with you". A delete answers with only the ids the caller could view.
 import { and, asc, desc, eq, gte, inArray, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm';
-import { alias, type PgInsertValue } from 'drizzle-orm/pg-core';
+import { alias, type AnyPgColumn, type PgInsertValue, type PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import {
   docFavorites, docFolderLinks, docFolders, documentAttachments, documentShares, documents, documentSpreadsheets, drives,
@@ -930,10 +930,35 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
   await emitDocumentUpdated(orgId, outcome.movedIds);
 }
 
-/** What is in a folder, at every depth: folders, documents (sub-pages too) and files (none while files in drives are off). */
+/**
+ * What a person can see in a folder, at every depth: folders, documents (sub-pages too; no spreadsheets while those are
+ * off) and files (none while files in drives are off). What is not counted is still deleted and restored with it.
+ */
 export type FolderContents = { folders: number; documents: number; files: number };
 
-const countIf = (count: number) => (driveFilesEnabled() ? count : 0);
+/** Something in a folder: 'folder', 'file', or the kind of a document. */
+type InFolder = { kind: string; id: string };
+
+const inFolderAs = (kind: string) => (kind === 'folder' ? 'folders' : kind === 'file' ? 'files' : 'documents');
+
+/** `counts`: how many of each kind there are, the folder itself among the folders. */
+function shownContents(counts: ReadonlyMap<string, number>): FolderContents {
+  const contents: FolderContents = { folders: -1, documents: 0, files: 0 };
+  for (const [kind, count] of counts) {
+    if ((kind === 'spreadsheet' && !sheetsEnabled()) || (kind === 'file' && !driveFilesEnabled())) continue;
+    contents[inFolderAs(kind)] += count;
+  }
+  return contents;
+}
+
+/** The ids of `rows` by what they are, in a fixed order. */
+function idsInFolder(rows: readonly InFolder[]) {
+  const ids = (as: keyof FolderContents) => rows.filter((row) => inFolderAs(row.kind) === as).map((row) => row.id).sort();
+  return { folderIds: ids('folders'), documentIds: ids('documents'), fileIds: ids('files') };
+}
+
+/** `column` is one of `ids`, as one typed array: a bind for each id would pass PostgreSQL's limit in a large folder. */
+const isOneOf = (column: AnyPgColumn, ids: readonly string[]): SQL => sql`${column} = ANY(${sql.param([...ids])}::text[])`;
 
 /**
  * The live folders from `folderId` down (itself first), and the live
@@ -941,35 +966,35 @@ const countIf = (count: number) => (driveFilesEnabled() ? count : 0);
  * lock.
  */
 async function insideFolder(reader: Pick<typeof db, 'execute'>, orgId: string, driveId: string, folderId: string) {
-  const result = await reader.execute(sql`WITH RECURSIVE inside_folder AS (
+  const { rows } = await reader.execute<InFolder>(sql`WITH RECURSIVE inside_folder AS (
       SELECT ${folderId}::text AS id
       UNION
       SELECT inside_child.id FROM doc_folders inside_child JOIN inside_folder ON inside_child.parent_folder_id = inside_folder.id
         WHERE inside_child.org_id = ${orgId} AND inside_child.drive_id = ${driveId} AND inside_child.is_deleted = false
     ), inside_doc AS (
-      SELECT inside_top.id FROM documents inside_top JOIN inside_folder ON inside_top.folder_id = inside_folder.id
+      SELECT inside_top.id, inside_top.kind FROM documents inside_top JOIN inside_folder ON inside_top.folder_id = inside_folder.id
         WHERE inside_top.org_id = ${orgId} AND inside_top.drive_id = ${driveId} AND inside_top.is_deleted = false
       UNION
-      SELECT inside_page.id FROM documents inside_page JOIN inside_doc ON inside_page.parent_document_id = inside_doc.id
+      SELECT inside_page.id, inside_page.kind FROM documents inside_page JOIN inside_doc ON inside_page.parent_document_id = inside_doc.id
         WHERE inside_page.org_id = ${orgId} AND inside_page.drive_id = ${driveId} AND inside_page.is_deleted = false
     )
     SELECT 'folder' AS kind, id FROM inside_folder
-    UNION ALL SELECT 'document', id FROM inside_doc
+    UNION ALL SELECT kind::text, id FROM inside_doc
     UNION ALL SELECT 'file', inside_file.id FROM drive_files inside_file JOIN inside_folder ON inside_file.folder_id = inside_folder.id
       WHERE inside_file.org_id = ${orgId} AND inside_file.drive_id = ${driveId} AND inside_file.is_deleted = false`);
-  const ids = (kind: string) => (result.rows as Array<{ kind: string; id: string }>).filter((row) => row.kind === kind).map((row) => row.id).sort();
-  const inside = { folderIds: ids('folder'), documentIds: ids('document'), fileIds: ids('file') };
-  const contents: FolderContents = {
-    folders: inside.folderIds.length - 1, documents: inside.documentIds.length, files: countIf(inside.fileIds.length),
-  };
-  return { ...inside, contents };
+  const counts = new Map<string, number>();
+  for (const { kind } of rows) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return { ...idsInFolder(rows), contents: shownContents(counts) };
 }
+
+/** One read-only, repeatable-read snapshot, as routes/drives.ts reads. */
+const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
 
 /**
  * What a person is told before they delete or move a folder (edit on its
  * drive): what is inside, how many chats have it or a folder in it as
  * theirs, and whether any chat has a folder in the drive, so that a move can
- * change who opens what is inside.
+ * change who opens what is inside. All of it is read in one snapshot.
  */
 export async function folderContents(input: { orgId: string; userId: string; folderId: string }): Promise<{
   contents: FolderContents; chat_folders: { inside: number; in_drive: boolean };
@@ -988,7 +1013,7 @@ export async function folderContents(input: { orgId: string; userId: string; fol
       contents: inside.contents,
       chat_folders: { inside: links.filter((link) => inside.folderIds.includes(link.folder_id)).length, in_drive: links.length > 0 },
     };
-  });
+  }, READ_SNAPSHOT);
 }
 
 /**
@@ -1011,14 +1036,14 @@ export async function trashFolder(input: { orgId: string; userId: string; folder
           AND (folder_id = ${inFolders} OR parent_document_id = ANY(${sql.param(documentIds)}::text[]))
       ) earlier) + interval '1 microsecond')::text AS at`);
     const at = sql`${stamp!.at}::timestamp`;
-    await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), inArray(docFolderLinks.folder_id, folderIds)));
+    await tx.delete(docFolderLinks).where(and(eq(docFolderLinks.org_id, orgId), isOneOf(docFolderLinks.folder_id, folderIds)));
     await tx.update(docFolders).set({ is_deleted: true, deleted_at: at, updated_at: at })
-      .where(and(eq(docFolders.org_id, orgId), inArray(docFolders.id, folderIds)));
+      .where(and(eq(docFolders.org_id, orgId), isOneOf(docFolders.id, folderIds)));
     await tx.update(documents).set({ is_deleted: true, deleted_at: at, deleted_by: userId, updated_at: at })
-      .where(and(eq(documents.org_id, orgId), inArray(documents.id, documentIds)));
+      .where(and(eq(documents.org_id, orgId), isOneOf(documents.id, documentIds)));
     // A file's updated_at is its last change, which this is not.
     const files = await tx.update(driveFiles).set({ is_deleted: true, deleted_at: at, deleted_by: userId })
-      .where(and(eq(driveFiles.org_id, orgId), inArray(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
+      .where(and(eq(driveFiles.org_id, orgId), isOneOf(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
     await auditFolderFiles(tx, { orgId, userId, driveId, folderId: folder.id, action: 'drive_file.trash', files });
     return { driveId, documentIds, contents, loss: await accessLossInTx(tx, { orgId, driveId, documentIds }) };
   });
@@ -1027,40 +1052,42 @@ export async function trashFolder(input: { orgId: string; userId: string; folder
   return outcome.contents;
 }
 
+const AUDIT_ROWS_AT_ONCE = 500;
+
 /** Each file that goes to the trash or comes back with its folder, in the audit log, as one on its own is. */
 async function auditFolderFiles(tx: Tx, i: { orgId: string; userId: string; driveId: string; folderId: string;
   action: 'drive_file.trash' | 'drive_file.restore'; files: Array<{ id: string; name: string }> }): Promise<void> {
-  if (i.files.length === 0) return;
-  await tx.insert(auditLog).values(i.files.map((file) => ({
-    org_id: i.orgId, actor_type: 'user' as const, actor_id: i.userId, action: i.action, entity_type: 'drive_file', entity_id: file.id,
-    metadata: { drive_id: i.driveId, name: file.name, with_folder: i.folderId },
-  })));
+  for (let at = 0; at < i.files.length; at += AUDIT_ROWS_AT_ONCE) {
+    await tx.insert(auditLog).values(i.files.slice(at, at + AUDIT_ROWS_AT_ONCE).map((file) => ({
+      org_id: i.orgId, actor_type: 'user' as const, actor_id: i.userId, action: i.action, entity_type: 'drive_file', entity_id: file.id,
+      metadata: { drive_id: i.driveId, name: file.name, with_folder: i.folderId },
+    })));
+  }
 }
 
-/** The folders, documents and files that went to the trash together with the folder `folderId`: those under it with its stamp. */
-function deletedTogetherSql(orgId: string, folderId: string): SQL {
+/**
+ * `gone`: the folders, documents and files that went to the trash together with each of the folders `folderIds` (its
+ * `root`): those under it with its stamp.
+ */
+function deletedTogetherSql(orgId: string, folderIds: readonly string[]): SQL {
   return sql`WITH RECURSIVE gone_folder AS (
-      SELECT gone_root.id, gone_root.deleted_at FROM doc_folders gone_root WHERE gone_root.id = ${folderId} AND gone_root.org_id = ${orgId}
+      SELECT gone_root.id AS root, gone_root.id, gone_root.deleted_at FROM doc_folders gone_root
+        WHERE gone_root.id = ANY(${sql.param([...folderIds])}::text[]) AND gone_root.org_id = ${orgId}
       UNION
-      SELECT gone_child.id, gone_child.deleted_at FROM doc_folders gone_child JOIN gone_folder ON gone_child.parent_folder_id = gone_folder.id
+      SELECT gone_folder.root, gone_child.id, gone_child.deleted_at FROM doc_folders gone_child JOIN gone_folder ON gone_child.parent_folder_id = gone_folder.id
         WHERE gone_child.org_id = ${orgId} AND gone_child.is_deleted = true AND gone_child.deleted_at = gone_folder.deleted_at
     ), gone_doc AS (
-      SELECT gone_top.id, gone_top.deleted_at FROM documents gone_top JOIN gone_folder ON gone_top.folder_id = gone_folder.id
+      SELECT gone_folder.root, gone_top.id, gone_top.kind, gone_top.deleted_at FROM documents gone_top JOIN gone_folder ON gone_top.folder_id = gone_folder.id
         WHERE gone_top.org_id = ${orgId} AND gone_top.is_deleted = true AND gone_top.deleted_at = gone_folder.deleted_at
       UNION
-      SELECT gone_page.id, gone_page.deleted_at FROM documents gone_page JOIN gone_doc ON gone_page.parent_document_id = gone_doc.id
+      SELECT gone_doc.root, gone_page.id, gone_page.kind, gone_page.deleted_at FROM documents gone_page JOIN gone_doc ON gone_page.parent_document_id = gone_doc.id
         WHERE gone_page.org_id = ${orgId} AND gone_page.is_deleted = true AND gone_page.deleted_at = gone_doc.deleted_at
-    )
-    SELECT 'folder' AS kind, id FROM gone_folder
-    UNION ALL SELECT 'document', id FROM gone_doc
-    UNION ALL SELECT 'file', gone_file.id FROM drive_files gone_file JOIN gone_folder ON gone_file.folder_id = gone_folder.id
-      WHERE gone_file.org_id = ${orgId} AND gone_file.is_deleted = true AND gone_file.deleted_at = gone_folder.deleted_at`;
-}
-
-async function deletedTogether(reader: Pick<typeof db, 'execute'>, orgId: string, folderId: string) {
-  const { rows } = await reader.execute<{ kind: string; id: string }>(deletedTogetherSql(orgId, folderId));
-  const ids = (kind: string) => rows.filter((row) => row.kind === kind).map((row) => row.id).sort();
-  return { folderIds: ids('folder'), documentIds: ids('document'), fileIds: ids('file') };
+    ), gone AS (
+      SELECT root, 'folder' AS kind, id FROM gone_folder
+      UNION ALL SELECT root, kind::text, id FROM gone_doc
+      UNION ALL SELECT gone_folder.root, 'file', gone_file.id FROM drive_files gone_file JOIN gone_folder ON gone_file.folder_id = gone_folder.id
+        WHERE gone_file.org_id = ${orgId} AND gone_file.is_deleted = true AND gone_file.deleted_at = gone_folder.deleted_at
+    )`;
 }
 
 /**
@@ -1080,16 +1107,16 @@ export async function restoreFolder(input: { orgId: string; userId: string; fold
     await lockDriveForEditInTx(tx, actor, current.drive_id, notFound('Folder'));
     const [folder] = await tx.select().from(docFolders).where(inTrash).for('update');
     if (!folder) throw notFound('Folder');
-    const { folderIds, documentIds, fileIds } = await deletedTogether(tx, orgId, folder.id);
+    const { folderIds, documentIds, fileIds } = idsInFolder((await tx.execute<InFolder>(sql`${deletedTogetherSql(orgId, [folder.id])} SELECT kind, id FROM gone`)).rows);
     const live = { is_deleted: false, deleted_at: null };
     const now = new Date();
-    await tx.update(docFolders).set({ ...live, updated_at: now }).where(and(eq(docFolders.org_id, orgId), inArray(docFolders.id, folderIds)));
+    await tx.update(docFolders).set({ ...live, updated_at: now }).where(and(eq(docFolders.org_id, orgId), isOneOf(docFolders.id, folderIds)));
     if (folder.parent_folder_id && !(await liveFolderInDrive(tx, orgId, folder.drive_id, folder.parent_folder_id))) {
-      await tx.update(docFolders).set({ parent_folder_id: null }).where(eq(docFolders.id, folder.id));
+      await tx.update(docFolders).set({ parent_folder_id: null }).where(and(eq(docFolders.org_id, orgId), eq(docFolders.id, folder.id)));
     }
-    await tx.update(documents).set({ ...live, deleted_by: null, updated_at: now }).where(and(eq(documents.org_id, orgId), inArray(documents.id, documentIds)));
+    await tx.update(documents).set({ ...live, deleted_by: null, updated_at: now }).where(and(eq(documents.org_id, orgId), isOneOf(documents.id, documentIds)));
     const files = await tx.update(driveFiles).set({ ...live, deleted_by: null })
-      .where(and(eq(driveFiles.org_id, orgId), inArray(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
+      .where(and(eq(driveFiles.org_id, orgId), isOneOf(driveFiles.id, fileIds))).returning({ id: driveFiles.id, name: driveFiles.name });
     await auditFolderFiles(tx, { orgId, userId, driveId: folder.drive_id, folderId: folder.id, action: 'drive_file.restore', files });
     return { driveId: folder.drive_id, documentIds, fileIds };
   });
@@ -1117,12 +1144,13 @@ export async function driveFolderTrash(reader: Reader & Pick<typeof db, 'execute
       ))),
     ))
     .orderBy(desc(docFolders.deleted_at), asc(docFolders.id));
-  const folders: Array<(typeof rows)[number] & { contents: FolderContents }> = [];
-  for (const row of rows) {
-    const { folderIds, documentIds, fileIds } = await deletedTogether(reader, orgId, row.id);
-    folders.push({ ...row, contents: { folders: folderIds.length - 1, documents: documentIds.length, files: countIf(fileIds.length) } });
+  const counts = new Map(rows.map((row) => [row.id, new Map<string, number>()]));
+  if (rows.length > 0) {
+    const counted = await reader.execute<{ root: string; kind: string; count: number }>(
+      sql`${deletedTogetherSql(orgId, [...counts.keys()])} SELECT root, kind, count(*)::int AS count FROM gone GROUP BY root, kind`);
+    for (const { root, kind, count } of counted.rows) counts.get(root)!.set(kind, count);
   }
-  return folders;
+  return rows.map((row) => ({ ...row, contents: shownContents(counts.get(row.id)!) }));
 }
 
 // ---------------------------------------------------------------------------
