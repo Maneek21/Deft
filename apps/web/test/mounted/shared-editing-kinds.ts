@@ -509,7 +509,7 @@ export const cases: Case[] = [
   {
     name: 'taking back a list also takes back an item others added', blocks: [paragraph('p0', 'First.'), ...call()],
     act(ana, ben) { changeKind(ana, 'p1', 'bulletList'); ben.at('p1', CALL.length).enter().type('Second item.'); ana.undo(); },
-    expect: `paragraph First.\nparagraph ${CALL}\nparagraph Second item.\nparagraph Next line.`,
+    expect: `paragraph First.\nparagraph ${CALL}\nparagraph Next line.`,
   },
   {
     name: 'two people change one block at once, and both blocks stay', blocks: call(),
