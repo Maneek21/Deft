@@ -558,7 +558,6 @@ export function RichComposer({
       const at = document.activeElement;
       if (at && (scheduleMenuRef.current?.contains(at) || scheduleBtnRef.current === at)) editor?.commands.focus();
     }
-    setSending(false);
     setAnswers((count) => count + 1);
   }, [editor, keepUnsent, putBack]);
 
@@ -573,8 +572,12 @@ export function RichComposer({
   };
   const sendNextRef = useRef(sendNext);
   sendNextRef.current = sendNext;
-  // After the page has taken the answer in, such as files that are no longer waiting.
-  useEffect(() => { if (answers > 0) sendNextRef.current(); }, [answers]);
+  // After the page has taken the answer in, such as files that are no longer waiting. Only then can the next one be sent.
+  useEffect(() => {
+    if (answers === 0) return;
+    setSending(false);
+    sendNextRef.current();
+  }, [answers]);
 
   // The room is left while messages wait: they still go to it, from what its page last knew. Commands act on the page,
   // and files may be those of the message before, so then the text is kept as the room's draft instead.

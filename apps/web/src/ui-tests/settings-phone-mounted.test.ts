@@ -6,7 +6,7 @@ import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { takes44, tapFaults } from '../../test/mounted/tap-area';
 
-// Settings on a phone (170), in a browser, with long names: Tool connections, an agent's Developer page, Governance, Tags, Profile
+// Settings on a phone (170), in a browser, with long names: Service API access, Tool connections, an agent's Developer page, Governance, Tags, Profile
 // and the question before a person is removed (also at the desktop widths, where its card is narrow).
 // What is looked at is where things end up: nothing runs off the side or is squeezed, and buttons take 44 px.
 // settings-screens.test.ts holds what the pages say and do.
@@ -68,12 +68,18 @@ const PEOPLE = {
     counts: { spaces: 13, hidden_spaces: 2, teams: 1, groups: 0, primary_open_tasks: 4, secondary_task_assignments: 0, led_projects: 0, led_teams: 0, active_mcp_tokens: 0, active_api_keys: 0, active_oauth_grants: 0 },
   },
 };
+const ACCESS = {
+  '/api/agent-employees': [{ id: 'e1', name: 'Forge', role: 'Agent', is_active: true }],
+  '/api/api-keys': [{ id: 'k1', name: 'Forge of the status page team', key_prefix: 'deft_ab12cd', agent_employee_id: 'e1', permissions: ['mcp:full'], rate_limit_per_minute: 60,
+    rate_limit_per_day: 10000, last_used_at: '2026-12-01T00:00:00Z', request_count: 1204, is_active: true, agent_key: true, expires_at: null, created_at: '2026-11-01T00:00:00Z' }],
+};
 const CALENDAR = { '/api/ics/subscriptions': [], '/api/ics/my-feed-url': { feed_url: 'https://deft.example.test/api/ics/feed/abc.ics' } };
 const ME = { '/me': { title: 'Product designer for the status page, the first week and everything a customer sees', show_read_receipts: true } };
 // end fixtures
 
 const ENTRY = `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import Access from './src/app/(app)/settings/api-access/page';
 import Calendar from './src/app/(app)/settings/calendar/page';
 import Connections from './src/app/(app)/settings/integrations/page';
 import Developer from './src/app/(app)/settings/agent-employees/[id]/developer/page';
@@ -81,7 +87,7 @@ import Governance from './src/app/(app)/settings/agent/page';
 import People from './src/app/(app)/settings/members/page';
 import Profile from './src/app/(app)/settings/profile/page';
 import Tags from './src/app/(app)/settings/tags/page';
-const PAGES = { calendar: Calendar, connections: Connections, developer: Developer, governance: Governance, people: People, profile: Profile, tags: Tags };
+const PAGES = { access: Access, calendar: Calendar, connections: Connections, developer: Developer, governance: Governance, people: People, profile: Profile, tags: Tags };
 createRoot(document.getElementById('root')).render(createElement(PAGES[window.__page]));`;
 
 let css = '';
@@ -299,6 +305,28 @@ for (const width of [1024, 1280, 1440]) {
     await page.getByRole('button', { name: 'Remove', exact: true }).click();
     await page.getByTestId('offboarding-replacement-select').waitFor();
     assert.deepEqual(await outsideQuestion(page.getByTestId('remove-question')), []);
+    assert.deepEqual(errors, []);
+  });
+}
+
+// From 768 px the app's side menu takes 240 px of the width.
+for (const [width, menu] of [[320, 0], [360, 0], [390, 0], [768, 240], [960, 240], [1280, 240]] as const) {
+  test(`${width} px, Service API access: the question before a key is ended wraps inside its card and leaves the key’s name`, async (t) => {
+    const { page, errors } = await open(t, 'access', ACCESS, width);
+    await page.addStyleTag({ content: `#root { margin-left: ${menu}px }` });
+    const name = page.locator('p[title^="Forge of the"]');
+    for (const [ask, about] of [['End key', 'End'], ['Delete key', 'Delete']] as const) {
+      await page.getByRole('button', { name: ask }).click();
+      const question = page.getByRole('group', { name: `${about} Forge of the status page team` });
+      await question.waitFor();
+      assert.deepEqual(await outsideQuestion(question), []);
+      assert.deepEqual(await broken(page), []);
+      assert.ok(await name.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1), 'the whole name can be read');
+      const confirm = await box(question.getByRole('button', { name: 'Confirm' })), keep = await box(question.getByRole('button', { name: 'Keep this key' }));
+      const gap = Math.max(keep.x - confirm.x - confirm.width, keep.y - confirm.y - confirm.height);
+      assert.ok(gap >= 8 - 0.5, `${gap} px between Confirm and the X`);
+      await question.getByRole('button', { name: 'Keep this key' }).click();
+    }
     assert.deepEqual(errors, []);
   });
 }

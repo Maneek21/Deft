@@ -10,6 +10,7 @@ import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js'
 import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
+import { readablePrepSources } from '../lib/meeting-prep-access.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
 import { loadVisibleReminderSources } from '../lib/reminder-source.js';
@@ -183,17 +184,17 @@ calendarRoutes.get('/briefs', async (c) => {
     return c.json({ briefs: [] });
   }
 
+  const itsRuns = sql`FROM ${automationRuns}
+      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
+        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}`;
   const rows = await db.select({
     id: meetingBriefs.id,
     event_id: meetingBriefs.event_id,
     brief_text: meetingBriefs.brief_text,
     created_at: meetingBriefs.created_at,
-    generator: sql<string | null>`(
-      SELECT ${automationRuns.generator} FROM ${automationRuns}
-      WHERE ${automationRuns.result_entity_id} = ${meetingBriefs.id}
-        AND ${automationRuns.org_id} = ${meetingBriefs.org_id}
-      ORDER BY ${automationRuns.updated_at} DESC LIMIT 1
-    )`,
+    generator: sql<string | null>`(SELECT ${automationRuns.generator} ${itsRuns} ORDER BY ${automationRuns.updated_at} DESC LIMIT 1)`,
+    // One list per run that names the brief; one that is not known makes the whole not known.
+    sources: sql<unknown[] | null>`(SELECT jsonb_agg(${automationRuns.output}->'evidence') ${itsRuns})`,
   }).from(meetingBriefs)
     .innerJoin(events, and(eq(events.id, meetingBriefs.event_id), eq(events.org_id, user.org_id)))
     .innerJoin(orgMembers, and(
@@ -211,5 +212,7 @@ calendarRoutes.get('/briefs', async (c) => {
     .orderBy(desc(meetingBriefs.created_at))
     .limit(50);
 
-  return c.json({ briefs: rows });
+  const sources = rows.map((row) => row.sources?.flatMap((list) => (Array.isArray(list) && list.length > 0 ? list : [null])));
+  const readable = await readablePrepSources(user.id, user.org_id, sources);
+  return c.json({ briefs: rows.flatMap(({ sources: _sources, ...brief }, at) => (readable[at] ? [brief] : [])) });
 });

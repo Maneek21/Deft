@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -59,6 +59,10 @@ const refused: Array<[string, string, string]> = [
   ['trigger on insert or update of newly added column', "ALTER TABLE tasks ADD COLUMN kind text NOT NULL DEFAULT 'a'; CREATE TRIGGER guard BEFORE INSERT OR UPDATE OF kind ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
   ['trigger mixing newly added and pre-existing column', "ALTER TABLE tasks ADD COLUMN kind text NOT NULL DEFAULT 'a'; CREATE TRIGGER guard BEFORE UPDATE OF kind, title ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
   ['new-column impersonation for update trigger', "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title text; CREATE TRIGGER guard BEFORE UPDATE OF title ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
+  ['rows in a log', "INSERT INTO wiki_ops_log (id) VALUES ('1');", 'unsupported'],
+  ['rows with an overloaded built-in name', 'CREATE FUNCTION max(text) RETURNS text LANGUAGE sql AS $$ DELETE FROM tasks RETURNING id $$; INSERT INTO wiki_ops_log (id) SELECT max(id) FROM wiki_pages;', 'unsupported'],
+  ['rows with a function called as a field', 'CREATE FUNCTION nuke(wiki_pages) RETURNS text LANGUAGE sql AS $$ DELETE FROM tasks RETURNING id $$; INSERT INTO wiki_ops_log (id) SELECT p.nuke FROM wiki_pages p;', 'unsupported'],
+  ['rows from a view that calls a function', 'CREATE VIEW fine AS SELECT nuke() AS id; INSERT INTO wiki_ops_log (id) SELECT id FROM fine;', 'unsupported'],
 ];
 for (const [name, sql, rule] of refused) test(`refuses ${name}`, () => {
   assert.ok(findAddOnlyViolations(sql).some((finding) => finding.rule === rule), sql);
@@ -105,6 +109,18 @@ test('checks only added files; history is immutable and never rescanned', () => 
     read: (file: string) => file === 'old.sql' ? 'a\r\nb' : files[file]! }).violations.length, 1,
   'a line-ending change alters the checksum, so it is an edit to released history');
   assert.equal(checkAddedUpgradeFiles({ ...input, currentFiles: [] }).violations.length, 1);
+});
+
+test('a file with statements the gate cannot judge passes only as it was reviewed', () => {
+  const file = 'packages/db/upgrades/0.3.0-preview.171.4-page-history-start.sql';
+  const text = readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8');
+  const check = (content: string, path = file) => checkAddedUpgradeFiles({ baselineFiles: [], currentFiles: [path], baselineRead: () => '', read: () => content });
+  assert.deepEqual(check(text), { checkedFiles: [file], violations: [] });
+  for (const changed of [`${text} `, text.replace('1 minute', '2 minute'), text.replaceAll('\n', '\r\n')]) {
+    assert.ok(check(changed).violations.some((violation) => violation.rule === 'unsupported'));
+  }
+  // The same bytes under another name were not reviewed.
+  assert.ok(check(text, file.replace('171.4', '171.5')).violations.some((violation) => violation.rule === 'unsupported'));
 });
 
 test('release baseline stays fixed when master gains an unreleased destructive upgrade', () => {

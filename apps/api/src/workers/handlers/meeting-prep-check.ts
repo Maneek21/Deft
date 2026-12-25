@@ -28,7 +28,7 @@ export async function handleMeetingPrepCheck(_job: JobData): Promise<void> {
   console.log(`[meeting-prep-check] Found ${logNumber(upcoming.length)} meeting(s) in the next 30 minutes`);
   for (const meeting of upcoming) {
     try {
-      await generateMeetingPrep(meeting.id, now);
+      await generateMeetingPrep(meeting.id);
     } catch (error) {
       console.error(`[meeting-prep-check] Failed for event ${logId(meeting.id)}:`);
     }

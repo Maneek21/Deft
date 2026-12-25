@@ -73,7 +73,8 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { withContentVisible } from './action-content.js';
+import { redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -236,7 +237,7 @@ async function executeToolCallFor(
 
   // A document tool's response, held to the conversation's readers before the
   // model sees it (lib/document-audience.ts): what not every reader can open
-  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`;
+  // comes back as `{ id, withheld: true }`, or not at all in a list, and is listed in `withheldDocuments`;
   // `withheld` is set when the hold took anything out (review C1).
   const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
     const { withheld, leftOut, ...held } = await holdDocumentToolResponse({
@@ -2664,8 +2665,6 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
-          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
-          content_visible: actionContentVisibleSql(contentRole, contentRole ? { userId: _userId, orgId } : undefined),
         })
         .from(agentActions)
         .where(and(...conditions))
@@ -2676,7 +2675,10 @@ async function executeToolCallFor(
       // who asked for it; an owner or admin reading others' actions gets its size.
       // D-003 last, so it always wins: content from rooms or targets the
       // reader can't read is redacted (redactActionContent).
-      const actions = rows.map((row) => {
+      // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+      const read = contentRole ? await withContentVisible({ id: _userId, org_id: orgId, role: contentRole }, rows)
+        : rows.map((row) => ({ ...row, content_visible: true }));
+      const actions = read.map((row) => {
         const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
         return shown;
       });

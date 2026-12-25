@@ -13,7 +13,7 @@
 // file, which sweepStaleDriveFileParts removes once it is an hour old (the
 // worker sweeps every half hour). A write
 // that stalls (STALL_MS without a byte) or runs past MAX_UPLOAD_MS is
-// cancelled. Concurrent streams are capped per process (and uploads per
+// cancelled. Concurrent streams are capped per process (and per
 // person) by the slots below, so slow clients can't hold the machine; a
 // download's slot is freed however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { ATTACHMENT_HEAD_BYTES } from './attachment-processor.js';
 import { localFileStore, localStorageKeyPath } from './file-store.js';
+import { makeDirectory, syncDirectory } from './sync-directory.js';
 import { isDiskFullError, reserveStorage, storageFullError, storageLimitApplies } from './workspace-limits.js';
 
 /** Where part files live: a folder of the uploads volume no key can name (a key is one plain file name starting with a UUID). */
@@ -65,9 +66,11 @@ function partPathFor(key: string): string {
 const MAX_UPLOADS = 6;
 const MAX_UPLOADS_PER_PERSON = 3;
 const MAX_DOWNLOADS = 16;
+const MAX_DOWNLOADS_PER_PERSON = 8;
 let uploads = 0;
 let downloads = 0;
 const uploadsByPerson = new Map<string, number>();
+const downloadsByPerson = new Map<string, number>();
 
 /** A slot for one upload by `userId`, or null when the process or the person has too many running. Call the answer once, when done. */
 export function takeDriveUploadSlot(userId: string): (() => void) | null {
@@ -85,15 +88,19 @@ export function takeDriveUploadSlot(userId: string): (() => void) | null {
   };
 }
 
-/** A slot for one download, or null when too many are running. Call the answer once, when the stream ends. */
-export function takeDriveDownloadSlot(): (() => void) | null {
-  if (downloads >= MAX_DOWNLOADS) return null;
+/** A slot for one download by `userId`, or null when the process or the person has too many running. Call the answer once, when the stream ends. */
+export function takeDriveDownloadSlot(userId: string): (() => void) | null {
+  const mine = downloadsByPerson.get(userId) ?? 0;
+  if (downloads >= MAX_DOWNLOADS || mine >= MAX_DOWNLOADS_PER_PERSON) return null;
   downloads += 1;
+  downloadsByPerson.set(userId, mine + 1);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     downloads -= 1;
+    const left = (downloadsByPerson.get(userId) ?? 1) - 1;
+    if (left <= 0) downloadsByPerson.delete(userId); else downloadsByPerson.set(userId, left);
   };
 }
 
@@ -136,10 +143,12 @@ export async function writeDriveFileStream(
   if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) throw new Error('Invalid expected size');
   const finalPath = pathFor(key);
   const partPath = partPathFor(key);
+  await makeDirectory(localFileStore.rootDir);
   await mkdir(join(localFileStore.rootDir, PARTS_DIR), { recursive: true });
   const release = await reserveStorage(localFileStore.rootDir, expectedBytes);
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   let created = false;
+  let linked = false;
   const reader = body.getReader();
   const deadline = Date.now() + MAX_UPLOAD_MS;
   try {
@@ -173,12 +182,15 @@ export async function writeDriveFileStream(
     handle = null;
     // link, not rename: it refuses to replace an existing key.
     await link(partPath, finalPath);
+    linked = true;
+    await syncDirectory(localFileStore.rootDir);
     await unlink(partPath).catch(() => undefined);
     created = false;
     return { size, contentSha256: `sha256:${hash.digest('hex')}`, head: Buffer.concat(headChunks, headBytes) };
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     if (handle) await handle.close().catch(() => undefined);
+    if (linked) await unlink(finalPath).catch(() => undefined);
     if (created) await unlink(partPath).catch(() => undefined);
     if (isDiskFullError(error) && storageLimitApplies()) {
       console.warn('[workspace-limit] the disk refused a file write (ENOSPC)');

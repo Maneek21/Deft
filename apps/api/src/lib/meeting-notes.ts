@@ -271,18 +271,16 @@ function excerptOf(text: string): string {
 }
 
 /**
- * For a query over meeting_briefs (GET /api/calendar/briefs): false when the
- * brief's latest meeting-prep run cites a document `userId` can't open now,
- * so a brief that carries an excerpt of notes is hidden once its reader loses
+ * For a query over meeting_briefs (GET /api/calendar/briefs): false when a
+ * meeting-prep run that names the brief cites a document `userId` can't open
+ * now, so a brief that carries an excerpt of notes is hidden once its reader loses
  * them (the citations are written with the brief, in its transaction).
  */
 export function briefCitationsVisibleSql(userId: string, orgId: string): SQL {
-  const citations = sql`COALESCE((SELECT CASE WHEN jsonb_typeof(brief_run.output->'citations') = 'array'
-      THEN brief_run.output->'citations' END
-    FROM ${automationRuns} brief_run
+  return sql`NOT EXISTS (SELECT 1 FROM ${automationRuns} brief_run
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(brief_run.output->'citations') = 'array'
+      THEN brief_run.output->'citations' ELSE '[]'::jsonb END) AS brief_cited(value)
     WHERE brief_run.result_entity_id = ${meetingBriefs.id} AND brief_run.org_id = ${meetingBriefs.org_id}
-    ORDER BY brief_run.updated_at DESC LIMIT 1), '[]'::jsonb)`;
-  return sql`NOT EXISTS (SELECT 1 FROM jsonb_array_elements(${citations}) AS brief_cited(value)
-    WHERE brief_cited.value->>'type' = 'document'
+      AND brief_cited.value->>'type' = 'document'
       AND NOT ${visibleDocumentIdSql(userId, orgId, sql`(brief_cited.value->>'id')`)})`;
 }

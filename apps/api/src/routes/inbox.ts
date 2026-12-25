@@ -1,5 +1,6 @@
 import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
+import { withoutUnreadablePreps } from '../lib/meeting-prep-access.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
@@ -15,7 +16,8 @@ import {
   agentActions,
   agentEmployees,
 } from '@deft/db/schema';
-import { actionContentVisibleSql, redactActionContent } from '../lib/module-action-visibility.js';
+import { withContentVisible } from '../lib/action-content.js';
+import { redactActionContent } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { approvalReviewFacts, type ApprovalProposer, type ApprovalReviewFacts } from '../lib/approval-review-facts.js';
 import { pendingApprovalSql } from '../lib/pending-approval-audience.js';
@@ -196,7 +198,7 @@ inboxRoutes.get('/', async (c) => {
         .where(unreadNotificationWhere);
     const unreadNotificationCount = Number(notificationCountRow?.count ?? 0);
 
-    const notifItems: InboxItem[] = notifRows.map(withoutUnverifiableReplyText).map((n) => ({
+    const notifItems: InboxItem[] = (await withoutUnreadablePreps(notifRows)).map(withoutUnverifiableReplyText).map((n) => ({
       id: `notif:${n.id}`,
       kind: NOTIF_KIND_MAP[n.type] ?? 'system',
       title: n.title,
@@ -261,7 +263,7 @@ inboxRoutes.get('/', async (c) => {
       captures: sql<number>`count(*) FILTER (WHERE ${agentActions.source} = 'defty_capture')::int`,
       others: sql<number>`count(*) FILTER (WHERE ${agentActions.source} IS DISTINCT FROM 'defty_capture')::int`,
     }).from(agentActions).where(approvalWhere);
-    const approvalRows = !wantsApprovals || countOnly ? [] : await db.select({
+    const approvalRows = !wantsApprovals || countOnly ? [] : (await withContentVisible(user, await db.select({
       id: agentActions.id,
       user_id: agentActions.user_id,
       action: agentActions.action,
@@ -273,7 +275,6 @@ inboxRoutes.get('/', async (c) => {
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
-      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, and(
@@ -281,8 +282,7 @@ inboxRoutes.get('/', async (c) => {
         eq(agentEmployees.org_id, user.org_id),
       ))
       .where(approvalWhere)
-      .orderBy(desc(agentActions.created_at))
-      .then((rows) => rows.map(redactActionContent));
+      .orderBy(desc(agentActions.created_at)))).map(redactActionContent);
 
     const approvalKind = (r: { action_source: string | null }): InboxItemKind =>
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';

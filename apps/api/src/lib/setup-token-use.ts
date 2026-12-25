@@ -31,6 +31,7 @@
 import { mkdir, open, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { localFileStore } from './file-store.js';
+import { syncDirectoryStrict } from './sync-directory.js';
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
@@ -107,25 +108,10 @@ export async function markSetupTokenUsed(hashHex: string, now: Date = new Date()
     }
     // The marker's entry in its directory, and the directory's own entry in
     // the uploads root (the first signup creates it), must both reach disk.
-    await syncDirectory(setupTokenUseStore.dir);
-    await syncDirectory(dirname(setupTokenUseStore.dir));
+    await syncDirectoryStrict(setupTokenUseStore.dir);
+    await syncDirectoryStrict(dirname(setupTokenUseStore.dir));
   } catch {
     await unlink(path).catch(() => undefined);
     throw new SetupTokenUseError('storage');
-  }
-}
-
-/**
- * Flush a directory's entries so a new file or folder in it survives a power cut. Windows
- * cannot open a directory for fsync; hosted cells run Linux, so on Windows
- * (development only) this step is skipped.
- */
-async function syncDirectory(dir: string): Promise<void> {
-  if (process.platform === 'win32') return;
-  const handle = await open(dir, 'r');
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
   }
 }

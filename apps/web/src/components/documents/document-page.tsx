@@ -136,13 +136,15 @@ export function caretColor(userId: string): string {
 }
 
 /** What the page says about the live connection, if anything. */
-export function collabNotice(status: CollabStatus, everLive: boolean): string | null {
+export function collabNotice(status: CollabStatus, everLive: boolean, editable: boolean): string | null {
   switch (status) {
     case 'busy': return 'Busy, try again. Live editing is full right now, so this is a read-only copy. It tries again every 15 seconds.';
     case 'crowded': return 'Busy, try again. Too many people have this document open, so this is a read-only copy for now.';
     case 'live_off': return 'Live editing is off. This is a read-only copy.';
     case 'read_only': return 'This workspace is paused.';
-    case 'offline': return everLive ? 'You’re offline. Your changes will sync when you reconnect.' : 'Can’t connect right now. This is a read-only copy; trying again.';
+    case 'offline':
+      if (!everLive) return 'Can’t connect right now. This is a read-only copy; trying again.';
+      return editable ? 'You’re offline. Keep this page open until you reconnect, or your latest changes will be lost.' : 'You’re offline.';
     case 'connecting': return everLive ? 'Reconnecting…' : null;
     default: return null;
   }
@@ -449,6 +451,28 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
     if (status === 'live') void revalidate();
   }, [revalidate, loseAccess]);
   const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
+  // Changes the server hasn't confirmed are only in this page, so it asks before it is closed or reloaded. The status
+  // can't tell (it still says live for half a minute after the connection is gone), and neither can the provider's
+  // count alone: every new connection starts it at one, changes or not.
+  const writing = collab?.everLive && !collab.readOnlyScope ? collab.session : null;
+  useEffect(() => {
+    if (!writing) return;
+    const { provider, ydoc } = writing;
+    let unconfirmed = false;
+    const changed = (_update: Uint8Array, origin: unknown) => { if (origin !== provider) unconfirmed = true; };
+    const counted = ({ number }: { number: number }) => { if (number === 0) unconfirmed = false; };
+    const ask = (event: BeforeUnloadEvent) => {
+      if (unconfirmed) { event.preventDefault(); event.returnValue = ''; }
+    };
+    ydoc.on('update', changed);
+    provider.on('unsyncedChanges', counted);
+    window.addEventListener('beforeunload', ask);
+    return () => {
+      ydoc.off('update', changed);
+      provider.off('unsyncedChanges', counted);
+      window.removeEventListener('beforeunload', ask);
+    };
+  }, [writing]);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null; kind?: string | null; avatar_url?: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
@@ -736,7 +760,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
   // Paused, live editing off, busy or crowded: the page is read-only, the title too.
   const titleEditable = canEdit && !fallback;
-  const notice = status ? collabNotice(status, everLive) : null;
+  const notice = status ? collabNotice(status, everLive, editable) : null;
   const encodedId = encodeURIComponent(documentId);
 
   const saveTitle = async (title: string) => {
