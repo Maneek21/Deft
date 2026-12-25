@@ -1,7 +1,7 @@
 # MCP & Agent Channel Compatibility Matrix
 
 - **Release:** `v0.3.0-preview.171.5`
-- **Date:** `2026-12-25`
+- **Date:** `2026-12-18`
 - **Schema head:** `0.3.0-preview.171.4`
 - **Surfaces covered:** Personal MCP (`/api/mcp/v1`) and Agent Channel v2 (`deft.agent_channel.v2`)
 
