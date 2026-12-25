@@ -339,6 +339,24 @@ test('on a phone the open task fills the screen', async (t) => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test('the Attachments tab shows without scrolling, in the panel and on a phone, also with numbers on the tabs', async (t) => {
+  const files = [1, 2, 3].map((n) => ({ id: `f${n}`, filename: `proof-${n}.pdf`, size_bytes: 12, can_remove: true }));
+  const children = [1, 2, 3].map((n) => ({ ...task(20 + n, `Part ${n}`, 'todo'), id: `s${n}`, parent_task_id: 't4' }));
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, { width, at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), subtasks: children }], unlisted: children, answers: { 'GET /api/tasks/t4/attachments': files } });
+    const list = panelOf(page).getByRole('tablist', { name: 'Task sections' });
+    const tab = list.getByRole('tab', { name: 'Attachments 3' });
+    await tab.waitFor();
+    assert.deepEqual((await list.getByRole('tab').evaluateAll((tabs: Element[]) => tabs.map((el) => el.querySelector('[data-label]')!.getAttribute('data-label')))).slice(0, 4), ['Description', 'Subtasks', 'Attachments', 'Comments']);
+    const [strip, at] = [await box(list), await box(tab)];
+    assert.equal(await list.evaluate((el: Element) => el.scrollLeft), 0);
+    assert.ok(at.x + at.width <= strip.x + strip.width, `${width}: the tab ends at ${at.x + at.width}, the strip at ${strip.x + strip.width}`);
+    await tab.click();
+    await panelOf(page).getByText('proof-2.pdf').waitFor();
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('a task that cannot load ends in an error with Retry; a part of it that cannot load says so', async (t) => {
   const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', failing: ['GET /api/tasks/t4', 'GET /api/tasks/t4/dependencies'] });
   await panelOf(page).getByText('This task could not load').waitFor();

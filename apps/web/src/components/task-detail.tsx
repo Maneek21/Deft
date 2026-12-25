@@ -935,10 +935,10 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   const VALID_TABS: readonly TabKey[] = [
     'description',
     'subtasks',
-    'dependencies',
-    'comments',
-    'activity',
     'attachments',
+    'comments',
+    'dependencies',
+    'activity',
     'docs',
     'references',
   ] as const;
@@ -1800,13 +1800,14 @@ export function TaskDetail({ taskId, projectPrefix, unlisted, onShown, onClose, 
   ];
   const namedIds = [...members, ...agentEmployees.map((employee) => ({ id: employee.user_id, name: employee.name }))];
   const dependencyCount = dependencies.blocks.length + dependencies.blocked_by.length + dependencies.relates_to.length;
+  // The files and the talk come first: in the panel and on a phone only the first tabs show without scrolling.
   const tabs = ([
     { id: 'description', label: 'Description' },
     { id: 'subtasks', label: task.parent_task_id ? 'Parent' : 'Subtasks', count: task.parent_task_id ? undefined : subtasks.length },
-    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
-    { id: 'comments', label: 'Comments', count: comments.length },
-    { id: 'activity', label: 'Activity' },
     { id: 'attachments', label: 'Attachments', count: sections.attachments === 'error' ? undefined : attachments.length },
+    { id: 'comments', label: 'Comments', count: comments.length },
+    { id: 'dependencies', label: 'Dependencies', count: sections.dependencies === 'error' ? undefined : dependencyCount },
+    { id: 'activity', label: 'Activity' },
     ...(linkedDocsEnabled ? [{ id: 'docs' as const, label: 'Linked docs', count: linkedDocs.hasMore ? undefined : linkedDocs.docs.length }] : []),
     { id: 'references', label: 'References', count: referenceCount ?? undefined },
   ] satisfies SegmentedTab<TabKey>[]);
