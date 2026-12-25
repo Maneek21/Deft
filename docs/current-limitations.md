@@ -75,7 +75,7 @@ Deft is an alpha. It is suitable for technical evaluation, internal use, and con
 - **Hours** has no timer. A week begins on Sunday, as in the calendar. **Download CSV** there holds up to 100,000 entries; its **Hours** column is rounded to two decimals, and **Minutes** is exact.
 - **Download your data** leaves out files, mail and the text of private assistant conversations, and is not a backup. It holds up to 2 GB of content. See [workspace export](workspace-export.md#download-your-data).
 - If two people reorder a very long task description at the same time, blocks can appear twice. The text is preserved.
-- Members can browse and join public channels. Guests cannot. Messages are visible only after joining.
+- Members can browse public channels, read them and find their messages in search before joining. They join to post. Guests see only the channels they were added to.
 - Leaving a channel does not transfer management. When a creator is removed from the workspace, their named replacement takes over only the public and private channels they already belong to. The replacement must be an active workspace member. Guests and agents cannot take over. Nobody is added automatically. Without an eligible replacement, no one inherits the creator’s controls.
 - Self-hosted Deft sends no email. Invites and password recovery are links an admin generates and shares. A hosted workspace emails invitations, address confirmations, password resets to confirmed addresses, and one late email about unread messages. These emails carry no names and no message text.
 
