@@ -329,17 +329,21 @@ test('search shows a direct message under the other people, with the sign of a c
   const app = await open(t, { spaces: [ROOM, DIRECT, GROUP] });
   const message = { id: 'm1', content: 'Bread at nine', user_name: 'Person 01' };
   const rows = await searched(app, 'person', {
-    spaces: [DIRECT, GROUP, ROOM].map(({ id, name, type }) => ({ id, name, type })),
-    messages: [{ ...message, space_id: 'dm-2', space_name: DIRECT.name }, { ...message, id: 'm2', space_id: 'space-a', space_name: 'general' }],
+    spaces: [{ ...DIRECT, label: 'Person 01' }, { ...GROUP, label: 'Person 01, Person 02' }, { ...ROOM, label: null }].map(({ id, name, type, label }) => ({ id, name, type, label })),
+    messages: [{ ...message, space_id: 'dm-2', space_name: DIRECT.name, space_type: 'dm', space_label: 'Person 01' }, { ...message, id: 'm2', space_id: 'space-a', space_name: 'general', space_type: 'public', space_label: null }],
   });
   assert.deepEqual(rows().map((row) => row.textContent), ['Person 01', 'Person 01, Person 02', '# general', 'Bread at ninePerson 01', 'Bread at nine#general']);
   assert.deepEqual(rows().slice(0, 3).map((row) => Boolean(row.querySelector('[role="img"][aria-label="Direct message"]'))), [true, true, false]);
 });
 
-test('a search for my own name does not list every direct message I have', async (t) => {
-  const app = await open(t, { spaces: [ROOM, DIRECT] });
-  const rows = await searched(app, 'priya', { spaces: [DIRECT, { id: 'space-p', name: 'priya-garden', type: 'public' }] });
-  assert.deepEqual(rows().map((row) => row.textContent), ['# priya-garden']);
+test('search names a direct message this screen does not list as the server does, never with my own name', async (t) => {
+  const app = await open(t, { spaces: [ROOM] });
+  const rows = await searched(app, 'lena', {
+    spaces: [{ id: 'dm-9', name: 'Priya Shah, Lena Gone', type: 'dm', label: 'Lena Gone' }],
+    messages: [{ id: 'm9', content: 'Bread at nine', user_name: 'Lena Gone', space_id: 'dm-8', space_name: 'Priya Shah, Tom Hale', space_type: 'dm', space_label: 'Tom Hale' }],
+  });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Lena Gone', 'Bread at nineTom Hale']);
+  assert.ok(rows()[0].querySelector('[role="img"][aria-label="Direct message"]'));
 });
 
 test('search says who is active or idle, and nothing of anybody else', async (t) => {

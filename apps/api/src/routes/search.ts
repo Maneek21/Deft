@@ -15,6 +15,7 @@ import { escapeSearchLike } from '../lib/search-like.js';
 import {
   filterSuggestions, hasMessageFilter, messageFilterConditions, messageFiltersSchema, suggestionQuerySchema, type MessageFilters,
 } from '../lib/message-search-filters.js';
+import { directChatLabelSql, isDirectChatSql } from '../lib/direct-chat-people.js';
 import { messageSearchMatch } from '../lib/message-search-match.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
@@ -73,11 +74,12 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
  * a member of the workspace, never a guest, may read before joining: the same
  * rule as the spaces group). Optional filters: author, space, dates
  * (lib/message-search-filters.ts). With a cursor, the page starts after that row. Fetches one row more than `limit`
- * to tell whether another page follows.
+ * to tell whether another page follows. `space_label` names a direct chat for
+ * the reader (lib/direct-chat-people.ts).
  */
 export async function searchMessagesPage(i: {
   user: MessageSearchUser; q: string; filters?: MessageFilters; cursor?: MessageCursor | null; limit: number;
-}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; created_at: Date }>; next_cursor: string | null }> {
+}): Promise<{ messages: Array<{ id: string; content: string; user_name: string; user_kind: 'human' | 'agent' | 'system'; space_id: string; space_name: string; space_type: string; space_label: string | null; created_at: Date }>; next_cursor: string | null }> {
   const { user, q, filters = {}, cursor, limit } = i;
   const words = q.trim();
   const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
@@ -93,7 +95,7 @@ export async function searchMessagesPage(i: {
   const rows = await db.select({
     id: messages.id, content: messages.content,
     user_name: users.name, user_kind: users.kind, space_id: messages.space_id,
-    space_name: spaces.name,
+    space_name: spaces.name, space_type: spaces.type, space_label: directChatLabelSql(user),
     created_at: messages.created_at,
     cursor_at: sql<string>`to_char(${messages.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
   })
@@ -337,15 +339,20 @@ searchRoutes.get('/', async (c) => {
     // spaces a member of the workspace (never a guest) may read before joining.
     const readableSpace = or(isNotNull(spaceMembers.id), unjoinedPublicSpaceReadableSql(user.id));
 
+    // A direct chat is found by, and shown under, the names of the other people
+    // in it (`label`), after the channels, so it takes no channel's place.
+    const label = directChatLabelSql(user);
     const spacesRead = read(() => db.select({
-      id: spaces.id, name: spaces.name, type: spaces.type,
+      id: spaces.id, name: spaces.name, type: spaces.type, label,
     })
       .from(spaces)
       .leftJoin(spaceMembers, and(
         eq(spaces.id, spaceMembers.space_id),
         eq(spaceMembers.user_id, user.id),
       ))
-      .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), ilike(spaces.name, pattern), readableSpace))
+      .where(and(eq(spaces.org_id, user.org_id), eq(spaces.is_archived, false), readableSpace,
+        sql`CASE WHEN ${isDirectChatSql} THEN ${label} ILIKE ${pattern} ELSE ${spaces.name} ILIKE ${pattern} END`))
+      .orderBy(isDirectChatSql, sql`COALESCE(${label}, ${spaces.name})`, spaces.id)
       .limit(5));
 
     // Search tasks (by title or prefix-number)

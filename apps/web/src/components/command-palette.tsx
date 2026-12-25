@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
-import { chatPlace, withoutOwnNameMatches } from '@/lib/chat-place';
+import { isDirectChat } from '@/lib/chat-place';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { useTheme } from './theme-provider';
@@ -58,10 +58,11 @@ type ModuleSearchResult = {
 };
 
 type SearchResults = {
-  spaces: { id: string; name: string; type: string }[];
+  /** `label` and `space_label`: the other people in a direct message, as the server names them for the reader. */
+  spaces: { id: string; name: string; type: string; label?: string | null }[];
   tasks: { id: string; title: string; project_prefix: string; number: number; status: string }[];
   people: { id: string; name: string; email: string }[];
-  messages: { id: string; content: string; space_id: string; space_name: string; user_name: string }[];
+  messages: { id: string; content: string; space_id: string; space_name: string; space_type?: string; space_label?: string | null; user_name: string }[];
   tags: { id: string; name: string; color: string | null }[];
   modules: ModuleSearchResult[];
   wiki: WikiResult[];
@@ -105,7 +106,7 @@ export function CommandPalette() {
   const pathname = usePathname();
   const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const { openDmWith, spaces, orgMembers, presence } = useChatContext();
+  const { openDmWith, presence } = useChatContext();
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
@@ -193,12 +194,6 @@ export function CommandPalette() {
     setFilters((current) => current.filter((filter) => filter.key !== key));
     inputRef.current?.focus();
   }, []);
-
-  // A direct message is named after the other people in it (lib/chat-place.ts), which only the list of chats knows.
-  const placeOf = (space: { id: string; name: string; type?: string }) => chatPlace(spaces.find((known) => known.id === space.id) ?? space, user, orgMembers);
-
-  const placeOfRef = useRef(placeOf);
-  useEffect(() => { placeOfRef.current = placeOf; });
 
   const me = useMemo(() => (user ? { id: user.id, name: user.name } : null), [user?.id, user?.name]);
   const choices = useFilterChoices(step, query, me, setFilter);
@@ -360,7 +355,7 @@ export function CommandPalette() {
           if (requestId !== searchRequestRef.current) return;
           setSearchNotice(moduleSearchNotice(data));
           setResults({
-            spaces: withoutOwnNameMatches(data.spaces ?? [], words, me?.name, (space) => placeOfRef.current(space).label),
+            spaces: data.spaces ?? [],
             tasks: data.tasks ?? [],
             people: data.people ?? [],
             messages: data.messages ?? [],
@@ -741,9 +736,7 @@ export function CommandPalette() {
                 startIndex={0}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
-                renderItem={(item, isSelected) => {
-                  const place = placeOf(item);
-                  return (
+                renderItem={(item, isSelected) => (
                   <button
                     className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
@@ -753,10 +746,10 @@ export function CommandPalette() {
                     }}
                     onClick={() => { router.push(`/chat?space=${item.id}`); close(); }}
                   >
-                    {place.people ? (
+                    {isDirectChat(item.type) ? (
                       <>
                         <MessageCircle size={14} strokeWidth={1.5} aria-label="Direct message" role="img" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-                        <span className="min-w-0 flex-1 truncate text-[13px]">{place.label}</span>
+                        <span className="min-w-0 flex-1 truncate text-[13px]">{item.label ?? item.name}</span>
                       </>
                     ) : (
                       <span
@@ -767,8 +760,7 @@ export function CommandPalette() {
                       </span>
                     )}
                   </button>
-                  );
-                }}
+                )}
               />
               {/* Tasks */}
               <ResultGroup
@@ -851,7 +843,7 @@ export function CommandPalette() {
                   >
                     <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{stripHtml(item.content)}</span>
-                    <span className="max-w-[45%] truncate text-[11px]" style={{ color: 'var(--outline)' }}>{placeOf({ id: item.space_id, name: item.space_name }).said}</span>
+                    <span className="max-w-[45%] truncate text-[11px]" style={{ color: 'var(--outline)' }}>{isDirectChat(item.space_type) ? item.space_label ?? item.space_name : `#${item.space_name}`}</span>
                   </button>
                 )}
               />
