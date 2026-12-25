@@ -190,7 +190,8 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
     const key = again?.key ?? crypto.randomUUID();
     const sent: Sent = { attached, body, at, key };
     const send = message && { ...beginSend(message.row, message.shown, before), ...sent, waits: before ? undefined : true as const };
-    forget(again ? [again] : tried);
+    // Its box is sent: nothing of what stood there comes back after a reload, unless this message does.
+    forget(tried);
     const kept = keep?.draftKey ? keepSend({
       time: Date.now(), draftKey: keep.draftKey, room: spaceId, path: keep.path, post: keep.post, key, body, doc: keep.doc, attached,
       // A picture can be large, and the next page has it.
@@ -207,7 +208,7 @@ export function roomOutbox<T extends Row>(scope: string | null, spaceId: string)
         quotes,
         files: state.files.filter((file) => !attached.files.some((one) => one.id === file.id)),
         documents: state.documents.filter((doc) => !attached.documents.some((one) => one.id === doc.id)),
-        tried: again ? state.tried.filter((one) => one !== again) : [],
+        tried: again ? state.tried.filter((one) => one !== again).map((one) => ({ ...one, kept: null })) : [],
       };
     });
     if (kept) keep!.kept();
