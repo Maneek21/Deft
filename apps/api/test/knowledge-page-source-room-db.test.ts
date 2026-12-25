@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { contentVisibleActionIds } from '../src/lib/action-content.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
@@ -188,6 +189,22 @@ test('a guest reads what changed on a page, not the text somebody wrote into its
     .sort((a: any, b: any) => a.operation.localeCompare(b.operation)).map((entry: any) => entry.details);
   assert.deepEqual(await log(fx.people.guest), [{ by_agent: true }, { updated_fields: ['content'] }]);
   assert.equal((await log(fx.people.member))[0].suggested_content, 'Seen in another room.');
+});
+
+test('an update made from a guest\'s message shows its page to the guest only while they read the page', { skip }, async () => {
+  const { employeeId, userId } = await ensureDeftyEmployee(fx.orgId);
+  const page = randomUUID(), message = randomUUID(), action = randomUUID();
+  await fx.client.query("INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, origin_space_id, created_via) VALUES ($1, $2, 'org', 'fact', 'Ferry times', $3, 'Text.', $4, 'human')", [page, fx.orgId, `ferry-${page.slice(0, 8)}`, fx.spaces.team]);
+  await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)', [message, fx.orgId, fx.spaces.team, fx.people.guest, 'The ferry leaves at nine.']);
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, conversation_id, message_id, action, params, approval_tier, approval_status, source)
+    VALUES ($1, $2, $3, $4, $5, $6, 'wiki_update', $7, 'quick', 'approved', 'defty_capture')`, [action, fx.orgId, userId, employeeId, fx.spaces.team, message,
+    { page_id: page, patch: { content: 'Text.\n\nThe ferry leaves at nine.' }, source_message_id: message, source_space_id: fx.spaces.team, source_user_id: fx.people.guest }]);
+  const told = async (id: string, role: string) => (await contentVisibleActionIds({ id, org_id: fx.orgId, role }, [action])).has(action);
+  assert.equal(await told(fx.people.guest, 'guest'), true);
+  await fx.client.query("INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details) VALUES ($1, $2, 'update', $3, $4)",
+    [randomUUID(), fx.orgId, page, { changed_fields: ['content'], source_space_id: staffRoom }]);
+  assert.equal(await told(fx.people.guest, 'guest'), false);
+  assert.equal(await told(fx.people.member, 'member'), true);
 });
 
 test('a save by title keeps to its room; a save by slug names the page', { skip }, async () => {
