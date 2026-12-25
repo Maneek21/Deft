@@ -1,6 +1,6 @@
 # Connect your first AI client
 
-For Deft v0.3.0-preview.170.
+For Deft v0.3.0-preview.171.4.
 
 ## Choose the identity
 
@@ -14,7 +14,7 @@ Sign in to Deft and open **Settings → Personal AI connections**. Choose the cl
 
 The endpoint is `https://your-deft.example.com/api/mcp/v1`. Use the URL shown by your installation. A hosted client needs a reachable HTTPS deployment; it cannot access a server running only on your laptop's localhost.
 
-For this exercise you need `read:workspace` and `read:tasks`. **Read and answer** includes them with the other read permissions and allows no writing, so pick it on purpose if you want read-only access: Codex and Claude Code start with **Collaborate in work**, which also lets the client create and update tasks and app records, post messages, and edit the wiki. To grant only these two, choose **Choose individually** and turn on just those. See the guides for [Claude.ai](https://deft.ing/docs/claude-online/), [Claude Desktop](https://deft.ing/docs/claude-desktop/), [Claude Code](https://deft.ing/docs/claude-code/), or [Cursor and Codex](https://deft.ing/docs/cursor-codex/) for client-specific setup.
+For this exercise you need `read:workspace` and `read:tasks`. **Read and answer** includes them with the other read permissions and allows no writing, so pick it on purpose if you want read-only access. Claude Desktop and ChatGPT web start with it. A custom client starts with **Choose individually** and the same read permissions. The other clients start with **Collaborate in work**, which also lets the client create and update tasks and app records, post messages, and edit the wiki, and **Script** starts with **Operate the workspace**. To grant only these two, choose **Choose individually** and turn on just those. See the guides for [Claude.ai](https://deft.ing/docs/claude-online/), [Claude Desktop](https://deft.ing/docs/claude-desktop/), [Claude Code](https://deft.ing/docs/claude-code/), or [Cursor and Codex](https://deft.ing/docs/cursor-codex/) for client-specific setup.
 
 ## 2. Test a read
 

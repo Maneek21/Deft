@@ -9,8 +9,11 @@ reverse proxy that terminates HTTPS.
 ```text
 https://demo.example.com          -> Deft web container :3000
 https://demo.example.com/api/...  -> Deft API container :3001
-https://demo.example.com/oauth/... and /.well-known/... -> Deft API container :3001
+https://demo.example.com/oauth/register, /oauth/token, /oauth/revoke, /.well-known/... and /socket.io/... -> Deft API container :3001
+https://demo.example.com/oauth/authorize -> Deft web container :3000
 ```
+
+`/oauth/authorize` is a page of the web app, where a person approves the connection.
 
 Use one public origin for the web app and API. This is the smoothest shape for
 browser login, OAuth MCP discovery, ChatGPT/Claude/Codex connector setup, and
@@ -102,11 +105,16 @@ demo.example.com {
     reverse_proxy 127.0.0.1:3001
   }
 
-  handle /oauth/* {
+  @oauth_api path /oauth/register /oauth/token /oauth/revoke
+  handle @oauth_api {
     reverse_proxy 127.0.0.1:3001
   }
 
   handle /.well-known/* {
+    reverse_proxy 127.0.0.1:3001
+  }
+
+  handle /socket.io/* {
     reverse_proxy 127.0.0.1:3001
   }
 
@@ -116,8 +124,9 @@ demo.example.com {
 }
 ```
 
-If you use Nginx, keep the same routing split: `/api`, `/oauth`, and
-`/.well-known` go to the API port; everything else goes to the web port.
+If you use Nginx, keep the same routing split: `/api`, `/.well-known`,
+`/socket.io`, `/oauth/register`, `/oauth/token` and `/oauth/revoke` go to the API
+port; everything else, including `/oauth/authorize`, goes to the web port.
 
 For host-installed Caddy or Nginx, set `DEFT_INVITE_TRUSTED_PROXIES` in `.env`
 to the proxy's **actual socket peer address as seen by the API**, then recreate
@@ -154,6 +163,7 @@ automatically; it does not apply to the host-installed proxy shown above.
 From the repo:
 
 ```bash
+pnpm install --frozen-lockfile
 pnpm selfhost:bootstrap --prod --check-only
 pnpm selfhost:bootstrap --prod
 ```
@@ -263,7 +273,8 @@ deployment.
 | OAuth connector says metadata missing | Proxy does not route `/.well-known/*` to API | Add the `/.well-known` API route to the proxy |
 | OAuth token exchange fails by resource mismatch | Client uses a different MCP URL than metadata | Use exactly `https://domain/api/mcp/v1` |
 | `doctor` fails CORS | App/API origins do not match expected public URL | Set all `NEXT_PUBLIC_*` URLs to the same HTTPS origin |
-| Smoke fails DCR | API is unreachable through proxy or `/oauth/register` not routed | Route `/oauth/*` to API |
+| Smoke fails DCR | API is unreachable through proxy or `/oauth/register` not routed | Route `/oauth/register`, `/oauth/token` and `/oauth/revoke` to API |
+| Connecting an AI app shows "not found" at `/oauth/authorize` | The proxy sends all of `/oauth/*` to the API | Send `/oauth/authorize` to the web app |
 
 ## 7. Upgrade Loop
 

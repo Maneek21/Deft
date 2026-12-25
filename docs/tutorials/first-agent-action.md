@@ -1,6 +1,6 @@
 # Your first approved agent action
 
-For Deft v0.3.0-preview.170.
+For Deft v0.3.0-preview.171.4.
 
 ## Before you start
 
@@ -24,7 +24,7 @@ If something is wrong, choose **Dismiss** and send a corrected request. A pendin
 
 ## 3. Check what changed
 
-Open **Launch pilot** and find **Review the launch announcement**. Confirm its owner, date, and checklist match the approved proposal. An owner or admin can read the completed action's receipt under **Settings → Policies & audit** (**View receipt**) and follow the task link when one is shown.
+Open **Launch pilot** and find **Review the launch announcement**. Confirm its owner, date, and checklist match the approved proposal. An owner or admin can read the completed action's receipt under **Settings → Policies & audit** (**View receipt**). To open the task, choose **Open task** on the approved card in the chat.
 
 **Success means both are present:** the saved task and the completed action record. A reply saying “done” alone is not enough.
 
