@@ -259,6 +259,23 @@ async function executeToolCallFor(
     return { ...held, withheldDocuments: withheld, ...(leftOut ? { withheld: true } : {}) };
   };
 
+  // A list of documents, notes or drives. In a shared conversation its rows are the ones every reader can open, chosen
+  // before the limit; the asker's own list is read only for the private notice of what was left out.
+  const holdDocumentList = async (read: (readers?: DeftyAudience) => Promise<{ result: any; citations: Citation[] }>): Promise<ToolCallResponse> => {
+    const own = await read();
+    const ownHeld = await holdDocuments(own);
+    const readers = documentAudience ?? (conversationId ? await deftyConversationAudience(orgId, conversationId, _userId) : null);
+    if (!sharedAudience(readers) || own.result?.error || ownHeld.result?.withheld) return ownHeld;
+    const room = await holdDocuments(await read(readers!));
+    const rows = (result: any): number => (result.documents ?? result.notes ?? result.drives ?? []).length;
+    // A page as long as the asker's own is not short of anything.
+    const short = ownHeld.result.some_left_out === true && rows(room.result) < rows(own.result);
+    return {
+      ...room, result: short ? { ...room.result, some_left_out: true } : room.result,
+      withheldDocuments: ownHeld.withheldDocuments, ...(ownHeld.withheld || room.withheld ? { withheld: true } : {}),
+    };
+  };
+
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
   if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
     const {installedToolSchemas,executeInstalledTool}=await import('./app-installed-tool-discovery.js');
@@ -2797,10 +2814,12 @@ async function executeToolCallFor(
       if (!query) return { result: { error: 'query is required', code: 'QUERY_REQUIRED' }, citations: [] };
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
-      const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
-      return holdDocuments({
-        result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+      return holdDocumentList(async (audience) => {
+        const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit, audience });
+        return {
+          result: { notes: rows, count: rows.length },
+          citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+        };
       });
     }
 
@@ -2821,8 +2840,9 @@ async function executeToolCallFor(
     // Documents (M3): read with the asker's access (lib/agent-document-tools.ts),
     // then held to a shared conversation's audience (lib/document-audience.ts).
     case 'search_documents':
-    case 'read_document':
     case 'list_drive':
+      return holdDocumentList((audience) => runDocumentReadTool(toolName, params, orgId, _userId, audience, deftyReader(_userId, conversationId)));
+    case 'read_document':
       return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId, undefined, deftyReader(_userId, conversationId)));
 
     case 'read_sheet_range':
