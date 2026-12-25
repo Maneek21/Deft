@@ -364,6 +364,16 @@ test('an employee sees a document only through its own grants, never an open dri
   assert.ok(inDrive.content.drives.some((row: any) => row.id === drive && row.role === 'comment'), text(inDrive.content));
 });
 
+test('an agent that cannot open a document is told what it needs, the same for one that does not exist', { skip }, async () => {
+  const doc = await twoBlocks(fx.workspaceDriveId, token('needsshare'), 'Open to everyone');
+  const refused = await employee('document_get', { document_id: doc.id });
+  assert.equal(refused.content.code, 'DOCUMENT_NOT_FOUND', refused.text);
+  assert.match(refused.content.error, /only when it is shared with the agent itself, even when everyone in the workspace can open it/);
+  assert.equal((await employee('document_get', { document_id: randomUUID() })).text, refused.text);
+  // A person's own app opens what the person can, and reads the plain refusal.
+  assert.equal((await person('document_get', { document_id: randomUUID() })).content.error, 'Document not found, or you can\'t open it');
+});
+
 test('an employee\'s document_edit with a mention from Sam lands by Sam\'s setting and is credited "Sam via {employee}"', { skip }, async () => {
   const sam = fx.people.member;
   await setTrust('standard');

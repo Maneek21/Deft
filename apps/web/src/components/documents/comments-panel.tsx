@@ -33,13 +33,14 @@ import { agentAccessNotice } from '@/lib/agent-access';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
   commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
-  sheetCommentOrphanLabel, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
+  sheetCommentOrphanLabel, type AgentThatCannotOpen, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
 import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
+import { Callout } from '@/components/controls/callout';
 import { MentionAutocomplete } from '@/components/mention-autocomplete';
 import { CommentBody } from './comment-body';
-import type { DocRole } from './document-header';
+import { canEditRole, type DocRole } from './document-header';
 import { documentCommentsKey, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
 
 /** How often the list is read again while it is shown (two people commenting). */
@@ -189,9 +190,10 @@ function Quote({ text }: { text: string }) {
   );
 }
 
-function Thread({ thread, active, canComment, canDelete, busy, onActivate, onReply, onResolve, onDelete }: {
-  thread: CommentThread; active: boolean; canComment: boolean; canDelete: boolean; busy: boolean;
+function Thread({ thread, active, canComment, canDelete, canShare, busy, onActivate, onReply, onResolve, onDelete, onShare }: {
+  thread: CommentThread; active: boolean; canComment: boolean; canDelete: boolean; canShare: boolean; busy: boolean;
   onActivate: () => void; onReply: (body: CommentBodyJson) => Promise<boolean>; onResolve: (resolved: boolean) => void; onDelete: () => void;
+  onShare: (agent: AgentThatCannotOpen) => void;
 }) {
   const [replying, setReplying] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -230,6 +232,18 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
           ))}
         </ol>
       )}
+      {(thread.agents_cannot_open ?? []).map((agent) => (
+        <Callout key={agent.user_id} tone="warn">
+          <span className="block break-words">{agent.message}</span>
+          {canShare ? (
+            <button type="button" disabled={busy} onClick={() => onShare(agent)} className="deft-btn deft-btn-sm deft-btn-secondary mt-2 max-w-full whitespace-normal">
+              Share with {agent.name} (can comment)
+            </button>
+          ) : (
+            <span className="mt-1 block">Someone who can edit this document can share it.</span>
+          )}
+        </Callout>
+      ))}
       {thread.resolved_at && (
         <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(thread.resolved_at)}>
           {`Resolved ${formatRelative(thread.resolved_at)}${thread.resolved_by ? ` by ${thread.resolved_by.name}` : ''}`}
@@ -288,12 +302,16 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
   const [filter, setFilter] = useState<Filter>('open');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  /** The agent the document was just shared with, by name. */
+  const [shared, setShared] = useState<string | null>(null);
   const canComment = canCommentRole(role);
   const base = `/api/documents/${encodeURIComponent(documentId)}/comments`;
   const threads = Array.isArray(comments.data) ? comments.data : [];
   const open = threads.filter((thread) => !thread.resolved_at);
   const resolved = threads.filter((thread) => thread.resolved_at);
   const shown = filter === 'open' ? open : resolved;
+  // What a thread says about an agent itself is not said above the list too.
+  const noteShown = open.flatMap((thread) => thread.agents_cannot_open ?? []).reduce((text, agent) => text.replace(agent.message, ''), note ?? '').trim();
   // No number until the list is read: a list that failed to load never says none (170).
   const counted = (label: string, count: number) => (comments.data ? `${label} (${count})` : label);
 
@@ -324,6 +342,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
     if (busy) return false;
     setBusy(true);
     setNote(null);
+    setShared(null);
     const outcome = await sendWrite(request, fallback);
     setBusy(false);
     if (!outcome.ok) {
@@ -333,6 +352,12 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
     setNote(agentAccessNotice(outcome.body));
     void comments.mutate();
     return true;
+  };
+
+  const shareWith = async (agent: AgentThatCannotOpen) => {
+    const done = await write(() => api.post(`/api/documents/${encodeURIComponent(documentId)}/shares`,
+      { principal_type: 'user', principal_id: agent.user_id, role: 'comment', include_subpages: false }), 'Could not share the document');
+    if (done) setShared(agent.name);
   };
 
   const startThread = async (body: CommentBodyJson) => {
@@ -360,7 +385,8 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
           <Composer label="Add a comment" submitLabel="Comment" busy={busy} autoFocus onSubmit={startThread} onCancel={onDraftDone} />
         </section>
       )}
-      {note && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{note}</p>}
+      {shared && <Callout tone="info" onClose={() => setShared(null)}>{shared} can open and comment on this document now. Ask it again.</Callout>}
+      {noteShown && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{noteShown}</p>}
       <div role="group" aria-label="Show comments" className="flex min-w-0 flex-wrap gap-1.5">
         {(['open', 'resolved'] as const).map((value) => (
           <button key={value} type="button" aria-pressed={filter === value} data-active={filter === value} onClick={() => setFilter(value)} className="deft-pill">
@@ -390,7 +416,9 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
               active={activeId === thread.id}
               canComment={canComment}
               canDelete={canComment && (role === 'full' || (!!selfId && thread.author?.id === selfId))}
+              canShare={canEditRole(role)}
               busy={busy}
+              onShare={(agent) => { void shareWith(agent); }}
               onActivate={() => onActivate(activeId === thread.id ? null : thread.id)}
               onReply={(body) => write(() => api.post(`${base}/${encodeURIComponent(thread.id)}/replies`, { body_json: body }), 'Could not add the reply')}
               onResolve={(next) => { void write(() => api.patch(`${base}/${encodeURIComponent(thread.id)}`, { resolved: next }), next ? 'Could not resolve the comment' : 'Could not reopen the comment'); }}
