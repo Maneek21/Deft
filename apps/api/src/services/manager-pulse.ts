@@ -66,7 +66,7 @@ export async function generateManagerPulse(
   // the same tasks and the same days, the workspace's (lib/team-workload.ts).
   // Only tasks the manager may see (lib/task-visibility.ts), each for everyone it is assigned to.
   const workload = await workloadByPerson(orgId, {
-    readable: [visibleTaskCondition(managerId)], days: await workloadDays(orgId), finishedDays: 7,
+    readable: [visibleTaskCondition(managerId, orgId)], days: await workloadDays(orgId), finishedDays: 7,
   });
 
   const healthCards: HealthCard[] = [];

@@ -64,7 +64,7 @@ export async function queryCompactTasks(
     eq(tasks.is_template, false),
     isNull(tasks.parent_task_id),
   ];
-  const visibility = visibleTaskCondition(actor.userId);
+  const visibility = visibleTaskCondition(actor.userId, actor.orgId);
   if (visibility) conditions.push(visibility);
   if (actor.audience) conditions.push(taskVisibleToAudienceSql(actor.audience));
   const scopedProjectIds = [...new Set(actor.projectIds ?? [])];

@@ -252,7 +252,7 @@ export async function humanTeamWorkload(args: { days?: number }, ctx: HumanToolC
     ORDER BY u.name ASC, u.id ASC
   `);
   const counted = await workloadByPerson(ctx.org_id, {
-    readable: [visibleTaskCondition(ctx.user_id)], days: await workloadDays(ctx.org_id), finishedDays: days,
+    readable: [visibleTaskCondition(ctx.user_id, ctx.org_id)], days: await workloadDays(ctx.org_id), finishedDays: days,
   });
   const workload = ((people as any).rows as Array<{ id: string; name: string }>).map(({ id, name }) => {
     const own = counted.get(id);

@@ -1040,6 +1040,11 @@ function draftIdentity(draft: AttentionDraft) {
   return `${draft.orgId}\u0000${draft.userId}\u0000${draft.dedupeKey}`;
 }
 
+/** One recipient's event: two people, or two workspaces, may hold the same event id. */
+function eventIdentity(orgId: string, userId: string, sourceEventId: string | null) {
+  return `${orgId}\u0000${userId}\u0000${sourceEventId}`;
+}
+
 /**
  * Project freshly inserted notifications into attention with a bounded number
  * of queries. The single-item path remains the fallback for callers that need
@@ -1051,23 +1056,29 @@ export async function syncNotificationsToAttention(
 ) {
   if (sourceNotifications.length === 0) return [];
   const drafts = sourceNotifications.map(notificationToAttentionDraft);
-  const sourceEventIds = drafts.map((draft) => draft.sourceEventId);
+  // Each recipient's own event, once: the first columns of attention_event_source_unique.
+  const asked = [...new Map(drafts.map((draft) => [eventIdentity(draft.orgId, draft.userId, draft.sourceEventId), draft])).values()];
+  const texts = (values: string[]) => sql`${sql.param(values)}::text[]`;
 
   const { projected, items } = await db.transaction(async (tx) => {
     // Serialize projection for a recipient with the single-item back-fill path.
     await tx.select({ id: users.id }).from(users)
       .where(inArray(users.id, drafts.map((draft) => draft.userId))).orderBy(users.id).for('no key update');
     const existingEvents = await tx
-      .select({ source_event_id: attentionEvents.source_event_id, attention_item_id: attentionEvents.attention_item_id })
+      .select({
+        org_id: attentionEvents.org_id, user_id: attentionEvents.user_id,
+        source_event_id: attentionEvents.source_event_id, attention_item_id: attentionEvents.attention_item_id,
+      })
       .from(attentionEvents)
-      .where(and(
-        inArray(attentionEvents.org_id, drafts.map((draft) => draft.orgId)),
-        inArray(attentionEvents.user_id, drafts.map((draft) => draft.userId)),
-        inArray(attentionEvents.source_event_id, sourceEventIds),
+      .innerJoin(sql`unnest(${texts(asked.map((draft) => draft.orgId))}, ${texts(asked.map((draft) => draft.userId))},
+        ${texts(asked.map((draft) => draft.sourceEventId))}) AS asked(org_id, user_id, source_event_id)`, and(
+        eq(attentionEvents.org_id, sql`asked.org_id`),
+        eq(attentionEvents.user_id, sql`asked.user_id`),
+        eq(attentionEvents.source_event_id, sql`asked.source_event_id`),
         eq(attentionEvents.event_type, 'source_event'),
       ));
-    const alreadyProjected = new Set(existingEvents.map((event) => event.source_event_id));
-    const pendingDrafts = drafts.filter((draft) => !alreadyProjected.has(draft.sourceEventId));
+    const alreadyProjected = new Set(existingEvents.map((event) => eventIdentity(event.org_id, event.user_id, event.source_event_id)));
+    const pendingDrafts = drafts.filter((draft) => !alreadyProjected.has(eventIdentity(draft.orgId, draft.userId, draft.sourceEventId)));
     const existingItems = existingEvents.length ? await tx.select().from(attentionItems)
       .where(and(inArray(attentionItems.org_id, drafts.map((draft) => draft.orgId)),
         inArray(attentionItems.id, existingEvents.map((event) => event.attention_item_id)))) : [];
@@ -1546,6 +1557,48 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
   for (const action of pendingActions) {
     await syncApprovalToAttention(action, { deliver: false, reviewers: reviewers.get(action.id) ?? [] });
   }
+}
+
+/** How long the badge's reads rest on one back-fill, and how many people's are remembered. */
+export const BADGE_BACKFILL_MS = 60_000;
+const MAX_BADGE_BACKFILLS = 5_000;
+type BadgeBackfill = { role: string; startedAt: number; run: Promise<void>; running: boolean };
+const badgeBackfills = new Map<string, BadgeBackfill>();
+
+/**
+ * The back-fill for a read of the badge's number alone: at most once a minute
+ * for a person in a workspace, at once when their role changed. Reads at the
+ * same moment share one run, and a failed run is not remembered. What has its
+ * item already counts at once; only an item that still has to be made waits.
+ */
+export async function ensureAttentionBackfillForBadge(
+  params: { orgId: string; userId: string; role: string },
+  backfill: typeof ensureAttentionBackfillForUser = ensureAttentionBackfillForUser,
+  now: number = performance.now(),
+): Promise<void> {
+  const key = JSON.stringify([params.orgId, params.userId]);
+  const last = badgeBackfills.get(key);
+  if (last && last.role === params.role && (last.running || now - last.startedAt < BADGE_BACKFILL_MS)) return last.run;
+  const entry: BadgeBackfill = { role: params.role, startedAt: now, run: backfill(params), running: true };
+  // The map's first entry is always the oldest run.
+  badgeBackfills.delete(key);
+  badgeBackfills.set(key, entry);
+  if (badgeBackfills.size > MAX_BADGE_BACKFILLS) badgeBackfills.delete(badgeBackfills.keys().next().value!);
+  try {
+    await entry.run;
+  } catch (error) {
+    if (badgeBackfills.get(key) === entry) badgeBackfills.delete(key);
+    throw error;
+  } finally {
+    entry.running = false;
+  }
+}
+
+/** Tests only: the next read of the badge runs the back-fill. */
+export function _forgetBadgeBackfillsForTest(): number {
+  const size = badgeBackfills.size;
+  badgeBackfills.clear();
+  return size;
 }
 
 export async function transitionAttentionItem(params: {

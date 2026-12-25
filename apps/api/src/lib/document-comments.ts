@@ -64,11 +64,11 @@ import { agentAccessNotice } from './agent-access-hint.js';
 import { ownerOfPersonalAccount } from './agent-owner-rule.js';
 import { actionAskerAuthoritySql, agentMayActOnEventSql, ASKER_LOST_ACCESS_REASON } from './agent-channel-authority.js';
 import { db } from './db.js';
-import { readCurrentSheet } from './sheets.js';
+import { readCurrentSheetAxes } from './sheets.js';
 import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
-import { liveDocumentState } from './agent-document-write-tools.js';
+import { liveBlockIds } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -189,12 +189,6 @@ export async function ownerCommentRefusal(agentUserId: string, orgId: string, do
   }
 }
 
-/** The document's top-level block ids now, live edits included; null when it can't be read. */
-async function currentBlockIds(orgId: string, documentId: string): Promise<Set<string> | null> {
-  const state = await liveDocumentState(orgId, documentId);
-  return state ? new Set(state.blockIds) : null;
-}
-
 type CommentAnchorInput = z.infer<typeof commentAnchorSchema>;
 
 function isSheetRangeAnchorInput(
@@ -215,7 +209,7 @@ async function documentKindOf(orgId: string, documentId: string): Promise<'docum
 
 /**
  * Validates and normalizes the target block or spreadsheet cell/range.
- * For spreadsheets (spec §4.1), verifies all corners against `readCurrentSheet`,
+ * For spreadsheets (spec §4.1), verifies all corners against the sheet's current rows and columns,
  * enforces the 500-row cap (`COMMENT_RANGE_TOO_LARGE`), and derives `rowIds`,
  * `colIds`, canonical `blockId`, and initial A1 `label` server-side.
  */
@@ -229,10 +223,10 @@ async function resolveBlockOrCellForWrite(
   if (!kind) throw notFound();
   if (kind === 'spreadsheet') {
     if (!sheetsEnabled()) throw notFound();
-    const sheet = await readCurrentSheet(orgId, documentId);
+    const sheet = await readCurrentSheetAxes(orgId, documentId);
     if (!sheet) throw notFound();
     if (isSheetRangeAnchorInput(anchor)) {
-      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+      const built = buildSheetCommentAnchorFromCorners(sheet.rows, sheet.cols, {
         startRowId: anchor.startRowId,
         endRowId: anchor.endRowId,
         startColId: anchor.startColId,
@@ -251,7 +245,7 @@ async function resolveBlockOrCellForWrite(
       if (!parsed) {
         throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell is not in the spreadsheet');
       }
-      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+      const built = buildSheetCommentAnchorFromCorners(sheet.rows, sheet.cols, {
         startRowId: parsed.rowId,
         endRowId: parsed.rowId,
         startColId: parsed.colId,
@@ -273,7 +267,7 @@ async function resolveBlockOrCellForWrite(
 
 /** Refuses a block that isn't in the document now. */
 async function requireBlock(orgId: string, documentId: string, blockId: string): Promise<void> {
-  const blocks = await currentBlockIds(orgId, documentId);
+  const blocks = await liveBlockIds(orgId, documentId);
   if (!blocks?.has(blockId)) throw new CommentRefusal(400, 'BLOCK_NOT_FOUND', 'That block is not in the document');
 }
 
@@ -324,8 +318,9 @@ export async function listComments(userId: string, orgId: string, documentId: st
   const person = (id: string | null): Person => (id && names.has(id) ? { id, name: names.get(id)! } : null);
   const kind = await documentKindOf(orgId, documentId);
   if (kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
-  const sheet = kind === 'spreadsheet' ? await readCurrentSheet(orgId, documentId) : null;
-  const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await currentBlockIds(orgId, documentId) : null;
+  const sheet = kind === 'spreadsheet' && threads.some((thread) => thread.block_id !== null || isStoredSheetRangeAnchor(thread.anchor))
+    ? await readCurrentSheetAxes(orgId, documentId) : null;
+  const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await liveBlockIds(orgId, documentId) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
@@ -338,14 +333,14 @@ export async function listComments(userId: string, orgId: string, documentId: st
     let orphaned = false;
     if (kind === 'spreadsheet') {
       if (sheet && isStoredSheetRangeAnchor(anchor)) {
-        const resolved = resolveSheetCommentAnchor(anchor, sheet.snapshot.rows, sheet.snapshot.cols);
+        const resolved = resolveSheetCommentAnchor(anchor, sheet.rows, sheet.cols);
         orphaned = resolved.orphaned;
         if (!resolved.orphaned) {
           anchor = { ...anchor, label: resolved.label };
         }
       } else if (thread.block_id !== null) {
         const parsed = parseCellKey(thread.block_id);
-        orphaned = !sheet || !parsed || !sheet.snapshot.rows.includes(parsed.rowId) || !sheet.snapshot.cols.includes(parsed.colId);
+        orphaned = !sheet || !parsed || !sheet.rows.includes(parsed.rowId) || !sheet.cols.includes(parsed.colId);
       }
     } else {
       orphaned = thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false);

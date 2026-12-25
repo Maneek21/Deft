@@ -492,17 +492,22 @@ export const cases: Case[] = [
     expect: `paragraph First. ${CALL}\nheading ${CALL}${NOTE}\nparagraph Next line.`,
   },
   {
-    name: 'taking back a kind change keeps what others typed since', blocks: call(),
-    act(ana, ben) { changeKind(ana, 'p1', 'heading'); ben.at('p1', CALL.length).type(NOTE); ana.undo(); },
-    expect: `paragraph ${CALL}${NOTE}\nparagraph Next line.`,
+    name: 'an item is indented and back, and words that somebody typed again in between stay', blocks: [{ type: 'bulletList', attrs: { id: 'l' }, content: [item('listItem', 'i1', 'One'), item('listItem', 'i2', 'Hello world')] }, paragraph('p2', 'End.')],
+    act(ana, ben) { changeKind(ana, 'i2', 'indent'); ben.at('i2', 11); for (let i = 0; i < 6; i += 1) ben.backspace(); ana.at('i2', 5).type(' world'); changeKind(ana, 'i2', 'outdent'); },
+    expect: 'bulletList>paragraph One\nbulletList>paragraph Hello world\nparagraph End.',
   },
   {
-    name: 'making it again keeps it too', blocks: call(),
+    name: 'taking back a kind change also takes back what others typed since', blocks: call(),
+    act(ana, ben) { changeKind(ana, 'p1', 'heading'); ben.at('p1', CALL.length).type(NOTE); ana.undo(); },
+    expect: `paragraph ${CALL}\nparagraph Next line.`,
+  },
+  {
+    name: 'what somebody types after a kind change was taken back stays when it is made again', blocks: call(),
     act(ana, ben) { changeKind(ana, 'p1', 'codeBlock'); ana.undo(); ben.at('p1', CALL.length).type(NOTE); ana.redo(); },
     expect: `codeBlock ${CALL}\nparagraph ${NOTE}\nparagraph Next line.`,
   },
   {
-    name: 'taking back a list keeps an item others added', blocks: [paragraph('p0', 'First.'), ...call()],
+    name: 'taking back a list also takes back an item others added', blocks: [paragraph('p0', 'First.'), ...call()],
     act(ana, ben) { changeKind(ana, 'p1', 'bulletList'); ben.at('p1', CALL.length).enter().type('Second item.'); ana.undo(); },
     expect: `paragraph First.\nparagraph ${CALL}\nparagraph Second item.\nparagraph Next line.`,
   },

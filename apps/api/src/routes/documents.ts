@@ -125,7 +125,7 @@ import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
-  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, restoreDocument,
+  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, requireCreatePlace, restoreDocument,
   sharedDocumentsQuery,
   softDeleteDocument, templateContentInTx, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
 } from '../lib/documents.js';
@@ -149,9 +149,11 @@ import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
+import { SheetJobRefusal } from '../lib/sheet-jobs.js';
+import { finishedValues } from '../lib/sheet-values.js';
 import { contentDispositionAttachment } from '../lib/impex-image.js';
-import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
-import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
+import { exportSheetAsCsv, exportSheetAsXlsx, importCsvIntoSheet, importXlsxIntoSheet, previewXlsxImport, readCsvAsNewSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
+import { SHEET_LIMITS, type SheetSnapshotV1, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 
 export const documentRoutes = new Hono();
@@ -298,7 +300,7 @@ function failed(c: Context, error: unknown, what: string) {
   if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
   if (error instanceof DocumentRefusal) return c.json({ error: error.message, code: error.code }, error.status);
   if (error instanceof ExportSessionRevokedError) return c.json({ error: error.message, code: error.code }, error.status);
-  if (error instanceof ImportWorkerError) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ImportWorkerError || error instanceof SheetJobRefusal) return c.json({ error: error.message, code: error.code }, error.status);
   if (error instanceof ImpexBusyError) {
     c.header('Retry-After', String(error.retryAfterSeconds));
     return c.json({ error: error.message, code: error.code }, error.status);
@@ -436,19 +438,14 @@ documentRoutes.post('/import-csv', async (c) => {
     if (!parsed.success) return invalid(c);
     const body = parsed.data;
 
-    let snapshot;
-    try {
-      snapshot = csvToSheetSnapshot(body.csv, {
-        delimiter: body.delimiter,
-        hasHeader: body.has_header ?? true,
-        importFormulas: body.import_formulas ?? false,
-      });
-    } catch (error) {
-      if (error instanceof CsvLimitError) {
-        return c.json({ error: error.message, code: error.code }, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400);
-      }
-      throw error;
-    }
+    // Nobody gets a turn at the heavy work for a place they can't write to.
+    if (body.drive_id) await requireCreatePlace({ orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id });
+    const content = await readCsvAsNewSheet({
+      csv: body.csv,
+      delimiter: body.delimiter,
+      hasHeader: body.has_header ?? true,
+      importFormulas: body.import_formulas ?? false,
+    }, c.req.raw.signal);
 
     const { view, finish } = await db.transaction(async (tx) => {
       const { document, finish: afterCommit } = await createDocumentInTx(tx, {
@@ -458,9 +455,9 @@ documentRoutes.post('/import-csv', async (c) => {
         folderId: body.folder_id,
         kind: 'spreadsheet',
         title: body.title ?? 'Imported spreadsheet',
-        sheet: snapshot,
+        sheetContent: content,
       });
-      const env: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: snapshot };
+      const env: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: JSON.parse(content.snapshotJson) as SheetSnapshotV1 };
       await createVersionInTx(tx, {
         orgId: user.org_id,
         documentId: document.id,
@@ -475,9 +472,9 @@ documentRoutes.post('/import-csv', async (c) => {
     return c.json({
       document: view,
       sheet: {
-        row_count: snapshot.rows.length,
-        col_count: snapshot.cols.length,
-        populated_cell_count: Object.keys(snapshot.cells).length,
+        row_count: content.rowCount,
+        col_count: content.colCount,
+        populated_cell_count: content.populatedCellCount,
       },
     }, 201);
   } catch (error) {
@@ -696,6 +693,8 @@ documentRoutes.get('/:id/sheet', async (c) => {
       return { role, sheet };
     }, READ_SNAPSHOT);
     if (!state) return c.json(NOT_FOUND, 404);
+    // Values cut off by the clock are finished first; when no worker is free they go out with their mark.
+    const computed = await finishedValues(state.sheet.snapshot, state.sheet.computed, c.req.raw.signal).catch(() => state.sheet.computed);
     const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
     if (!roleNow) return c.json(NOT_FOUND, 404);
     return c.json({
@@ -707,7 +706,7 @@ documentRoutes.get('/:id/sheet', async (c) => {
         col_count: state.sheet.colCount,
         populated_cell_count: state.sheet.populatedCellCount,
         snapshot: state.sheet.snapshot,
-        computed: state.sheet.computed,
+        computed,
       },
     });
   } catch (error) {
@@ -726,6 +725,7 @@ documentRoutes.get('/:id/sheet/export.csv', async (c) => {
       userId: user.id,
       documentId: c.req.param('id'),
       strictNeutralize,
+      signal: c.req.raw.signal,
     });
     return new Response(csv, {
       status: 200,
@@ -762,6 +762,7 @@ documentRoutes.post('/:id/sheet/import-csv', async (c) => {
       hasHeader: parsed.data.has_header,
       importFormulas: parsed.data.import_formulas,
       expectedRevision: parsed.data.expected_revision,
+      signal: c.req.raw.signal,
     });
     return c.json({
       revision: imported.revision,
@@ -778,7 +779,7 @@ documentRoutes.post('/:id/sheet/import-csv', async (c) => {
 documentRoutes.get('/:id/sheet/export.xlsx', async (c) => {
   try {
     const user = c.get('user');
-    const { bytes, title } = await exportSheetAsXlsx({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id') });
+    const { bytes, title } = await exportSheetAsXlsx({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id'), signal: c.req.raw.signal });
     return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {
@@ -853,6 +854,7 @@ documentRoutes.post('/:id/sheet/sort', async (c) => {
       preserveHeaderRow: parsed.data.preserve_header_row,
       expectedRevision: parsed.data.expected_revision,
       expectedState: parsed.data.expected_state,
+      signal: c.req.raw.signal,
     });
     return c.json({ revision: sorted.revision, row_count: sorted.rowCount });
   } catch (error) {
@@ -1091,7 +1093,10 @@ documentRoutes.get('/:id/compare', async (c) => {
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
     const result = await compareVersionsDetailed({
       orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
+      signal: c.req.raw.signal,
     });
+    // A sheet may have been calculated since the check.
+    if (result.sheetDiff) await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
     return c.json({ changes: result.changes, ...(result.sheetDiff ? { sheet_diff: result.sheetDiff } : {}) });
   } catch (error) {
     return failed(c, error, 'compare the versions');

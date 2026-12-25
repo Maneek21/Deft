@@ -118,6 +118,11 @@ test('the two upgrades that index rows by a jsonb key pass', () => {
     assert.deepEqual(findAddOnlyViolations(readFileSync(new URL(`../upgrades/${file}`, import.meta.url), 'utf8')), [], file);
   }
 });
+test('the upgrade that indexes the params of captures as a plain column passes, and an expression on them does not', () => {
+  const sql = readFileSync(new URL('../upgrades/0.3.0-preview.172.23-agent-action-lookup-indexes.sql', import.meta.url), 'utf8');
+  assert.deepEqual(findAddOnlyViolations(sql), []);
+  assert.ok(findAddOnlyViolations("CREATE INDEX x ON agent_actions ((params->>'work_intent_id')) WHERE source = 'defty_capture';").some((v) => v.rule === 'narrowing'));
+});
 
 test('comments, quoted names and stored routine bodies are not executed SQL', () => {
   assert.deepEqual(findAddOnlyViolations(`

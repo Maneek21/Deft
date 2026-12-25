@@ -1,39 +1,53 @@
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
+import { z } from 'zod';
 import { db } from '../lib/db.js';
 import { users } from '@deft/db/schema';
+import { MAX_MESSAGE_CONTENT_LENGTH } from '@deft/shared';
 import { DO_NOT_DISTURB_STATUS } from '../lib/do-not-disturb.js';
 import { emitToVisiblePeople } from '../socket.js';
 
 export const userStatusRoutes = new Hono();
 
-// PATCH /api/users/status — set status
+// Only spaces is empty. The Profile page takes a marker of 8 characters, and a
+// text can be typed as a chat command, so it may be as long as a message.
+const statusSchema = z.object({
+  emoji: z.string().trim().max(32).nullable().optional(),
+  text: z.string().trim().max(MAX_MESSAGE_CONTENT_LENGTH).nullable().optional(),
+  expires_at: z.string().nullable().optional().refine((value) => !value || !Number.isNaN(new Date(value).getTime())),
+});
+
+// PATCH /api/users/status — set status. A field that is not sent stays as it
+// is, but a new marker or text takes nothing from Do Not Disturb, and nothing
+// is taken from a status whose end time has passed.
 userStatusRoutes.patch('/status', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json().catch(() => null);
-  const { emoji, text, expires_at } = (body ?? {}) as Record<string, unknown>;
-  const optionalText = (value: unknown) => value == null || typeof value === 'string';
-  // Check every type before building the expiry date.
-  if (!body || typeof body !== 'object' || !optionalText(emoji) || !optionalText(text) || !optionalText(expires_at)) {
-    return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
-  }
-  const expiresAt = expires_at ? new Date(expires_at as string) : null;
-  if (expiresAt && Number.isNaN(expiresAt.getTime())) {
-    return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
+  const parsed = statusSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
+  const { emoji, text, expires_at } = parsed.data;
+  if (emoji === undefined && text === undefined && expires_at === undefined) {
+    return c.json({ error: 'No fields to update', code: 'EMPTY_UPDATE' }, 400);
   }
 
-  await db.update(users).set({
-    status_emoji: (emoji as string | null | undefined) || null,
-    status_text: (text as string | null | undefined) || null,
-    status_expires_at: expiresAt,
-  }).where(eq(users.id, user.id));
+  const saved = await db.transaction(async (tx) => {
+    const [current] = await tx.select({ emoji: users.status_emoji, text: users.status_text, expiresAt: users.status_expires_at })
+      .from(users).where(eq(users.id, user.id)).for('no key update');
+    const over = !!current?.expiresAt && current.expiresAt.getTime() <= Date.now();
+    const replaced = current?.text === DO_NOT_DISTURB_STATUS && (emoji !== undefined || text !== undefined);
+    const live = over || replaced ? null : current;
+    const status_emoji = emoji === undefined ? live?.emoji ?? null : emoji || null;
+    const status_text = text === undefined ? live?.text ?? null : text || null;
+    const end = expires_at === undefined ? live?.expiresAt ?? null : expires_at ? new Date(expires_at) : null;
+    await tx.update(users).set({
+      status_emoji,
+      status_text,
+      status_expires_at: status_emoji || status_text ? end : null,
+    }).where(eq(users.id, user.id));
+    return { status_emoji, status_text };
+  });
 
   // Broadcast status change only to people who may see this user, plus actor's own sockets
-  emitToVisiblePeople(user.org_id, user.id, 'user:status_changed', {
-    user_id: user.id,
-    status_emoji: emoji || null,
-    status_text: text || null,
-  });
+  emitToVisiblePeople(user.org_id, user.id, 'user:status_changed', { user_id: user.id, ...saved });
 
   return c.json({ success: true });
 });

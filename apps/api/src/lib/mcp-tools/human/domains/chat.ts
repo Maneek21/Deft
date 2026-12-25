@@ -21,6 +21,7 @@ import {
   type DeftyWakeOutcome,
 } from '../../../defty-wake.js';
 import { emailFor, peopleViewer } from '../../../people-visibility.js';
+import { toPlainText } from '../../../plain-text.js';
 import {
   type HumanToolContext,
   requireScope,
@@ -360,6 +361,12 @@ type HumanMessagesRecentArgs = {
   limit?: number;
 };
 
+/** The start of the text without its markup, when it has any: plain text is sent once, as the content. */
+function plainSnippet(content: unknown): { snippet?: string } {
+  const text = String(content ?? '');
+  return toPlainText(text) === text.replace(/\s+/g, ' ').trim() ? {} : { snippet: cleanSnippet(text) };
+}
+
 export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:messages');
   if (scopeError) return scopeError;
@@ -423,7 +430,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
     messages: messagesRows.map((row) => ({
       ...row,
       user_email: emailFor(viewer, row.user_id as string | null, (row.user_email as string | null) ?? null),
-      snippet: cleanSnippet(row.content),
+      ...plainSnippet(row.content),
       url: `/chat?space=${encodeURIComponent(String(row.space_id))}&message=${encodeURIComponent(String(row.id))}`,
     })),
   });

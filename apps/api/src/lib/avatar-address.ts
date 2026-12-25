@@ -53,11 +53,12 @@ export function avatarFor<T extends string | null | undefined>(c: Context, userI
  * The `users.avatar_url` a list of people selects, one row each: avatarFor,
  * made by the database so the photos never leave it. Rows that can repeat a
  * person use avatarInRows instead.
+ * `orgId`: for a route that runs before the sign-in middleware.
  */
-export function avatarColumn(c: Context) {
+export function avatarColumn(c: Context, orgId?: string) {
   if (!asksForAvatarAddresses(c)) return users.avatar_url;
   return sql<string | null>`CASE WHEN left(${users.avatar_url}, 40) ~* ${PHOTO} AND ${users.id} ~ ${PLAIN_ID}
-    THEN '/api/avatars/' || ${users.id} || '/' || encode(sha256(convert_to(${workspaceKey(c.get('user').org_id)}::text || ${users.id} || ':' || ${users.avatar_url}, 'UTF8')), 'hex')
+    THEN '/api/avatars/' || ${users.id} || '/' || encode(sha256(convert_to(${workspaceKey(orgId ?? c.get('user').org_id)}::text || ${users.id} || ':' || ${users.avatar_url}, 'UTF8')), 'hex')
     ELSE ${users.avatar_url} END`;
 }
 
@@ -80,6 +81,12 @@ export async function withAvatars<P extends string, A extends string, Row extend
   const found = await db.select({ id: users.id, avatar: avatarColumn(c) }).from(users).where(inArray(users.id, people));
   const avatars = new Map<string | null, string | null>(found.map((one) => [one.id, one.avatar]));
   return rows.map((row) => ({ ...row, [photo]: avatars.get(row[person]) ?? null }));
+}
+
+/** Whether `value` is a short address of this person's own photo, of now or before. */
+export function isOwnAvatarAddress(userId: string, value: unknown): boolean {
+  const start = `/api/avatars/${userId}/`;
+  return typeof value === 'string' && value.startsWith(start) && /^[0-9a-f]{64}$/.test(value.slice(start.length));
 }
 
 /** The picture of `userId` that `version` names, or null when `stored` is not (or no longer) that picture. */

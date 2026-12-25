@@ -36,7 +36,7 @@ const opts = { skip: !url && 'Set DEFT_TEST_DATABASE_URL to a disposable test da
 const BYTES = Buffer.from('the plan\n');
 
 const app = new Hono();
-app.route('/api/file-links', createPublicFileLinkRoutes(createFileLinkRateLimits({ addressLimit: 100_000, linkLimit: 100_000 })));
+app.route('/api/file-links', createPublicFileLinkRoutes(createFileLinkRateLimits({ addressLimit: 100_000, linkLimit: 100_000 }), undefined, 0));
 app.use('/api/*', authMiddleware);
 app.route('/api/drive-files', driveFileLinkRoutes);
 app.route('/api/drive-files', driveFileRoutes);

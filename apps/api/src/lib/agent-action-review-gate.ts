@@ -25,6 +25,8 @@ export type ReviewGateScope = Readonly<{
   captures: boolean;
   /** No employee action on this snapshot has a channel event to follow. */
   noChannelEvents?: true;
+  /** No action at all was there to read, so the gate has nothing to answer. */
+  empty?: true;
 }>;
 
 /** Every action: the whole gate. */
@@ -62,6 +64,7 @@ export function reviewGateScopeOf(rows: ReadonlyArray<ReviewKind>): ReviewGateSc
     employeeActions,
     ...(employeeActions && rows.every(row => row.has_event === false) ? { noChannelEvents: true as const } : {}),
     captures: rows.some((row) => row.capture !== false),
+    ...(rows.length === 0 ? { empty: true as const } : {}),
   });
 }
 

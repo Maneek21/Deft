@@ -1085,7 +1085,7 @@ git commit -m "fix(knowledge-panel): always show View in Wiki link (all entries 
 - [ ] **Step 1: Add a Decisions tab to the knowledge page**
 
 The page already has type filters (`/knowledge/page.tsx:394`). Promote the "decision" filter into a prominent tab with:
-- A "Reversed" badge when `confidence < 0.5` or `tags.includes('reversed')`
+- A "Reversed" badge when `tags.includes('reversed')`, whatever the confidence
 - A timeline view showing decision creation date + cited message
 - A "Reverse decision" action button that calls `PATCH /api/decisions/:id` with `is_reversed: true`
 

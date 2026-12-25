@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTaskListChanges, createTaskMarks, TASK_CHANGES_FIRST_MS, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '../lib/task-list-changes';
+import { byPlace as byPlaceOnServer, createTaskListChanges, createTaskMarks, TASK_CHANGES_FIRST_MS, TASK_CHANGES_MAX, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '../lib/task-list-changes';
 import type { RefetchClock } from '../lib/task-view-refresh';
 
 type Row = { id: string; updated_at: string; sort_order: number; title?: string };
@@ -16,6 +16,12 @@ test('a changed row replaces its own, a new one takes its place, and one that is
   assert.deepEqual(withChangedTasks(LIST, ['b', 'x'], [], byPlace), [LIST[0], LIST[2]]);
   // A subtask was asked for, and its parent is what the list shows of it.
   assert.deepEqual(withChangedTasks(LIST, ['child'], [row('a', 1, 5)], byPlace)[0], row('a', 1, 5));
+});
+
+test('tasks nobody has dragged share a place: they stand in the order they were made in', () => {
+  const pasted = [1, 2, 4].map((number) => ({ id: `t${number}`, sort_order: 0, number }));
+  assert.deepEqual(withChangedTasks(pasted, ['t3'], [{ id: 't3', sort_order: 0, number: 3 }], byPlaceOnServer).map((task) => task.id), ['t1', 't2', 't3', 't4']);
+  assert.deepEqual(withChangedTasks(pasted, ['t9'], [{ id: 't9', sort_order: -1, number: 9 }], byPlaceOnServer).map((task) => task.id), ['t9', 't1', 't2', 't4']);
 });
 
 test('the same row and a task the list never held change nothing; a server clock that was set back holds no row fast', () => {

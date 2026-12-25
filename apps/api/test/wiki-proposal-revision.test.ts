@@ -197,7 +197,7 @@ for (const [field, edit] of Object.entries(FIELD_EDITS)) {
 test('C05-c: a housekeeping change to a field the update does not write still lets it apply', { skip: !canRun }, async () => {
   const page = await createPage();
   const actionId = await chatProposal(updateParams(page));
-  // Wiki lint adjusts confidence, which moves updated_at but no written field.
+  // A new confidence moves updated_at but no written field.
   await f.client.query("UPDATE wiki_pages SET confidence = 0.42, updated_at = now() + interval '1 minute' WHERE id = $1", [page.id]);
   const response = await approve(actionId);
   assert.equal(response.status, 200, JSON.stringify(response.body));

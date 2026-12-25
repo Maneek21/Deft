@@ -85,9 +85,9 @@ async function open(url: string, script: string, answer: (path: string, method: 
     if (target.pathname === new URL(url).pathname) return route.fulfill({ contentType: 'text/html', body: html });
     seen.push({ method: request.method(), path: target.pathname, body: request.postData() ? JSON.parse(request.postData()) : null });
     void (async () => {
-      const reply = target.pathname === '/api/auth/me'
+      const reply = await answer(target.pathname, request.method()) ?? (target.pathname === '/api/auth/me'
         ? { body: { user: { id: 'user-a', name: 'Ada', email: 'ada@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } } }
-        : await answer(target.pathname, request.method());
+        : null);
       if (!reply) return route.abort();
       return route.fulfill({ status: reply.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply.body) });
     })().catch(() => {});
@@ -200,6 +200,221 @@ test('L-121: running App actions is an action, with its own box, apart from read
     await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
     const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize');
     assert.deepEqual(sent?.body, { client_id: 'c1', scope: 'invoke:apps' });
+  } finally {
+    await f.close();
+  }
+});
+
+test('the access page names the workspace and the person, counts what can change, and follows a switch in another window', async () => {
+  const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
+  const scopes = ['read:tasks', 'read:wiki', 'write:tasks', 'write:messages'];
+  let now = { workspace: { id: 'org-1', name: 'Harbor Lane', logo_url: null as string | null }, person: { id: 'user-a', name: 'Ada' } };
+  const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), async (route, method) => {
+    if (route === '/api/oauth/authorize/preview') return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: 'Helper', client_uri: null, logo_uri: null },
+      ...now, has_other_workspaces: true, resource: 'http://127.0.0.1/mcp', scopes, available_scopes: scopes, scope_selection_mode: 'client-requested', profile: 'default' } };
+    if (route === '/api/oauth/authorize' && method === 'POST') {
+      now = { ...now, workspace: { id: 'org-2', name: 'North Pier', logo_url: null } };
+      return { status: 409, body: { error: 'You are now signed in to another workspace or account. Check the page and choose again.', code: 'SESSION_CHANGED' } };
+    }
+    return null;
+  }, appHtml({ theme: 'light', css }));
+  try {
+    const allow = f.tab.getByRole('button', { name: 'Allow access' });
+    await allow.waitFor();
+    await f.tab.getByText('Signed in as Ada').waitFor();
+    await f.tab.getByText(/more than one workspace\. This connects only Harbor Lane\./).waitFor();
+    const beside = () => allow.evaluate((button: Element) => document.getElementById(button.getAttribute('aria-describedby')!)!.textContent);
+    assert.equal(await beside(), 'This connects Helper to Harbor Lane as Ada.');
+
+    const changes = f.tab.getByRole('group', { name: 'Can change: 2' });
+    assert.equal(await changes.getByRole('checkbox').count(), 2);
+    assert.equal(await f.tab.getByRole('group', { name: 'Can only read: 2' }).getByRole('checkbox').count(), 2);
+    assert.equal(await f.tab.getByRole('checkbox', { checked: true }).count(), 4, 'what the app asked for');
+    await f.tab.getByRole('button', { name: 'Read only' }).click();
+    await f.tab.getByRole('group', { name: 'Can change: 0 of 2' }).waitFor();
+
+    await allow.click();
+    await f.tab.getByRole('alert').filter({ hasText: 'now signed in to another workspace' }).waitFor();
+    assert.equal(await beside(), 'This connects Helper to North Pier as Ada.');
+    assert.equal(await f.tab.getByText('Harbor Lane').count(), 0);
+    const sent = f.seen.find((call) => call.method === 'POST' && call.path === '/api/oauth/authorize')!.body as Record<string, string>;
+    assert.deepEqual([sent.shown_workspace_id, sent.shown_user_id, sent.scope], ['org-1', 'user-a', 'read:tasks read:wiki']);
+  } finally {
+    await f.close();
+  }
+});
+
+type Shown = { app?: string; workspace: string; person: string; email: string; role: string; scopes?: string[] };
+const ASKED = ['read:tasks', 'write:tasks', 'write:workspace'];
+/** The access page of `first`. A press finds the session of `then`; `reload` is how its answer comes. */
+async function openAs(first: Shown, then?: Shown, reload: () => Promise<Reply> | null = () => null) {
+  const page = path.join(web, 'src/app/oauth/authorize/page.tsx');
+  let now = first;
+  const f = await open('http://127.0.0.1/oauth/authorize?client_id=c1', await bundle(`import Page from ${JSON.stringify(page)}`, 'Page'), async (route, method) => {
+    // The page's own copy of who is signed in stays the first one until another window tells it.
+    if (route === '/api/auth/me') return { body: { user: { id: now.person, name: now.person, email: now.email, timezone: 'UTC', role: now.role }, org: { id: now.workspace, name: now.workspace, slug: 'org' } } };
+    if (route === '/api/oauth/authorize/preview') {
+      const held = now === first ? null : await reload();
+      if (held) return held;
+      const scopes = now.scopes ?? ASKED;
+      return { body: { issuer: 'http://127.0.0.1', client: { client_id: 'c1', client_name: now.app ?? 'Helper', client_uri: null, logo_uri: null },
+        workspace: { id: now.workspace, name: now.workspace, logo_url: null }, person: { id: now.person, name: now.person, email: now.email, role: now.role },
+        has_other_workspaces: true, resource: 'http://127.0.0.1/mcp', scopes, available_scopes: scopes, scope_selection_mode: 'deft-choice', profile: 'default' } };
+    }
+    if (route === '/api/oauth/authorize' && method === 'POST') {
+      if (!then || now === then) return { status: 400, body: { error_description: 'stopped by the test' } };
+      now = then;
+      return { status: 409, body: { error: 'You are now signed in to another workspace or account. Check the page and choose again.', code: 'SESSION_CHANGED' } };
+    }
+    return null;
+  }, appHtml({ theme: 'light', css }));
+  const allow = f.tab.getByRole('button', { name: 'Allow access' });
+  await allow.waitFor();
+  return {
+    ...f, allow,
+    text: () => f.tab.locator('main').innerText() as Promise<string>,
+    changed: f.tab.getByRole('alert').filter({ hasText: 'now signed in to another workspace' }),
+    switchTo: (next: Shown) => { now = next; },
+  };
+}
+const ADA: Shown = { workspace: 'Harbor Lane', person: 'Ada', email: 'ada@example.test', role: 'member' };
+const GUEST_WORDS = /Create, edit and trash Drive documents and manage your inbox\./;
+const MEMBER_WORDS = /Manage inbox, approvals, projects and agents within your role\./;
+
+for (const [what, first, then] of [
+  ['a member who is now a guest elsewhere', ADA, { ...ADA, workspace: 'North Pier', role: 'guest' }],
+  ['a guest who is now a member elsewhere', { ...ADA, role: 'guest' }, { ...ADA, workspace: 'North Pier' }],
+  ['another person', ADA, { workspace: 'North Pier', person: 'Bo', email: 'bo@example.test', role: 'guest' }],
+] as const) {
+  test(`after the session changed, the whole page is about the new one: ${what}`, async () => {
+    const f = await openAs(first, then);
+    try {
+      const words = (one: Shown) => one.role === 'guest' ? GUEST_WORDS : MEMBER_WORDS;
+      assert.match(await f.text(), words(first));
+      await f.allow.click();
+      await f.tab.getByText(`This connects Helper to North Pier as ${then.person}.`).waitFor();
+      const text = await f.text();
+      assert.match(text, words(then));
+      assert.doesNotMatch(text, words(first));
+      assert.match(text, new RegExp(`Signed in as ${then.person}`));
+      assert.match(text, new RegExp(`acts as ${then.email}`));
+      assert.doesNotMatch(text, /Harbor Lane/);
+      if (then.email !== first.email) assert.doesNotMatch(text, /ada@example/);
+      assert.equal(await f.changed.isVisible(), true, 'the message stays');
+      assert.equal(await f.changed.evaluate((box: Element) => document.activeElement !== document.body && document.activeElement!.contains(box)), true, 'the keyboard goes on from it');
+      await f.allow.click();
+      await f.tab.getByRole('alert').filter({ hasText: 'stopped by the test' }).waitFor();
+      assert.equal(await f.changed.count(), 0);
+      const sent = f.seen.filter((call) => call.method === 'POST' && call.path === '/api/oauth/authorize').map((call) => [call.body.shown_workspace_id, call.body.shown_user_id]);
+      assert.deepEqual(sent, [['Harbor Lane', first.person], ['North Pier', then.person]]);
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('while the page loads again, and when that fails, nothing of the workspace before can be seen or pressed', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  const f = await openAs(ADA, { ...ADA, workspace: 'North Pier' }, () => held.then(() => ({ status: 500, body: { error: 'Please try again later' } })));
+  const nothingBefore = async () => {
+    assert.equal(await f.changed.isVisible(), true);
+    assert.equal(await f.allow.count(), 0);
+    assert.doesNotMatch(await f.text(), /Harbor Lane|Ada|ada@example/);
+  };
+  try {
+    await f.allow.click();
+    await f.tab.getByText('Checking connector request').waitFor();
+    await nothingBefore();
+    release();
+    await f.tab.getByRole('alert').filter({ hasText: 'Please try again later' }).waitFor();
+    await nothingBefore();
+    await f.tab.getByRole('button', { name: 'Back to Deft' }).waitFor();
+  } finally {
+    await f.close();
+  }
+});
+
+test('a switch in another window takes the workspace before off the page at once', async () => {
+  let release!: () => void;
+  const held = new Promise<null>((done) => { release = () => done(null); });
+  const next = { ...ADA, workspace: 'North Pier', role: 'guest' };
+  const f = await openAs(ADA, next, () => held);
+  try {
+    f.switchTo(next);
+    await f.tab.evaluate(({ access, refresh }: { access: string; refresh: string }) => {
+      const oldValue = localStorage.getItem('deft-refresh-token');
+      localStorage.setItem('deft-access-token', access);
+      localStorage.setItem('deft-refresh-token', refresh);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'deft-refresh-token', oldValue, newValue: refresh, storageArea: localStorage }));
+    }, { access: token({ id: 'Ada', org_id: 'North Pier', sid: 'session-b', jti: 'b1' }), refresh: token({ id: 'Ada', org_id: 'North Pier', sid: 'session-b', jti: 'b2' }) });
+    await f.tab.getByText('Checking connector request').waitFor();
+    assert.equal(await f.allow.count(), 0);
+    assert.doesNotMatch(await f.text(), /Harbor Lane/);
+    release();
+    await f.tab.getByText('This connects Helper to North Pier as Ada.').waitFor();
+    assert.match(await f.text(), GUEST_WORDS);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a name keeps the words around it in order, whatever its script, marks or length', async () => {
+  const names = { app: '\u202eעוזר\u2067 1!', workspace: 'سوق الميناء (2)', person: 'דנה 3.' };
+  const f = await openAs({ ...ADA, ...names });
+  try {
+    const title = f.tab.getByRole('heading', { level: 1 });
+    assert.equal(await title.textContent(), 'Connect Deft to עוזר 1!?');
+    assert.doesNotMatch(await f.text(), /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    // Every place a name is written, and that the words of a line run from left to right between the names.
+    const places = await f.tab.locator('main bdi').allTextContents();
+    assert.deepEqual([...new Set(places)].sort(), ['עוזר 1!', names.workspace, names.person].sort());
+    const whole = await f.text();
+    for (const name of ['עוזר 1!', names.workspace, names.person]) assert.equal(places.filter((place: string) => place === name).length, whole.split(name).length - 1, name);
+    const order = await f.tab.locator('#connect-target').evaluate((line: Element) => {
+      const parts: Array<[string, number, number]> = [];
+      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const box = range.getClientRects()[0]!;
+        parts.push([node.textContent!, box.top, box.left]);
+      }
+      return parts;
+    });
+    const sorted = [...order].sort((a, b) => Math.abs(a[1] - b[1]) > 8 ? a[1] - b[1] : a[2] - b[2]);
+    assert.deepEqual(order.map(([text]: [string]) => text), sorted.map(([text]: [string]) => text));
+  } finally {
+    await f.close();
+  }
+
+  const long = await openAs({ ...ADA, app: 'A'.repeat(160), workspace: 'שוק'.repeat(60), person: 'Ada'.repeat(60) });
+  try {
+    for (const width of [390, 1440]) {
+      await long.tab.setViewportSize({ width, height: 844 });
+      assert.equal(await long.tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, String(width));
+      const card = (await long.tab.locator('.deft-soft-card').boundingBox())!;
+      for (const name of await long.tab.locator('main bdi').all()) {
+        const box = (await name.boundingBox())!;
+        assert.ok(box.x >= card.x && box.x + box.width <= card.x + card.width, String(width));
+      }
+    }
+  } finally {
+    await long.close();
+  }
+
+  const nameless = await openAs({ ...ADA, app: '\u202e\u2066' });
+  try {
+    assert.equal(await nameless.tab.getByRole('heading', { level: 1 }).textContent(), 'Connect Deft to this AI app?');
+  } finally {
+    await nameless.close();
+  }
+});
+
+test('an app that asks to read nothing has a line that says so', async () => {
+  const f = await openAs({ ...ADA, scopes: ['write:tasks'] });
+  try {
+    await f.tab.getByRole('group', { name: 'Can only read: 0' }).getByText('This app requested no read permissions.').waitFor();
   } finally {
     await f.close();
   }

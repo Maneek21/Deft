@@ -10,7 +10,6 @@
  */
 import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isDiskFullError, measureStorage } from '../workspace-limits.js';
 import { exportWorkspace } from './export.js';
 import { packZip } from './zip.js';
@@ -83,16 +82,4 @@ export async function makeDownload(request: DownloadRequest, databaseUrl: string
   } finally {
     clearInterval(timer);
   }
-}
-
-if (process.send && process.argv[1] === fileURLToPath(import.meta.url)) {
-  // Nobody but the server reads what is written here.
-  process.umask(0o077);
-  // The server is gone: nobody waits for this any more.
-  process.once('disconnect', () => process.exit(1));
-  process.once('message', (request) => {
-    void makeDownload(request as DownloadRequest, process.env.DATABASE_URL ?? '').then((answer) => {
-      process.send!(answer, () => process.exit(0));
-    });
-  });
 }

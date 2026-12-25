@@ -11,6 +11,7 @@ import { closeDb } from '../src/lib/db.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { calendarDayInZone } from '../src/lib/task-dates.js';
 import { auditRoutes } from '../src/routes/audit.js';
+import { taskSignOffRoutes } from '../src/routes/task-sign-offs.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { taskImportRoutes } from '../src/routes/task-imports.js';
 import { timeRoutes } from '../src/routes/time.js';
@@ -35,6 +36,7 @@ function as(userId: string, orgId = org) {
   server.use('*', async (ctx, next) => { ctx.set('user', { id: userId, org_id: orgId, email: 'x@test.local', sid: 's', role: 'owner' } as never); await next(); });
   server.route('/api/time', timeRoutes);
   server.route('/api/tasks', taskRoutes);
+  server.route('/api/tasks', taskSignOffRoutes);
   server.route('/api/task-imports', taskImportRoutes);
   server.route('/api/audit', auditRoutes);
   return server;
@@ -525,4 +527,98 @@ test('the people to choose from are those of this workspace with hours in a proj
   await q(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', true)`, [`both-${tag}`, org, P.outsider]);
   assert.ok(!(await names(P.owner)).includes('Otto Outsider'));
   await q('DELETE FROM org_members WHERE id = $1', [`both-${tag}`]);
+});
+
+/** The statements of the app while `run` goes on, and how many were on their way at once. */
+async function statements(run: () => Promise<unknown>) {
+  const query = pg.Client.prototype.query as any;
+  const texts: string[] = [];
+  let now = 0, most = 0;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    if (this === c) return query.apply(this, args);
+    texts.push(typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '');
+    most = Math.max(most, ++now);
+    const done = args.at(-1);
+    if (typeof done === 'function') return query.apply(this, [...args.slice(0, -1), (...answer: unknown[]) => { now -= 1; done(...answer); }]);
+    return query.apply(this, args).finally(() => { now -= 1; });
+  } as any;
+  try { await run(); } finally { pg.Client.prototype.query = query; }
+  return { texts, most };
+}
+
+test('a task reads its people in one statement, and leaves a connection of the pool free', async () => {
+  await q('UPDATE tasks SET assignee_id = $2, parent_task_id = $3 WHERE id = $1', [T.web1, P.member, T.web2]);
+  let body: any;
+  const plain = await statements(async () => { ({ body } = await call(P.owner, 'GET', `/api/tasks/${T.web1}`)); });
+  assert.deepEqual([body.assignee_name, body.creator_name, body.parent_task.id], ['Mo Member', 'Olive Owner', T.web2]);
+  assert.equal(plain.texts.filter((text) => /^select "id", "name", "avatar_url", "kind" from "users"/.test(text)).length, 1, plain.texts.map((text) => text.slice(0, 60)).join('\n'));
+  assert.equal(plain.most, 2);
+  const all = await statements(() => call(P.owner, 'GET', `/api/tasks/${T.web1}?include=sign_offs,time`));
+  assert.ok(all.most <= 3, String(all.most));
+});
+
+test('a task brings its sign-offs and hours when asked, each as its own address answers that reader', async () => {
+  await log(P.member, T.web1, 60);
+  await log(P.second, T.web1, 30);
+  await log(P.owner, T.app1, 15);
+  await log(P.outsider, T.foreign, 50, {}, id(), otherOrg);
+  assert.equal((await call(P.member, 'POST', `/api/tasks/${T.web1}/sign-offs`, { person_id: P.lead })).status, 201);
+  const template = id();
+  await q(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, is_template) VALUES ($1, $2, $3, 9, 'Template', $4, true)`, [template, org, web, P.owner]);
+  await q('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [org, P.left]);
+  let opened = 0;
+  const check = async (user: string, task: string, orgId = org) => {
+    const get = (path: string) => call(user, 'GET', path, undefined, {}, orgId);
+    const plain = await get(`/api/tasks/${task}`);
+    const [signOffs, hours, all] = [await get(`/api/tasks/${task}/sign-offs`), await onTask(user, task, orgId), await get(`/api/tasks/${task}?include=sign_offs,time`)];
+    assert.equal(all.status, plain.status);
+    if (plain.status !== 200) return assert.deepEqual(all.body, plain.body);
+    opened += 1;
+    assert.ok(!('sign_offs' in plain.body) && !('time' in plain.body));
+    assert.deepEqual(all.body, { ...plain.body, sign_offs: signOffs.status === 200 ? signOffs.body : null, time: hours.status === 200 ? hours.body : null }, `${user} ${task}`);
+    const one = await get(`/api/tasks/${task}?include=time`);
+    assert.ok('time' in one.body && !('sign_offs' in one.body));
+    return all.body;
+  };
+  const everyone = [P.owner, P.admin, P.lead, P.member, P.second, P.guest, P.left, P.agent, P.employee, P.outsider];
+  for (const user of everyone) for (const task of Object.values(T).concat(template)) await check(user, task);
+  await check(P.outsider, T.foreign, otherOrg);
+  assert.ok(opened >= 25, `${opened} opened`);
+  // Who sees what, in words.
+  assert.equal((await check(P.guest, T.web1)).time, null);
+  assert.equal((await check(P.guest, T.web1)).sign_offs.requests.length, 1);
+  assert.deepEqual([(await check(P.agent, T.web1)).sign_offs, (await check(P.agent, T.web1)).time], [null, null]);
+  assert.deepEqual([(await check(P.lead, T.web1)).time.total_minutes, (await check(P.lead, T.app1)).time.people], [90, undefined]);
+  assert.equal((await check(P.member, T.web1)).time.people, undefined);
+  assert.equal((await check(P.owner, template)).time, null);
+  // The role as it is now, not as the session has it.
+  await role(P.member, 'guest');
+  await q(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [`now-${tag}`, room, P.member]);
+  assert.equal((await check(P.member, T.web1)).time, null);
+  await q('DELETE FROM space_members WHERE id = $1', [`now-${tag}`]);
+  // More entries than the task shows: the sum and the number count them all.
+  await q(`INSERT INTO task_time_entries (id, org_id, task_id, user_id, day, minutes) SELECT gen_random_uuid()::text, $1, $2, $3, current_date - n, 1 FROM generate_series(1, 103) n`, [org, T.web1, P.second]);
+  const many = (await check(P.second, T.web1)).time;
+  assert.deepEqual([many.my_minutes, many.entries.length, many.older], [133, 100, 4]);
+  await q('UPDATE projects SET is_deleted = true WHERE id = $1', [web]);
+  const gone = await check(P.owner, T.web1);
+  assert.deepEqual([gone.sign_offs.can_ask, gone.time.can_log], [false, false]);
+});
+
+test('the sign-offs in the answer of a task are of the same moment as its text', async () => {
+  assert.equal((await call(P.member, 'POST', `/api/tasks/${T.web1}/sign-offs`, { person_id: P.lead })).status, 201);
+  const query = pg.Client.prototype.query as any;
+  let changed = false;
+  pg.Client.prototype.query = function (this: pg.Client, ...args: any[]) {
+    const text = typeof args[0] === 'string' ? args[0] : args[0]?.text ?? '';
+    const answered = query.apply(this, args);
+    if (this === c || changed || !text.includes('project_deleted') && !text.includes('"tasks"."estimation"')) return answered;
+    changed = true;
+    return answered.then(async (rows: unknown) => { await q(`UPDATE tasks SET title = 'Another title' WHERE id = $1`, [T.web1]); return rows; });
+  } as any;
+  let body: any;
+  try { ({ body } = await call(P.lead, 'GET', `/api/tasks/${T.web1}?include=sign_offs`)); } finally { pg.Client.prototype.query = query; }
+  assert.ok(changed);
+  const [request] = body.sign_offs.requests;
+  assert.deepEqual([body.title, request.version === body.text_version, request.changed, request.can_answer], ['Plan the site', true, null, true]);
 });

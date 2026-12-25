@@ -4,7 +4,7 @@
 // command exactly as if there were no handler (posted as text, or ignored).
 
 export const ARG_COMMANDS = ['remind', 'task', 'status', 'note', 'mute', 'unmute', 'dnd', 'search'] as const;
-export const BARE_COMMANDS = ['mute', 'unmute', 'dnd', 'search'] as const;
+export const BARE_COMMANDS = ['remind', 'mute', 'unmute', 'dnd', 'search'] as const;
 
 const permitted = (name: string, only?: readonly string[]) => !only || only.includes(name);
 

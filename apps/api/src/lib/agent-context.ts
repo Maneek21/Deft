@@ -65,7 +65,7 @@ import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
-import { visibleProjectSql } from './project-visibility.js';
+import { visibleListedProjectSql, visibleProjectSql } from './project-visibility.js';
 import { latestProjectUpdateText } from './project-updates.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
@@ -358,9 +358,9 @@ async function executeToolCallFor(
 
   // The one project-read gate: a guest asker sees only the projects
   // connected to what they can see (project-visibility.ts), held to every
-  // reader in a shared conversation.
-  const projectReadConditions = async (): Promise<any[]> => {
-    const asker = visibleProjectSql(_userId);
+  // reader in a shared conversation. `listed`: the query lists the projects of this workspace.
+  const projectReadConditions = async (listed = false): Promise<any[]> => {
+    const asker = listed ? visibleListedProjectSql(_userId, orgId) : visibleProjectSql(_userId);
     if (audience) {
       const held = projectVisibleToAudienceSql(audience);
       const access = await employeeProjectAccess();
@@ -1105,7 +1105,7 @@ async function executeToolCallFor(
       const conditions: any[] = [
         eq(projects.org_id, orgId),
         eq(projects.is_deleted, false),
-        ...(await projectReadConditions()),
+        ...(await projectReadConditions(true)),
       ];
       if (!includeArchived) {
         conditions.push(eq(projects.is_archived, false));
@@ -1380,7 +1380,7 @@ async function executeToolCallFor(
           id: d.id,
           decision: d.title,
           context: d.content,
-          is_reversed: d.confidence < 0.5 || (d.tags ?? []).includes('reversed'),
+          is_reversed: (d.tags ?? []).includes('reversed'),
           tags: d.tags,
           when: d.created_at,
         }));
@@ -1445,8 +1445,8 @@ async function executeToolCallFor(
         id: d.id,
         decision: d.title,
         context: d.content,
-        // A decision is "reversed" if confidence < 0.5 OR the 'reversed' tag is present
-        is_reversed: d.confidence < 0.5 || (d.tags ?? []).includes('reversed'),
+        // Only the 'reversed' tag makes a decision reversed, not a low confidence
+        is_reversed: (d.tags ?? []).includes('reversed'),
         tags: d.tags,
         when: d.created_at,
       }));

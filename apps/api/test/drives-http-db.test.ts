@@ -1057,6 +1057,9 @@ test('F11: is_mine marks only the caller’s own personal drive, and POST /api/d
   assert.equal(seen.is_mine, false);
   assert.equal(seen.is_member, true);
   assert.equal((await listOf(member)).find((row) => row.id === first.drive.id)!.is_mine, true);
+  // The drive on its own says the same as the list.
+  assert.equal((await call(member, 'GET', `/api/drives/${first.drive.id}`, undefined, 200)).drive.is_mine, true);
+  assert.equal((await call(member2, 'GET', `/api/drives/${first.drive.id}`, undefined, 200)).drive.is_mine, false);
   const guestDrive = await call(guest, 'POST', '/api/drives/mine', undefined, 200);
   assert.equal(guestDrive.drive.kind, 'personal');
   assert.equal(guestDrive.drive.is_mine, true);

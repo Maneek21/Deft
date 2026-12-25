@@ -214,12 +214,18 @@ export async function repeatingRows(reader: Pick<typeof db, 'select'>, condition
   return reader.select().from(events).where(and(condition, repeatingSql));
 }
 
-/** Every date of the repeating events `condition` allows that starts from `from` up to `to`, earliest first; at most `limit` per event. */
+/** The time asked for, for one event: an all-day event can be asked for by its date. It starts from `from` up to, but not at, `to`. */
+export type SeriesRange = (event: EventTimes) => { from: Date | null; to: Date | null };
+
+/** Every date of the repeating events `condition` allows that starts in `range`, earliest first; at most `limit` per event. */
 export async function repeatingEvents(
-  reader: Pick<typeof db, 'select'>, condition: SQL | undefined, from: Date, to: Date, limit?: number,
+  reader: Pick<typeof db, 'select'>, condition: SQL | undefined, range: SeriesRange, limit?: number,
 ): Promise<EventDate[]> {
   const rows = await repeatingRows(reader, condition);
-  return rows.flatMap((row) => seriesDates(row, from, to, limit).map((day) => eventOn(row, day)))
+  return rows.flatMap((row) => {
+    const { from, to } = range(row);
+    return seriesDates(row, from ?? row.timestamp, to ?? LATEST, limit).map((day) => eventOn(row, day));
+  })
     .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
 }
 
@@ -274,15 +280,16 @@ export function rawRow(event: EventDate, keys?: ReadonlyArray<keyof EventRow>): 
 export const rawTime = (row: { timestamp?: unknown }): number => row.timestamp instanceof Date ? row.timestamp.getTime()
   : Date.parse(`${String(row.timestamp).replace(' ', 'T').replace(/Z$/, '')}Z`);
 
-/** The dates around now that a read without a period takes: as far as a connected calendar has them (lib/ics-series.ts), at most `limit` before and after now per event. */
+/** The dates nearest to now, at most `limit` before and after it per event. Where `range` has no end, as far as a connected calendar has them (lib/ics-series.ts). */
 export async function repeatingEventsAroundNow(
-  reader: Pick<typeof db, 'select'>, condition: SQL | undefined, limit: number, from?: Date | null, to?: Date | null,
+  reader: Pick<typeof db, 'select'>, condition: SQL | undefined, limit: number, range?: SeriesRange,
 ): Promise<EventDate[]> {
   const now = new Date();
-  const begin = from ?? new Date(now.getTime() - REPEAT_DAYS_BACK * DAY);
-  const end = to ?? new Date(now.getTime() + REPEAT_DAYS_AHEAD * DAY);
   const rows = await repeatingRows(reader, condition);
   return rows.flatMap((row) => {
+    const asked = range?.(row);
+    const begin = asked?.from ?? new Date(now.getTime() - REPEAT_DAYS_BACK * DAY);
+    const end = asked?.to ?? new Date(now.getTime() + REPEAT_DAYS_AHEAD * DAY);
     const after = seriesDates(row, begin > now ? begin : now, end, limit);
     const before: SeriesDay[] = [];
     for (let at = end < now ? end : now; before.length < limit;) {

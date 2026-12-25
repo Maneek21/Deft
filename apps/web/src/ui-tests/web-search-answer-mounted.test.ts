@@ -31,7 +31,9 @@ const MESSAGES = [
   message('nameless', 'Defty', 'agent', 6, 'An answer.', { is_agent_reply: true, model: '', web_search: {} }),
   message('linked', 'Defty', 'agent', 5, 'Inside [![a bird](https://evil.test/6.png)](https://pages.test/bird)', { is_agent_reply: true }),
   message('between', 'Nadia', 'human', 7, 'Thanks'),
-  message('nameless2', 'Defty', 'agent', 8, 'Another answer.', { is_agent_reply: true, model: '', web_search: {} }),
+  message('forge', 'Forge', 'agent', 8, 'Forge ![a map](https://agents.test/1.png)'),
+  message('own', 'Nadia', 'human', 9, '<p>Mine <img src="https://people.test/2.png" alt="mine"></p>'),
+  message('nameless2', 'Defty', 'agent', 10, 'Another answer.', { is_agent_reply: true, model: '', web_search: {} }),
 ];
 
 const FORWARDED = { forwarded: true, forwarded_answer: true };
@@ -122,17 +124,19 @@ async function open(surface: 'channel' | 'thread', messages: object[], last: str
   await page.evaluate(() => localStorage.setItem('deft-access-token', 'mounted-test-token'));
   await page.addScriptTag({ content: code });
   await page.getByText(last).waitFor({ timeout: 15_000 });
+  // The pictures of people and of connected agents are drawn, and may be asked for again.
+  const forAnswers = () => outsideAsked().filter((url) => !/^https:\/\/(people|agents)\.test\//.test(url));
   /** Pointing at the link and focus on it ask nothing more; Enter asks for its address once. */
   const press = async (words: string, address: string) => {
-    const before = outsideAsked().length;
+    const before = forAnswers().length;
     const link = page.getByRole('link', { name: words });
     await link.hover();
     await link.focus();
-    assert.equal(outsideAsked().length, before, 'pointing at the link and focus on it ask nothing');
+    assert.equal(forAnswers().length, before, 'pointing at the link and focus on it ask nothing');
     const [opened] = await Promise.all([page.context().waitForEvent('page'), page.keyboard.press('Enter')]);
     await opened.waitForLoadState();
     assert.equal(opened.url(), address);
-    assert.deepEqual(outsideAsked().slice(before).filter((url) => !url.endsWith('/favicon.ico')), [address], 'one request, once the link is pressed');
+    assert.deepEqual(forAnswers().slice(before).filter((url) => !url.endsWith('/favicon.ico')), [address], 'one request, once the link is pressed');
     await opened.close();
     asked.length = 0;
   };
@@ -142,11 +146,12 @@ const outside = (href: string, words: string) => [href, words, '_blank', 'noopen
 const linksOf = (page: any): Promise<string[][]> => page.evaluate(() => [...document.querySelectorAll('.message-content a')].map((link) => [(link as HTMLAnchorElement).href, link.textContent!, (link as HTMLAnchorElement).target, (link as HTMLAnchorElement).rel]));
 
 for (const surface of ['channel', 'thread'] as const) {
-  test(`${surface}: a picture of another site is a link and is asked for only when it is pressed, and links and the line about the web are there for everybody`, async () => {
+  test(`${surface}: a picture of another site is a link and is asked for only when it is pressed, messages of people and of connected agents are drawn as they are, and links and the line about the web are there for everybody`, async () => {
     const { page, asked, outsideAsked, press } = await open(surface, MESSAGES, 'Another answer.');
     await page.waitForFunction(() => performance.getEntriesByType('resource').some((entry) => entry.name.includes('ours2.png')), undefined, { timeout: 5_000 });
 
-    assert.deepEqual(outsideAsked(), [], 'no other site is asked');
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some((entry) => entry.name.includes('people.test')), undefined, { timeout: 5_000 });
+    assert.deepEqual([...new Set(outsideAsked())].sort(), ['https://agents.test/1.png', 'https://people.test/2.png'], 'no other site is asked for a picture in an answer');
     assert.ok(asked.some((url) => url.endsWith('/api/files/ours.png')), 'a picture of Deft stays');
     const text: string = await page.evaluate(() => document.body.innerText);
     assert.match(text, /Markdown \[Image\] a cat \[Image\] \[Image\] r/);
@@ -197,7 +202,7 @@ test('thread: a link keeps the focus while somebody types and a new reply arrive
   const kept = () => link.evaluate((element: Element) => element === document.activeElement);
   await deliver('typing:start', { space_id: 's1', user_id: 'u-nadia', user_name: 'Nadia', parent_id: 'first' });
   assert.ok(await kept(), 'while somebody types');
-  await deliver('message:new', { ...message('new', 'Nadia', 'human', 9, 'A new reply'), parent_id: 'first' });
+  await deliver('message:new', { ...message('new', 'Nadia', 'human', 11, 'A new reply'), parent_id: 'first' });
   await page.getByText('A new reply').waitFor();
   assert.ok(await kept(), 'after a new reply');
   await deliver('reaction:added', { message_id: 'markdown', emoji: '👍', user_id: 'u-nadia' });

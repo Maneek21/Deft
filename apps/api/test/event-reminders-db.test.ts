@@ -149,6 +149,18 @@ test('it arrives once, as a reminder, with the day and time where the person is'
   assert.deepEqual(await due(), []);
 });
 
+test('it arrives with calendar notices off too: the person asked for this one', opts, async () => {
+  const { member } = fx.people;
+  await q(`UPDATE users SET notification_preferences = '{"keywords":[],"channels":{"calendar":false}}'::jsonb WHERE id = $1`, [member]);
+  try {
+    await remind(member, await create(), 10);
+    await fire();
+    assert.deepEqual((await notices()).map((row) => [row.user_id, row.title]), [[member, 'Planning']]);
+  } finally {
+    await q('UPDATE users SET notification_preferences = DEFAULT WHERE id = $1', [member]);
+  }
+});
+
 test('a series reminds before every date, one waiting at a time, and not of a deleted date', opts, async () => {
   const { member } = fx.people;
   const event = await create(daily({ count: 4 }));

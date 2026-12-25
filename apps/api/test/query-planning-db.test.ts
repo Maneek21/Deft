@@ -625,8 +625,15 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
       settledAt: new Date(Date.now() - Math.floor(next() * 7_200_000)), kind: chance(0.1) ? 'task' : 'message', toldRoom: pick([room, room, null, fx.spaces.other]) });
   }
   const roles = new Map((await q('SELECT user_id, role FROM org_members WHERE user_id = ANY($1::text[])', [Object.values(readers)])).rows.map((row) => [row.user_id as string, row.role as string]));
-  let found = 0;
-  const special = { event: 0, receipt: 0 };
+  type Settled = { id: string; message_id: string };
+  const settledAt = async (person: string, room: string, messageIds?: string[], since?: string) => {
+    const response = await fx.request(person, 'GET', `/api/agent/actions/settled-by-space?space_id=${room}${since ? `&since=${encodeURIComponent(since)}` : ''}${messageIds ? `&message_ids=${messageIds.join(',')}` : ''}`);
+    assert.equal(response.status, 200);
+    return await response.json() as Settled[];
+  };
+  const everyMessage = [...roots.map(({ id }) => id), lonely.message];
+  let found = 0, narrowed = 0;
+  const special = { event: 0, receipt: 0 }, byMessage = { event: 0, receipt: 0 };
   for (const [name, person] of Object.entries(readers)) {
     for (const room of [...rooms, quietRoom]) {
       for (const since of [undefined, new Date(Date.now() - 3_600_000).toISOString(), new Date(Date.now() + 60_000).toISOString()]) {
@@ -636,9 +643,21 @@ test('the finished actions of a room are the ones listed before', { skip }, asyn
         assert.deepEqual(answer, expected, `${name}, room ${rooms.indexOf(room)}, since ${since}`);
         found += answer.length;
         for (const id of answer) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) special[kind] += 1;
+        // Named messages, some of them in other rooms: the same lines, of those messages only.
+        const named = [...some(everyMessage, 0.4), 'missing'].slice(0, 150);
+        const whole = await settledAt(person, room, undefined, since), atNamed = await settledAt(person, room, named, since);
+        assert.deepEqual(atNamed, whole.filter((row) => named.includes(row.message_id)), `${name}, room ${rooms.indexOf(room)}, named messages`);
+        narrowed += atNamed.length;
+        for (const { id } of atNamed) for (const [kind, of] of [['event', placedByEvent], ['receipt', dismissedByReceipt]] as const) if (of.has(id)) byMessage[kind] += 1;
       }
     }
   }
   assert.ok(found > 15, `${found} listed`);
   assert.ok(special.event > 0 && special.receipt > 0, JSON.stringify(special));
+  assert.ok(narrowed > 5 && narrowed < found && byMessage.event > 0 && byMessage.receipt > 0, JSON.stringify({ narrowed, found, byMessage }));
+  assert.deepEqual(await settledAt(people.member, quietRoom, ['missing']), []);
+  const ids = (count: number) => Array.from({ length: count }, (_, n) => `m${n}`).join(',');
+  for (const [count, status] of [[150, 200], [151, 400]] as const) {
+    assert.equal((await fx.request(people.member, 'GET', `/api/agent/actions/settled-by-space?space_id=${quietRoom}&message_ids=${ids(count)}`)).status, status, `${count} messages`);
+  }
 });

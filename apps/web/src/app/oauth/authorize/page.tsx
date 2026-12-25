@@ -1,11 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Check, Loader2, ShieldCheck, X } from 'lucide-react';
+import { Check, Eye, Loader2, Pencil, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { AuthAlert, AuthCard, AuthScreen } from '@/components/auth-screen';
+import { AuthAlert, AuthCard, AuthScreen, AuthWorkspace } from '@/components/auth-screen';
 import { Checkbox } from '@/components/controls/checkbox';
 import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
 import { APPROVAL_ACCESS_LABEL, accessPreset, accessSummary, appAccess, guestAppLabel, includedScopeHelp, isActionScope, narrowerChoices, readOnlyScopes, scopeGroups } from '@/lib/oauth-access-preset';
@@ -18,6 +18,10 @@ type Preview = {
     client_uri: string | null;
     logo_uri: string | null;
   };
+  /** What the server connects, from the session: a server from before this field leaves the three out. */
+  workspace?: { id: string; name: string; logo_url: string | null } | null;
+  person?: { id: string; name: string; email?: string; role?: string } | null;
+  has_other_workspaces?: boolean;
   resource: string;
   scopes: string[];
   available_scopes: string[];
@@ -45,6 +49,9 @@ const SCOPE_LABELS: Record<string, string> = {
   offline_access: 'Include offline_access in the permissions sent to the app. Clearing this box does not prevent renewal.',
 };
 
+/** An app chooses its own name: marks that change the direction of text are left out of it. */
+const withoutDirectionMarks = (name: string) => name.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+
 export default function OAuthAuthorizePage() {
   return (
     <Suspense>
@@ -59,10 +66,14 @@ function OAuthAuthorizeContent() {
   const { user, loading } = useAuth();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [chosenScopes, setSelectedScopes] = useState<string[]>([]);
-  const guest = user?.role !== 'owner' && user?.role !== 'admin' && user?.role !== 'member';
+  // The server's answer says who the session is; the sign-in kept in this window can be an older one.
+  const role = preview?.person?.role ?? user?.role;
+  const guest = role !== 'owner' && role !== 'admin' && role !== 'member';
   const selectable = (scope: string) => !guest || scope !== 'approve:actions';
   const selectedScopes = chosenScopes.filter(selectable);
   const [error, setError] = useState<string | null>(null);
+  const [sessionChanged, setSessionChanged] = useState<string | null>(null);
+  const sessionNotice = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
 
   const authorizeParams = useMemo(() => {
@@ -84,39 +95,58 @@ function OAuthAuthorizeContent() {
     }
   }, [loading, router, user]);
 
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    (async () => {
-      setError(null);
+  const loads = useRef(0);
+  /** Takes what is shown off the page, then shows the session as it is now. Only the last load counts. */
+  const loadPreview = useCallback(async () => {
+    const load = ++loads.current;
+    setPreview(null);
+    setError(null);
+    try {
       const query = new URLSearchParams(authorizeParams).toString();
       const res = await api.get(`/api/oauth/authorize/preview?${query}`);
-      if (cancelled) return;
+      const body = res.ok ? await res.json() : await res.json().catch(() => ({}));
+      if (load !== loads.current) return;
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
         setError(body.error_description ?? body.error ?? `Authorization preview failed: ${res.status}`);
         return;
       }
-      const nextPreview = await res.json() as Preview;
-      setPreview(nextPreview);
-      setSelectedScopes(nextPreview.scopes);
-    })().catch((err) => {
-      if (!cancelled) setError((err as Error).message);
-    });
-    return () => { cancelled = true; };
-  }, [authorizeParams, user]);
+      setPreview(body as Preview);
+      setSelectedScopes((body as Preview).scopes);
+    } catch (err) {
+      if (load === loads.current) setError((err as Error).message);
+    }
+  }, [authorizeParams]);
+
+  useEffect(() => {
+    if (user) void loadPreview();
+    else setPreview(null);
+    return () => { loads.current += 1; };
+  }, [loadPreview, user]);
+
+  // The button that was pressed is gone: the keyboard goes on from the message.
+  useEffect(() => { if (sessionChanged) sessionNotice.current?.focus(); }, [sessionChanged]);
 
   async function approve() {
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
+    setSessionChanged(null);
     try {
       const res = await api.post('/api/oauth/authorize', {
         ...authorizeParams,
         scope: selectedScopes.join(' '),
+        // The server refuses when its session is no longer the one shown here.
+        shown_workspace_id: preview?.workspace?.id,
+        shown_user_id: preview?.person?.id,
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        // Another window switched the session: show what it is now, and let the person choose again.
+        if (body.code === 'SESSION_CHANGED') {
+          setSessionChanged(body.error);
+          await loadPreview();
+          return;
+        }
         throw new Error(body.error_description ?? body.error ?? `Authorization failed: ${res.status}`);
       }
       const body = await res.json();
@@ -173,6 +203,7 @@ function OAuthAuthorizeContent() {
   const checkedScopes = approvalsIncluded && availableScopes.includes('approve:actions') && !selectedScopes.includes('approve:actions')
     ? [...selectedScopes, 'approve:actions']
     : selectedScopes;
+  const checkedInGroup = (scopes: string[]) => scopes.filter((scope) => checkedScopes.includes(scope)).length;
   const apps = appAccess(selectedScopes, guest, availableScopes);
   const canApproveActions = apps.effective.includes('approve:actions');
   const scopeLabel = (scope: string) => (guest ? guestAppLabel(scope) : undefined) ?? SCOPE_LABELS[scope] ?? scope;
@@ -186,14 +217,32 @@ function OAuthAuthorizeContent() {
   const accessLabel = inactiveOnly && guest ? 'Unavailable for guests' : hasWriteAccess || inactiveOnly ? 'Workspace helper access' : hasResourceScope ? 'Knowledge access' : 'No access chosen';
   const preset = accessPreset(checkedScopes, availableScopes);
   const choices = narrowerChoices(selectedScopes);
+  const appName = withoutDirectionMarks(preview?.client.client_name ?? '') || 'this AI app';
 
   return (
     <AuthScreen width="xl" align="top">
       <AuthCard>
         {/* First, so it stays where it is while the request is checked. */}
         <h1 className="deft-page-title text-[var(--on-surface)] [overflow-wrap:anywhere]">
-          Connect Deft to {preview?.client.client_name ?? 'this AI app'}?
+          Connect Deft to <bdi>{appName}</bdi>?
         </h1>
+
+        {sessionChanged && (
+          <div ref={sessionNotice} tabIndex={-1}>
+            <AuthAlert role="alert">{sessionChanged}</AuthAlert>
+          </div>
+        )}
+
+        {preview?.workspace && (
+          <div className="flex flex-col gap-2">
+            <AuthWorkspace name={preview.workspace.name} logoUrl={preview.workspace.logo_url} person={preview.person?.name} />
+            {preview.has_other_workspaces && (
+              <p className="text-[13px] leading-[18px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
+                You belong to more than one workspace. This connects only <bdi>{preview.workspace.name}</bdi>. To connect another one, cancel, open Deft in that workspace, then start again from the app.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Nothing is said about access until the request is known. */}
         {preview && (
@@ -204,7 +253,7 @@ function OAuthAuthorizeContent() {
             <p className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
               {inactiveOnly
                 ? guest ? 'These selections provide no access for your current role.' : 'The selected App permissions cannot be used on their own.'
-                : accessSummary(apps.effective, user?.email ?? 'your Deft user')}
+                : accessSummary(apps.effective, preview.person?.email ?? user?.email ?? 'your Deft user')}
               {' '}Ask for updates each time. Guests cannot create projects or use App records. Only owners and admins can pause agents.
             </p>
           </div>
@@ -241,7 +290,7 @@ function OAuthAuthorizeContent() {
               </div>
               {preview.scope_selection_mode === 'deft-choice' && (
                 <div className="mt-4 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] leading-relaxed text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
-                  <strong className="text-[var(--on-surface)]">{preview.client.client_name} lets you choose permissions here.</strong>{' '}
+                  <strong className="text-[var(--on-surface)]"><bdi>{appName}</bdi> lets you choose permissions here.</strong>{' '}
                   When the app requests no permissions, Deft starts read-only. Your plan and workspace rules still apply.
                 </div>
               )}
@@ -257,28 +306,24 @@ function OAuthAuthorizeContent() {
                   </div>
                 </div>
               )}
-              <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                <div>
-                  <div className="deft-label">Read</div>
-                  <div className="mt-2 space-y-2">
-                    {groups.read.map((scope) => (
-                      <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <div className="deft-label">Write</div>
-                  {groups.actions.length > 0 ? (
-                    <div className="mt-2 space-y-2">
-                      {groups.actions.map((scope) => (
-                        <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
-                          disabled={!selectable(scope)} included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mt-2 rounded-lg border border-[var(--ghost-border)] bg-[var(--surface-container)] p-3 text-[12px] text-[var(--on-surface-variant)]">This app requested read-only access. No write permission will be granted.</p>
+              <div className="mt-4 flex flex-col gap-4">
+                <ScopeGroup id="scopes-change" icon={<Pencil size={16} aria-hidden="true" />} title="Can change" help="The app can do these things as you."
+                  on={checkedInGroup(groups.actions)} total={groups.actions.length} changes>
+                  {groups.actions.length > 0 ? groups.actions.map((scope) => (
+                    <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={checkedScopes.includes(scope)}
+                      disabled={!selectable(scope)} included={includedScopeHelp(scope, selectedScopes, guest)} onChange={() => toggleScope(scope)} />
+                  )) : (
+                    <p className="text-[12px] text-[var(--on-surface-variant)]">This app requested read-only access. No write permission will be granted.</p>
                   )}
-                </div>
+                </ScopeGroup>
+                <ScopeGroup id="scopes-read" icon={<Eye size={16} aria-hidden="true" />} title="Can only read" help="The app can look at these and change nothing."
+                  on={checkedInGroup(groups.read)} total={groups.read.length}>
+                  {groups.read.length > 0 ? groups.read.map((scope) => (
+                    <ScopeBox key={scope} title={scope} body={scopeLabel(scope)} checked={selectedScopes.includes(scope)} onChange={() => toggleScope(scope)} />
+                  )) : (
+                    <p className="text-[12px] text-[var(--on-surface-variant)]">This app requested no read permissions.</p>
+                  )}
+                </ScopeGroup>
               </div>
               {groups.session.map((scope) => (
                 <div key={scope} className="mt-4">
@@ -324,7 +369,7 @@ function OAuthAuthorizeContent() {
                       <Can>Manage your native Deft calendar events</Can>
                     )}
                     {canWriteModules ? (
-                      user?.role === 'guest' ? (
+                      guest ? (
                         <Cannot>Use App records as a guest</Cannot>
                       ) : (
                         <Can>Create, update and archive App records. Bulk record creation needs approval in Deft.</Can>
@@ -363,6 +408,12 @@ function OAuthAuthorizeContent() {
               ))}
             </div>
 
+            {preview.workspace && (
+              <p id="connect-target" className="text-[14px] text-[var(--on-surface-variant)] [overflow-wrap:anywhere]">
+                This connects <bdi>{appName}</bdi> to <strong className="text-[var(--on-surface)]"><bdi>{preview.workspace.name}</bdi></strong>{preview.person && <> as <bdi>{preview.person.name}</bdi></>}.
+              </p>
+            )}
+
             {/* Beside the button that was pressed: the card is long. */}
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
@@ -370,7 +421,7 @@ function OAuthAuthorizeContent() {
               <button type="button" onClick={deny} className="deft-btn deft-btn-secondary">
                 Cancel
               </button>
-              <button type="button" disabled={busy || !canSubmit} aria-busy={busy} onClick={approve} className="deft-btn deft-btn-primary">
+              <button type="button" disabled={busy || !canSubmit} aria-busy={busy} aria-describedby={preview.workspace ? 'connect-target' : undefined} onClick={approve} className="deft-btn deft-btn-primary">
                 Allow access
               </button>
             </div>
@@ -378,6 +429,21 @@ function OAuthAuthorizeContent() {
         )}
       </AuthCard>
     </AuthScreen>
+  );
+}
+
+/** Permissions of one kind, under a heading that counts the ticked ones. */
+function ScopeGroup({ id, icon, title, help, on, total, changes = false, children }: {
+  id: string; icon: React.ReactNode; title: string; help: string; on: number; total: number; changes?: boolean; children: React.ReactNode;
+}) {
+  return (
+    <div role="group" aria-labelledby={id} className={`rounded-xl border p-3 ${changes ? 'border-[var(--input-border)]' : 'border-[var(--ghost-border)]'}`}>
+      <h3 id={id} className="flex items-center gap-2 text-[14px] font-semibold text-[var(--on-surface)]">
+        {icon}<span>{title}: {on}{on < total && ` of ${total}`}</span>
+      </h3>
+      <p className="mt-1 text-[12px] leading-4 text-[var(--on-surface-variant)]">{help}</p>
+      <div className="mt-2 space-y-2">{children}</div>
+    </div>
   );
 }
 

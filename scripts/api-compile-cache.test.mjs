@@ -155,14 +155,15 @@ test('the start links nothing when tsx keeps no files', { skip }, async (t) => {
   assert.deepEqual(await fixture.cache(), { linked: 0, compiled: 0 });
 });
 
-test('CI compares the links of a started image with the files that image holds', async () => {
+test('CI compares the links of an image started without the built file with the files that image holds', async () => {
   const ci = await readFile(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
-  const step = ci.slice(ci.indexOf('- name: Verify the API started from the sources the image holds compiled')).split('\n      - name: ')[0];
+  const step = ci.slice(ci.indexOf('- name: Verify the API also starts from the sources the image holds compiled')).split('\n      - name: ')[0];
+  assert.match(step, /rm -r \/app\/apps\/api\/dist\/server\n/);
   assert.match(step, /kept="\$\(find \/app\/apps\/api\/dist\/compile-cache -type f \| wc -l\)"/);
   assert.match(step, /test "\$kept" -gt 0 && test "\$linked" -eq "\$kept"/);
 });
 
-test('the image is built with the compiled files and starts the API with them', async () => {
+test('the image is built with the compiled files and starts the API with them when there is no built file', async () => {
   const dockerfile = await readFile(path.join(repoRoot, 'Dockerfile'), 'utf8');
   const runner = dockerfile.slice(dockerfile.indexOf(' AS runner'));
   assert.match(runner, /COPY --from=builder \/app\/scripts [\s\S]*\nRUN node scripts\/build-api-compile-cache\.mjs\n/);

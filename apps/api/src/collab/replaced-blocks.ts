@@ -13,18 +13,17 @@
 // replaces another one when the frame deletes the element of block `a` and
 // brings the only new one for `a`. What the sender knew of the old text is
 // what the frame deletes; live text that it doesn't delete moves. Each unit of
-// the old text is linked to the unit it became, which gives moved text its
-// place and carries later deletions over. A plain copy also shows what the
-// sender couldn't know was deleted; that is deleted again. A sync reply
-// deletes everything its page ever saw deleted, so it proves less.
+// the old text is linked to the unit it became in a plain copy, which gives
+// moved text its place and carries later deletions over. A plain copy also
+// shows what the sender couldn't know was deleted; that is deleted again. A
+// text that is no plain copy only gives moved text a place: nothing is deleted
+// there. A sync reply deletes everything its page ever saw deleted, so it
+// proves less.
 // When two people replace a block at once, both new blocks stay. An element
 // that the editor uses for another block is that block from then on.
 //
-// An undo is a frame that brings back, in its old place (Yjs writes the new
-// element right before the old one), an earlier version that the same page
-// had replaced by one of another kind or in other containers, with exactly
-// the text the page knew it with. Then what others typed since stays, though
-// the sender knew it, and what they deleted since goes again.
+// Undoing a kind change is a replacement like any other: what its sender knew
+// and doesn't bring back is gone, as without all this.
 //
 // `after` plans everything and then writes, in one transaction. All planning
 // counts its steps, those of writing too, and gives up past MAX_STEPS, which
@@ -109,14 +108,10 @@ class Block {
   readonly attrs = new Map<string, unknown>();
   /** The element that took its place. */
   next: Id | null = null;
-  /** Who replaced it. */
-  by: Author | null = null;
   /** The item that gave it its id: a change that deletes only that uses the element for another block. */
   idItem: Id | null = null;
   constructor(
     readonly id: Id, readonly name: string, readonly parent: Block | null,
-    /** The names of what it stood in, and its own. */
-    readonly path: string,
     /** For a mention or line break: the element itself, which carries its credit. */
     readonly element: Y.XmlElement | null = null,
   ) {
@@ -136,6 +131,8 @@ class Run {
   next: Run | null = null;
   /** Where its first unit lives now; the others follow it. A mention that became text has `span` letters there. */
   link: Id | null = null;
+  /** What it is linked to is a copy of it, or the text itself; otherwise that only stands where it stood. */
+  isSure = true;
   span = 1;
   /** Its block's sender knew it when they replaced the block. */
   known = false;
@@ -146,7 +143,7 @@ class Run {
   constructor(
     readonly owner: Block | null, readonly client: number, readonly clock: number, public len: number, readonly level: 0 | 1, readonly what: What,
     public live: boolean, public text: string | null = null, readonly mark: readonly [string, unknown] | null = null, readonly block: Block | null = null,
-    /** Who typed it, or, when it isn't live, who deleted it. */
+    /** Who typed it. */
     public author: Author | null = null,
   ) {}
 }
@@ -260,7 +257,8 @@ class RunIndex {
 type Content = { text: string; parts: Array<Range & { id: Id; first: boolean }> };
 /** Where something goes: in a Y.XmlText, or among an element's children. */
 type Place = { text: Y.XmlText; index: number } | { parent: Parent; index: number };
-type Built = { block: Block; element: Y.XmlElement; children: Built[] };
+/** A new element for `block`. `fill` puts its content in, once it is in the document: before, Yjs passes over an error in that. */
+type Built = { block: Block; element: Y.XmlElement; children: Built[]; fill(): void };
 
 /** Runs that go to `to` together: text with the same marks, or one mention or line break. */
 type Move = { runs: Run[]; marks: Marks; to: Y.XmlElement };
@@ -287,12 +285,11 @@ class Work extends Budget {
   readonly arrived: Run[] = [];
   readonly newBlocks = new Map<string, Block>();
   readonly settled = new Set<Block>();
-  readonly undone = new Set<Block>();
   /** The live blocks that got their id in this frame, by it; null for an id that more than one got. */
   made = new Map<string, Y.XmlElement | null>();
   /** The ids of those, and of replaced blocks that are still there, when children move. */
   present: Set<string> | null = null;
-  readonly deletes: Array<{ id: Id; len: number; by: Author | null }> = [];
+  readonly deletes: Array<{ id: Id; len: number }> = [];
   readonly moves: Move[] = [];
   readonly children: Run[] = [];
   readonly done: Repair = { texts: [], mentions: [], error: null };
@@ -345,7 +342,7 @@ export class ReplacedBlocks {
     for (const { item: { id } } of structs) if (!clocks.has(id.client)) clocks.set(id.client, Y.getState(store, id.client));
     const frame: Frame = { sender, structs, deletes: joinRanges(sets), clocks, gone: [], deleted: [], joining: null };
     try {
-      this.copyDying(frame, new Budget(MAX_STEPS), store.pendingDs ? null : { user: sender.user, client: 0 });
+      this.copyDying(frame, new Budget(MAX_STEPS));
     } catch (error) {
       if (!(error instanceof TooMuch)) throw error;
       [frame.gone, frame.deleted, frame.joining] = [[], [], null];
@@ -353,7 +350,7 @@ export class ReplacedBlocks {
     return frame;
   }
 
-  private copyDying(frame: Frame, budget: Budget, deleter: Author | null): void {
+  private copyDying(frame: Frame, budget: Budget): void {
     const { store } = this.doc;
     // An attribute that is overwritten doesn't say which one it is.
     const newIds = new Set<unknown>();
@@ -383,7 +380,7 @@ export class ReplacedBlocks {
       let type = item.parent as Y.AbstractType<unknown>;
       for (; type._item; type = type._item.parent as Y.AbstractType<unknown>) {
         budget.spend(1);
-        if (dying.has(type._item)) return false;
+        if (type._item.deleted || dying.has(type._item)) return false;
       }
       return type === this.fragment;
     };
@@ -403,7 +400,7 @@ export class ReplacedBlocks {
     for (const { item, from, to } of texts) {
       if (bytes > NOTES_BYTES) break;
       if (!goesAlone(item)) continue;
-      const run = noteOf(item, from, to, deleter);
+      const run = noteOf(item, from, to);
       frame.deleted.push(run);
       bytes += sizeOf(run);
     }
@@ -423,7 +420,7 @@ export class ReplacedBlocks {
 
   /** Copies `element` with everything in it. Deleted units have a text only when their deletion was noted. */
   private copy(element: Y.XmlElement, budget: Budget, parent: Block | null = null): Block {
-    const block = new Block(element._item!.id, element.nodeName, parent, parent ? `${parent.path}>${element.nodeName}` : pathOf(element));
+    const block = new Block(element._item!.id, element.nodeName, parent);
     for (const [key, value] of Object.entries(element.getAttributes())) block.attrs.set(key, value);
     block.idItem = element._map.get('id')?.id ?? null;
     const add = (run: Run) => insertRun(block, run, block.last);
@@ -439,7 +436,7 @@ export class ReplacedBlocks {
             const start = Math.max(clock, note.clock);
             const end = Math.min(clock + length, note.clock + note.len);
             gap(start);
-            add(new Run(block, client, start, end - start, level, note.what, false, note.text?.slice(start - note.clock, end - note.clock) ?? null, null, note.block, note.author));
+            add(new Run(block, client, start, end - start, level, note.what, false, note.text?.slice(start - note.clock, end - note.clock) ?? null, null, note.block));
             from = end;
           }
           gap(clock + length);
@@ -452,7 +449,8 @@ export class ReplacedBlocks {
           add(new Run(block, client, clock, 1, 0, 'xtext', true));
           visit(content.type._start, 1);
         } else {
-          const child = elementIn(item);
+          // Only a box holds blocks.
+          const child = inlineOf(item) ?? (block.kind === 'box' ? elementIn(item) : null);
           const copied = child && (inlineOf(item) ? copyInline(child, item.id, block) : this.copy(child, budget, block));
           add(new Run(block, client, clock, length, level, 'child', true, null, null, copied, this.authorsWithin(client, clock, 1)[0]!.author));
         }
@@ -625,15 +623,14 @@ export class ReplacedBlocks {
   }
 
   /**
-   * Where `len` units from `id` of a copy live now, following links: in the document, or, with `owner`, in its runs. A
-   * mention that became text is all its letters in the document. `dead`: the deleted run that a part without a place led to.
+   * Where `len` units from `id` of a copy live in the document now, following links; with `isSure` only those of plain
+   * copies. A mention that became text is all its letters.
    */
-  private* trace(id: Id | null, len: number, owner: Block | null, work?: Work): Generator<Range & { id: Id | null; dead: Run | null }> {
+  private* trace(id: Id, len: number, work?: Work, isSure = false): Generator<Range & { id: Id | null }> {
     for (let at = 0; at < len;) {
-      let to = id && plus(id, at);
+      let to: Id | null = plus(id, at);
       let left = len - at;
       let span = 1;
-      let dead: Run | null = null;
       while (to) {
         work?.spend(1);
         const found = this.index.find(to);
@@ -645,19 +642,14 @@ export class ReplacedBlocks {
         }
         const { run, offset } = found;
         left = Math.min(left, run.len - offset);
-        if (!run.live) dead = run;
-        if (run.owner === owner) {
-          if (!run.live) to = null;
-          break;
-        }
-        to = run.link && plus(run.link, offset);
-        if (run.span > 1 && !owner) {
+        to = run.link && (run.isSure || !isSure) ? plus(run.link, offset) : null;
+        if (run.span > 1) {
           span = run.span;
           break;
         }
       }
-      if (to && span > 1) for (const part of this.trace(to, span, null, work)) yield { ...part, clock: at };
-      else yield { clock: at, len: left, id: to, dead: to ? null : dead };
+      if (to && span > 1) for (const part of this.trace(to, span, work, isSure)) yield { ...part, clock: at };
+      else yield { clock: at, len: left, id: to };
       at += left;
     }
   }
@@ -665,7 +657,7 @@ export class ReplacedBlocks {
   /** Cuts `run`, which is in the index, before its unit `offset`; returns the second part. */
   private split(run: Run, offset: number): Run {
     const rest = new Run(run.owner, run.client, run.clock + offset, run.len - offset, run.level, run.what, run.live, run.text?.slice(offset) ?? null, run.mark, run.block, run.author);
-    [rest.known, rest.frame, rest.moved] = [run.known, run.frame, run.moved];
+    [rest.known, rest.frame, rest.moved, rest.isSure] = [run.known, run.frame, run.moved, run.isSure];
     if (run.link) rest.link = plus(run.link, offset);
     run.len = offset;
     run.text = run.text?.slice(0, offset) ?? null;
@@ -691,7 +683,7 @@ export class ReplacedBlocks {
     for (const root of roots) {
       let bytes = 0;
       for (const block of blocksOf(root)) {
-        bytes += BLOCK_BYTES + (block.path.length + JSON.stringify([...block.attrs]).length) * 2;
+        bytes += BLOCK_BYTES + JSON.stringify([...block.attrs]).length * 2;
         this.blocks.set(keyOf(block.id), block);
         for (const run of runsOf(block)) {
           runs.push(run);
@@ -745,15 +737,26 @@ export class ReplacedBlocks {
   /** Adds what the frame brought for copied elements to their copies, each struct after the one it was typed behind. */
   private takeIn(work: Work): void {
     const { frame } = work;
-    const news = new Map<number, Array<Range & { item: Y.Item; user: string | null; done: boolean }>>();
+    const news = new Map<number, Array<Range & { item: Y.Item; user: string | null; skip: number; done: boolean }>>();
     for (const { item, user } of frame.structs) {
       const { client, clock } = item.id;
       const end = clock + item.length;
       if (end <= frame.clocks.get(client)! || end > Y.getState(this.doc.store, client)) continue;
       news.set(client, news.get(client) ?? []);
-      news.get(client)!.push({ clock, len: item.length, item, user, done: false });
+      news.get(client)!.push({ clock, len: item.length, item, user, skip: 0, done: false });
     }
-    for (const list of news.values()) list.sort((a, b) => a.clock - b.clock);
+    for (const [client, list] of news) {
+      // Each unit once, however often the update has it.
+      let seen = frame.clocks.get(client)!;
+      const once: typeof list = [];
+      for (const entry of list.sort((a, b) => a.clock - b.clock)) {
+        entry.skip = Math.max(0, seen - entry.clock);
+        if (entry.skip >= entry.len) continue;
+        seen = entry.clock + entry.len;
+        once.push(entry);
+      }
+      news.set(client, once);
+    }
     const isWaiting = (id: Id | null) => {
       const list = id && news.get(id.client);
       const entry = list ? list[placeOf(list, id.clock)] : undefined;
@@ -766,7 +769,7 @@ export class ReplacedBlocks {
         work.spend(1);
         const { item } = entry;
         if (isWaiting(item.origin) || (!item.origin && (isWaiting(item.rightOrigin) || isWaiting(item.parent instanceof Y.ID ? item.parent : null)))) return true;
-        this.takeInOne(work, item, entry.user);
+        this.takeInOne(work, item, entry.user, entry.skip);
         entry.done = true;
         return false;
       });
@@ -776,9 +779,9 @@ export class ReplacedBlocks {
     }
   }
 
-  private takeInOne(work: Work, item: Y.Item, user: string | null): void {
+  /** The first `skip` units of `item` were there before. */
+  private takeInOne(work: Work, item: Y.Item, user: string | null, skip: number): void {
     const { client } = item.id;
-    const skip = Math.max(0, work.frame.clocks.get(client)! - item.id.clock);
     const clock = item.id.clock + skip;
     const len = item.length - skip;
     const parentId = item.parent instanceof Y.ID ? item.parent : null;
@@ -823,8 +826,8 @@ export class ReplacedBlocks {
     if (content instanceof Y.ContentString) run = new Run(owner, client, clock, len, level, 'text', true, content.str.slice(skip), null, null, author);
     else if (content instanceof Y.ContentFormat) run = new Run(owner, client, clock, len, level, 'mark', true, null, [String(content.key), content.value]);
     else if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) run = new Run(owner, client, clock, 1, 0, 'xtext', true);
-    else if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement) {
-      const block = new Block({ client, clock }, content.type.nodeName, owner, `${owner.path}>${content.type.nodeName}`);
+    else if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement && (owner.kind === 'box' || kindOf(content.type.nodeName) === 'inline')) {
+      const block = new Block({ client, clock }, content.type.nodeName, owner);
       work.newBlocks.set(keyOf(block.id), block);
       // Nothing comes for a mention or line break later.
       if (block.kind !== 'inline') this.blocks.set(keyOf(block.id), block);
@@ -834,7 +837,7 @@ export class ReplacedBlocks {
     insertRun(owner, run, prev);
     this.index.add([run]);
     work.arrived.push(run);
-    this.addBytes(owner, sizeOf(run) + (run.block ? BLOCK_BYTES + run.block.path.length * 2 : 0));
+    this.addBytes(owner, sizeOf(run) + (run.block ? BLOCK_BYTES : 0));
   }
 
   /** Deletes from the new blocks what the frame deleted from the old ones, for a sender who still had those. */
@@ -851,16 +854,16 @@ export class ReplacedBlocks {
           if (isHad) run.live = false;
           // When the block went too, or is another one, text that had only been moved into the new one is where its page has put it.
           else if (!run.moved) continue;
-          for (const { id, len: count } of [...this.trace(run, run.len, null, work)]) if (id) this.planDelete(work, [{ id, len: count }], { user: sender.user, client: 0 });
+          for (const { id, len: count } of [...this.trace(run, run.len, work, true)]) if (id) this.planDelete(work, [{ id, len: count }]);
         }
       }
     }
   }
 
-  /** Plans to delete `parts` again, which `by` deleted first. */
-  private planDelete(work: Work, parts: Array<{ id: Id; len: number }>, by: Author | null): void {
+  /** Plans to delete `parts`, which somebody deleted where they were before. */
+  private planDelete(work: Work, parts: Array<{ id: Id; len: number }>): void {
     for (const { id, len } of parts) {
-      work.deletes.push({ id, len, by });
+      work.deletes.push({ id, len });
       work.bytes += 40;
       this.spendOn(work, this.itemAt(id)!.parent as Parent);
     }
@@ -888,7 +891,19 @@ export class ReplacedBlocks {
     }
     for (const owner of new Set(work.arrived.map((run) => run.owner!))) {
       if (work.newBlocks.has(keyOf(owner.id)) || (owner.idItem && holds(deletes, owner.idItem))) continue;
-      const isNew = (run: Run) => work.isFresh(run) && run.live && !run.link && !(run.text && run.text.length > 1 && there.has(run.text));
+      const isStill = new Set<Run>();
+      let next: Run[] = [];
+      for (const run of there.size > 0 ? [...runsOf(owner), null] : []) {
+        work.spend(1);
+        if (run && !isContent(run)) continue;
+        if (run?.live && work.isFresh(run)) next.push(run);
+        else {
+          const { text } = this.textOf(work, next);
+          if (text.length > 1 && there.has(text)) for (const one of next) isStill.add(one);
+          next = [];
+        }
+      }
+      const isNew = (run: Run) => work.isFresh(run) && run.live && !run.link && !isStill.has(run);
       if (owner.kind === 'box') for (const run of runsOf(owner)) if (run.block && isNew(run)) this.planChild(work, run);
       const to = owner.kind === 'text' ? this.holderOf(owner) : null;
       if (to) this.planMoves(work, owner, to, isNew);
@@ -980,14 +995,10 @@ export class ReplacedBlocks {
    * know.
    */
   private settle(work: Work, element: Y.XmlElement, old: Block, isJoined = false): void {
-    const { frame } = work;
-    const by: Author = { user: frame.sender.user, client: element._item!.id.client };
-    const known = this.knownRuns(work, old).filter((run) => run.live || !frame.sender.whole);
+    const known = this.knownRuns(work, old).filter((run) => run.live || !work.frame.sender.whole);
     for (const run of known) run.known = true;
-    const version = frame.sender.whole || isJoined ? null : this.versionBefore(frame, element, old, by);
-    if (version && this.takeBack(work, version, old, element, by)) work.undone.add(old);
-    else if (!this.merge(work, known, old, element, isJoined)) return;
-    [old.next, old.by] = [element._item!.id, by];
+    if (!this.merge(work, known, old, element, isJoined)) return;
+    old.next = element._item!.id;
     work.settled.add(old);
   }
 
@@ -1006,7 +1017,7 @@ export class ReplacedBlocks {
     const copied = all.blind ? undefined : (isJoined ? [now.parts.slice(added)] : [now.parts, now.parts.filter((part) => part.first)])
       .find((parts) => parts.map(({ clock, len }) => now.text.slice(clock, clock + len)).join('') === all.text);
     if (isJoined && !copied?.length) return false;
-    // Without a plain copy only what the sender surely had says where things are.
+    // Without a plain copy only what the sender surely had says where things are, by how the text begins and ends.
     const isTheirs = (run: Run) => run.live || work.isFresh(run);
     const had = copied ? all : this.textOf(work, known.filter(isTheirs));
     let end = 0;
@@ -1016,8 +1027,8 @@ export class ReplacedBlocks {
       const isKept = isTheirs(run);
       for (const [match, from, to] of partsWithin(same, clock, len)) {
         const at = match.to + from - match.clock;
-        if (isKept) this.linkTo(plus(id, from - clock), now, at, to - from);
-        else this.planDelete(work, idsIn(now, at, to - from), run.author);
+        if (isKept) this.linkTo(plus(id, from - clock), now, at, to - from, copied !== undefined);
+        else this.planDelete(work, idsIn(now, at, to - from));
       }
     }
     this.planMoves(work, old, element, (run) => run.live && !run.known && !run.link);
@@ -1025,60 +1036,23 @@ export class ReplacedBlocks {
   }
 
   /** Links `len` units from `id` to those of `content` from `at` on. */
-  private linkTo(id: Id, content: Content, at: number, len: number): void {
+  private linkTo(id: Id, content: Content, at: number, len: number, isSure = true): void {
     for (const { clock, len: count, id: to } of idsIn(content, at, len)) {
       const from = id.clock + clock - at;
-      for (const run of this.cut(id.client, from, from + count)) [run.link, run.known] = [plus(to, run.clock - from), true];
+      for (const run of this.cut(id.client, from, from + count)) [run.link, run.isSure, run.known] = [plus(to, run.clock - from), isSure, true];
     }
-  }
-
-  // --- Undo ---
-
-  /**
-   * The earlier version that `element` brings back in its old place, when `by` had replaced it by one of another kind or
-   * in other containers, and `old` is what it became.
-   */
-  private versionBefore(frame: Frame, element: Y.XmlElement, old: Block, by: Author): Block | null {
-    let root = element._item!;
-    // With the containers that came with it.
-    for (let up = parentItem(root); up && up.id.clock >= (frame.clocks.get(up.id.client) ?? Infinity); up = parentItem(up)) root = up;
-    const place = root.rightOrigin && this.blocks.get(keyOf(root.rightOrigin));
-    const version = place && [...blocksOf(place)].find((block) => block.kind === 'text' && block.blockId === old.blockId);
-    if (!version || version.path !== pathOf(element) || version.path === old.path || !isSame(version.by, by)) return null;
-    let now: Block | undefined = version;
-    for (let hops = 0; now && now !== old && hops < 1_000; hops += 1) now = now.next ? this.blocks.get(keyOf(now.next)) : undefined;
-    return now === old ? version : null;
-  }
-
-  /** Plans an undo that brings `version` back in `element`: what others typed since then stays, what they deleted goes. False when it is none. */
-  private takeBack(work: Work, version: Block, old: Block, element: Y.XmlElement, by: Author): boolean {
-    const had = this.textOf(work, [...runsOf(version)].filter((run) => run.known));
-    const now = this.contentOf(element, work);
-    if (had.blind || had.text !== now.text) return false;
-    for (const { clock, len, run } of had.parts) {
-      for (const part of [...this.trace(run, len, old, work)]) {
-        if (part.id) this.linkTo(part.id, now, clock + part.clock, part.len);
-        else if (part.dead?.author && part.dead.author.user !== by.user) this.planDelete(work, idsIn(now, clock + part.clock, part.len), part.dead.author);
-      }
-    }
-    this.planMoves(work, old, element, (run) => run.live && !run.link && (!run.known || (run.author !== null && !isSame(run.author, by))));
-    return true;
   }
 
   // --- New children of replaced lists, quotes and other containers ---
 
-  /** Plans to keep the children of a replaced container that its sender didn't know, and after an undo those others added. */
+  /** Plans to keep the children of a replaced container that its sender didn't know. */
   private keepChildren(work: Work, root: Block): void {
     const { deletes } = work.frame;
-    const blocks = [...blocksOf(root)];
-    const undone = blocks.find((block) => work.undone.has(block)) ?? null;
-    for (const box of blocks) {
+    for (const box of blocksOf(root)) {
       if (box.kind !== 'box' || (box.parent && !holds(deletes, box.id))) continue;
       for (const run of runsOf(box)) {
         work.spend(1);
-        if (!run.live || !run.block) continue;
-        const isOthers = undone !== null && run.author !== null && !isSame(run.author, undone.by) && ![...blocksOf(run.block)].some((block) => work.settled.has(block));
-        if (isOthers || !holds(deletes, run)) this.planChild(work, run);
+        if (run.live && run.block && !holds(deletes, run)) this.planChild(work, run);
       }
     }
   }
@@ -1168,10 +1142,10 @@ export class ReplacedBlocks {
     for (const move of work.moves) if (this.isLive(move.to)) this.move(work, move);
     for (const run of work.children) this.placeChild(work, run);
     // Where it is by now: a mention may have cut its text in two.
-    for (const { id: from, len: all, by } of work.deletes) for (const { id, len } of [...this.trace(from, all, null)]) if (id) this.deleteLive(id, len, by);
+    for (const { id: from, len: all } of work.deletes) for (const { id, len } of [...this.trace(from, all)]) if (id) this.deleteLive(id, len);
   }
 
-  private deleteLive(id: Id, len: number, by: Author | null): void {
+  private deleteLive(id: Id, len: number): void {
     for (let clock = id.clock; clock < id.clock + len;) {
       const item = this.itemAt({ client: id.client, clock });
       if (!item) return;
@@ -1179,7 +1153,7 @@ export class ReplacedBlocks {
       const count = Math.min(item.length - offset, id.clock + len - clock);
       const { parent } = item;
       if (!item.deleted && this.isLive(parent)) {
-        this.noteDeleted([noteOf(item, offset, offset + count, by)]);
+        this.noteDeleted([noteOf(item, offset, offset + count)]);
         parent.delete(lengthBefore(item) + offset, count);
       }
       clock += count;
@@ -1190,7 +1164,7 @@ export class ReplacedBlocks {
   private placeBeside(run: Run, block: Y.XmlElement, behind: boolean): Place | null {
     for (let one = behind ? run.prev : run.next; one; one = behind ? one.prev : one.next) {
       if (!one.link || !isContent(one)) continue;
-      const parts = [...this.trace(plus(one, behind ? one.len - 1 : 0), 1, null)];
+      const parts = [...this.trace(plus(one, behind ? one.len - 1 : 0), 1)];
       const part = behind ? parts.at(-1)! : parts[0]!;
       const item = part.id && this.itemAt(part.id);
       if (!item) continue;
@@ -1209,7 +1183,7 @@ export class ReplacedBlocks {
     let id = first.block ? this.insertInline(work, place, to, first) : this.insertText(place, to, runs.map((run) => run.text).join(''), marks);
     if (!id) return;
     for (const run of runs) {
-      [run.link, run.moved] = [id, true];
+      [run.link, run.isSure, run.moved] = [id, true, true];
       this.noteAuthor(id.client, id.clock, run.block ? run.span : run.len, run.author);
       id = plus(id, run.len);
       work.done.texts.push({ element: to, user: run.author?.user ?? null });
@@ -1268,8 +1242,9 @@ export class ReplacedBlocks {
       else {
         // What is behind it goes into a Y.XmlText of its own, as the editor does it.
         const made = new Y.XmlText();
-        made.applyDelta(rest);
         block.insert(at + 1, [element, made]);
+        // Not before, as with Built.fill.
+        made.applyDelta(rest);
         this.linkRest(text, index, made);
         text.delete(index, text.length - index);
       }
@@ -1282,7 +1257,7 @@ export class ReplacedBlocks {
   private linkRest(text: Y.XmlText, index: number, made: Y.XmlText): void {
     const [before, now] = [this.contentOf(text), this.contentOf(made)];
     // No element has a negative client.
-    const block = new Block({ client: -made._item!.id.client, clock: made._item!.id.clock }, 'paragraph', null, '');
+    const block = new Block({ client: -made._item!.id.client, clock: made._item!.id.clock }, 'paragraph', null);
     for (const { clock, len, id } of idsIn(before, index, text.length - index)) {
       for (const there of idsIn(now, clock - index, len)) {
         const run = new Run(block, id.client, id.clock + there.clock + index - clock, there.len, 1, 'text', true);
@@ -1348,6 +1323,7 @@ export class ReplacedBlocks {
         const { clientID: client } = this.doc;
         const clock = Y.getState(this.doc.store, client);
         parent.insert(index, made.map((one) => one.element));
+        for (const one of made) one.fill();
         this.noteAuthor(client, clock, Y.getState(this.doc.store, client) - clock, run.author);
         for (const one of made) this.linkBuilt(work, one, run.author?.user ?? null);
         child.next ??= made[0]!.element._item!.id;
@@ -1372,16 +1348,15 @@ export class ReplacedBlocks {
   }
 }
 
-/** What is kept of the units from `from` to `to` of `item`, text or a mention or line break, that `by` deleted. */
-function noteOf(item: Y.Item, from: number, to: number, by: Author | null): Run {
+/** What is kept of the units from `from` to `to` of `item`, text or a mention or line break, that somebody deleted. */
+function noteOf(item: Y.Item, from: number, to: number): Run {
   const inline = inlineOf(item);
   const text = item.content instanceof Y.ContentString ? item.content.str.slice(from, to) : null;
-  return new Run(null, item.id.client, item.id.clock + from, to - from, 0, inline ? 'child' : 'text', false, text, null, inline && copyInline(inline, item.id, null), by);
+  return new Run(null, item.id.client, item.id.clock + from, to - from, 0, inline ? 'child' : 'text', false, text, null, inline && copyInline(inline, item.id, null));
 }
 
 const sizeOf = (run: Run) => RUN_BYTES + (run.text?.length ?? 0) * 2 + (run.mark ? JSON.stringify(run.mark).length * 2 : 0) + (run.block?.kind === 'inline' ? BLOCK_BYTES + JSON.stringify([...run.block.attrs]).length * 2 : 0);
 const sameMarks = (a: Marks, b: Marks) => a === b || JSON.stringify(a) === JSON.stringify(b);
-const parentItem = (item: Y.Item): Y.Item | null => (item.parent as Y.AbstractType<unknown>)._item;
 
 function withMark(marks: Marks, [key, value]: readonly [string, unknown]): Marks {
   const { [key]: _, ...others } = marks;
@@ -1397,13 +1372,6 @@ function inlineOf(item: Y.Item): Y.XmlElement | null {
   return element && kindOf(element.nodeName) === 'inline' ? element : null;
 }
 
-/** The names of what `element` stands in, and its own. */
-function pathOf(element: Y.XmlElement): string {
-  const names: string[] = [];
-  for (let up: unknown = element; up instanceof Y.XmlElement; up = up.parent) names.push(up.nodeName);
-  return names.reverse().join('>');
-}
-
 /** Whether `element`, or a block in it, has one of `ids`. */
 function hasId(element: Y.XmlElement, ids: ReadonlySet<unknown>): boolean {
   const kind = kindOf(element.nodeName);
@@ -1412,7 +1380,7 @@ function hasId(element: Y.XmlElement, ids: ReadonlySet<unknown>): boolean {
 }
 
 function copyInline(element: Y.XmlElement, id: Id, parent: Block | null): Block {
-  const block = new Block(id, element.nodeName, parent, '', element);
+  const block = new Block(id, element.nodeName, parent, element);
   for (const [key, value] of Object.entries(element.getAttributes())) block.attrs.set(key, value);
   return block;
 }
@@ -1449,16 +1417,17 @@ function build(block: Block, isElsewhere: (block: Block) => boolean, name = bloc
   if (!getDocumentSchema().nodes[name] || isElsewhere(block)) return [];
   const element = elementOf(block, name);
   if (name === 'taskItem' && block.name !== 'taskItem') element.setAttribute('checked', false as unknown as string);
-  if (block.kind === 'leaf') return [{ block, element, children: [] }];
+  if (block.kind === 'leaf') return [{ block, element, children: [], fill() {} }];
   if (block.kind === 'text') {
     const content: Array<Y.XmlText | Y.XmlElement> = [];
+    const texts: Array<() => void> = [];
     let delta: Array<{ insert: string; attributes: Marks }> = [];
     let marks: Marks = {};
     const close = () => {
       if (delta.length > 0) {
-        const text = new Y.XmlText();
-        text.applyDelta(delta);
+        const [text, all] = [new Y.XmlText(), delta];
         content.push(text);
+        texts.push(() => text.applyDelta(all));
       }
       [delta, marks] = [[], {}];
     };
@@ -1470,16 +1439,20 @@ function build(block: Block, isElsewhere: (block: Block) => boolean, name = bloc
       else if (run.block) content.push(elementOf(run.block));
     }
     close();
-    if (content.length > 0) element.insert(0, content);
-    return [{ block, element, children: [] }];
+    return [{ block, element, children: [], fill() {
+      if (content.length > 0) element.insert(0, content);
+      for (const text of texts) text();
+    } }];
   }
   const children = [...runsOf(block)].flatMap((run) => (run.live && run.block ? build(run.block, isElsewhere) : []));
   if (children.length === 0) return [];
   const content = children.map((child) => child.element);
   // An item starts with a paragraph.
   if (ITEMS.has(name) && content[0]!.nodeName !== 'paragraph') content.unshift(new Y.XmlElement('paragraph'));
-  element.insert(0, content);
-  return [{ block, element, children }];
+  return [{ block, element, children, fill() {
+    element.insert(0, content);
+    for (const child of children) child.fill();
+  } }];
 }
 
 /** The parts that `a` and `b` begin and end with: from `clock` in `a` and `to` in `b`. */

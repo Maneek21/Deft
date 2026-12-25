@@ -39,7 +39,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t: any, state: { updates?: unknown[]; can_post?: boolean; pages?: Record<string, unknown>; answers?: Record<string, unknown>; list?: boolean } = {}, width = 1190) {
+async function open(t: any, state: { listed?: boolean; updates?: unknown[]; can_post?: boolean; pages?: Record<string, unknown>; answers?: Record<string, unknown>; list?: boolean } = {}, width = 1190) {
   const session = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: width < 500 });
   t.after(() => session.close());
   const page = await session.newPage();
@@ -47,20 +47,24 @@ async function open(t: any, state: { updates?: unknown[]; can_post?: boolean; pa
   await page.route('**/*', (route: any) => route.request().url().startsWith(`${ORIGIN}/`) ? route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }) : route.abort());
   await page.goto(`${ORIGIN}/tasks`);
   await page.evaluate((data: any) => { Object.assign(window as any, data); }, {
-    __open: state.list === true, __updates: state.updates ?? [], __canPost: state.can_post === true, __pages: state.pages ?? {}, __answers: state.answers ?? {}, __asked: [],
+    __open: state.list === true, __listed: state.listed === true, __updates: state.updates ?? [], __canPost: state.can_post === true, __pages: state.pages ?? {}, __answers: state.answers ?? {}, __asked: [],
   });
   await page.evaluate(`window.__deftApiOverride = (method, bare, full) => {
     window.__asked.push(method + ' ' + bare);
     const answer = window.__answers[method + ' ' + bare]; if (answer) return answer;
+    // A server that gives the newest update with the projects; without it the page reads the old addresses.
+    if (bare === '/api/projects') { const [u] = window.__updates; return { body: [{ id: 'p1', name: 'Book fair', prefix: 'FAIR', ...window.__listed && { can_post_update: window.__canPost,
+      newest_update: u ? { id: u.id, health: u.health, note: u.note, created_at: u.created_at, edited_at: u.edited ? u.created_at : null, author_id: u.author_id, author_name: u.author_name } : null } }] }; }
     const cursor = new URLSearchParams(full.split('?')[1] ?? '').get('cursor');
     if (cursor) return { body: window.__pages[cursor] };
     if (bare === '/api/projects/p1/updates' && method === 'GET') return { body: { updates: window.__updates, next_cursor: window.__pages.next ?? null, can_post: window.__canPost } };
-    if (bare === '/api/project-health') return { body: { projects: window.__updates.slice(0, 1).map((u) => ({ project_id: 'p1', health: u.health, created_at: u.created_at })) } };
+    if (bare === '/api/project-health') return { body: { projects: window.__updates.slice(0, 1).map((u) => ({ project_id: 'p1', health: u.health, created_at: u.created_at, edited_at: u.edited ? u.created_at : null })) } };
     return { body: {} };
   }`);
   page.on('pageerror', (error: Error) => console.error(error));
   await page.addScriptTag({ content: js });
   await page.getByLabel('Loading updates').waitFor({ state: 'detached' });
+  if (state.updates?.length) await page.getByRole('list', { name: 'Projects' }).getByRole('listitem').first().waitFor();
   return page;
 }
 const line = (page: any) => page.getByRole('region', { name: 'How this project is doing' });
@@ -259,4 +263,57 @@ test('a long name without spaces wraps on a phone, in the line and in the list',
   await press(page, 'Earlier updates');
   await page.getByRole('dialog').getByRole('listitem').waitFor();
   assert.deepEqual(await fits(), { page: 390, wide: [] });
+});
+
+test('the line and the marks come with the list of projects; the earlier updates are read when they are opened', async (t) => {
+  const page = await open(t, { listed: true, can_post: true, updates: [update('a', { health: 'at_risk', note: '<p>Legal is late</p>', edited: true, can_delete: true }), update('b', { created_at: ago(2) })],
+    answers: { 'POST /api/projects/p1/updates': { status: 201, body: {} }, 'DELETE /api/projects/p1/updates/n': { body: { success: true } } } });
+  await line(page).getByText('Legal is late').waitFor();
+  assert.match(await line(page).innerText(), /At risk[\s\S]*Dana Lee[\s\S]*, edited/);
+  await page.getByRole('list', { name: 'Projects' }).getByText('At risk').waitFor();
+  assert.deepEqual(await asked(page), ['GET /api/projects']);
+  await press(page, 'Earlier updates');
+  await page.getByRole('dialog').getByRole('listitem').nth(1).waitFor();
+  assert.deepEqual(await asked(page), ['GET /api/projects', 'GET /api/projects/p1/updates']);
+  await press(page, 'Close');
+  // A new one shows in both places, and in the list when it is opened again.
+  await press(page, 'Add an update');
+  await page.getByText('Off track', { exact: true }).click();
+  await page.evaluate(`window.__updates = [${JSON.stringify(update('n', { health: 'off_track', note: '<p>Stopped</p>', can_delete: true }))}, ...window.__updates]`);
+  await press(page, 'Post update');
+  await page.getByRole('dialog').waitFor({ state: 'detached' });
+  await line(page).getByText('Stopped').waitFor();
+  await page.getByRole('list', { name: 'Projects' }).getByText('Off track').waitFor();
+  assert.deepEqual((await asked(page)).slice(2), ['POST /api/projects/p1/updates', 'GET /api/projects']);
+  await press(page, 'Earlier updates');
+  const rows = page.getByRole('dialog').getByRole('listitem');
+  await rows.nth(2).waitFor();
+  assert.equal(await rows.count(), 3);
+  // Deleted: the one before it is the mark again, everywhere.
+  await rows.first().getByRole('button').click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.evaluate('window.__updates = window.__updates.slice(1)');
+  await press(page, 'Delete');
+  await line(page).getByText('Legal is late').waitFor();
+  await page.getByRole('list', { name: 'Projects' }).getByText('At risk').waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('[role=dialog] li').length === 2);
+  assert.equal((await asked(page)).includes('GET /api/project-health'), false);
+});
+
+test('back at the window only the marks are read, and the projects again when one is another', async (t) => {
+  const page = await open(t, { listed: true, updates: [update('a', { health: 'at_risk' })] });
+  await page.evaluate(() => { (window as any).__now = Date.now; });
+  const back = async () => { await page.evaluate(() => { const at = (window as any).__at = ((window as any).__at ?? 0) + 60_000; Date.now = () => (window as any).__now() + at; window.dispatchEvent(new Event('focus')); }); await page.waitForTimeout(150); };
+  await back();
+  assert.deepEqual(await asked(page), ['GET /api/projects', 'GET /api/project-health']);
+  await page.evaluate('window.__updates = [{ ...window.__updates[0], edited: true, note: "<p>Corrected</p>" }]');
+  await back();
+  await line(page).getByText('Corrected').waitFor();
+  assert.deepEqual((await asked(page)).slice(2), ['GET /api/project-health', 'GET /api/projects']);
+});
+
+test('an address that asks for the list reads the updates at once', async (t) => {
+  const page = await open(t, { listed: true, list: true, updates: [update('a')] });
+  await page.getByRole('dialog', { name: 'Updates' }).getByRole('listitem').waitFor();
+  assert.deepEqual((await asked(page)).sort(), ['GET /api/projects', 'GET /api/projects/p1/updates']);
 });

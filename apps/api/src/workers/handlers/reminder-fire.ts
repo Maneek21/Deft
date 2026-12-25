@@ -64,10 +64,12 @@ export async function reminderFireHandler(job: JobData): Promise<void> {
     // Notifications outlive source-space membership. Keep the durable
     // notification generic and let the destination route enforce access.
     title = 'Message reminder';
-    link = `/chat?space=${encodeURIComponent(source.spaceId)}&message=${encodeURIComponent(source.messageId)}`;
+    link = `/chat?space=${encodeURIComponent(source.spaceId)}&message=${encodeURIComponent(source.messageId)}`
+      + (source.parentId ? `&thread=${encodeURIComponent(source.parentId)}` : '');
   }
 
-  // Insert the notification.
+  // The person asked for this one, so no notice setting drops it: the Calendar switch rules meeting notices, and Do Not
+  // Disturb and quiet hours hold back only the pop-up and the browser alert (lib/do-not-disturb.ts, lib/web-push.ts).
   const notif = await createNotificationIfAllowed({
     org_id: reminder.org_id,
     user_id: reminder.user_id,
@@ -75,7 +77,7 @@ export async function reminderFireHandler(job: JobData): Promise<void> {
     title,
     link,
     metadata: { reminder_id: reminder.id },
-  }, { channel: 'calendar', onConflictDoNothing: true });
+  }, { channel: 'calendar', bypassUserPreferences: true, onConflictDoNothing: true });
 
   // Mark the reminder fired.
   await db

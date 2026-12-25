@@ -1,10 +1,10 @@
 /**
- * Regression test: daily wiki-lint decay must not soft-delete reversed decisions.
+ * The daily wiki-lint looks and notes. It never changes or removes a page.
  *
  * Reversing a decision via PATCH /api/decisions/:id sets confidence=0.2 and
- * appends 'reversed' to wiki_pages.tags. wiki-lint step 3 soft-deletes pages
- * with confidence < 0.3, so reversed decisions must be excluded from decay
- * while the confidence < 0.3 rule stays unchanged for all other pages.
+ * appends 'reversed' to wiki_pages.tags. That confidence is low on purpose,
+ * so a reversed decision is not noted as low confidence; other pages are.
+ * Each kind of note about a page is written once in 90 days.
  *
  * Run against a disposable DB:
  *   DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
@@ -18,7 +18,7 @@ import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import pg from 'pg';
 
-import { wikiPages } from '@deft/db/schema';
+import { wikiOpsLog, wikiPages } from '@deft/db/schema';
 import { closeDb, db } from '../src/lib/db.js';
 import { decisionRoutes } from '../src/routes/decisions.js';
 import { handleWikiLint } from '../src/workers/handlers/wiki-lint.js';
@@ -119,12 +119,20 @@ async function insertWikiPage(
   return id;
 }
 
+async function lintNotes(f: Fixture, pageId: string): Promise<Array<{ issue: string; message: string }>> {
+  return (await f.client.query(
+    `SELECT details->>'issue' AS issue, details->>'message' AS message FROM wiki_ops_log
+     WHERE org_id = $1 AND page_id = $2 AND operation = 'lint' ORDER BY created_at`,
+    [f.orgId, pageId],
+  )).rows;
+}
+
 /**
  * Scope only handleWikiLint's top-level org discovery to the disposable fixture org
  * so canonical CI seed orgs in deft_test are never modified; every query inside
  * lintOrg runs unmocked against real Postgres.
  */
-async function runWikiLintForOrg(orgId: string): Promise<void> {
+async function runWikiLintForOrg(orgId: string, workers = 1): Promise<void> {
   const selectDistinct = db.selectDistinct.bind(db);
   const stub = mock.method(db, 'selectDistinct', ((...args: any[]) => {
     const query = (selectDistinct as any)(...args);
@@ -140,7 +148,8 @@ async function runWikiLintForOrg(orgId: string): Promise<void> {
   }) as typeof db.selectDistinct);
 
   try {
-    await handleWikiLint({ id: randomUUID(), name: 'wiki-lint', data: {}, attempts: 0 });
+    await Promise.all(Array.from({ length: workers }, () =>
+      handleWikiLint({ id: randomUUID(), name: 'wiki-lint', data: {}, attempts: 0 })));
   } finally {
     stub.mock.restore();
   }
@@ -176,11 +185,8 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
     assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'confidence rule itself stays 0.2');
     assert.ok(row.tags.includes('reversed'), 'reversed tag remains intact');
 
-    const decayedLogs = (await f.client.query(
-      `SELECT id FROM wiki_ops_log WHERE org_id = $1 AND page_id = $2 AND details->>'issue' = 'decayed'`,
-      [f.orgId, decisionId],
-    )).rows;
-    assert.equal(decayedLogs.length, 0, 'no decayed ops-log entry should be recorded for a reversed decision');
+    const notes = await lintNotes(f, decisionId);
+    assert.ok(!notes.some((note) => note.issue === 'low_confidence'), 'a reversed decision is not noted as low confidence');
 
     const getOne = await f.app.request(`/api/decisions/${decisionId}`);
     assert.equal(getOne.status, 200, 'reversed decision remains readable via GET /api/decisions/:id');
@@ -196,7 +202,7 @@ test('reversing a decision and running wiki-lint keeps the decision visible and 
   });
 });
 
-test('stale 90+ day reversed decision still survives wiki-lint decay', { skip: !canRun, concurrency: false }, async () => {
+test('stale 90+ day reversed decision stays as it is', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
     const oldReversedId = await insertWikiPage(f, {
       type: 'decision',
@@ -209,15 +215,16 @@ test('stale 90+ day reversed decision still survives wiki-lint decay', { skip: !
     await runWikiLintForOrg(f.orgId);
 
     const row = (await f.client.query(
-      'SELECT is_deleted, tags FROM wiki_pages WHERE id = $1',
+      'SELECT is_deleted, confidence, tags FROM wiki_pages WHERE id = $1',
       [oldReversedId],
     )).rows[0];
+    assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'its confidence stays 0.2');
     assert.equal(row.is_deleted, false, 'old reversed decision must not be soft-deleted');
     assert.ok(row.tags.includes('reversed'));
   });
 });
 
-test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, non-decision reversed tags, and reactivated decisions', { skip: !canRun, concurrency: false }, async () => {
+test('wiki-lint keeps low-confidence pages: non-reversed pages, NULL tags, non-decision reversed tags, and reactivated decisions', { skip: !canRun, concurrency: false }, async () => {
   await withFixture(async (f) => {
     const lowFactId = await insertWikiPage(f, {
       type: 'fact',
@@ -277,21 +284,109 @@ test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, 
     assert.equal(reactRes.status, 200);
     await f.client.query('UPDATE wiki_pages SET confidence = 0.2 WHERE id = $1', [reactivatedDecisionId]);
 
-    await runWikiLintForOrg(f.orgId);
-
-    const rows = (await f.client.query(
-      'SELECT id, is_deleted FROM wiki_pages WHERE org_id = $1',
+    const pages = async () => (await f.client.query(
+      'SELECT id, is_deleted, confidence, version, updated_at::text FROM wiki_pages WHERE org_id = $1 ORDER BY id',
       [f.orgId],
     )).rows;
-    const byId = new Map(rows.map((r: any) => [r.id as string, Boolean(r.is_deleted)]));
+    const before = await pages();
+    assert.equal(before.length, 7);
 
-    assert.equal(byId.get(lowFactId), true, 'low-confidence fact must still decay');
-    assert.equal(byId.get(nullTagsFactId), true, 'low-confidence page with NULL tags must still decay');
-    assert.equal(byId.get(nonDecisionTaggedReversedId), true, 'non-decision page tagged reversed must still decay');
-    assert.equal(byId.get(unreversedLowDecisionId), true, 'unreversed decision without reversed tag must still decay');
-    assert.equal(byId.get(nullTagsDecisionId), true, 'unreversed decision with NULL tags must still decay');
-    assert.equal(byId.get(reactivatedDecisionId), true, 'reactivated decision that later drops below 0.3 must decay');
-    assert.equal(byId.get(boundaryFactId), false, 'page at confidence 0.3 boundary must not decay');
+    await runWikiLintForOrg(f.orgId);
+
+    assert.deepEqual(await pages(), before, 'all seven are still there, with their confidence and date');
+    for (const id of [lowFactId, nullTagsFactId, nonDecisionTaggedReversedId, unreversedLowDecisionId, nullTagsDecisionId, boundaryFactId, reactivatedDecisionId]) {
+      assert.deepEqual((await lintNotes(f, id)).map((note) => note.issue).sort(), ['low_confidence', 'orphaned']);
+    }
+  });
+});
+
+test('an old page gets each note once in 90 days and keeps its confidence and date, so Health check lists it', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    const updatedAt = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    const oldId = await insertWikiPage(f, { type: 'fact', title: 'Printer setup', confidence: 0.4, updatedAt });
+    const veryLowId = await insertWikiPage(f, { type: 'fact', title: 'Door code', confidence: 0.2, updatedAt });
+
+    await runWikiLintForOrg(f.orgId);
+    await runWikiLintForOrg(f.orgId);
+
+    for (const [id, confidence] of [[oldId, 0.4], [veryLowId, 0.2]] as const) {
+      const [page] = await db.select().from(wikiPages).where(and(eq(wikiPages.org_id, f.orgId), eq(wikiPages.id, id)));
+      assert.equal(page!.is_deleted, false);
+      assert.equal(page!.confidence, confidence);
+      assert.equal(page!.version, 1);
+      assert.equal(page!.updated_at.getTime(), updatedAt.getTime());
+      const notes = await lintNotes(f, id);
+      assert.deepEqual(notes.map((note) => note.issue).sort(), ['low_confidence', 'orphaned', 'stale'], 'two nights, one note of each kind');
+      for (const note of notes) assert.doesNotMatch(note.message, /→|soft-deleted/);
+    }
+
+    const doctor = await (await f.app.request('/api/wiki/doctor')).json();
+    assert.deepEqual(doctor.issues.stale.map((page: any) => page.id).sort(), [oldId, veryLowId].sort());
+    for (const page of doctor.issues.stale) assert.equal(new Date(page.updated_at).getTime(), updatedAt.getTime());
+    assert.deepEqual(doctor.issues.low_confidence.map((page: any) => page.id), [veryLowId, oldId]);
+
+    await f.client.query("UPDATE wiki_ops_log SET created_at = created_at - interval '91 days' WHERE org_id = $1", [f.orgId]);
+    await runWikiLintForOrg(f.orgId);
+    assert.deepEqual((await lintNotes(f, oldId)).map((note) => note.issue).sort(),
+      ['low_confidence', 'low_confidence', 'orphaned', 'orphaned', 'stale', 'stale'], 'noted again after 90 days');
+  });
+});
+
+test('notes that earlier versions wrote count, those of another workspace do not, and the log line says what was found', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (other) => {
+    await withFixture(async (f) => {
+      const updatedAt = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+      const old = await insertWikiPage(f, { type: 'fact', title: 'Printer setup', confidence: 0.4, updatedAt });
+      const note = async (orgId: string, pageId: string, issue: string, daysAgo: number, message = 'Earlier note') => f.client.query(
+        `INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
+         VALUES ($1, $2, 'lint', $3, $4::jsonb, 'system', now() - $5 * interval '1 day')`,
+        [randomUUID(), orgId, pageId, JSON.stringify({ issue, message }), daysAgo]);
+      const written = async (id: string) => (await lintNotes(f, id)).filter((entry) => !entry.message.startsWith('Earlier')).map((entry) => entry.issue).sort();
+
+      await note(f.orgId, old, 'orphaned', 89, 'Earlier: Page "Printer setup" has no links to or from other pages');
+      await note(f.orgId, old, 'stale', 30, 'Earlier: Page "Printer setup" is stale (90+ days, confidence 0.5 → 0.4)');
+      await note(f.orgId, old, 'low_confidence', 91);
+      const lines: string[] = [];
+      const log = mock.method(console, 'log', (line: string) => { lines.push(String(line)); });
+      try {
+        await runWikiLintForOrg(f.orgId);
+      } finally {
+        log.mock.restore();
+      }
+      assert.deepEqual(await written(old), ['low_confidence'], 'only the note older than 90 days is written again');
+      assert.match(lines.at(-1)!, /orphaned: 1, stale: 1, low-confidence: 1,/);
+
+      const mine = await insertWikiPage(f, { type: 'fact', title: 'Door code', confidence: 0.4, updatedAt });
+      for (const issue of ['orphaned', 'stale', 'low_confidence']) await note(other.orgId, mine, issue, 1);
+      await runWikiLintForOrg(f.orgId);
+      assert.deepEqual(await written(mine), ['low_confidence', 'orphaned', 'stale']);
+      await f.client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [other.orgId]);
+    });
+  });
+});
+
+test('Activity starts with the pages that are back, before the notes of the same night', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    const updatedAt = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    const back = [];
+    for (const title of ['Parking', 'Lunch']) back.push(await insertWikiPage(f, { type: 'fact', title, confidence: 0.2, updatedAt }));
+    for (const id of back) await removeAsBefore(f, id);
+    for (let n = 0; n < 40; n++) await insertWikiPage(f, { type: 'fact', title: `Old page ${n}`, confidence: 0.4, updatedAt });
+
+    for (const night of ['first', 'second']) {
+      await runWikiLintForOrg(f.orgId);
+      const pages = [];
+      for (const page of [1, 2, 3, 4, 5]) pages.push(...(await (await f.app.request(`/api/wiki/log?limit=30&page=${page}`)).json()).entries);
+      assert.deepEqual(pages.slice(0, 2).map((entry: any) => entry.page_id).sort(), [...back].sort(), `${night} night`);
+      for (const entry of pages.slice(0, 2)) assert.equal(entry.details.issue, 'restored');
+      for (const id of back) assert.deepEqual((await lintNotes(f, id)).map((note) => note.issue).sort(), ['decayed', 'low_confidence', 'orphaned', 'restored']);
+      assert.equal(pages.length, 2 * 4 + 40 * 3, 'every entry is there, page by page');
+      assert.equal(new Set(pages.map((entry: any) => entry.id)).size, pages.length, 'and once');
+    }
   });
 });
 
@@ -349,5 +444,242 @@ test('a contradiction entry has the time the pages were read, not the time the m
     await f.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [f.orgId]);
     await f.client.query('DELETE FROM org_members WHERE user_id = $1', [author]);
     await f.client.query('DELETE FROM users WHERE id = $1', [author]);
+  });
+});
+
+/** Removes a page the way earlier versions of the check did. */
+async function removeAsBefore(f: Fixture, pageId: string): Promise<void> {
+  await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, pageId));
+  await db.insert(wikiOpsLog).values({
+    org_id: f.orgId, operation: 'lint', page_id: pageId, performed_by: 'system',
+    details: { issue: 'decayed', message: 'Page soft-deleted due to confidence below 0.3' },
+  });
+}
+
+const pageRow = async (f: Fixture, pageId: string) => (await f.client.query(
+  'SELECT is_deleted, confidence, version, updated_at::text FROM wiki_pages WHERE org_id = $1 AND id = $2', [f.orgId, pageId],
+)).rows[0];
+
+const timesRestored = async (f: Fixture, pageId: string) =>
+  (await lintNotes(f, pageId)).filter((note) => note.issue === 'restored').length;
+
+test('a page the check removed comes back as it was, once', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/wiki', wikiRoutes);
+    // The only page of the workspace: nothing is left in it.
+    const id = await insertWikiPage(f, { type: 'fact', title: 'Parking "rules"', confidence: 0.2 });
+    await f.client.query('UPDATE wiki_pages SET version = 3 WHERE id = $1', [id]);
+    await removeAsBefore(f, id);
+    const removed = await pageRow(f, id);
+
+    await runWikiLintForOrg(f.orgId);
+    assert.deepEqual(await pageRow(f, id), { ...removed, is_deleted: false });
+    assert.equal(removed.version, 3);
+    const { entries } = await (await f.app.request('/api/wiki/log')).json();
+    const back = entries.filter((entry: any) => entry.details.issue === 'restored');
+    assert.deepEqual(back.map((entry: any) => [entry.operation, entry.performed_by, entry.details.message]),
+      [['lint', 'system', 'Page "Parking "rules"" is back. The daily check had removed it for its low confidence.']]);
+
+    await runWikiLintForOrg(f.orgId);
+    assert.equal(await timesRestored(f, id), 1);
+
+    const slug = `wiki-lint-${id}`;
+    assert.equal((await f.app.request(`/api/wiki/${slug}`, { method: 'DELETE' })).status, 200);
+    await runWikiLintForOrg(f.orgId);
+    assert.equal((await pageRow(f, id)).is_deleted, true, 'a page somebody deletes afterwards stays deleted');
+    assert.equal(await timesRestored(f, id), 1);
+  });
+});
+
+test('a page removed by the check stays deleted when it was changed or deleted again since', { skip: !canRun, concurrency: false }, async () => {
+  const { knowledgeRoutes } = await import('../src/routes/knowledge.js');
+  const { takeOverAgent } = await import('../src/lib/agent-ownership.js');
+  await withFixture(async (f) => {
+    f.app.route('/api/spaces', knowledgeRoutes);
+    const spaceId = randomUUID();
+    await f.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'Garden', 'private', $3)", [spaceId, f.orgId, f.userId]);
+    await f.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), spaceId, f.userId]);
+    const page = (title: string) => insertWikiPage(f, { type: 'fact', title, confidence: 0.2 });
+    const [former, agentUser, employee] = [randomUUID(), randomUUID(), randomUUID()];
+    /** `f.userId` takes over the agent this page belongs to; its owner has left. */
+    const takeOver = async (pageId: string) => {
+      const logged = async () => (await f.client.query('SELECT count(*)::int AS n FROM wiki_ops_log WHERE page_id = $1', [pageId])).rows[0].n;
+      const before = await logged();
+      const taken = await takeOverAgent({ orgId: f.orgId, userId: f.userId }, employee);
+      assert.ok('value' in taken && taken.value.taken, JSON.stringify(taken));
+      assert.equal(await logged(), before);
+    };
+    /** Moves the removal into the past, page and note together. */
+    const daysAgo = async (id: string) => {
+      await f.client.query("UPDATE wiki_pages SET updated_at = updated_at - interval '3 days' WHERE id = $1", [id]);
+      await f.client.query("UPDATE wiki_ops_log SET created_at = created_at - interval '3 days' WHERE page_id = $1", [id]);
+    };
+    try {
+      const untouched = await page('Untouched');
+      const laterEntry = await page('Later entry');
+      const panel = await page('Deleted in the room panel');
+      const takenOver = await page('Agent taken over');
+      const sameTime = await page('Entry of the same time');
+      const byPerson = await page('Deleted by a person');
+      await f.client.query("UPDATE wiki_pages SET scope = 'space', space_id = $2 WHERE id = $1", [panel, spaceId]);
+      await f.client.query("UPDATE org_members SET role = 'owner' WHERE org_id = $1 AND user_id = $2", [f.orgId, f.userId]);
+      for (const [id, kind] of [[former, 'human'], [agentUser, 'agent']] as const) {
+        await f.client.query('INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, $5, true)', [id, `${id}@wiki-lint.test`, `Former ${kind}`, kind, kind === 'agent']);
+        await f.client.query("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', $4)", [randomUUID(), f.orgId, id, kind === 'agent']);
+      }
+      await f.client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_byoa, is_active, created_by)
+        VALUES ($1, $2, $3, 'Gardener', $4, 'project_manager', 'Fixture', 'conservative', true, true, $5)`, [employee, f.orgId, agentUser, `agent-${employee}`, former]);
+      await f.client.query("UPDATE wiki_pages SET scope = 'user', agent_employee_id = $2 WHERE id = $1", [takenOver, employee]);
+      for (const id of [untouched, laterEntry, panel, takenOver, sameTime]) {
+        await removeAsBefore(f, id);
+        await daysAgo(id);
+      }
+      await db.insert(wikiOpsLog).values({ org_id: f.orgId, operation: 'cascade_update', page_id: laterEntry, performed_by: 'system', details: {} });
+      await f.client.query(`INSERT INTO wiki_ops_log (id, org_id, operation, page_id, performed_by, created_at)
+        SELECT gen_random_uuid()::text, org_id, 'delete', page_id, $2, created_at FROM wiki_ops_log WHERE page_id = $1`, [sameTime, f.userId]);
+      // Neither of these two writes an entry.
+      assert.equal((await f.app.request(`/api/spaces/${spaceId}/knowledge/${panel}`, { method: 'DELETE' })).status, 200);
+      await takeOver(takenOver);
+      await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, byPerson));
+      await db.insert(wikiOpsLog).values({ org_id: f.orgId, operation: 'delete', page_id: byPerson, performed_by: f.userId });
+
+      await runWikiLintForOrg(f.orgId);
+      assert.equal((await pageRow(f, untouched)).is_deleted, false);
+      for (const id of [laterEntry, panel, takenOver, sameTime, byPerson]) assert.equal((await pageRow(f, id)).is_deleted, true);
+
+      // The room panel writes no entry for a page that came back either.
+      await f.client.query("UPDATE wiki_pages SET scope = 'space', space_id = $2 WHERE id = $1", [untouched, spaceId]);
+      assert.equal((await f.app.request(`/api/spaces/${spaceId}/knowledge/${untouched}`, { method: 'DELETE' })).status, 200);
+      await runWikiLintForOrg(f.orgId);
+      assert.equal((await pageRow(f, untouched)).is_deleted, true);
+    } finally {
+      await f.client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [f.orgId]);
+      await f.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [f.orgId]);
+      await f.client.query('DELETE FROM space_members WHERE space_id = $1', [spaceId]);
+      await f.client.query('DELETE FROM spaces WHERE id = $1', [spaceId]);
+      const accounts = (await f.client.query('SELECT user_id FROM org_members WHERE org_id = $1 AND user_id <> $2', [f.orgId, f.userId])).rows.map((row) => row.user_id);
+      await f.client.query('UPDATE users SET agent_employee_id = NULL WHERE id = ANY($1)', [accounts]);
+      for (const table of ['audit_log', 'agent_employees', 'org_members']) await f.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [f.orgId]);
+      await f.client.query('DELETE FROM users WHERE id = ANY($1)', [accounts]);
+    }
+  });
+});
+
+test('a page comes back for the readers it had', { skip: !canRun, concurrency: false }, async () => {
+  const { wikiRoutes } = await import('../src/routes/wiki.js');
+  const { employeeMcpWikiVisibilityCondition } = await import('../src/lib/mcp-tools/employee-wiki-visibility.js');
+  await withFixture(async (f) => {
+    const [mate, guest, agent, otherAgent] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [employee, otherEmployee, spaceId] = [randomUUID(), randomUUID(), randomUUID()];
+    const people = [[mate, 'member', 'human'], [guest, 'guest', 'human'], [agent, 'member', 'agent'], [otherAgent, 'member', 'agent']] as const;
+    try {
+      for (const [id, role, kind] of people) {
+        await f.client.query('INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, $5, true)', [id, `${id}@wiki-lint.test`, role, kind, kind === 'agent']);
+        await f.client.query('INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)', [randomUUID(), f.orgId, id, role]);
+      }
+      for (const [id, userId] of [[employee, agent], [otherEmployee, otherAgent]] as const) {
+        await f.client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_byoa, is_active, created_by)
+          VALUES ($1, $2, $3, 'Agent', $4, 'project_manager', 'Fixture', 'conservative', true, true, $5)`, [id, f.orgId, userId, `agent-${id}`, f.userId]);
+      }
+      await f.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'Garden', 'private', $3)", [spaceId, f.orgId, f.userId]);
+      await f.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), spaceId, f.userId]);
+
+      const open = await insertWikiPage(f, { type: 'fact', title: 'Open', confidence: 0.2 });
+      const own = await insertWikiPage(f, { type: 'fact', title: 'Own', confidence: 0.2 });
+      const room = await insertWikiPage(f, { type: 'fact', title: 'Room', confidence: 0.2 });
+      const memory = await insertWikiPage(f, { type: 'fact', title: 'Memory', confidence: 0.2 });
+      await f.client.query("UPDATE wiki_pages SET scope = 'user', user_id = $2 WHERE id = $1", [own, mate]);
+      await f.client.query("UPDATE wiki_pages SET scope = 'space', space_id = $2 WHERE id = $1", [room, spaceId]);
+      await f.client.query("UPDATE wiki_pages SET scope = 'user', agent_employee_id = $2 WHERE id = $1", [memory, employee]);
+
+      const readBy = async (userId: string, role: string) => {
+        const app = new Hono();
+        app.use('*', async (c, next) => {
+          c.set('user', { id: userId, email: `${userId}@wiki-lint.test`, org_id: f.orgId, role } as any);
+          await next();
+        });
+        app.route('/api/wiki', wikiRoutes);
+        const list = await (await app.request('/api/wiki?limit=100')).json();
+        const log = await (await app.request('/api/wiki/log?limit=100')).json();
+        const ids = list.pages.map((page: any) => page.id).sort();
+        assert.deepEqual([...new Set(log.entries.map((entry: any) => entry.page_id))].sort(), ids, 'Activity names the same pages');
+        return ids;
+      };
+      const readByAgent = async (employeeId: string, userId: string) => (await db.select({ id: wikiPages.id }).from(wikiPages)
+        .where(and(eq(wikiPages.org_id, f.orgId), eq(wikiPages.is_deleted, false), employeeMcpWikiVisibilityCondition(employeeId, userId, f.orgId))))
+        .map((page) => page.id).sort();
+      const readers = async () => ({
+        member: await readBy(f.userId, 'member'), mate: await readBy(mate, 'member'), guest: await readBy(guest, 'guest'),
+        agent: await readByAgent(employee, agent), otherAgent: await readByAgent(otherEmployee, otherAgent),
+      });
+
+      for (const id of [open, own, room, memory]) await removeAsBefore(f, id);
+      assert.deepEqual(await readers(), { member: [], mate: [], guest: [], agent: [], otherAgent: [] });
+      await runWikiLintForOrg(f.orgId);
+      assert.deepEqual(await readers(), {
+        member: [open, room].sort(), mate: [open, own].sort(), guest: [], agent: [open, memory].sort(), otherAgent: [open],
+      });
+    } finally {
+      await f.client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [f.orgId]);
+      await f.client.query('DELETE FROM wiki_pages WHERE org_id = $1', [f.orgId]);
+      await f.client.query('DELETE FROM space_members WHERE space_id = $1', [spaceId]);
+      await f.client.query('DELETE FROM spaces WHERE id = $1', [spaceId]);
+      await f.client.query('DELETE FROM agent_employees WHERE org_id = $1', [f.orgId]);
+      const ids = people.map(([id]) => id);
+      await f.client.query('DELETE FROM org_members WHERE user_id = ANY($1)', [ids]);
+      await f.client.query('DELETE FROM users WHERE id = ANY($1)', [ids]);
+    }
+  });
+});
+
+test('two checks at once bring a page back once, 500 pages in a run, and only in their workspace', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (other) => {
+    const elsewhere = await insertWikiPage(other, { type: 'fact', title: 'Elsewhere', confidence: 0.2 });
+    await removeAsBefore(other, elsewhere);
+    await withFixture(async (f) => {
+      await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, confidence, is_deleted, created_at, updated_at)
+        SELECT gen_random_uuid()::text, $1, 'org', 'fact', 'Page ' || n, 'page-' || n, 'Text', 0.2, true, now(), now() AT TIME ZONE 'UTC' - interval '1 day' FROM generate_series(1, 510) n`, [f.orgId]);
+      await f.client.query(`INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
+        SELECT gen_random_uuid()::text, org_id, 'lint', id, '{"issue":"decayed"}'::jsonb, 'system', now() - interval '1 day' FROM wiki_pages WHERE org_id = $1`, [f.orgId]);
+      const counts = async () => (await f.client.query(`SELECT
+        (SELECT count(*)::int FROM wiki_pages WHERE org_id = $1 AND is_deleted = false) AS live,
+        (SELECT count(*)::int FROM wiki_ops_log WHERE org_id = $1 AND details->>'issue' = 'restored') AS notes`, [f.orgId])).rows[0];
+
+      await runWikiLintForOrg(f.orgId);
+      assert.deepEqual(await counts(), { live: 500, notes: 500 });
+      await runWikiLintForOrg(f.orgId, 2);
+      assert.deepEqual(await counts(), { live: 510, notes: 510 });
+    });
+    assert.equal((await pageRow(other, elsewhere)).is_deleted, true);
+  });
+});
+
+test('501 removed pages come back in two nights, whatever else people deleted', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    // The table statistics are those of a new workspace: no pages, and nothing known about the log. Only a superuser may set them.
+    const superuser = (await f.client.query('SELECT rolsuper FROM pg_roles WHERE rolname = current_user')).rows[0].rolsuper;
+    if (superuser) {
+      for (const table of ['wiki_ops_log', 'wiki_pages']) await f.client.query(`VACUUM ${table}`);
+      await f.client.query(`DELETE FROM pg_statistic WHERE starelid IN ('wiki_pages'::regclass, 'wiki_ops_log'::regclass)`);
+      await f.client.query(`UPDATE pg_class SET reltuples = 0, relpages = 1 WHERE oid = 'wiki_pages'::regclass`);
+      await f.client.query(`UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE oid = 'wiki_ops_log'::regclass`);
+    }
+    // Every second page was deleted by a person: some with an entry of theirs after the check's, some with no removal by the check at all.
+    await f.client.query(`INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, confidence, is_deleted, created_at, updated_at)
+      SELECT gen_random_uuid()::text, $1, 'org', 'fact', CASE WHEN n % 2 = 0 THEN 'Removed' WHEN n % 4 = 1 THEN 'By a person since' ELSE 'By a person' END,
+        'page-' || n, 'Text', 0.2, true, now(), now() AT TIME ZONE 'UTC' - interval '2 days' + n * interval '1 minute' FROM generate_series(1, 1002) n`, [f.orgId]);
+    await f.client.query(`INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
+      SELECT gen_random_uuid()::text, org_id, 'lint', id, '{"issue":"decayed"}'::jsonb, 'system', updated_at AT TIME ZONE 'UTC' FROM wiki_pages WHERE org_id = $1 AND title <> 'By a person'`, [f.orgId]);
+    await f.client.query(`INSERT INTO wiki_ops_log (id, org_id, operation, page_id, performed_by, created_at)
+      SELECT gen_random_uuid()::text, org_id, 'delete', id, $2, updated_at AT TIME ZONE 'UTC' + interval '1 minute' FROM wiki_pages WHERE org_id = $1 AND title <> 'Removed'`, [f.orgId, f.userId]);
+    const live = async () => (await f.client.query('SELECT title, count(*)::int AS n FROM wiki_pages WHERE org_id = $1 AND is_deleted = false GROUP BY title', [f.orgId])).rows;
+
+    await runWikiLintForOrg(f.orgId);
+    assert.deepEqual(await live(), [{ title: 'Removed', n: 500 }]);
+    await runWikiLintForOrg(f.orgId);
+    assert.deepEqual(await live(), [{ title: 'Removed', n: 501 }]);
+    // The next tests find the pages table as in a new database: nothing known about it.
+    if (superuser) await f.client.query(`UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE oid = 'wiki_pages'::regclass`);
   });
 });
