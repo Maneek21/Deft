@@ -4,7 +4,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { agentActions, agentChannelEvents, messages, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
-import { requestSpaceSql } from './mcp-tools/request-space.js';
+import { askedSpaceSql, requestOfAction } from './mcp-tools/request-space.js';
 import { readFrozenTarget } from './wiki-proposal-target.js';
 import { orgWikiPageTakesRoomTextSql } from './wiki-visibility.js';
 
@@ -39,9 +39,10 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
     // eslint-disable-next-line no-await-in-loop -- a list rarely holds more than one
     const page = await pageOf(orgId, row, params);
     if (!page?.room || (text(patch.scope) ?? page.scope) !== 'org' || patch.space_id) continue;
-    // Text a person approves for Defty counts as their own; an agent's is from where it was asked.
-    const from = row.action === 'wiki_write' || !TEXT_FIELDS.some((field) => Object.hasOwn(patch, field)) ? page.room
-      : source ?? asked.get(row.id) ?? page.room;
+    // An agent's text is from where it was asked. What Defty writes in a chat names no such room: it is the text of the
+    // person who reads it on the card and approves it.
+    const written = row.action === 'wiki_write' ? params : patch;
+    const from = TEXT_FIELDS.some((field) => Object.hasOwn(written, field)) ? source ?? asked.get(row.id) ?? page.room : page.room;
     if (page.only) found.set(row.id, { space_id: page.room, reads: from === page.room });
   }
   if (found.size === 0) return found;
@@ -76,8 +77,7 @@ async function roomsOfMessages(orgId: string, ids: Array<string | null>): Promis
 }
 
 async function roomsAskedIn(orgId: string, actionIds: string[]): Promise<Map<string, string>> {
-  const rows = await db.select({ id: agentActions.id, space_id: requestSpaceSql }).from(agentActions)
-    .innerJoin(agentChannelEvents, and(eq(agentChannelEvents.id, agentActions.channel_event_id), eq(agentChannelEvents.org_id, agentActions.org_id)))
+  const rows = await db.select({ id: agentActions.id, space_id: askedSpaceSql }).from(agentActions).leftJoin(agentChannelEvents, requestOfAction)
     .where(and(eq(agentActions.org_id, orgId), inArray(agentActions.id, actionIds)));
   return new Map(rows.flatMap((row) => row.space_id ? [[row.id, row.space_id] as const] : []));
 }

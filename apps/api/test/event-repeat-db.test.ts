@@ -218,9 +218,12 @@ test('Home, Defty and the personal AI apps give the same dates', opts, async () 
     const home = (await call(who, 'GET', '/api/dashboard?tz=UTC')).body.calendar_events.filter((row: any) => row.id === event.id);
     assert.equal(home.length, 1);
     // Defty is asked for a day where the asker is: late in the evening it is already the next one in Berlin.
-    const theirDay = calendarDayInZone(await resolveViewerTimezone({ userId: who, orgId: fx.orgId }), 0, soon);
+    const zone = await resolveViewerTimezone({ userId: who, orgId: fx.orgId });
+    const theirDay = calendarDayInZone(zone, 0, soon);
     const defty = await executeToolCall('check_calendar', { date: theirDay }, fx.orgId, who);
-    assert.deepEqual((defty.result as any[]).map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
+    // In the last half hour before their midnight, the date before runs on into this day and is on it too.
+    const startsThen = (defty.result as any[]).filter((row) => calendarDayInZone(zone, 0, row.timestamp) === theirDay);
+    assert.deepEqual(startsThen.map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
     const period = { from: new Date(soon.getTime() - 1000).toISOString(), until: new Date(soon.getTime() + 3 * DAY).toISOString() };
     const list = read(await humanCalendarList(period, ctx(who)));
     assert.deepEqual(list.map((row: any) => row.metadata.start), [0, 2, 3].map((days) => new Date(soon.getTime() + days * DAY).toISOString()));

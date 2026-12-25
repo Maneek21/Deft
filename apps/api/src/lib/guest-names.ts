@@ -44,15 +44,26 @@ export function teamNamedSql(viewer: PeopleViewer): SQL {
 }
 
 /**
+ * For a query over `teams`: the id of the team's room. Null for a guest who
+ * is in the team and not in its room. In plain names: a column would lose its
+ * table in the list of a one-table select.
+ */
+export function teamRoomSql(viewer: PeopleViewer | null): SQL<string | null> {
+  return viewer?.guest
+    ? sql<string | null>`(SELECT seat.space_id FROM space_members seat WHERE seat.space_id = teams.default_space_id AND seat.user_id = ${viewer.userId} LIMIT 1)`
+    : sql<string | null>`teams.default_space_id`;
+}
+
+/**
  * For a query over `team_resources`: false for a guest when it links an agent
  * that is in none of their rooms or a calendar feed that is not theirs: it is
  * left out as if it were not linked. True for every other one and everyone else.
  */
 export function linkedAgentOrFeedNamedSql(userId: string, orgId: string): SQL {
   return sql`(${teamResources.resource_type}::text NOT IN ('agent_employee', 'calendar_feed') OR ${fullWorkspaceViewSql(userId, sql`${orgId}`)}
-    OR EXISTS (SELECT 1 FROM ${agentEmployees} linked_agent WHERE linked_agent.id = ${teamResources.resource_id} AND linked_agent.org_id = ${orgId}
+    OR ${teamResources.resource_type}::text = 'agent_employee' AND EXISTS (SELECT 1 FROM ${agentEmployees} linked_agent WHERE linked_agent.id = ${teamResources.resource_id} AND linked_agent.org_id = ${orgId}
       AND ${personVisibleSql({ orgId, userId, guest: true }, sql`linked_agent.user_id`)})
-    OR EXISTS (SELECT 1 FROM ${icsSubscriptions} linked_feed WHERE linked_feed.id = ${teamResources.resource_id} AND linked_feed.org_id = ${orgId}
+    OR ${teamResources.resource_type}::text = 'calendar_feed' AND EXISTS (SELECT 1 FROM ${icsSubscriptions} linked_feed WHERE linked_feed.id = ${teamResources.resource_id} AND linked_feed.org_id = ${orgId}
       AND linked_feed.user_id = ${userId}))`;
 }
 

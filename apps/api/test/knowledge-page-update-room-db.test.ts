@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { closeDb } from '../src/lib/db.js';
 import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
@@ -41,7 +42,7 @@ async function page(room: string | null, extra: { scope?: string; space?: string
 }
 
 /** A proposal that waits, asked for in `room`. */
-async function waiting(action: string, params: Record<string, unknown>, room: string | null, status = 'pending'): Promise<string> {
+async function waiting(action: string, params: Record<string, unknown>, room: string | null, status = 'pending', step?: { planId: string; room: string }): Promise<string> {
   const id = randomUUID();
   const frozen = action === 'wiki_update' ? await wikiUpdateProposalTarget(params, fx.orgId, defty.employeeId) : null;
   let event: string | null = null;
@@ -52,9 +53,15 @@ async function waiting(action: string, params: Record<string, unknown>, room: st
     await q(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key)
       VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $1)`, [event, fx.orgId, defty.employeeId, message, room]);
   }
-  await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, before_state, approval_tier, approval_status)
-    VALUES ($1, $2, $3, $4, $5, 'mcp', $6, $7, $8, 'quick', $9)`,
-  [id, fx.orgId, fx.people.member, defty.employeeId, event, action, JSON.stringify(params), frozen ? JSON.stringify(frozen.values.before_state) : null, status]);
+  await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, channel_event_id, source, action, params, before_state, approval_tier, approval_status, plan_id, conversation_id)
+    VALUES ($1, $2, $3, $4, $5, 'mcp', $6, $7, $8, 'quick', $9, $10, $11)`,
+  [id, fx.orgId, fx.people.member, defty.employeeId, event, action, JSON.stringify(params), frozen ? JSON.stringify(frozen.values.before_state) : null, status, step?.planId ?? null, step?.room ?? null]);
+  return id;
+}
+
+async function plan(room: string): Promise<string> {
+  const id = randomUUID();
+  await q("INSERT INTO agent_plans (id, org_id, user_id, conversation_id, title, steps, status) VALUES ($1, $2, $3, $4, 'Plan', '[]', 'executing')", [id, fx.orgId, fx.people.member, room]);
   return id;
 }
 
@@ -77,7 +84,7 @@ after(async () => {
   if (skip) return;
   if (fx) {
     await q('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [fx.orgId]);
-    for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_channel_events', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'messages']) {
+    for (const table of ['action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_plans', 'agent_channel_events', 'work_intents', 'wiki_citations', 'wiki_ops_log', 'wiki_pages', 'messages']) {
       await q(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]).catch((err) => { if (err.code !== '42P01') throw err; });
     }
     await fx.teardown();
@@ -138,6 +145,21 @@ test('an approved update has its text from the room it was asked for in, not fro
   }
 });
 
+test('a page that a plan writes has its text from the room the plan was made in; one approved on its card has it from the person', { skip }, async () => {
+  for (const [name, room, planned, reads] of [
+    ['a plan of the page\'s room', fx.spaces.team, true, true], ['a plan of another room', staff, true, false], ['no plan, asked in another room', staff, false, true],
+  ] as const) {
+    const target = await page(fx.spaces.team);
+    const params = { slug: target.slug, title: target.slug, content: 'New text.', type: 'concept' };
+    const planId = planned ? await plan(room) : undefined;
+    const facts = await waiting('wiki_write', params, null, 'pending', planId ? { planId, room } : undefined);
+    assert.equal((await guestReaders(facts))?.reads, reads, `${name}: the card`);
+    const written = await executeActionDirect('wiki_write', params, fx.orgId, fx.people.member, room, 'quick', { source: planned ? 'plan' : 'native', ...(planId ? { planId, planStepId: 's1' } : {}) });
+    assert.ok(written.success, JSON.stringify(written));
+    assert.equal(await guestReads(target.slug), reads, name);
+  }
+});
+
 test('every change of memory_update is in the page\'s log, and one that brings no text leaves its readers', { skip }, async () => {
   const target = await page(fx.spaces.team);
   worked(await executeMemoryUpdate({ slug: target.slug, patch: { title: 'A better title', body: 'New text.' } } as any, asked(fx.spaces.team), { skipReceipt: true }));
@@ -162,7 +184,7 @@ test('the card says whose guests read the page once the change is made', { skip 
     ['a page of a room without guests', 'wiki_update', { page_id: (await page(staff)).id, patch: content }, fx.spaces.team, undefined],
     ['a page of no room', 'wiki_update', { page_id: (await page(null)).id, patch: content }, fx.spaces.team, undefined],
     ['memory_update from another room', 'memory_update', { slug: (await page(fx.spaces.team)).slug, patch: { body: 'New text.' } }, staff, { room_name: team, reads: false }],
-    ['Defty\'s own write, the text of the one who approves it', 'wiki_write', { slug: (await page(fx.spaces.team)).slug, title: 'A', content: 'A' }, staff, { room_name: team, reads: true }],
+    ['Defty\'s own write, the text of the one who approves it', 'wiki_write', { slug: (await page(fx.spaces.team)).slug, title: 'A', content: 'A' }, null, { room_name: team, reads: true }],
   ];
   for (const [name, action, params, room, expected] of cases) {
     assert.deepEqual(await guestReaders(await waiting(action, params, room)), expected, name);

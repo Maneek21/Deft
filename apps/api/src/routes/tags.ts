@@ -192,6 +192,18 @@ export function tagNamedToGuestSql(user: AuthUser, on?: readonly string[]): SQL 
 }
 
 /**
+ * The tags a guest is told of, by id. For a search: the rule first, for all
+ * tags, then the name among those. Asked the other way round, how long the
+ * answer takes tells whether a tag they are not told of has that name.
+ */
+export async function tagIdsToldToGuest(user: AuthUser): Promise<string[]> {
+  const used = await db.selectDistinct({ kind: entityTags.entity_type }).from(entityTags).where(eq(entityTags.org_id, user.org_id));
+  if (used.length === 0) return [];
+  return (await db.select({ id: tags.id }).from(tags)
+    .where(and(eq(tags.org_id, user.org_id), tagNamedToGuestSql(user, used.map(({ kind }) => kind))))).map(({ id }) => id);
+}
+
+/**
  * A tag as a guest gets it: without its colour, or when it was made. Names are
  * unique, so making a tag gives them the one there is, and either would tell
  * them that somebody else made it before.
@@ -481,6 +493,8 @@ tagRoutes.get('/search', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q') || '';
   const { guest } = await peopleViewer(user.org_id, user.id);
+  const told = guest ? await tagIdsToldToGuest(user) : null;
+  if (told?.length === 0) return c.json([]);
 
   const results = await db.select({
     id: tags.id,
@@ -490,7 +504,7 @@ tagRoutes.get('/search', async (c) => {
     .where(and(
       eq(tags.org_id, user.org_id),
       ilike(tags.name, `%${q}%`),
-      guest ? tagNamedToGuestSql(user) : undefined,
+      told ? inArray(tags.id, told) : undefined,
     ))
     .orderBy(tags.name)
     .limit(10);

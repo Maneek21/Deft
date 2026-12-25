@@ -50,9 +50,10 @@ type DirectoryStats = {
   assigned_tasks_total: number;
   led_projects: number;
   wiki_pages: number;
-  active_mcp_tokens: number;
-  active_api_keys: number;
-  active_oauth_grants: number;
+  /** Not for a guest, except their own. */
+  active_mcp_tokens?: number;
+  active_api_keys?: number;
+  active_oauth_grants?: number;
 };
 
 type AgentMeta = {
@@ -1257,7 +1258,9 @@ export default function MembersPage() {
                   <StatCard icon={Briefcase} label="Open tasks" value={detail.member.stats.assigned_tasks_open} />
                   <StatCard icon={Users} label="Spaces" value={detail.member.stats.spaces} />
                   <StatCard icon={Activity} label="Knowledge pages" value={detail.member.stats.wiki_pages} />
-                  <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + detail.member.stats.active_oauth_grants} />
+                  {detail.member.stats.active_mcp_tokens !== undefined && (
+                    <StatCard icon={PlugZap} label="AI access" value={detail.member.stats.active_mcp_tokens + (detail.member.stats.active_oauth_grants ?? 0)} />
+                  )}
                 </div>
 
                 <div className="rounded-xl bg-[var(--surface-container-low)] p-3">

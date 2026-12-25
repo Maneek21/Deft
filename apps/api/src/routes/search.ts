@@ -21,7 +21,7 @@ import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
-import { tagForGuest, tagNamedToGuestSql } from './tags.js';
+import { tagForGuest, tagIdsToldToGuest } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
@@ -401,18 +401,16 @@ searchRoutes.get('/', async (c) => {
     const tagsRead = read(async () => {
       const pattern = `%${escapeSearchLike(tagQuery)}%`;
       const matching = and(eq(tags.org_id, user.org_id), ilike(tags.name, pattern));
-      // For a guest also what kinds of item the matching tags are on; null for everyone else.
-      const rows = await db.select({
-        id: tags.id, name: tags.name, color: tags.color,
-        on: sql<string[] | null>`CASE WHEN ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)} THEN NULL
-          ELSE ARRAY(SELECT DISTINCT tagged.entity_type::text FROM entity_tags tagged JOIN tags found_tag ON found_tag.id = tagged.tag_id
-            WHERE found_tag.org_id = ${user.org_id} AND found_tag.name ILIKE ${pattern}) END`,
-      }).from(tags).where(matching).limit(5);
-      const on = rows[0]?.on;
-      if (!on) return rows.map(({ on: _on, ...tag }) => tag);
+      const { rows } = await db.execute<{ full_view: boolean; id: string | null; name: string; color: string | null }>(sql`
+        SELECT viewer.full_view, found.id, found.name, found.color
+        FROM (SELECT ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)} AS full_view) viewer
+        LEFT JOIN LATERAL (SELECT ${tags.id} AS id, ${tags.name} AS name, ${tags.color} AS color FROM ${tags}
+          WHERE viewer.full_view AND ${matching} LIMIT 5) found ON true`);
+      if (rows[0]?.full_view) return rows.flatMap(({ id, name, color }) => (id === null ? [] : [{ id, name, color }]));
       // A guest finds only tags on something they can see, by name: the order they were made in would tell which was there before.
-      return on.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
-        .where(and(matching, tagNamedToGuestSql(user, on))).orderBy(tags.name).limit(5)).map(tagForGuest);
+      const told = await tagIdsToldToGuest(user);
+      return told.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
+        .where(and(matching, inArray(tags.id, told))).orderBy(tags.name).limit(5)).map(tagForGuest);
     });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for

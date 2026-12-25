@@ -1158,9 +1158,12 @@ memberRoutes.get('/directory', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(row.member_id) ?? 0,
           wiki_pages: stats.wiki.get(row.member_id) ?? 0,
-          active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
-          active_api_keys: stats.api.get(row.member_id) ?? 0,
-          active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && row.member_id !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(row.member_id) ?? 0,
+            active_api_keys: stats.api.get(row.member_id) ?? 0,
+            active_oauth_grants: stats.oauth.get(row.member_id) ?? 0,
+          }),
         },
         agent: row.agent_employee_id ? {
           id: row.agent_employee_id,
@@ -1468,9 +1471,12 @@ memberRoutes.get('/:id/detail', async (c) => {
           assigned_tasks_total: taskStats.total,
           led_projects: stats.projects.get(memberId) ?? 0,
           wiki_pages: stats.wiki.get(memberId) ?? 0,
-          active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
-          active_api_keys: stats.api.get(memberId) ?? 0,
-          active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          // Not for a guest: they rise when the person connects something, for whichever customer.
+          ...(viewer.guest && memberId !== user.id ? {} : {
+            active_mcp_tokens: stats.mcp.get(memberId) ?? 0,
+            active_api_keys: stats.api.get(memberId) ?? 0,
+            active_oauth_grants: stats.oauth.get(memberId) ?? 0,
+          }),
         },
         agent: member.agent_employee_id ? {
           id: member.agent_employee_id,
