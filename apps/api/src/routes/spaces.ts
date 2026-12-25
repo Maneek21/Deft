@@ -24,7 +24,7 @@ import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
-import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { roomRead } from '../lib/room-notices.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const spaceRoutes = new Hono();
@@ -853,8 +853,8 @@ spaceRoutes.post('/:id/read', async (c) => {
         // Someone added to the room since the update is a member only now, so it is tried once more.
         if ((await moveTo(through)).length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       }
-      // A mention read here is seen in the Inbox too (168 M1); never fails the read.
-      await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
+      // A mention read here is seen in the Inbox too (168 M1), and the room's entry closes; never fails the read.
+      await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
       return c.json({ success: true });
     }
 
@@ -880,7 +880,7 @@ spaceRoutes.post('/:id/read', async (c) => {
       .where(ownRow)
       .returning({ id: spaceMembers.id });
     if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
-    await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
+    await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
 
     return c.json({ success: true });
   } catch (err) {
