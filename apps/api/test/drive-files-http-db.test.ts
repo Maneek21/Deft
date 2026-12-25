@@ -36,7 +36,8 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
-import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
+import { driveFileDisk } from '../src/lib/drive-file-store.js';
+import { discardUnrecordedFile, purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
 import { issueEmployeeToken, resolveMcpPrincipal } from '../src/lib/mcp-token.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
@@ -44,7 +45,7 @@ import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsFo
 import { exportWorkspace } from '../src/lib/workspace-export/export.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { abandonedByReader, driveFileRoutes, failureKind } from '../src/routes/drive-files.js';
-import { fileServingRoutes } from '../src/routes/upload.js';
+import { fileServingRoutes, uploadRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -63,6 +64,7 @@ const app = new Hono();
 app.use('/api/*', authMiddleware);
 app.route('/api/drive-files', driveFileRoutes);
 app.route('/api/files', fileServingRoutes);
+app.route('/api/upload', uploadRoutes);
 
 before(async () => {
   if (!url) return;
@@ -389,6 +391,49 @@ test('an image downloads with its own type; PDF and HTML are attachments, HTML s
   const exe = await upload(who.member, fx!.workspaceDriveId, 'tool.exe', Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200)]), 'application/octet-stream');
   assert.equal(exe.status, 415, JSON.stringify(exe.body));
   assert.equal(exe.body.code, 'FILE_TYPE_REFUSED');
+});
+
+test('a disk that is full is said in the words of a chat upload', { skip: !url && SKIP }, async (t) => {
+  const driveId = await privateDrive();
+  t.mock.method(driveFileDisk, 'syncDirectory', async () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); });
+  const form = new FormData();
+  form.set('file', new File([TEXT], 'notes.txt', { type: 'text/plain' }));
+  const chat = await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form });
+  const drive = await upload(who.member, driveId, 'notes.txt');
+  assert.deepEqual([drive.status, drive.body.code], [413, 'WORKSPACE_STORAGE_FULL'], JSON.stringify(drive.body));
+  assert.deepEqual(drive.body, await chat.json());
+});
+
+test('stored bytes stay while a record names them', { skip: !url && SKIP }, async () => {
+  const driveId = await privateDrive();
+  const [gone, kept] = [await uploaded(who.member, driveId, 'gone.txt'), await uploaded(who.member, driveId, 'kept.txt')];
+  const keyOf = async (id: string) => (await fx!.client.query('SELECT f.storage_key FROM drive_files d JOIN files f ON f.id = d.current_file_id WHERE d.id = $1', [id])).rows[0].storage_key as string;
+  const key = await keyOf(kept.id);
+  // An upload that was recorded and still answered as failed.
+  await discardUnrecordedFile(fx!.orgId, key);
+  assert.ok(await localFileStore.stat(key));
+  // Two records of the same bytes: deleting one for good leaves them for the other.
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = (SELECT current_file_id FROM drive_files WHERE id = $1)', [gone.id, key]);
+  await call(who.member, 'DELETE', `/${gone.id}`);
+  assert.equal((await call(who.full, 'DELETE', `/${gone.id}/permanent`)).status, 200);
+  assert.equal(await (await download(who.member, kept.id)).text(), TEXT.toString());
+  await call(who.member, 'DELETE', `/${kept.id}`);
+  assert.equal((await call(who.full, 'DELETE', `/${kept.id}/permanent`)).status, 200);
+  assert.equal(await localFileStore.stat(key), null, 'the last record takes them along');
+  // The same for a file that was sent for a chat and is taken away again.
+  const sentFile = async () => {
+    const form = new FormData();
+    form.set('file', new File([TEXT], 'draft.txt', { type: 'text/plain' }));
+    return (await (await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form })).json() as { id: string }).id;
+  };
+  const [one, two] = [await sentFile(), await sentFile()];
+  const shared = (await fx!.client.query('SELECT storage_key FROM files WHERE id = $1', [two])).rows[0].storage_key as string;
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = $1', [one, shared]);
+  for (const [id, left] of [[one, true], [two, false]] as const) {
+    const res = await app.request(`/api/files/${id}`, { method: 'DELETE', headers: auth(who.member) });
+    assert.deepEqual(await res.json(), { success: true, storage_cleanup: 'complete' });
+    assert.equal(await localFileStore.stat(shared) !== null, left);
+  }
 });
 
 test('size and storage limits refuse before anything is stored', { skip: !url && SKIP }, async () => {
