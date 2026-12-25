@@ -23,6 +23,7 @@ import { StatusMark } from './status-mark';
 import { pickMobileColumn } from '@/lib/task-board-mobile';
 import { boardDrop, createFoldedColumns } from '@/lib/task-board-columns';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
+import { startsTask } from '@/lib/task-status-labels';
 import { TASK_STATUS_COLUMNS } from '@/lib/task-visuals';
 import { useSlidingIndicator } from '@/lib/motion';
 
@@ -64,7 +65,7 @@ type Props = {
   onTaskClick: (task: Task) => void;
   /** A drop: the new status, the new place, or both in one change. */
   onMove: (taskId: string, to: { status?: string; sort_order?: number }) => void;
-  /** Left out where a task cannot be added, and then no column offers it. */
+  /** Left out where a task cannot be added, and then no column offers it. Done and Cancelled never do. */
   onColumnAdd?: (status: string) => void;
   selectedTaskId: string | null;
   onDuplicate?: (taskId: string) => void;
@@ -353,7 +354,7 @@ export function TaskBoard({
                 id={col.id}
                 label={col.label}
                 count={colItems.length}
-                onAdd={onColumnAdd && (() => onColumnAdd(col.id))}
+                onAdd={onColumnAdd && startsTask(col.id) ? () => onColumnAdd(col.id) : undefined}
                 folded={folded.has(col.id)}
                 onToggleFold={() => foldedColumns.set(col.id, !folded.has(col.id))}
               >

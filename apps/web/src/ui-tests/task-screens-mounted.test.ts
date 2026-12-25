@@ -3563,3 +3563,11 @@ test('a person\'s list that is not this reader\'s to open says so, and leads to 
   await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
   await page.getByText('Saddle stitch and trim').first().waitFor();
 });
+
+test('a column offers a new task only where one can start', async (t) => {
+  const { page } = await open(t);
+  await column(page, 'todo').getByRole('button', { name: 'Add task to To Do' }).waitFor();
+  for (const id of STATUSES) assert.equal(await column(page, id).getByRole('button', { name: /^Add task to/ }).count(), ['done', 'cancelled'].includes(id) ? 0 : 1, id);
+  await column(page, 'in_review').getByRole('button', { name: /^Add task to/ }).click();
+  await page.getByRole('dialog', { name: 'New task' }).getByRole('button', { name: /In Review/ }).waitFor();
+});
