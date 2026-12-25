@@ -158,8 +158,17 @@ async function removeOldRows(app: DeftApp, account: string, session: string | nu
 /** What this phone had under other accounts and may still be on the server. */
 const othersRows = (account: string): SavedRow[] => [...rowsToRemove(), readOwnDevice()].filter((row) => row !== null && row.account !== account) as SavedRow[];
 
-/** Saves the app's subscription for this account, and removes the row it replaces. */
-async function saveSubscription(app: DeftApp, account: string, session: string | null, subscription: AppSubscription): Promise<void> {
+/** Removed on another device: no later token or sign-in brings it back. */
+async function staysRemoved(app: DeftApp): Promise<void> {
+  writeOwnDevice(null);
+  await pushDisable(app);
+}
+
+/**
+ * Saves the app's subscription for this account, and removes the row it replaces. `renews`: the hash of this phone's row
+ * when nobody pressed Enable; the server then saves nothing if that row has been removed meanwhile.
+ */
+async function saveSubscription(app: DeftApp, account: string, session: string | null, subscription: AppSubscription, renews?: string): Promise<void> {
   const { endpoint, keys } = subscription;
   const hash = await pushEndpointHash(endpoint);
   if (!isSameWebSession(session, readStoredAccessToken())) {
@@ -171,10 +180,11 @@ async function saveSubscription(app: DeftApp, account: string, session: string |
   const others = othersRows(account);
   const response = await api.fetch('/api/push/subscribe', {
     method: 'POST',
-    body: JSON.stringify({ endpoint, keys, device_name: appDeviceName(app), replaces: others.map((row) => row.endpoint) }),
+    body: JSON.stringify({ endpoint, keys, device_name: appDeviceName(app), replaces: others.map((row) => row.endpoint), renews }),
     requestTimeoutMs: REQUEST_MS,
   });
-  const body = await response.json().catch(() => ({})) as { error?: string; device?: { id?: string } };
+  const body = await response.json().catch(() => ({})) as { error?: string; code?: string; device?: { id?: string } };
+  if (body.code === 'DEVICE_REMOVED') return staysRemoved(app);
   if (!response.ok || !body.device?.id) throw new Error(body.error || 'Could not register this phone');
   // Also when its person has signed out meanwhile: the sign-out waits its turn and removes this row too.
   rememberDevice({ account, id: body.device.id, endpoint, hash });
@@ -265,7 +275,7 @@ async function claimOrDrop(app: DeftApp, account: string, signedIn: () => boolea
 
 async function bringUpToDate(app: DeftApp, account: string, session: string | null): Promise<void> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
-  const own = readOwnDevice();
+  let own = readOwnDevice();
   // `off`: theirs is gone from the app, so one it has now was made after them and its answer never came.
   if (!own || (own.account !== account && own.off)) return claimOrDrop(app, account, signedIn);
   if (own.account !== account) {
@@ -278,25 +288,31 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
   if (state.permission !== 'granted' || !signedIn()) return;
   const server = await serverPush();
   if (!server || !Array.isArray(server.devices) || !signedIn()) return;
-  const expired = server.expired?.includes(own.hash);
-  if (!expired && !server.devices.some((device) => device.endpoint_hash === own.hash)) {
-    // Removed on another device: no later token or sign-in brings it back.
-    writeOwnDevice(null);
-    await pushDisable(app);
-    return;
+  const { devices, expired = [] } = server;
+  const onServer = (hash: string) => expired.includes(hash) || devices.some((device) => device.endpoint_hash === hash);
+  if (!onServer(own.hash)) {
+    // Unless the server saved a renewal and its answer never came: the row has that one's endpoint then.
+    const renewed = rowsToRemove().find((row) => row.unsure && row.account === account && onServer(row.hash));
+    if (!renewed) return staysRemoved(app);
+    const { endpoint, hash } = renewed;
+    own = { ...own, id: devices.find((device) => device.endpoint_hash === hash)?.id ?? own.id, endpoint, hash };
+    writeOwnDevice(own);
+    forgetRow(hash);
   }
+  const ended = expired.includes(own.hash);
   let { subscription } = state;
   if (subscription && own.off) {
     // Made while somebody else was signed in: its endpoint and keys are not used for this account.
     await pushDisable(app);
     subscription = null;
   }
-  if (!subscription || expired) {
+  if (!subscription || ended) {
     // For an ended device token as well: the app then asks the phone for the new one, and keeps what it has if there is none.
     if (typeof server.public_key !== 'string') return;
     ({ subscription } = await pushEnable(app, server.public_key));
   }
-  if (subscription.endpoint !== own.endpoint) await saveSubscription(app, account, session, subscription);
+  // Also the same one again: the relay may have failed for a while, and only this makes the server use it again.
+  if (ended || subscription.endpoint !== own.endpoint) await saveSubscription(app, account, session, subscription, own.hash);
 }
 
 /**

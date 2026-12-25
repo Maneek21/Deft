@@ -63,10 +63,11 @@ function fakeDns(t: test.TestContext, answers: Record<string, string>) {
   return asked;
 }
 
-const subscribe = (endpoint: string, replaces?: unknown) => app.request('/api/push/subscribe', {
+const subscribe = (endpoint: string, replaces?: unknown, renews?: unknown) => app.request('/api/push/subscribe', {
   method: 'POST', headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ endpoint, keys: { p256dh: keys.publicKey, auth: 'abcdefghijklmnop' }, replaces }),
+  body: JSON.stringify({ endpoint, keys: { p256dh: keys.publicKey, auth: 'abcdefghijklmnop' }, replaces, renews }),
 });
+const sha = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
 
 async function refused(endpoint: string) {
   const res = await subscribe(endpoint);
@@ -94,9 +95,8 @@ test('subscribe refuses endpoints that are not https or that reach internal addr
   assert.equal((await subscribe('https://push.example.test/send/self-hosted')).status, 201);
 });
 
-test('a phone that somebody else used before: its new subscription takes the place of theirs, and of nothing else', { skip: !databaseUrl }, async (t) => {
-  setHosted(t, false);
-  fakeDns(t, { 'push.example.test': '93.184.216.34' });
+/** Another person in another workspace, with these endpoints. */
+async function somebodyElse(t: test.TestContext, endpoints: string[]) {
   const otherOrg = `push-endpoint-other-${randomUUID()}`;
   const otherUser = randomUUID();
   await client.query('INSERT INTO orgs (id, name, slug) VALUES ($1, $1, $1)', [otherOrg]);
@@ -106,23 +106,74 @@ test('a phone that somebody else used before: its new subscription takes the pla
     await client.query('DELETE FROM orgs WHERE id=$1', [otherOrg]);
     await client.query('DELETE FROM users WHERE id=$1', [otherUser]);
   });
-  const url = (name: string) => `https://push.example.test/${orgId}/${name}`;
-  const hash = (name: string) => createHash('sha256').update(url(name)).digest('hex');
-  for (const name of ['phone-before', 'their-laptop']) {
+  for (const endpoint of endpoints) {
     await client.query(`INSERT INTO web_push_subscriptions (id, org_id, user_id, endpoint, endpoint_hash, p256dh, auth) VALUES ($1,$2,$3,'x',$4,'x','x')`,
-      [randomUUID(), otherOrg, otherUser, hash(name)]);
+      [randomUUID(), otherOrg, otherUser, sha(endpoint)]);
   }
-  const left = async () => (await client.query('SELECT endpoint_hash FROM web_push_subscriptions WHERE org_id=$1', [otherOrg])).rows.map((row) => row.endpoint_hash);
+  /** Which of them the server still has. */
+  return async () => {
+    const { rows } = await client.query('SELECT endpoint_hash FROM web_push_subscriptions WHERE org_id=$1', [otherOrg]);
+    return endpoints.filter((endpoint) => rows.some((row) => row.endpoint_hash === sha(endpoint)));
+  };
+}
+const phone = (name: string) => `https://push.example.test/v1/push/${orgId}.${name}`;
+
+test('a phone that somebody else used before: its new subscription takes the place of theirs, and of nothing else', { skip: !databaseUrl }, async (t) => {
+  setHosted(t, false);
+  fakeDns(t, { 'push.example.test': '93.184.216.34' });
+  const [before, tablet, laptop] = [phone('before'), phone('tablet'), `https://push.example.test/send/${orgId}`];
+  const left = await somebodyElse(t, [before, tablet, laptop]);
+  const all = [before, tablet, laptop];
 
   // The hashes are in the account's own list of devices, so somebody who once had that account may know them.
-  assert.equal((await subscribe(url('phone-now'), [hash('their-laptop')])).status, 400, 'a hash proves nothing');
-  assert.equal((await app.request(`/api/push/${hash('their-laptop')}`, { method: 'DELETE' })).status, 404);
-  assert.equal((await left()).length, 2);
+  assert.equal((await subscribe(phone('now'), [sha(tablet)])).status, 400, 'a hash proves nothing');
+  assert.equal((await app.request(`/api/push/${sha(tablet)}`, { method: 'DELETE' })).status, 404);
+  // A browser's endpoint stays the same when the account in it changes: whoever used it before knows it too.
+  assert.equal((await subscribe(phone('now'), [before, laptop])).status, 400, 'a phone does not replace a browser');
+  assert.equal((await subscribe('https://push.example.test/send/mine', [before])).status, 400, 'nor a browser a phone');
+  assert.equal((await subscribe('https://push.example.test/send/mine', [laptop])).status, 400, 'nor a browser a browser');
+  assert.deepEqual(await left(), all);
+  const mine = async () => (await client.query('SELECT endpoint_hash FROM web_push_subscriptions WHERE org_id=$1 AND endpoint_hash = ANY($2)',
+    [orgId, [phone('now'), 'https://push.example.test/send/mine'].map(sha)])).rows.map((row) => row.endpoint_hash);
+  assert.deepEqual(await mine(), [], 'a refused request saves nothing');
   // Its own is never one of them.
-  assert.equal((await subscribe(url('phone-now'), [url('phone-before'), url('phone-now')])).status, 201);
-  assert.deepEqual(await left(), [hash('their-laptop')]);
-  const { rows } = await client.query('SELECT user_id FROM web_push_subscriptions WHERE endpoint_hash=$1', [hash('phone-now')]);
-  assert.deepEqual(rows, [{ user_id: userId }]);
+  assert.equal((await subscribe(phone('now'), [before, phone('now')])).status, 201);
+  assert.deepEqual(await left(), [tablet, laptop]);
+  assert.deepEqual(await mine(), [sha(phone('now'))]);
+});
+
+test('a phone that renews its subscription changes its own row, and only while that is there', { skip: !databaseUrl }, async (t) => {
+  setHosted(t, false);
+  fakeDns(t, { 'push.example.test': '93.184.216.34' });
+  await client.query('DELETE FROM web_push_subscriptions WHERE org_id=$1', [orgId]);
+  const rows = async () => (await client.query('SELECT id, endpoint_hash, is_active FROM web_push_subscriptions WHERE org_id=$1', [orgId])).rows;
+  const renew = async (now: string, from: string) => {
+    const response = await subscribe(now, undefined, sha(from));
+    return [response.status, (await response.json() as { code?: string }).code];
+  };
+  assert.equal((await subscribe(phone('one'))).status, 201);
+  const [{ id }] = await rows();
+
+  assert.deepEqual(await renew(phone('two'), phone('one')), [200, undefined]);
+  assert.deepEqual(await rows(), [{ id, endpoint_hash: sha(phone('two')), is_active: true }], 'the same row');
+  // The answer was lost and the phone asks again.
+  assert.deepEqual(await renew(phone('two'), phone('one')), [200, undefined]);
+  // Switched off after an answer that said the phone is gone, and the phone still has the same subscription.
+  await client.query('UPDATE web_push_subscriptions SET is_active=false WHERE id=$1', [id]);
+  assert.deepEqual(await renew(phone('two'), phone('two')), [200, undefined]);
+  assert.deepEqual(await rows(), [{ id, endpoint_hash: sha(phone('two')), is_active: true }]);
+
+  // Removed on another device.
+  assert.equal((await app.request(`/api/push/${id}`, { method: 'DELETE' })).status, 200);
+  for (const now of ['two', 'three']) assert.deepEqual(await renew(phone(now), phone('two')), [409, 'DEVICE_REMOVED']);
+  assert.deepEqual(await rows(), []);
+
+  const theirs = phone('theirs');
+  const left = await somebodyElse(t, [theirs]);
+  assert.deepEqual(await renew(phone('four'), theirs), [409, 'DEVICE_REMOVED'], 'somebody else\'s row is not there for this account');
+  assert.deepEqual(await left(), [theirs]);
+  assert.deepEqual(await rows(), []);
+  assert.equal((await subscribe(phone('three'))).status, 201, 'Enable does not ask for an older one');
 });
 
 test('a phone whose device token ended is kept as expired until it is replaced or removed; a browser is deleted', { skip: !databaseUrl }, async (t) => {

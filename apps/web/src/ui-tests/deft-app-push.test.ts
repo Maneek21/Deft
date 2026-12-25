@@ -77,8 +77,12 @@ function pushServer() {
       if (state.subscribe === 'fail') return reply(500, { error: 'Something broke', code: 'INTERNAL' });
       const existing = rows.find((row) => row.endpoint === sent.endpoint);
       if (existing && existing.user !== user) return reply(409, { error: 'belongs to another account', code: 'SUBSCRIPTION_CONFLICT' });
-      const row: Row = existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
-      if (!existing) rows.push(row);
+      // A renewal changes its own row, and only while that is there.
+      const renewed = sent.renews ? existing ?? rows.find((row) => row.user === user && row.endpoint_hash === sent.renews) : undefined;
+      if (sent.renews && !renewed) return reply(409, { error: 'This phone was removed on another device', code: 'DEVICE_REMOVED' });
+      if (renewed) Object.assign(renewed, { endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint) });
+      const row: Row = renewed ?? existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
+      if (!rows.includes(row)) rows.push(row);
       row.expired = false;
       for (const endpoint of (sent.replaces ?? []) as string[]) {
         const at = rows.findIndex((one) => one.endpoint === endpoint);
@@ -763,6 +767,76 @@ for (const knows of ['before the page starts', 'when the page asks', 'only after
   assert.notEqual(app.endpoint(), old);
   assert.deepEqual(f.server.rows.map((row) => [row.endpoint, row.expired]), [[app.endpoint(), false]], 'and the old row is gone');
   assert.match(f.text(), /Enabled/);
+});
+
+test('the server gave a phone up, and its device token is still the same: it is used again', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await f.close();
+  const old = app.endpoint();
+  // As after a fault of the relay that is over: Apple or Google gives the same token, so the app the same subscription.
+  f.server.rows[0]!.expired = true;
+  await f.open();
+  assert.deepEqual(f.server.rows.map((row) => [row.id, row.endpoint, row.expired]), [['device-1', old, false]]);
+  assert.equal(app.endpoint(), old);
+  assert.match(f.text(), /Enabled/);
+  f.server.requests.length = 0;
+  await f.close();
+  await f.open();
+  assert.equal(f.server.requests.includes('POST /api/push/subscribe'), false, 'once is enough');
+});
+
+for (const when of ['while the app makes it', 'while it is on its way to the server']) test(`a phone removed on another device during its renewal (${when}) stays removed`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  const held: Array<() => void> = [];
+  if (when === 'while the app makes it') app.enabling = new Promise<void>((resolve) => { held.push(resolve); });
+  else f.server.state.holdSubscribe = held;
+  app.tokenChanged();
+  await f.changed();
+  assert.equal(held.length, 1);
+  f.server.rows.length = 0;
+  f.server.state.holdSubscribe = null;
+  await f.run(() => held[0]!());
+  assert.deepEqual(f.server.rows, []);
+  assert.equal(app.subscription, null, 'nothing can be read here any more');
+  assert.equal(f.page.stored('deft-app-push'), null);
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  await f.close();
+  await f.open();
+  assert.deepEqual(f.server.rows, []);
+  assert.ok(f.button('Enable'));
+  await f.click('Enable');
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'its person can turn it on again');
+});
+
+for (const removed of [true, false]) for (const session of ['the same session', 'a new sign-in']) test(`a renewal whose answer never came, then ${removed ? 'a removal on another device' : 'nothing'} (${session}): the phone is ${removed ? 'off' : 'on'}`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  app.tokenChanged();
+  f.server.state.subscribe = 'cut';
+  await f.changed();
+  Object.assign(f.server.state, { subscribe: 'ok', status: 'ok' });
+  assert.deepEqual(f.server.rows.map((row) => [row.id, row.endpoint]), [['device-1', app.endpoint()]], 'saved in the place of the old one');
+  if (removed) f.server.rows.length = 0;
+  if (session === 'a new sign-in') {
+    await ENDINGS['another tab signed out']!(f);
+    assert.equal(app.subscription, null);
+    await f.signIn('ana');
+  } else {
+    await f.close();
+    await f.open();
+  }
+  assert.deepEqual(f.server.rows.map((row) => row.endpoint), removed ? [] : [app.endpoint()]);
+  assert.equal(app.subscription === null, removed);
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  assert.equal(Boolean(f.button('Enable')), removed);
 });
 
 test('Remove on this phone\'s row before the card knows that it is this phone\'s: notifications stay off', async (t) => {
