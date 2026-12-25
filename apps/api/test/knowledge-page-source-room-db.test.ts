@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { closeDb } from '../src/lib/db.js';
+import { ensureDeftyEmployee } from '../src/lib/ensure-defty-membership.js';
 import { humanWikiUpsert } from '../src/lib/mcp-tools/human/domains/knowledge.js';
 import { executeWikiUpdate } from '../src/lib/mcp-tools/wiki-create.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
@@ -95,7 +96,7 @@ test('a page that already holds text of another room is not the guest\'s to read
   await settle(fx.spaces.team, 'Which printer do we use for the Orchard flyers?', 'We decided the Orchard flyers are printed by Lindholm on recycled paper.');
   const [page] = await pagesWith('Orchard');
   assert.ok(page);
-  const defty = (await fx.client.query("SELECT id FROM agent_employees WHERE org_id = $1 AND slug = 'defty'", [fx.orgId])).rows[0]?.id as string;
+  const { employeeId: defty } = await ensureDeftyEmployee(fx.orgId);
   const [message] = (await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5) RETURNING id',
     [randomUUID(), fx.orgId, staffRoom, fx.people.member, 'The Orchard flyers cost us half of what we charge.'])).rows;
   // As an earlier version stored it: the page keeps its room, the text is from another.
