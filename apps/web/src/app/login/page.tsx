@@ -42,7 +42,7 @@ function LoginContent() {
   // the field's value attribute the way it does for a controlled input.
   const passwordRef = useRef<HTMLInputElement>(null);
 
-  // Nobody has an account on a new copy: the workspace is made first. Any other answer, a late one or none leaves
+  // On a new copy where anyone can make the workspace, that comes first. Any other answer, a late one or none leaves
   // sign-in, and so does anything already filled in.
   const [empty, setEmpty] = useState(false);
   const createRef = useRef<HTMLAnchorElement>(null);
@@ -50,9 +50,9 @@ function LoginContent() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), WORKSPACE_CHECK_MS);
     fetch(`${API_URL}/api/auth/has-workspace`, { signal: controller.signal })
-      .then(async (res) => (res.ok ? await res.json() as { hasWorkspace?: unknown } | null : null))
+      .then(async (res) => (res.ok ? await res.json() as { hasWorkspace?: unknown; open_signup?: unknown } | null : null))
       .then((data) => {
-        if (controller.signal.aborted || data?.hasWorkspace !== false) return;
+        if (controller.signal.aborted || data?.hasWorkspace !== false || data.open_signup !== true) return;
         if (!emailRef.current?.value && !passwordRef.current?.value) setEmpty(true);
       })
       .catch(() => {})

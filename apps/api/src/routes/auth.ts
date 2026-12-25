@@ -91,7 +91,9 @@ authRoutes.get('/has-workspace', async (c) => {
   // install_ping (present only when true): the setup screen says that this
   // install sends the anonymous install ping (lib/telemetry/install-ping.ts).
   // password_email (present only when true): the Forgot password page can send an email.
-  return c.json({ hasWorkspace: (await countOrgs()) > 0, ...(isInstallPingOn() ? { install_ping: true } : {}), ...(mailTarget() ? { password_email: true } : {}) });
+  // open_signup (present only when true): anyone can create the first workspace here, without a setup link.
+  const hasWorkspace = (await countOrgs()) > 0;
+  return c.json({ hasWorkspace, ...(!hasWorkspace && !isHostedMode() ? { open_signup: true } : {}), ...(isInstallPingOn() ? { install_ping: true } : {}), ...(mailTarget() ? { password_email: true } : {}) });
 });
 
 // POST /api/auth/signup
