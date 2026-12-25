@@ -260,6 +260,17 @@ test('"New messages" stands where this visit begins, and follows "Mark unread"',
   assert.deepEqual(await line(page), ['a158']);
 });
 
+test('the box to edit the newest message is all on the screen', async (t) => {
+  const page = await open(t, { mine: true });
+  await menu(page, 'a159', 'Edit');
+  const hint = page.getByText('Escape to cancel');
+  await hint.waitFor();
+  await page.waitForTimeout(300);
+  const shown = await list(page);
+  const at = (await hint.boundingBox())!;
+  assert.ok(at.y + at.height <= shown.bottom, `the box ends at ${at.y + at.height}, the list at ${shown.bottom}`);
+});
+
 for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
   const page = await open(t, { width });
   await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });

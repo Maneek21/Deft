@@ -11,6 +11,7 @@ import { NativeMention } from '@/lib/editor/native-mention-extension';
 export function EditBox({ content, onChange, onSave, onCancel, error }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void; error?: string | null }) {
   // The editor keeps the key handler it was given, maybe from an earlier drawing: it calls what is right now.
   const actions = useRef({ onSave, onCancel });
+  const box = useRef<HTMLDivElement>(null);
   actions.current = { onSave, onCancel };
   const editor = useEditor({
     immediatelyRender: false,
@@ -32,11 +33,16 @@ export function EditBox({ content, onChange, onSave, onCancel, error }: { conten
     },
   });
 
-  useEffect(() => { editor?.commands.focus('end'); }, [editor]);
+  useEffect(() => {
+    if (!editor) return;
+    editor.commands.focus('end');
+    // Once it has its height: the whole box is on the screen, above the message box, not only the line being typed.
+    const frame = requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'nearest' }));
+    return () => cancelAnimationFrame(frame);
+  }, [editor]);
 
   // Escape is for the box, also from its buttons: it never closes the thread. The page's own Escape
   // listens on document, and so may React: the key is stopped here, before either has it.
-  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = box.current;
     const onKeyDown = (event: KeyboardEvent) => {
