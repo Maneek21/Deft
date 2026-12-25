@@ -194,7 +194,7 @@ test('a kept message never fails because the page goes; a failure before that, a
   assert.equal(await outcome('Hello', 'goes'), '');
   assert.equal(await outcome('\u4f60'.repeat(6_000), 'goes'), '');
   assert.equal(await outcome('Hello', 'told'), 'Failed to fetch', 'the page stayed after all');
-  assert.deepEqual(asked, [true, true, true, false, true], 'measured in bytes');
+  assert.deepEqual(asked, [true, false, true, false, true], 'only for a kept one, and measured in bytes');
   assert.equal(reloads, 0);
 });
 

@@ -69,11 +69,13 @@ export function watchPage(page: Window): void {
 /** Whether the page is going, also when it says so only a moment from now. */
 async function pageGoes(): Promise<boolean> {
   if (!gone) {
+    let tell = () => {};
     await new Promise<void>((resolve) => {
-      heard.add(resolve);
-      setTimeout(resolve, Date.now() - mayGo < 10_000 ? LEAVING_MS : 0);
+      tell = resolve;
+      heard.add(tell);
+      setTimeout(tell, Date.now() - mayGo < 10_000 ? LEAVING_MS : 0);
     });
-    heard.clear();
+    heard.delete(tell);
   }
   return gone;
 }
@@ -92,7 +94,8 @@ export async function postMessage(path: string, body: unknown, intentKey: string
   try {
     response = await api.post(path, body, {
       headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
-      keepalive: new TextEncoder().encode(JSON.stringify(body)).byteLength < KEEPALIVE_MAX_BYTES,
+      // Without one kept, what the browser finished would also be in the box.
+      keepalive: kept && new TextEncoder().encode(JSON.stringify(body)).byteLength < KEEPALIVE_MAX_BYTES,
     });
     text = await response.text();
   } catch (error) {
