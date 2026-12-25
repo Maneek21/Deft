@@ -314,7 +314,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   const markSpaceRead = useCallback(
     // `through`: the newest message the person's screen showed; the server reads up to it and no further.
-    async (spaceId: string, through?: string) => {
+    async (spaceId: string, through?: string): Promise<string | null> => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -332,8 +332,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       try {
         const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
+        const body = response.ok && through === undefined ? await response.json().catch(() => null) : null;
+        return typeof body?.read_before === 'string' ? body.read_before : null;
       } catch {
         shouldReload = true;
+        return null;
       } finally {
         if (pendingReadRequests.current.get(spaceId) === mutationVersion) {
           pendingReadRequests.current.delete(spaceId);

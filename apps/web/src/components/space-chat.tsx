@@ -807,7 +807,10 @@ export function SpaceChat({
 
   const markUnread = async (messageId: string) => {
     const { done } = await tryChatWrite(() => api.post(`/api/spaces/${spaceId}/mark-unread`, { message_id: messageId }));
-    if (done) say('Marked unread');
+    if (done) {
+      if (activeSpaceIdRef.current === spaceId) setUnread({ from: messageId });
+      say('Marked unread');
+    }
     else sayFailed('Failed to mark unread');
   };
 
@@ -996,20 +999,25 @@ export function SpaceChat({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [listEnd]);
 
-  // Capture the last read message ID ONCE per space visit, before markSpaceRead fires
-  const lastReadMsgIdRef = useRef<string | null>(null);
-  const hasSetRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (hasSetRef.current !== spaceId) {
-      const space = spaces.find(s => s.id === spaceId);
-      lastReadMsgIdRef.current = space?.last_read_message_id || null;
-      hasSetRef.current = spaceId;
-    }
-  }, [spaceId, spaces]);
+  // Where "New messages" stands on this visit: after what had been read when the room opened (a time or a message), or
+  // at the message the person marked unread.
+  const [unread, setUnread] = useState<{ after?: number; afterId?: string | null; from?: string } | null>(null);
+  const unreadVisit = useRef<string | null>(null);
 
-  // Mark space as read when it becomes active — declared AFTER the ref capture effect
+  // Mark space as read when it becomes active. The first answer of a visit says how far it was read before.
   useEffect(() => {
-    markSpaceRead(spaceId);
+    const opening = unreadVisit.current !== spaceId;
+    unreadVisit.current = spaceId;
+    if (opening) setUnread(null);
+    const listed = spaces.find((space) => space.id === spaceId)?.last_read_message_id;
+    const reading = markSpaceRead(spaceId);
+    if (!opening) return;
+    if (!reading) { setUnread({ afterId: listed }); return; }
+    void reading.then((before) => {
+      if (before && activeSpaceIdRef.current === spaceId) setUnread((marked) => marked ?? { after: Date.parse(before) });
+    });
+    // `spaces` is only read when the room opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, markSpaceRead]);
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -1042,6 +1050,16 @@ export function SpaceChat({
   // Set when a catch-up stopped at its page bound and replaced the view:
   // older history exists but is not shown.
   const [hasEarlierHistory, setHasEarlierHistory] = useState(false);
+  const unreadFrom = useMemo(() => {
+    if (!unread || unread.from) return unread?.from ?? null;
+    const { after, afterId } = unread;
+    const at = after === undefined
+      ? drawnMessages.findIndex((_, index) => index > 0 && !!afterId && drawnMessages[index - 1]!.id === afterId)
+      : drawnMessages.findIndex((message) => Date.parse(message.created_at) > after);
+    // At the top of what is shown, more unread messages may come before it.
+    if (at < 0 || (at === 0 && hasEarlierHistory)) return null;
+    return drawnMessages[at]!.user_id === user?.id ? null : drawnMessages[at]!.id;
+  }, [unread, drawnMessages, hasEarlierHistory, user?.id]);
   // The server's next_cursor for the page before the oldest page read, kept
   // apart from the shown list (whose millisecond timestamps can tie).
   const earlierCursorRef = useRef<string | null>(null);
@@ -1942,10 +1960,8 @@ export function SpaceChat({
               alreadyContinued: continuedApprovalIds.has(msg.id),
             });
 
-            // Show "New messages" divider after the last-read message
-            const showUnreadDivider = historyStatus === 'ready' && lastReadMsgIdRef.current
-              && prev?.id === lastReadMsgIdRef.current
-              && msg.user_id !== user?.id;
+            // The "New messages" line stands above the first message not read before
+            const showUnreadDivider = historyStatus === 'ready' && msg.id === unreadFrom;
 
             return (
               <MessageRow
@@ -1958,7 +1974,7 @@ export function SpaceChat({
                 first={i === 0}
                 grouped={grouped}
                 showDaySeparator={showDaySeparator}
-                showUnreadDivider={Boolean(showUnreadDivider)}
+                showUnreadDivider={showUnreadDivider}
                 isSystemMessage={isSystemMessage}
                 settledNote={settledNote}
                 isSending={isSending}

@@ -878,11 +878,12 @@ spaceRoutes.post('/:id/read', async (c) => {
       })
       .from(spaces)
       .where(ownRow)
-      .returning({ id: spaceMembers.id });
+      // How far it was read until now, where the screen draws its "New messages" line: a query in RETURNING still sees the row as it was.
+      .returning({ read_before: sql<string | null>`(SELECT to_char(was.last_read_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM space_members AS was WHERE was.id = space_members.id)` });
     if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
     await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
 
-    return c.json({ success: true });
+    return c.json({ success: true, read_before: moved[0]!.read_before });
   } catch (err) {
     console.error('Failed to mark space as read:');
     return c.json({ error: 'Failed to mark space as read', code: 'INTERNAL_ERROR' }, 500);

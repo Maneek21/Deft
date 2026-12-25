@@ -230,6 +230,36 @@ test('a linked message stays in view while pictures above it load, until the per
   still(await top(page, 'a140'), before + 300, 'after the wheel');
 });
 
+test('"New messages" stands where this visit begins, and follows "Mark unread"', async (t) => {
+  const page = await open(t);
+  await row(page, 'a159').waitFor();
+  assert.deepEqual(await line(page), []);
+  await room(page, 'design').click();
+  await row(page, 'b0').waitFor();
+  await arrive(page, 'new1', 170);
+  await arrive(page, 'new2', 171);
+  await room(page, 'general').click();
+  await row(page, 'new2').waitFor();
+  await page.waitForTimeout(400);
+  assert.deepEqual(await line(page), ['new1']);
+  // Read, left and opened again: nothing is new.
+  await room(page, 'design').click();
+  await row(page, 'b0').waitFor();
+  await room(page, 'general').click();
+  await row(page, 'new2').waitFor();
+  await page.waitForTimeout(400);
+  assert.deepEqual(await line(page), []);
+  await menu(page, 'a158', 'Mark unread');
+  await page.getByText('Marked unread').waitFor();
+  assert.deepEqual(await line(page), ['a158']);
+  await room(page, 'design').click();
+  await row(page, 'b0').waitFor();
+  await room(page, 'general').click();
+  await row(page, 'new2').waitFor();
+  await page.waitForTimeout(400);
+  assert.deepEqual(await line(page), ['a158']);
+});
+
 for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
   const page = await open(t, { width });
   await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });
