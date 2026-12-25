@@ -159,13 +159,13 @@ test('tag counts count only the items the caller can see', async (t) => {
   assert.deepEqual(await countsFor(ids.admin), { 'for-admin': 0, 'for-owner': 0, main: 2, 'secret-only': 0 });
   // A guest in no space sees nothing tagged: the org note's document is in an open drive, which
   // admits no guest (lib/document-access.ts), and the open task is in a project the guest does not
-  // belong to (lib/task-visibility.ts).
-  assert.deepEqual(await countsFor(ids.guest), { 'for-admin': 0, 'for-owner': 0, main: 0, 'secret-only': 0 });
+  // belong to (lib/task-visibility.ts). A tag on nothing they see is not listed (lib/guest-names.ts).
+  assert.deepEqual(await countsFor(ids.guest), {});
 
   for (const actor of [ids.insider, ids.outsider, ids.admin, ids.guest]) {
     const listed = await call(actor, 'GET', `/api/tags/${tags.main}/entities`);
     assert.equal(listed.status, 200, listed.text);
-    assert.equal((await countsFor(actor)).main, listed.json.length, 'the count equals the number of items listed');
+    assert.equal((await countsFor(actor)).main ?? 0, listed.json.length, 'the count equals the number of items listed');
   }
 });
 
@@ -256,7 +256,7 @@ test('public message and clip tags can be read before joining, but cannot be cha
   }
   for (const actor of [ids.outsider, ids.admin, ids.guest]) {
     const expected = actor === ids.guest ? 0 : 2;
-    assert.equal((await countsFor(actor))['public-read'], expected);
+    assert.equal((await countsFor(actor))['public-read'], expected || undefined);
     assert.equal((await call(actor, 'GET', `/api/tags/${tag}/entities`)).json.length, expected);
     for (const [type, id] of [['message', message], ['clip', clip]]) {
       assert.equal((await call(actor, 'GET', `/api/tags/entity/${type}/${id}`)).json.length, expected / 2);

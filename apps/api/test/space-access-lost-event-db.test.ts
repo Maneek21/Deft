@@ -9,8 +9,10 @@
  *   - adding the person back sends them `space:member_joined`, the event a
  *     self-join already sends, so the room returns without a reload; the other
  *     members get no new event;
+ *   - a member made a guest hears it for the general room, which they leave,
+ *     before their connections are closed for the new role;
  *   - archiving keeps announcing `space:deleted` `{ id }` (the client treats it
- *     the same way).
+ *     the same way), to the people who could open the room and nobody else.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/space-access-lost-event-db.test.ts
@@ -23,7 +25,7 @@ import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
-import { setupSocket } from '../src/socket.js';
+import { getIO, setupSocket } from '../src/socket.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
@@ -31,9 +33,9 @@ const { io: connectSocket } = createRequire(new URL('../../web/package.json', im
 const url = safeTestDatabaseUrl();
 const ORG = randomUUID();
 const OTHER_ORG = randomUUID();
-const U = { creator: randomUUID(), guest: randomUUID(), member: randomUUID(), leaver: randomUUID() };
-const roles: Record<string, 'member' | 'guest'> = { [U.creator]: 'member', [U.guest]: 'guest', [U.member]: 'member', [U.leaver]: 'member' };
-const S = { priv: randomUUID(), other: randomUUID(), doomed: randomUUID() };
+const U = { creator: randomUUID(), guest: randomUUID(), member: randomUUID(), leaver: randomUUID(), owner: randomUUID(), demoted: randomUUID() };
+const roles: Record<string, 'owner' | 'member' | 'guest'> = { [U.owner]: 'owner', [U.demoted]: 'member', [U.creator]: 'member', [U.guest]: 'guest', [U.member]: 'member', [U.leaver]: 'member' };
+const S = { priv: randomUUID(), other: randomUUID(), doomed: randomUUID(), general: randomUUID() };
 const CANARY = `CANARY-ROOM-${randomUUID().slice(0, 8)}`;
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
@@ -45,6 +47,7 @@ async function call(actor: string, method: string, path: string, body?: unknown)
     await next();
   });
   app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
+  app.route('/api/members', (await import('../src/routes/members.js')).memberRoutes);
   const response = await app.request(path, body === undefined
     ? { method }
     : { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
@@ -56,6 +59,8 @@ async function call(actor: string, method: string, path: string, body?: unknown)
 
 before(async () => {
   if (unavailable) return;
+  // Before any connection is open: loading them takes a slow computer longer than a connection waits for an answer.
+  await Promise.all([import('../src/routes/spaces.js'), import('../src/routes/members.js')]);
   client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
   try { await client.connect(); } catch (error) { unavailable = String(error); return; }
   const q = (text: string, values: unknown[]) => client!.query(text, values);
@@ -77,6 +82,8 @@ before(async () => {
     for (const member of members) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, member]);
     await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [randomUUID(), ORG, id, U.creator, `${CANARY} message`]);
   }
+  await q("INSERT INTO spaces(id,org_id,name,type,is_default,created_by) VALUES($1,$2,'general','public',true,$3)", [S.general, ORG, U.owner]);
+  for (const member of [U.owner, U.demoted, U.member]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), S.general, member]);
 });
 
 after(async () => {
@@ -196,17 +203,76 @@ test('W2-LIFE-003: leaving a room sends space:access_lost to the leaver only', a
   }
 });
 
+test('a member made a guest hears that the general room is gone, on every tab, before the connection closes', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  try {
+    const tabs = [await realtime.open(U.demoted), await realtime.open(U.demoted, ORG, 'b')];
+    const member = await realtime.open(U.member);
+    const changed = await call(U.owner, 'PATCH', `/api/members/${U.demoted}`, { role: 'guest' });
+    assert.equal(changed.status, 200, changed.text);
+    await waitFor(() => tabs.every((tab) => !tab.socket.connected), 'closed for the new role');
+    for (const tab of tabs) assert.deepEqual(named(tab.events, 'space:access_lost'), [{ space_id: S.general }]);
+    assert.deepEqual(named(member.events, 'space:access_lost'), []);
+    assert.equal((await call(U.demoted, 'GET', `/api/spaces/${S.general}`)).status, 403);
+  } finally {
+    await realtime.close();
+  }
+});
+
 test('W2-LIFE-003: archiving announces space:deleted with the id only', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const realtime = await harness();
   try {
     const member = await realtime.open(U.member);
+    const outside = [await realtime.open(U.guest), await realtime.open(U.leaver), await realtime.open(U.guest, OTHER_ORG)];
     const archived = await call(U.creator, 'DELETE', `/api/spaces/${S.doomed}`);
     assert.equal(archived.status, 200, archived.text);
     await waitFor(() => named(member.events, 'space:deleted').length > 0, 'member space:deleted');
+    // One that everyone gets, sent after it: what was on its way before it is there by then.
+    getIO()!.to([`org:${ORG}`, `org:${OTHER_ORG}`]).emit('workspace:updated', { id: 'last' });
+    for (const one of outside) {
+      await waitFor(() => named(one.events, 'workspace:updated').length > 0, 'the last event');
+      assert.deepEqual(named(one.events, 'space:deleted'), [], 'who was not in the room does not hear of it');
+    }
     assert.deepEqual(named(member.events, 'space:deleted'), [{ id: S.doomed }]);
     assert.doesNotMatch(JSON.stringify(spaceEvents(member.events)), new RegExp(CANARY));
   } finally {
     await realtime.close();
   }
+});
+
+test('an archived channel: members who read it without being in it hear of it, guests who were not in it do not, and only once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = randomUUID();
+  await client!.query("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'public',$4)", [id, ORG, `${CANARY} open`, U.creator]);
+  await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, U.creator]);
+  const realtime = await harness();
+  try {
+    const [reader, guest] = [await realtime.open(U.member), await realtime.open(U.guest)];
+    const archive = async () => assert.equal((await call(U.creator, 'DELETE', `/api/spaces/${id}`)).status, 200);
+    const last = async (one: typeof reader, marks: number) => {
+      getIO()!.to(`org:${ORG}`).emit('workspace:updated', { id: 'last' });
+      await waitFor(() => named(one.events, 'workspace:updated').length >= marks, 'the last event');
+    };
+    await Promise.all([archive(), archive()]);
+    await waitFor(() => named(reader.events, 'space:deleted').length > 0, 'the reader hears of it');
+    await archive();
+    await last(guest, 1);
+    await last(reader, 2);
+    assert.deepEqual([named(reader.events, 'space:deleted'), named(guest.events, 'space:deleted')], [[{ id }], []]);
+  } finally {
+    await realtime.close();
+  }
+});
+
+test('two people who add the same person at one moment: one adds them, the other hears that they are there', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const add = (actor: string) => call(actor, 'POST', `/api/spaces/${S.other}/members`, { user_id: U.owner });
+  for (let round = 0; round < 5; round += 1) {
+    await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, U.owner]);
+    const answers = await Promise.all([add(U.creator), add(U.member), add(U.creator)]);
+    assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409], answers.map((answer) => answer.text).join());
+  }
+  await client!.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [S.other, U.owner]);
 });

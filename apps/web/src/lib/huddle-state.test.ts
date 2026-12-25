@@ -10,6 +10,7 @@ import {
   huddlesFromSnapshot,
   removeEndedHuddle,
   shouldCleanupEndedHuddle,
+  withoutRoom,
 } from './huddle-state';
 
 const alex = { user_id: 'user-alex', user_name: 'Alex', muted: false };
@@ -83,4 +84,14 @@ test('create and join waits have a bounded, actionable timeout', () => {
   assert.equal(HUDDLE_RESPONSE_TIMEOUT_MS, 15_000);
   assert.match(huddleResponseTimeoutMessage('huddle:create'), /too long to start.*microphone was released/i);
   assert.match(huddleResponseTimeoutMessage('huddle:join'), /too long to join.*microphone was released/i);
+});
+
+test('the call of a room that is gone goes with it, and nothing else', () => {
+  const current = new Map([
+    ['space-gone', { huddle_id: 'huddle-1', participants: [alex] }],
+    ['space-kept', { huddle_id: 'huddle-2', participants: [bea] }],
+  ]);
+  assert.deepEqual([...withoutRoom(current, 'space-gone').keys()], ['space-kept']);
+  assert.equal(withoutRoom(current, 'space-unknown'), current, 'nothing to draw again');
+  assert.equal(current.size, 2);
 });
