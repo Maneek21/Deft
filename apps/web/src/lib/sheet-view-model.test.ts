@@ -51,13 +51,24 @@ describe('sheet-view-model', () => {
   });
 
   it('clamps selection moves and formats A1 range labels', () => {
+    const places = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     let sel = { anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 0 };
-    assert.equal(formatSelectionLabel(sel), 'A1');
+    assert.equal(formatSelectionLabel(sel, places), 'A1');
     sel = moveSelection(sel, 'up', 10, 5);
     assert.deepEqual(sel, { anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 0 });
     sel = moveSelection(sel, 'down', 10, 5, { extend: true });
     sel = moveSelection(sel, 'right', 10, 5, { extend: true });
-    assert.equal(formatSelectionLabel(sel), 'A1:B2');
+    assert.equal(formatSelectionLabel(sel, places), 'A1:B2');
+  });
+
+  it('names chosen cells by their own rows in a sorted or filtered view', () => {
+    const view = [0, 4, 3, 1];
+    const label = (anchorRow: number, focusRow: number) => formatSelectionLabel({ anchorRow, anchorCol: 0, focusRow, focusCol: 1 }, view);
+    assert.equal(formatSelectionLabel({ anchorRow: 1, anchorCol: 0, focusRow: 1, focusCol: 0 }, view), 'A5');
+    assert.equal(label(1, 2), 'A4:B5');
+    assert.equal(label(2, 1), 'A4:B5');
+    // Rows that are not next to each other in the sheet have no one address.
+    assert.equal(label(0, 1), '4 cells');
   });
 
   it('clamps out-of-range selections after row/col deletion or empty filter views', () => {

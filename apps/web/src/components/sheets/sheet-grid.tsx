@@ -191,8 +191,8 @@ export function SheetGrid({
     [effectiveSelection],
   );
   const selectionLabel = useMemo(
-    () => (effectiveSelection ? formatSelectionLabel(effectiveSelection) : '—'),
-    [effectiveSelection],
+    () => (effectiveSelection ? formatSelectionLabel(effectiveSelection, visibleRowIndices) : '—'),
+    [effectiveSelection, visibleRowIndices],
   );
 
   const activeSrcRowIdx = effectiveSelection ? visibleRowIndices[effectiveSelection.anchorRow] : undefined;

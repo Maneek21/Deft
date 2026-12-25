@@ -117,14 +117,21 @@ export function isCellInSelection(row: number, col: number, sel: NormalizedSelec
     && (sel.cols.length === sel.maxCol - sel.minCol + 1 || sel.cols.includes(col));
 }
 
-export function formatSelectionLabel(sel: SheetSelection): string {
+/** The addresses of the chosen cells, by the numbers their rows have in the sheet: a sorted or filtered view shows them in other places. */
+export function formatSelectionLabel(sel: SheetSelection, visibleRowIndices: readonly number[]): string {
   const n = normalizeSelection(sel);
-  if (n.rows.length !== n.maxRow - n.minRow + 1 || n.cols.length !== n.maxCol - n.minCol + 1) {
+  let [first, last] = [Infinity, -Infinity];
+  for (const place of n.rows) {
+    const row = visibleRowIndices[place] ?? place;
+    first = Math.min(first, row);
+    last = Math.max(last, row);
+  }
+  if (n.rows.length !== last - first + 1 || n.cols.length !== n.maxCol - n.minCol + 1) {
     return `${n.rows.length * n.cols.length} cells`;
   }
-  const start = formatA1Ref(n.minRow, n.minCol);
-  if (n.minRow === n.maxRow && n.minCol === n.maxCol) return start;
-  return `${start}:${formatA1Ref(n.maxRow, n.maxCol)}`;
+  const start = formatA1Ref(first, n.minCol);
+  if (first === last && n.minCol === n.maxCol) return start;
+  return `${start}:${formatA1Ref(last, n.maxCol)}`;
 }
 
 export function columnHeaderLabel(colIndex: number, name?: string): string {
