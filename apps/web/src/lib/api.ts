@@ -4,6 +4,7 @@ import { noteApiResponse } from './error-telemetry';
 import { noteUnsentWrite } from './unsent-write';
 import { clearSessionLocalData, onSessionEnd } from './session-local-data';
 import { forgetChatDraftOwner } from './chat-drafts';
+import { rememberReturnAddress } from './return-address';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 /**
  * Asks lists for a short photo address instead of the photo itself
@@ -18,13 +19,14 @@ const SESSION_REFRESH_EXEMPT_PATHS = new Set([
 
 /**
  * After a session ends: remember where to come back to and load the sign-in
- * page. On the MCP authorization page the whole request (its query) is kept,
- * and `from=oauth` keeps the sign-in page without COOP (next.config.ts), so
- * an outside client's pop-up keeps its opener.
+ * page. `session` is a token of the session that ended: the address is only
+ * for that person. A request on the MCP authorization page belongs to the
+ * outside client, whoever signs in, and `from=oauth` keeps the sign-in page
+ * without COOP (next.config.ts), so the client's pop-up keeps its opener.
  */
-function sendToLoginAfterExpiry() {
+function sendToLoginAfterExpiry(session: string | null) {
   const oauth = window.location.pathname === '/oauth/authorize';
-  sessionStorage.setItem('deft-redirect-after-login', oauth ? `${window.location.pathname}${window.location.search}` : window.location.pathname);
+  rememberReturnAddress(oauth ? null : webSessionIdentity(session)?.split(':')[0] ?? null);
   window.location.href = oauth ? '/login?expired=1&from=oauth' : '/login?expired=1';
 }
 
@@ -158,8 +160,13 @@ function webSessionIdentity(token: string | null): string | null {
 }
 
 // The request reads this again on each send because a different tab may have signed out.
-export function readStoredAccessToken(): string | null {
-  return typeof window === 'undefined' ? null : localStorage.getItem('deft-access-token');
+export const readStoredAccessToken = (): string | null => readStoredToken('deft-access-token');
+export const readStoredRefreshToken = (): string | null => readStoredToken('deft-refresh-token');
+
+/** Null too where the browser refuses storage: nobody is signed in there. */
+function readStoredToken(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try { return localStorage.getItem(key); } catch { return null; }
 }
 
 export function isSameWebSession(first: string | null, second: string | null): boolean {
@@ -189,7 +196,7 @@ export function hasStoredSessionChanged(anchor: string | null): boolean {
   let access: string | null;
   let refresh: string | null;
   try {
-    [access, refresh] = [readStoredAccessToken(), localStorage.getItem('deft-refresh-token')];
+    [access, refresh] = [localStorage.getItem('deft-access-token'), localStorage.getItem('deft-refresh-token')];
   } catch {
     // Storage is refused: there is nothing to compare with.
     return false;
@@ -211,9 +218,7 @@ export function hasStoredSessionChanged(anchor: string | null): boolean {
  * Exported so socket.ts can import it directly without coupling to the class.
  */
 export async function refreshAccessToken(): Promise<string | null> {
-  const observedRefresh = typeof window !== 'undefined'
-      ? localStorage.getItem('deft-refresh-token')
-      : null;
+  const observedRefresh = readStoredRefreshToken();
   if (_refresh && (_refresh.of === observedRefresh || isSameWebSession(_refresh.of, observedRefresh))) return _refresh.promise;
   let announcedWaiting = false;
   const announceWaiting = () => {
@@ -244,7 +249,7 @@ export async function refreshAccessToken(): Promise<string | null> {
     return access;
   };
   const rotateOnce = async (): Promise<string | null | typeof RATE_LIMITED> => {
-    const refresh = typeof window !== 'undefined' ? localStorage.getItem('deft-refresh-token') : null;
+    const refresh = readStoredRefreshToken();
     if (!refresh) return null;
     // Another tab may have rotated while this caller waited for the lock.
     if (refresh !== observedRefresh) return takeStoredRenewal(refresh);
@@ -316,12 +321,8 @@ class ApiClient {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      try {
-        this.accessToken = readStoredAccessToken();
-        this.refreshToken = localStorage.getItem('deft-refresh-token');
-      } catch {
-        // Storage is refused: the app still starts, signed out.
-      }
+      this.accessToken = readStoredAccessToken();
+      this.refreshToken = readStoredRefreshToken();
     }
   }
 
@@ -344,8 +345,10 @@ class ApiClient {
     if (!keepDrafts) forgetChatDraftOwner();
     this.accessToken = null;
     this.refreshToken = null;
-    localStorage.removeItem('deft-access-token');
-    localStorage.removeItem('deft-refresh-token');
+    try {
+      localStorage.removeItem('deft-access-token');
+      localStorage.removeItem('deft-refresh-token');
+    } catch { /* storage is refused: nothing was stored */ }
     // Every sign-out, sign-in and session end passes here: what was kept for that person goes too.
     clearSessionLocalData({ keepDrafts });
   }
@@ -400,7 +403,7 @@ class ApiClient {
     const { requestTimeoutMs, ahead = false, once = ahead, ...options } = requestOptions;
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      this.refreshToken = readStoredRefreshToken();
     }
     const headers = new Headers(options.headers);
     if (!headers.has('Accept')) headers.set('Accept', ACCEPT);
@@ -440,7 +443,7 @@ class ApiClient {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
+      const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
@@ -460,7 +463,7 @@ class ApiClient {
         // Store current path for post-login redirect
         if (typeof window !== 'undefined') {
           console.warn('[auth] Session expired, redirecting to login');
-          sendToLoginAfterExpiry();
+          sendToLoginAfterExpiry(requestSessionAnchor);
         }
       }
     }
@@ -472,7 +475,7 @@ class ApiClient {
 
   /** Asks for `path` now, once, for the first `get` of it. */
   readAhead(path: string): void {
-    const token = readStoredAccessToken() ?? localStorage.getItem('deft-refresh-token');
+    const token = readStoredAccessToken() ?? readStoredRefreshToken();
     if (!token || !isSameWebSession(token, token)) return;
     const waiting = readsAhead.get(path);
     if (waiting && isSameWebSession(waiting.token, token)) return;
@@ -545,7 +548,7 @@ class ApiClient {
   async upload(path: string, file: File, options?: { fields?: Record<string, string>; headers?: Record<string, string> }): Promise<Response> {
     if (typeof window !== 'undefined') {
       this.accessToken = readStoredAccessToken();
-      this.refreshToken = localStorage.getItem('deft-refresh-token');
+      this.refreshToken = readStoredRefreshToken();
     }
     const headers = new Headers();
     const requestSessionAnchor = this.accessToken ?? this.refreshToken;
@@ -591,7 +594,7 @@ class ApiClient {
       } else {
         if (hasStoredSessionChanged(requestSessionAnchor)) return response;
         this.clearTokens({ keepDrafts: true });
-        if (typeof window !== 'undefined') sendToLoginAfterExpiry();
+        if (typeof window !== 'undefined') sendToLoginAfterExpiry(requestSessionAnchor);
       }
     }
 

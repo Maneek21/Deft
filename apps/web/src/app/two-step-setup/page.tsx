@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AuthCard, AuthScreen, LINK_TARGET } from '@/components/auth-screen';
 import { TwoStepEnrolment } from '@/components/two-step-enrolment';
-import { safePostLoginDestination } from '@/lib/auth-context';
+import { signedInUserId } from '@/lib/auth-context';
+import { takeReturnAddress } from '@/lib/return-address';
 import { takeEnrolReason, takeEnrolToken } from '@/lib/two-step';
 import { dropUnbackedOAuthMarker } from '@/lib/oauth-popup-marker';
 
@@ -26,10 +27,8 @@ export default function TwoStepSetupPage() {
   }, []);
 
   const finish = () => {
-    const destination = safePostLoginDestination(sessionStorage.getItem('deft-redirect-after-login'));
-    sessionStorage.removeItem('deft-redirect-after-login');
     // A full load, so the app starts on the session issued by enrolment.
-    window.location.assign(destination ?? '/dashboard');
+    window.location.assign(takeReturnAddress(signedInUserId()) ?? '/dashboard');
   };
 
   return (
