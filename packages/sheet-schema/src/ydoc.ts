@@ -432,10 +432,12 @@ export function removeNullCharacters(doc: Y.Doc, origin?: unknown): void {
     if (typeof value === 'string' && holdsNullCharacter(value)) cells.push([key, withoutNullCharacters(value)]);
   });
   const columns: Array<[string, unknown]> = [];
+  const places = doc.getArray<string>(SHEET_COLS_KEY);
   yColMeta.forEach((value, key) => {
     if (!holdsNullCharacter(value)) return;
     const clean: unknown = JSON.parse(JSON.stringify(value), (_key, part: unknown) => (typeof part === 'string' ? withoutNullCharacters(part) : part));
-    columns.push([key, normalizeColumnMeta(clean, 0)]);
+    // A name with nothing left in it becomes the letter of the column's place.
+    columns.push([key, normalizeColumnMeta(clean, Math.max(0, places.toArray().indexOf(key)))]);
   });
   if (cells.length === 0 && columns.length === 0) return;
   doc.transact(() => {

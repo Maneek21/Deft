@@ -772,7 +772,7 @@ export function useSheetModel(args: {
    * sheet_rows via client-side delete-and-reinsert, preventing concurrent sort
    * duplication and preserving sheet_deleted_rows tombstones. */
   const sortSheetPermanently = useCallback(
-    async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow = true) => {
+    async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow?: boolean) => {
       if (!canEdit || !documentId) return;
       try {
         // The fence: the sheet state this person holds, sent once the live server has acknowledged their own

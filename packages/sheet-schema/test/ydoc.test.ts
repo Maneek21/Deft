@@ -293,3 +293,12 @@ test('a sheet refuses U+0000, and a document stored with it is cleaned itself', 
   removeNullCharacters(doc);
   assert.equal(updates, 0);
 });
+
+test('a column whose name was only U+0000 gets the letter of its own place', () => {
+  const snapshot = createEmptySheetSnapshot(1, 4);
+  const doc = sheetToYDoc(snapshot);
+  const columns = doc.getMap<{ name: string }>('sheet_col_meta');
+  for (const place of [1, 3]) columns.set(snapshot.cols[place]!, { ...snapshot.colMeta[snapshot.cols[place]!]!, name: '\0' });
+  removeNullCharacters(doc);
+  assert.deepEqual(snapshot.cols.map((id) => columns.get(id)!.name), ['A', 'B', 'C', 'D']);
+});
