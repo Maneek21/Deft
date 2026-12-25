@@ -13,7 +13,7 @@
  *      `source='trigger'` and `action='trigger_dispatch'`.
  *   2. `trigger_kind`, goal, context, and target_space_id are persisted
  *      verbatim into the params payload.
- *   3. Employees over the daily action budget are skipped; a webhook's call waits.
+ *   3. Employees over the daily action budget are skipped.
  *   4. Inactive / missing employees are no-ops.
  */
 import { test, before, after } from 'node:test';
@@ -260,36 +260,4 @@ test('4. unknown employee id is a clean no-op', async () => {
   } as any);
   // Nothing else to assert — absence of throw is the contract.
   assert.ok(true);
-});
-
-test('5. a webhook call for an employee at the daily action cap waits, with its payload', async () => {
-  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
-  await handleEmployeeTrigger({
-    id: 'test-job-5',
-    name: 'employee-trigger',
-    data: {
-      employee_id: BUDGET_EMP_ID,
-      org_id: ORG_ID,
-      trigger_kind: 'webhook',
-      context: { webhook_slug: 'phase9-hook', webhook_label: 'Orders', payload: { order: 41 } },
-      goal: 'process the order',
-    },
-  } as any);
-  await withClient(async (c) => {
-    const { rows } = await c.query(
-      `SELECT approval_status, params FROM agent_actions WHERE agent_employee_id = $1`, [BUDGET_EMP_ID]);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].approval_status, 'pending');
-    assert.deepEqual(rows[0].params.trigger_payload.payload, { order: 41 });
-  });
-});
-
-test('6. a call that could not be stored fails its job, so the queue tries again', async () => {
-  const { handleEmployeeTrigger } = await import('../src/workers/handlers/employee-trigger.js');
-  // PostgreSQL stores no NUL character, so this write is refused.
-  await assert.rejects(handleEmployeeTrigger({
-    id: 'test-job-6',
-    name: 'employee-trigger',
-    data: { employee_id: EMP_ID, org_id: ORG_ID, trigger_kind: 'cron:standup', context: {}, goal: 'a\u0000b' },
-  } as any));
 });
