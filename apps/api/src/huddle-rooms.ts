@@ -90,6 +90,8 @@ export type HuddleRoom = {
   created_by: string;
   participants: Map<string, Participant>;
   created_at: Date;
+  /** Everybody who has been in the call, also those who left. */
+  joined: Set<string>;
   /** Who shares their screen: always somebody in the call, one person at a time. */
   screen_sharer?: string;
   grace_timer?: ReturnType<typeof setTimeout>;
@@ -115,6 +117,7 @@ export function createRoom(id: string, spaceId: string, orgId: string, createdBy
     created_by: createdBy,
     participants: new Map(),
     created_at: new Date(),
+    joined: new Set(),
   };
   rooms.set(id, room);
   return room;
@@ -153,6 +156,7 @@ export function addParticipant(roomId: string, participant: Participant): boolea
     room.grace_timer = undefined;
   }
   room.participants.set(participant.user_id, participant);
+  room.joined.add(participant.user_id);
   if (room.participants.size > SCREEN_SHARE_MAX_PEOPLE) room.screen_sharer = undefined;
   return true;
 }
