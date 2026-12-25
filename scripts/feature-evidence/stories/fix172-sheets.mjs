@@ -5,8 +5,10 @@ export const hosted = false;
 const before = process.env.FIX172_SET === 'before';
 const named = (name) => `${before ? 'before' : 'after'} ${name}`;
 
-const SERVICES = 'Service,Monthly cost,Next bill\nBeacon,2400,2026-03-01\nAlder,,2026-04-15\nUptimeKite,310,2026-02-20\nMaple,95,\nCedar,1250,2026-01-31\n';
-const BILLS = 'Dienst;Betrag;Stadt\nBeacon;2.400,00;Köln\nUptimeKite;310,50;Graz\nMaple;95,25;Bern\n';
+const SERVICES = 'Service,Monthly cost,Next bill\nBeacon,2400,2026-03-01\nAlder,,2026-04-15\nHarbor,310,2026-02-20\nMaple,95,\nCedar,1250,2026-01-31\n';
+// Only decimal commas, and no heading.
+const AMOUNTS = '30,00;2,50\n10,00;5,00\n20,00;-7,25\n';
+const BILLS = 'Dienst;Betrag;Stadt\nBeacon;2.400,00;Köln\nHarbor;310,50;Graz\nMaple;95,25;Bern\n';
 
 /** A zone whose date is another one than in UTC at any hour of the day the story runs in. */
 const zoneAway = () => (new Date().getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati');
@@ -15,7 +17,7 @@ const sheets = {};
 export async function setup({ api, db }) {
   const drive = (await api('owner', 'GET', '/api/drives')).drives.find((entry) => entry.kind === 'open');
   await db('UPDATE orgs SET timezone = $1 WHERE slug <> $2', [zoneAway(), 'northgate-press']);
-  for (const [key, title] of [['services', 'Services'], ['together', 'Stand numbers'], ['bills', 'Bills'], ['dates', 'Today']]) {
+  for (const [key, title] of [['services', 'Services'], ['together', 'Stand numbers'], ['bills', 'Bills'], ['dates', 'Today'], ['amounts', 'Amounts']]) {
     const made = await api('owner', 'POST', '/api/documents/import-csv', { drive_id: drive.id, title, csv: key === 'services' ? SERVICES : 'Notes,More,Third\n,,\n', has_header: true });
     sheets[key] = made.document.id;
   }
@@ -80,7 +82,7 @@ export async function run({ open, photo, video, step, check, api, until, sleep }
   // Filters.
   await show(page, 'services');
   await filter(page, 'B', 'Less than', '1000');
-  await right('Less than 1000 shows the two services that cost less, and no empty cell', async () => (await names(page)).join() === 'UptimeKite,Maple');
+  await right('Less than 1000 shows the two services that cost less, and no empty cell', async () => (await names(page)).join() === 'Harbor,Maple');
   await photo(page, named('less than leaves empty cells out'));
   await reset(page);
   await menuOf(page, 'B');
@@ -94,11 +96,22 @@ export async function run({ open, photo, video, step, check, api, until, sleep }
   });
   await photo(page, named('equals finds a number by its value'));
   await reset(page);
+  await filter(page, 'B', 'Greater than', '');
+  await right('Greater than without a value leaves every row in view', async () => (await names(page)).join() === 'Beacon,Alder,Harbor,Maple,Cedar');
+  await reset(page);
+  await cell(page, 'B4').click();
+  await page.keyboard.type('-$95');
+  await page.keyboard.press('Enter');
+  await right('-$95 typed in a cell is an amount', () => until(async () => (await shown(page))[3].cells[1] === '-$95.00', 'the amount'));
+  await filter(page, 'B', 'Less than', '-$50');
+  await right('Less than -$50 finds it', async () => (await names(page)).join() === 'Maple');
+  await photo(page, named('an amount below zero in a cell and in a filter'));
+  await reset(page);
 
   // Sorting.
   const sort = async (one) => { await menuOf(one, 'A'); await one.getByRole('button', { name: 'Z → A', exact: true }).click(); };
   await sort(page);
-  await right('Z to A starts with UptimeKite, and Beacon has its place', async () => (await names(page)).join() === 'UptimeKite,Maple,Cedar,Beacon,Alder');
+  await right('Z to A starts with Maple, and Beacon has its place', async () => (await names(page)).join() === 'Maple,Harbor,Cedar,Beacon,Alder');
   await cell(page, 'A3').click();
   await right('The bar names the cell by the number of its row', async () => {
     const third = (await shown(page))[2];
@@ -145,9 +158,20 @@ export async function run({ open, photo, video, step, check, api, until, sleep }
   await right('Each value has its own column, and 310,50 is a number', async () => {
     const { sheet } = await api('owner', 'GET', `/api/documents/${sheets.bills}/sheet`);
     const { rows, cols, cells } = sheet.snapshot;
-    return rows.map((row) => cols.map((col) => cells[`${row}:${col}`]).join('|')).join() === 'Beacon|2400|Köln,UptimeKite|310.5|Graz,Maple|95.25|Bern';
+    return rows.map((row) => cols.map((col) => cells[`${row}:${col}`]).join('|')).join() === 'Beacon|2400|Köln,Harbor|310.5|Graz,Maple|95.25|Bern';
   });
   await photo(page, named('a CSV file with semicolons in its columns'));
+
+  // A file with decimal commas only, whose first row is no heading.
+  await show(page, 'amounts');
+  await page.locator('input[type="file"][accept*=".csv"]').setInputFiles({ name: 'amounts.csv', mimeType: 'text/csv', buffer: Buffer.from(AMOUNTS) });
+  await page.getByLabel('Use the first row as column names').uncheck();
+  await page.getByRole('button', { name: 'Replace sheet' }).click();
+  await right('Its two columns are read, with their decimals', () => until(async () => (await shown(page)).map((row) => row.cells.slice(0, 2).join('|')).join() === '30|2.5,10|5,20|-7.25', 'the amounts'));
+  await menuOf(page, 'A');
+  await page.getByRole('button', { name: 'A → Z', exact: true }).click();
+  await right('A sort moves its first row too', async () => (await names(page)).join() === '10,20,30');
+  await photo(page, named('a file with decimal commas sorted with its first row'));
 
   // The menu of the document.
   await page.getByRole('button', { name: 'More actions', exact: true }).click();
@@ -166,6 +190,6 @@ export async function run({ open, photo, video, step, check, api, until, sleep }
   });
   await photo(phone, named('the column menu'));
   await phone.getByRole('button', { name: 'Z → A', exact: true }).tap();
-  await right('The phone sorts the first row too', async () => (await names(phone))[0] === 'UptimeKite');
+  await right('The phone sorts the first row too', async () => (await names(phone))[0] === 'Maple');
   await photo(phone, named('sorted with every row in its place'));
 }
