@@ -31,7 +31,7 @@ import {
   type ResourceRef,
 } from '@/lib/modules';
 import type { ModuleAppRunOutcome } from '@/lib/app-actions';
-import { resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
+import { moduleSortLabels, resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module-saved-views';
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
@@ -102,7 +102,7 @@ export function ModuleRecordExplorer({
   const filterFields = collection.fields.filter((field) => (
     field.type !== 'relation' && field.type !== 'resource_ref'
   ));
-  const sortableFields = collection.fields.filter((field) => field.type !== 'relation' && field.type !== 'long_text');
+  const sortableFields = collection.fields.filter((field) => moduleSortLabels(field));
   const hasActiveControls = Boolean(search.trim() || sort || filter?.value);
 
   const clearControls = () => {
@@ -204,10 +204,7 @@ export function ModuleRecordExplorer({
                 aria-label="Sort records"
               >
                 <option value="">Default order</option>
-                {sortableFields.flatMap((field) => [
-                  <option key={`${field.key}:asc`} value={`${field.key}:asc`}>{field.label} · A–Z</option>,
-                  <option key={`${field.key}:desc`} value={`${field.key}:desc`}>{field.label} · Z–A</option>,
-                ])}
+                <SortOptions fields={sortableFields} />
               </select>
             </label>
           </div>
@@ -261,6 +258,12 @@ export function ModuleRecordExplorer({
       )}
     </div>
   );
+}
+
+function SortOptions({ fields }: { fields: ModuleField[] }) {
+  return fields.flatMap((field) => (['asc', 'desc'] as const).map((direction) => (
+    <option key={`${field.key}:${direction}`} value={`${field.key}:${direction}`}>{field.label} · {moduleSortLabels(field)?.[direction]}</option>
+  )));
 }
 
 function FilterPanel({
@@ -335,10 +338,7 @@ function FilterPanel({
           aria-label="Sort records"
         >
           <option value="">Default order</option>
-          {sortableFields.flatMap((sortableField) => [
-            <option key={`${sortableField.key}:asc`} value={`${sortableField.key}:asc`}>{sortableField.label} · A–Z</option>,
-            <option key={`${sortableField.key}:desc`} value={`${sortableField.key}:desc`}>{sortableField.label} · Z–A</option>,
-          ])}
+          <SortOptions fields={sortableFields} />
         </select>
       </label>
       <button

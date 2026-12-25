@@ -17,6 +17,7 @@ import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, Settings, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { usePageTitle } from '@/lib/use-page-title';
 import {
   driveKey, driveMembersKey, driveTrashKey, driveTreeKey, driveWrite, fetchJson, isNoAccess, pageAccess, useRefreshDrive, type MemberRole,
 } from '@/lib/drive-actions';
@@ -108,6 +109,9 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
   // A refusal can also mean the drive belongs to another workspace.
   const adminCanManage = listed?.admin_listed === true && (user?.role === 'owner' || user?.role === 'admin');
   const adminPath = noAccess && adminCanManage;
+  // A personal drive is stored as "My drive": say whose it is once the list has said so.
+  const title = listed ? driveLabel(listed) : drive.data && drive.data.drive.kind !== 'personal' ? drive.data.drive.name : 'Drive';
+  usePageTitle((drive.data && !drive.error) || adminPath ? title : null);
   const { canEdit, canManage } = drive.error ? { canEdit: false, canManage: false } : pageAccess(role);
   const requested = searchParams.get('tab');
   const tab = allowedDriveTab(requested, { canEdit, canManage, adminPath });
@@ -312,8 +316,6 @@ function DriveContent({ onSettings }: { onSettings: (drive: DriveSettingsTarget)
     );
   }
 
-  // A personal drive is stored as "My drive": say whose it is once the list has said so.
-  const title = listed ? driveLabel(listed) : drive.data && drive.data.drive.kind !== 'personal' ? drive.data.drive.name : 'Drive';
   const icon = listed?.icon ?? drive.data?.drive.icon ?? null;
   const accessLine = driveAccessLine(listed, org?.name ?? '');
   const membersCount = membersAllowed && loadedMembers?.driveId === driveId ? loadedMembers.count : undefined;

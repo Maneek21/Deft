@@ -377,13 +377,14 @@ test('saving a feed refuses an inward or unusable address before storing it', as
   assert.equal(inserted.length, 0, 'nothing is stored');
   assert.equal(requests.length, 0, 'nothing is fetched');
 
-  // A public address passes the check and reaches the insert; still nothing fetched.
-  for (const url of ['https://pub.test/feed', 'webcal://pub.test/feed', ' http://down.test/feed ']) {
-    const before = inserted.length;
+  // A public address passes the check, is read once and reaches the insert.
+  for (const [n, url] of ['https://pub.test/feed', 'webcal://pub.test/feed'].entries()) {
     await save(url);
-    assert.equal(inserted.length, before + 1, url);
+    assert.deepEqual([inserted.length, requests.length], [n + 1, n + 1], url);
   }
-  assert.equal(requests.length, 0);
+  // One that cannot be read is not stored.
+  assert.deepEqual(await save(' http://down.test/feed '), { status: 400, body: { error: 'Could not reach the feed URL.', code: 'ICS_FEED_UNREADABLE' } });
+  assert.equal(inserted.length, 2);
 
   // The fetch rule itself is unchanged: a public feed still fetches, an inward one is refused.
   assert.equal(await fetchCalendarFeedText('webcal://pub.test/feed'), ICS);
