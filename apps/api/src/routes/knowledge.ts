@@ -475,11 +475,14 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
           eq(wikiPages.space_id, spaceId),
           visibleWikiPageCondition(user.id),
           eq(wikiPages.is_deleted, false),
+          // The answer about a page this person may not change is the same whatever the text is.
+          ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
         )).limit(1);
-      if (isKnowledgePageTooLong(body.content, stored?.content)) {
+      if (!stored) return c.json({ error: 'Entry not found', code: 'NOT_FOUND' }, 404);
+      if (isKnowledgePageTooLong(body.content, stored.content)) {
         return c.json({ error: KNOWLEDGE_PAGE_TOO_LONG_ERROR, code: 'TEXT_TOO_LONG' }, 400);
       }
-      if (emptied && stored?.content.trim()) {
+      if (emptied && stored.content.trim()) {
         return c.json({ error: ENTRY_NEEDS_TEXT_ERROR, code: 'TEXT_REQUIRED' }, 400);
       }
       // An entry that never had a text keeps none: only its other fields are saved.
