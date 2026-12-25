@@ -1675,3 +1675,20 @@ test('the channel panel: an emptied entry says at the field that it needs a text
   assert.equal(calls.filter((call) => call.startsWith('PATCH')).length, 2);
   assert.deepEqual(errors, []);
 });
+
+test('the channel panel: when the server says that a text is missing, its words stand at the field', async (t) => {
+  const bare = { ...ENTRY, content: '' };
+  const SAID = 'Write some text. An entry cannot be emptied.';
+  const { page, errors } = await open(t, '/panel', { answers: (method, url) => (method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_REQUIRED' } }
+    : url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries: [bare] } } : undefined) });
+  await page.getByText(ENTRY.title).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const field = page.getByRole('textbox', { name: 'Details' });
+  await page.getByRole('button', { name: 'Save' }).click();
+  const said = page.getByRole('alert').filter({ hasText: SAID });
+  await said.waitFor();
+  assert.equal(await page.getByRole('alert').count(), 1);
+  assert.equal(await field.getAttribute('aria-describedby'), await said.getAttribute('id'));
+  assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
+  assert.deepEqual(errors, []);
+});
