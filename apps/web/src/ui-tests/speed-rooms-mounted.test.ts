@@ -1261,27 +1261,32 @@ test('a message waiting for another box\'s is not posted once the session has en
   assert.deepEqual(await posted(page), ['s1 One']);
 });
 
-test('a message waiting for another box\'s is in the kept draft until it leaves', async (t) => {
+test('a message waiting for another box\'s is kept for the next page until it is answered, and never in the draft', async (t) => {
   const page = await open(t);
-  const kept = (): Promise<string> => page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith('deft-chat-draft')).map((key) => sessionStorage.getItem(key)).join());
+  const stored = (start: string): Promise<string[]> => page.evaluate((from: string) => Object.keys(sessionStorage).filter((key) => key.startsWith(from)).map((key) => sessionStorage.getItem(key)!), start);
+  const onTheirWay = async () => (await stored('deft-chat-send')).map((one) => JSON.parse(one)).sort((x, y) => x.n - y.n)
+    .map((one) => [one.post.content.replace(/<[^>]+>/g, ''), one.failed ?? false]);
+  const both = [['One', false], ['Two', false]];
   await send(page, 'One');
   await backAgain(page);
   await press(page, 'Two');
   await quiet(page);
-  assert.match(await kept(), /Two/);
-  assert.doesNotMatch(await kept(), /One/);
-  // Its box is closed too: on its way it is no draft, and it is one again when the page goes.
+  assert.deepEqual([await onTheirWay(), await stored('deft-chat-draft')], [both, []]);
+  // Its box is closed too, and the page is left and comes back.
   await backAgain(page);
-  assert.deepEqual([await lines(page), await kept()], [[''], '']);
+  assert.deepEqual([await lines(page), await onTheirWay(), await stored('deft-chat-draft')], [[''], both, []]);
   await leaveAndChange(page);
-  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-  assert.match(await kept(), /Two/);
+  await page.evaluate(() => { for (const event of ['pagehide', 'pageshow']) window.dispatchEvent(new Event(event)); });
+  assert.deepEqual([await onTheirWay(), await stored('deft-chat-draft')], [both, []]);
   await accept(page, 0, 'm10');
+  await posts(page, 2);
+  assert.deepEqual([await posted(page), await onTheirWay()], [['s1 One', 's1 Two'], [['Two', false]]]);
+  await accept(page, 1, 'm11');
   await quiet(page);
-  assert.deepEqual(await posted(page), ['s1 One'], 'kept, so it does not go as well');
+  assert.deepEqual(await onTheirWay(), []);
   await select(page, 's1');
   await row(page, 'a1').waitFor();
-  assert.deepEqual(await lines(page), ['Two']);
+  assert.deepEqual(await lines(page), ['']);
 });
 
 test('a room does not wait for another room\'s message', async (t) => {
