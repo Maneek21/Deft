@@ -1527,7 +1527,7 @@ wikiRoutes.get('/:slug/history/:version', async (c) => {
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
-    if (!(Number.isInteger(versionNum) && versionNum >= 1 && versionNum <= 2_147_483_647)) {
+    if (!/^[1-9]\d*$/.test(c.req.param('version')) || versionNum > 2_147_483_647) {
       return c.json({ error: 'Version not found', code: 'NOT_FOUND' }, 404);
     }
 

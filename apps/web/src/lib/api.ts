@@ -362,8 +362,11 @@ class ApiClient {
     try {
       return await refreshAccessToken();
     } catch (error) {
-      noteUnsentWrite(method, error);
-      throw error;
+      if (!(error instanceof SessionRefreshUnavailableError)) throw error;
+      // Requests at the same moment wait for one renewal and get one error. Each gets its own, so a read's says nothing of a change.
+      const own = error instanceof SessionRefreshRateLimitedError ? new SessionRefreshRateLimitedError(error.retryAfterMs) : new SessionRefreshUnavailableError();
+      noteUnsentWrite(method, own);
+      throw own;
     }
   }
 
@@ -383,7 +386,7 @@ class ApiClient {
       } catch (err) {
         // Only retry safe reads after network errors, never ambiguous writes.
         if (attempt === retries || !(err instanceof TypeError)) {
-          noteUnsentWrite(method, err);
+          if (!options.signal?.aborted) noteUnsentWrite(method, err); // called off by the page: no news
           throw err;
         }
         await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));

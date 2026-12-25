@@ -388,7 +388,7 @@ test('after the upgrade a page has a history again', { skip }, async () => {
   assert.equal((await call(ben, 'PATCH', `/api/wiki/${page.slug}`, { content: 'Text 6.' })).status, 200);
   assert.deepEqual(await versions(cleo, page), [5]);
   const back = (await call(ben, 'GET', `/api/wiki/${page.slug}/history/5`)).body;
-  for (const version of ['nonsense', '0', '99999999999', '5abc', '5.5']) assert.equal((await call(ben, 'GET', `/api/wiki/${page.slug}/history/${version}`)).status, 404, version);
+  for (const version of ['nonsense', '0', '99999999999', '5abc', '5.5', '0x5', '+5']) assert.equal((await call(ben, 'GET', `/api/wiki/${page.slug}/history/${version}`)).status, 404, version);
   assert.equal(back.content, 'Text 5.');
   // Restored: a new version with the text of the old one.
   assert.equal((await call(ben, 'PATCH', `/api/wiki/${page.slug}`, { content: back.content })).status, 200);
