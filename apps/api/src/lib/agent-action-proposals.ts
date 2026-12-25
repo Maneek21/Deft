@@ -13,7 +13,7 @@ import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { llm } from './llm.js';
-import { truncatePlainText } from './plain-text.js';
+import { straightApostrophes, truncatePlainText } from './plain-text.js';
 import { ACTION_TOOLS, AGENT_TOOLS } from './agent-tools.js';
 import { buildActionGraph, type ActionGraph } from './agent-action-graph.js';
 import { syncApprovalToAttention } from './attention.js';
@@ -788,7 +788,7 @@ export function validateCompiledIntentAlignment(
   params: Pick<CompileDeftyActionDraftParams, 'projectNameHint' | 'projectCandidates'>,
 ): { blocked: boolean; clarification?: string } {
   const plain = promptContent.replace(/\s+/g, ' ').trim();
-  const explicitNoWrite = /\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(plain);
+  const explicitNoWrite = /\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain));
   if (explicitNoWrite) {
     return {
       blocked: true,
