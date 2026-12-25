@@ -296,6 +296,25 @@ const LOG_MESSAGE_KEYS = ['source_message_id', 'origin_message_id', 'message_id'
 const LOG_SPACE_KEYS = ['space_id', 'source_space_id', 'origin_space_id'] as const;
 
 /**
+ * What a guest reads of an entry: the page's own title and fields, the guarded
+ * places, and the notes of the nightly check about pages they read. Never the
+ * text a person or an agent put into it (a suggestion, its reason, added text).
+ */
+const GUEST_LOG_KEYS = new Set<string>([
+  ...LOG_MESSAGE_KEYS, ...LOG_SPACE_KEYS, 'space_name', 'source_space_name', 'origin_space_name',
+  'title', 'type', 'scope', 'version', 'previous_version', 'changed_fields', 'updated_fields',
+  'issue', 'message', 'page_a', 'page_b', 'description',
+]);
+
+export function guestWikiOpsLogDetails<T extends { details: unknown }>(rows: T[]): T[] {
+  return rows.map((row) => {
+    if (!row.details || typeof row.details !== 'object' || Array.isArray(row.details)) return { ...row, details: null };
+    const kept = Object.entries(row.details).filter(([key]) => GUEST_LOG_KEYS.has(key));
+    return { ...row, details: kept.length > 0 ? Object.fromEntries(kept) : null };
+  });
+}
+
+/**
  * Redact unreadable message/space provenance fields inside `wiki_ops_log.details`
  * under D-003 before returning log/contradiction/doctor rows to `userId`.
  */

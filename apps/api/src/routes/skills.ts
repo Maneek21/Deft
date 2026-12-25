@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { AgentSetGrew, type AgentManagementRefusal, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_CHANGE_REFUSAL } from '../lib/agent-management.js';
+import { isGuestRole } from '../lib/guest-org-memory.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -31,9 +32,9 @@ import {
 export const skillsRoutes = new Hono();
 
 /**
- * Organisation skills are written by the workspace's own people. A guest may
- * read them but cannot create, edit or delete one. `user.role` is the
- * caller's live org role (lib/web-sessions.ts verifyWebAccess).
+ * Organisation skills are written by the workspace's own people. A guest
+ * cannot create, edit or delete one, nor read one (readableSkills).
+ * `user.role` is the caller's live org role (lib/web-sessions.ts verifyWebAccess).
  */
 function refuseGuestSkillWrite(c: Context): Response | null {
   const user = c.get('user') as { role?: string } | undefined;
@@ -41,6 +42,12 @@ function refuseGuestSkillWrite(c: Context): Response | null {
     return c.json({ error: 'Guests cannot create, edit or delete skills', code: 'FORBIDDEN' }, 403);
   }
   return null;
+}
+
+/** The skills the caller may read: the bundled ones and, unless they are a guest, their workspace's own. */
+function readableSkills(user: { org_id: string; role?: string }) {
+  const bundled = and(isNull(skills.org_id), eq(skills.source, 'bundled'));
+  return isGuestRole(user.role) ? bundled : or(isNull(skills.org_id), eq(skills.org_id, user.org_id));
 }
 
 // ─── Schemas ──────────────────────────────────────────────────────────
@@ -74,11 +81,7 @@ skillsRoutes.get('/', async (c) => {
     const user = c.get('user');
     const sourceFilter = c.req.query('source');
 
-    // Visibility: bundled + marketplace (org_id NULL) plus rows for this org.
-    const visibility = or(
-      isNull(skills.org_id),
-      eq(skills.org_id, user.org_id),
-    );
+    const visibility = readableSkills(user);
 
     // Always exclude marketplace skills — self-hosted v1 only exposes bundled + org.
     const noMarketplace = ne(skills.source, 'marketplace');
@@ -192,7 +195,7 @@ skillsRoutes.get('/:slug', async (c) => {
     const slugOrId = c.req.param('slug');
 
     const visibilityAndNotMarketplace = and(
-      or(isNull(skills.org_id), eq(skills.org_id, user.org_id)),
+      readableSkills(user),
       ne(skills.source, 'marketplace'),
     );
 
@@ -249,7 +252,7 @@ skillsRoutes.get('/:slug/stats', async (c) => {
         and(
           or(eq(skills.id, slugOrId), eq(skills.slug, slugOrId)),
           eq(skills.is_deleted, false),
-          or(isNull(skills.org_id), eq(skills.org_id, user.org_id)),
+          readableSkills(user),
           ne(skills.source, 'marketplace'),
         ),
       );
