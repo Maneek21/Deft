@@ -8,6 +8,7 @@ import { retrieveContext, type ContextResult } from '../../../retrieve-context.j
 import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
+import { wikiWeightSql } from '../../../wiki-low-confidence.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { timeZoneFacts } from '../../../calendar-local-time.js';
@@ -279,10 +280,10 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
         const orderBy = spaceId
           ? [
               desc(sql<number>`CASE WHEN ${humanWikiPageMatchesSpaceExpr(ctx.org_id, spaceId)} THEN 1 ELSE 0 END`),
-              desc(wikiPages.confidence),
+              desc(wikiWeightSql),
               desc(wikiPages.updated_at),
             ]
-          : [desc(wikiPages.confidence), desc(wikiPages.updated_at)];
+          : [desc(wikiWeightSql), desc(wikiPages.updated_at)];
         const rows = await db
           .select({
             id: wikiPages.id,
@@ -290,7 +291,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
             title: wikiPages.title,
             summary: wikiPages.summary,
             type: wikiPages.type,
-            confidence: wikiPages.confidence,
+            confidence: wikiWeightSql,
             scope: wikiPages.scope,
             space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.space_id, ctx.org_id),
             origin_space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.origin_space_id, ctx.org_id),

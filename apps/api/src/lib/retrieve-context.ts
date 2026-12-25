@@ -19,6 +19,7 @@ import { documents } from '@deft/db/documents';
 import { embedQuiet, EMBED_DIMS } from './embed.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibility.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
+import { wikiWeightSql } from './wiki-low-confidence.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { visibleDocumentKindCondition } from './sheets-flag.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
@@ -358,11 +359,11 @@ function notePermitted(audience: AudienceCheck, rows: ReadonlyArray<{ id: string
  * (NULL embedding rows get cosine_similarity = 0, so FTS alone drives their score).
  */
 function hybridScoreExpr(forFTS: string, vectorLiteral: string) {
-  return sql<number>`(0.4 * ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) + 0.6 * coalesce(1 - (embedding <=> ${vectorLiteral}::vector), 0)) * ${wikiPages.confidence}`;
+  return sql<number>`(0.4 * ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) + 0.6 * coalesce(1 - (embedding <=> ${vectorLiteral}::vector), 0)) * ${wikiWeightSql}`;
 }
 
 function ftsScoreExpr(forFTS: string) {
-  return sql<number>`ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) * ${wikiPages.confidence}`;
+  return sql<number>`ts_rank(search_vector, plainto_tsquery('english', ${forFTS})) * ${wikiWeightSql}`;
 }
 
 // ─── Internal branch helpers ──────────────────────────────────────────────────
@@ -871,7 +872,7 @@ async function fetchDecisions(
         summary: wikiPages.summary,
         content: wikiPages.content,
         scope: wikiPages.scope,
-        confidence: wikiPages.confidence,
+        confidence: wikiWeightSql,
         rawScore: scoreExpr,
         permitted: audienceColumn(audience),
       })

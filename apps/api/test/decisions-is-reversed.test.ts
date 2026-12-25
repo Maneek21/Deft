@@ -1,12 +1,12 @@
 /**
- * Task 2.3 — decisions is_reversed → wiki confidence integration test.
+ * Task 2.3 — decisions is_reversed integration test.
  *
  * Run: pnpm --filter @deft/api test -- decisions-is-reversed
  *
  * Verifies that:
- *  1. PATCH /api/decisions/:id with { is_reversed: true } sets confidence=0.2 and
- *     appends 'reversed' to tags on the wiki_pages row.
- *  2. PATCH with { is_reversed: false } restores confidence=0.9 and removes 'reversed'.
+ *  1. PATCH /api/decisions/:id with { is_reversed: true } appends 'reversed' to tags
+ *     on the wiki_pages row and leaves its confidence as it is.
+ *  2. PATCH with { is_reversed: false } removes 'reversed' and leaves the confidence too.
  *  3. The tag alone says that a decision is reversed, at any confidence.
  *
  * Uses a real Postgres DB (defaults to postgres://postgres:postgres@localhost:5432/deft).
@@ -94,6 +94,7 @@ before(async () => {
 after(async () => {
   await withClient(async (c) => {
     if (wikiPageId) {
+      await c.query(`DELETE FROM wiki_ops_log WHERE page_id = $1`, [wikiPageId]);
       await c.query(`DELETE FROM wiki_pages WHERE id = $1`, [wikiPageId]);
     }
     if (seededMemberId) {
@@ -112,7 +113,7 @@ function app(): Hono {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-test('PATCH /api/decisions/:id with is_reversed=true sets confidence=0.2 and tags=["reversed"]', async () => {
+test('PATCH /api/decisions/:id with is_reversed=true keeps the confidence and sets tags=["reversed"]', async () => {
   assert.ok(wikiPageId, 'wikiPageId must be set');
 
   const res = await app().request(`/api/decisions/${wikiPageId}`, {
@@ -133,8 +134,8 @@ test('PATCH /api/decisions/:id with is_reversed=true sets confidence=0.2 and tag
     );
     assert.equal(r.rows.length, 1, 'wiki page row must exist');
     assert.ok(
-      parseFloat(r.rows[0].confidence) < 0.5,
-      `confidence should be < 0.5, got ${r.rows[0].confidence}`,
+      Math.abs(parseFloat(r.rows[0].confidence) - 0.9) < 1e-6,
+      `confidence should stay 0.9, got ${r.rows[0].confidence}`,
     );
     assert.ok(
       r.rows[0].tags.includes('reversed'),
@@ -143,7 +144,7 @@ test('PATCH /api/decisions/:id with is_reversed=true sets confidence=0.2 and tag
   });
 });
 
-test('PATCH /api/decisions/:id with is_reversed=false restores confidence=0.9 and removes "reversed" from tags', async () => {
+test('PATCH /api/decisions/:id with is_reversed=false keeps the confidence and removes "reversed" from tags', async () => {
   assert.ok(wikiPageId, 'wikiPageId must be set');
 
   const res = await app().request(`/api/decisions/${wikiPageId}`, {
@@ -163,8 +164,8 @@ test('PATCH /api/decisions/:id with is_reversed=false restores confidence=0.9 an
     );
     assert.equal(r.rows.length, 1, 'wiki page row must exist');
     assert.ok(
-      parseFloat(r.rows[0].confidence) >= 0.5,
-      `confidence should be >= 0.5, got ${r.rows[0].confidence}`,
+      Math.abs(parseFloat(r.rows[0].confidence) - 0.9) < 1e-6,
+      `confidence should stay 0.9, got ${r.rows[0].confidence}`,
     );
     assert.ok(
       !r.rows[0].tags.includes('reversed'),
@@ -218,12 +219,14 @@ test('only the tag makes a decision reversed, whatever its confidence', async ()
     assert.deepEqual(await read(), [true, confidence]);
   }
 
-  // Reversing one with a low confidence, and making it active again.
-  await store(0.4, []);
-  await patch({ is_reversed: true });
-  assert.deepEqual(await read(), [true, 0.2]);
-  await patch({ is_reversed: false });
-  assert.deepEqual(await read(), [false, 0.9]);
+  // Reversing one and making it active again changes the tag and nothing else.
+  for (const confidence of [0.4, 1]) {
+    await store(confidence, ['infra']);
+    await patch({ is_reversed: true });
+    assert.deepEqual(await read(), [true, confidence]);
+    await patch({ is_reversed: false });
+    assert.deepEqual(await read(), [false, confidence]);
+  }
 });
 
 test('the list of Knowledge pages gives the tags, by which its page shows a decision as reversed', async () => {

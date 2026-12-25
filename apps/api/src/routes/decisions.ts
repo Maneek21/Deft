@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { eq, and, desc, ilike, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { wikiPages } from '@deft/db/schema';
+import { wikiOpsLog, wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } from '../lib/guest-org-memory.js';
 import { guardedSpaceIdSql, readableSpaceIdsSubquerySql } from '../lib/wiki-provenance.js';
@@ -107,7 +107,7 @@ decisionRoutes.patch('/:id', async (c) => {
   const body = await c.req.json();
 
   const [existing] = await db
-    .select({ id: wikiPages.id, tags: wikiPages.tags, confidence: wikiPages.confidence, scope: wikiPages.scope })
+    .select({ id: wikiPages.id, tags: wikiPages.tags, scope: wikiPages.scope })
     .from(wikiPages)
     .where(
       and(
@@ -132,15 +132,12 @@ decisionRoutes.patch('/:id', async (c) => {
 
   if (typeof body.is_reversed === 'boolean') {
     if (body.is_reversed) {
-      // Reversing: lower confidence, ensure 'reversed' tag is present (idempotent)
-      updates.confidence = 0.2;
+      // The tag alone says that it was taken back: how sure the decision was stays as it is.
       const currentTags: string[] = existing.tags ?? [];
       updates.tags = currentTags.includes('reversed')
         ? currentTags
         : [...currentTags, 'reversed'];
     } else {
-      // Re-activating: restore confidence, remove 'reversed' tag
-      updates.confidence = 0.9;
       const currentTags: string[] = existing.tags ?? [];
       updates.tags = currentTags.filter((t) => t !== 'reversed');
     }
@@ -160,10 +157,22 @@ decisionRoutes.patch('/:id', async (c) => {
 
   updates.updated_at = new Date();
 
-  await db
-    .update(wikiPages)
-    .set(updates)
-    .where(eq(wikiPages.id, id));
+  const wasReversed = (existing.tags ?? []).includes('reversed');
+  const isReversed = ((updates.tags as string[] | undefined) ?? existing.tags ?? []).includes('reversed');
+  await db.transaction(async (tx) => {
+    await tx
+      .update(wikiPages)
+      .set(updates)
+      .where(and(eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id)));
+    if (isReversed !== wasReversed) {
+      await tx.insert(wikiOpsLog).values({
+        org_id: user.org_id,
+        operation: isReversed ? 'reverse' : 'reactivate',
+        page_id: id,
+        performed_by: user.id,
+      });
+    }
+  });
 
   const [updated] = await db
     .select({

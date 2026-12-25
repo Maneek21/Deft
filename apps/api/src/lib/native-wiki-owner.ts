@@ -10,6 +10,7 @@ import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
 import { retrieveContext, startContextEmbedding } from './retrieve-context.js';
 import { emailKnowledgeAudienceCondition } from './email-knowledge-visibility.js';
+import { wikiWeightSql } from './wiki-low-confidence.js';
 import { wikiPageVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { decorateEmailKnowledgeCitations } from './email-knowledge-citations.js';
 
@@ -174,7 +175,7 @@ export async function searchNativeWiki(reader: NativeWikiReader, input: {
   const rows = await db.select({
     id: wikiPages.id, title: wikiPages.title, slug: wikiPages.slug,
     summary: wikiPages.summary, type: wikiPages.type, scope: wikiPages.scope,
-    confidence: wikiPages.confidence, updated_at: wikiPages.updated_at,
+    confidence: wikiWeightSql, updated_at: wikiPages.updated_at,
   }).from(wikiPages).where(and(eq(wikiPages.org_id, reader.orgId),
     eq(wikiPages.is_deleted, false), inArray(wikiPages.id, ids), visiblePage(reader),
     ...(typeof input.type === 'string' ? [eq(wikiPages.type, input.type as typeof wikiPages.$inferSelect.type)] : []),

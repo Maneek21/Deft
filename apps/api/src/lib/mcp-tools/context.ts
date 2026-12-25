@@ -50,6 +50,7 @@ import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-v
 import { visibleProjectSql } from '../project-visibility.js';
 import { calendarDayInZone, isValidTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
+import { wikiWeightSql } from '../wiki-low-confidence.js';
 import {
   employeeMcpWikiVisibilityCondition,
   employeeOwnMemoryCondition,
@@ -835,17 +836,17 @@ export async function platformContext(
         const noQueryOrderBy = effectiveSpaceId
           ? [
               desc(sql<number>`CASE WHEN ${wikiPageMatchesSpaceExpr(ctx.org_id, effectiveSpaceId)} THEN 1 ELSE 0 END`),
-              desc(wikiPages.confidence),
+              desc(wikiWeightSql),
               desc(wikiPages.updated_at),
             ]
-          : [desc(wikiPages.confidence), desc(wikiPages.updated_at)];
+          : [desc(wikiWeightSql), desc(wikiPages.updated_at)];
         const rows = await db
           .select({
             slug: wikiPages.slug,
             title: wikiPages.title,
             summary: wikiPages.summary,
             type: wikiPages.type,
-            confidence: wikiPages.confidence,
+            confidence: wikiWeightSql,
             scope: wikiPages.scope,
             space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id, roomAudience),
             origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id, roomAudience),

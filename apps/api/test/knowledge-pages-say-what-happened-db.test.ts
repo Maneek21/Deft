@@ -144,3 +144,23 @@ test('two requests with one key at the same time make one page; a key belongs to
   assert.equal((await call(ana, 'POST', '/api/wiki', body, key)).status, 404);
   assert.equal(await count('wiki_pages', "org_id=$1 AND title='Parking' AND is_deleted=false", [orgId]), 1);
 });
+
+test('a decision taken back keeps its confidence, and does not come before what holds now', { skip }, async () => {
+  const old = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Monday', 'The release train leaves on Monday.'), type: 'decision', confidence: 1 });
+  const current = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Thursday', 'The release train leaves on Thursday.'), type: 'decision', confidence: 0.6 });
+  assert.equal((await call(ana, 'PATCH', `/api/decisions/${old.body.id}`, { is_reversed: true })).body.confidence, 1);
+
+  const listed = (await call(ana, 'GET', '/api/wiki?type=decision&limit=100')).body.pages.map((page: any) => page.id);
+  assert.ok(listed.indexOf(current.body.id) < listed.indexOf(old.body.id), 'the list has what holds now first');
+  const found = (await retrieveContext({ query: 'release train leaves', org_id: orgId, user_id: ana, types: ['decisions'], limit: 10, hybrid: false }))
+    .filter((hit) => [old.body.id, current.body.id].includes(hit.source_id));
+  assert.deepEqual(found.map((hit) => hit.source_id), [current.body.id, old.body.id], 'and so has what an answer is made from');
+  assert.ok((found[1]!.confidence ?? 1) < 0.5, 'an answer does not lean on it');
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  for (const [page, reversed] of [[old, true], [current, false]] as const) {
+    const read = await executeToolCall('wiki_read', { slug: page.body.slug }, orgId, ana);
+    assert.equal((read.result as any).is_reversed, reversed, 'an agent that opens it is told');
+  }
+
+  assert.equal((await call(ana, 'PATCH', `/api/decisions/${old.body.id}`, { is_reversed: false })).body.confidence, 1);
+});

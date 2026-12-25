@@ -2398,6 +2398,7 @@ async function executeToolCallFor(
           content: read.page.content,
           summary: read.page.summary,
           confidence: read.page.confidence,
+          ...(read.page.type === 'decision' ? { is_reversed: (read.page.tags ?? []).includes('reversed') } : {}),
           version: read.page.version,
           updated_at: read.page.updated_at,
           linked_pages: read.linked_pages,

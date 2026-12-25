@@ -10,7 +10,7 @@ import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { lowConfidencePageSql } from '../lib/wiki-low-confidence.js';
+import { lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
@@ -247,7 +247,7 @@ wikiRoutes.get('/', async (c) => {
       .orderBy(
         ...(useFullText && query
           ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiPages.confidence)]
-          : [desc(wikiPages.confidence), desc(wikiPages.updated_at)])
+          : [desc(wikiWeightSql), desc(wikiPages.updated_at)])
       )
       .limit(limit)
       .offset(offset);

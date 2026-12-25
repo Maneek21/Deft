@@ -2108,8 +2108,8 @@ export default function KnowledgePage() {
         <ConfirmDialog
           title={reversing.to ? 'Reverse decision' : 'Re-activate decision'}
           message={reversing.to
-            ? `Mark "${reversing.title}" as reversed? This will lower its confidence and tag it as reversed.`
-            : `Re-activate "${reversing.title}"? This will restore its confidence and remove the reversed tag.`}
+            ? `Mark "${reversing.title}" as reversed? It stays in Knowledge, with the tag “reversed”.`
+            : `Re-activate "${reversing.title}"? This removes the tag “reversed”.`}
           confirmLabel={reversing.to ? 'Reverse' : 'Re-activate'}
           danger={reversing.to}
           onConfirm={() => { const { entry, to } = reversing; setReversing(null); void reverseDecision(entry, to); }}
