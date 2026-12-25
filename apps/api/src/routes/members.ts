@@ -68,7 +68,7 @@ import { endMemberExportsInTx, kickMemberExports } from '../lib/member-exports.j
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { canSignIn, findAccountByEmail, isReservedAccountEmail } from '../lib/account-sign-in.js';
 import { syncNotificationToAttention } from '../lib/attention.js';
@@ -884,7 +884,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       total: sql<number>`count(*) filter (where ${tasks.is_deleted} = false)::int`,
     })
       .from(tasks)
-      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId)))
+      .where(and(eq(tasks.org_id, orgId), inArray(tasks.assignee_id, userIds), visibleTaskSql(viewerId, undefined, orgId)))
       .groupBy(tasks.assignee_id),
     db.select({
       user_id: projects.lead_id,
@@ -892,7 +892,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
     })
       .from(projects)
       // A guest counts only the projects connected to what they can see (lib/project-visibility.ts).
-      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleProjectSql(viewerId)))
+      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleListedProjectSql(viewerId, orgId)))
       .groupBy(projects.lead_id),
     db.select({
       user_id: wikiPages.user_id,

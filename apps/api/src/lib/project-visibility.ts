@@ -20,11 +20,12 @@
 // Every condition here is total (true or false, never NULL). Like
 // task-visibility.ts, this module reads no database itself, so the workspace
 // exporter can use it, and each check is a lookup by key (a scalar
-// subquery), never IN or EXISTS.
+// subquery), never IN or EXISTS; only `visibleListedProjectSql`, for lists,
+// reads the workspace's tasks, once.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
+import { namedTaskProjectIdsSql, taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 /** The project columns the rule reads, for a query that names `projects` by an alias. */
 export type ProjectVisibilityColumns = Readonly<{
@@ -98,6 +99,25 @@ export function visibleProjectSql(userId: string | SQLWrapper, project: ProjectV
 }
 
 /**
+ * `visibleProjectSql` for a list of projects, with the same answer for every
+ * project: for a query that itself says the project's org_id is `orgId`. The
+ * role is read once in the statement, and for a guest the projects of the
+ * tasks that name them are collected once, instead of reading each project's
+ * tasks. A lookup of one project uses `visibleProjectSql`, which reads that
+ * project's tasks only.
+ *
+ * The tasks that name them are all a guest needs here: the other tasks they
+ * may see (`memberProjectOrNamedTaskSql`) are in a project they lead or that
+ * is linked to a room of theirs, which `guestOwnProjectSql` covers.
+ * An owner, admin, member or agent never pays for the guest rule.
+ */
+export function visibleListedProjectSql(userId: string, orgId: string, project: ProjectVisibilityColumns = TABLE_COLUMNS): SQL {
+  return sql`(CASE WHEN ${fullWorkspaceViewSql(userId, sql`${orgId}`)} THEN true
+    ELSE (${guestOwnProjectSql(userId, project)}
+      OR COALESCE(${project.id} = ANY(ARRAY(${namedTaskProjectIdsSql(userId, orgId)})), false)) END)`;
+}
+
+/**
  * True when the task `taskId` of `orgId` exists and `userId`, as a guest of
  * that workspace, may not see its project (`projectHiddenFromGuestSql`): a
  * surface that names the task by id also names its project's key. False for
@@ -118,6 +138,13 @@ export function taskProjectHiddenFromGuestSql(userId: string | SQLWrapper, taskI
  */
 export function projectHiddenFromGuestSql(userId: string | SQLWrapper, projectId: SQLWrapper, orgId: SQLWrapper): SQL {
   return sql`COALESCE((SELECT ${visibleProjectSql(userId, projectAliasColumns('guest_hidden_project'))} IS NOT TRUE
+    FROM ${projects} guest_hidden_project
+    WHERE guest_hidden_project.id = ${projectId} AND guest_hidden_project.org_id = ${orgId}), false)`;
+}
+
+/** `projectHiddenFromGuestSql` for a list that names projects of the one workspace `orgId` (`visibleListedProjectSql`). */
+export function listedProjectHiddenFromGuestSql(userId: string, projectId: SQLWrapper, orgId: string): SQL {
+  return sql`COALESCE((SELECT NOT ${visibleListedProjectSql(userId, orgId, projectAliasColumns('guest_hidden_project'))}
     FROM ${projects} guest_hidden_project
     WHERE guest_hidden_project.id = ${projectId} AND guest_hidden_project.org_id = ${orgId}), false)`;
 }

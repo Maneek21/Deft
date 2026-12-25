@@ -135,7 +135,7 @@ function Defty({ defty }: { defty: WorkspaceUsage['defty'] }) {
           <h3 className="mt-5 text-[13px] font-medium text-[var(--on-surface)]">By model</h3>
           <NumbersTable caption="Defty’s answers and tokens for each model" first="Model" rows={models.map((each) => ({ ...each, name: each.model }))} />
           <p className={`mt-3 text-[12px] leading-5 ${muted}`}>
-            Days are in the workspace’s time zone, {defty.timezone.replaceAll('_', ' ')}. With Claude models, tokens in leave out what was read from or saved to the prompt cache.
+            Days are in the workspace’s time zone, {defty.timezone.replaceAll('_', ' ')}. With Claude models, tokens in leave out what was read from the prompt cache.
           </p>
         </>
       )}

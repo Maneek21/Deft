@@ -346,7 +346,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const replyCount = shownReplies.filter((reply) => !reply.is_deleted).length;
   // The green dot (170), read as the channel reads it: the thread's own messages, so a reply captured as Knowledge shows it too.
   const knowledgeMessageIds = useMemo(() => [shownParent, ...replies].filter((m) => !m.is_deleted).map((m) => m.id), [shownParent, replies]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
   // A message's "…" menu: Save to Knowledge, as in the channel.
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -362,6 +362,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   // Leaving a thread closes its picture, so coming back never reopens it.
   useEffect(() => { setLightbox(null); }, [messageId]);
   const [loading, setLoading] = useState(true);
+  const [catchUps, setCatchUps] = useState(0);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -411,7 +412,8 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError } = useRoomPendingApprovals(spaceId, { fallbackData: {} });
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const threadMessages = useMemo(() => [shownParent, ...replies], [shownParent, replies]);
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, threadMessages, loading ? 0 : 1 + catchUps);
   // A "Sent to…"/"Queued for…" note asked inside this thread settles as in the conversation: the agent's own later
   // reply, file or approval request in this thread (lib/settled-agent-note.ts). Every reply here is in this thread.
   const roomAgent = noteRoom?.spaceId === spaceId ? noteRoom : null;
@@ -564,6 +566,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
       if (activeMessageIdRef.current !== requestMessageId || !reads.isLatest(ticket)) return;
       const loaded: Message[] = data.replies || data.messages || [];
       setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, loaded), events));
+      setCatchUps((count) => count + 1);
       const readSpaceId = spaceIdRef.current;
       setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
       setLoadError(false);
@@ -594,7 +597,10 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
   }, []);
 
   // The server accepted a reply to this thread, also one sent before the thread was closed and opened again.
-  useEffect(() => outbox.listen(() => {}, (created) => applyLive({ type: 'new', message: created as Message })), [outbox, applyLive]);
+  useEffect(() => outbox.listen(() => {}, (created) => {
+    noteOwnMessage(created.id);
+    applyLive({ type: 'new', message: created as Message });
+  }), [outbox, applyLive, noteOwnMessage]);
 
   // Socket listeners
   useEffect(() => {
@@ -653,6 +659,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        setCatchUps((count) => count + 1);
         // The opening read already marks the thread. Later reads tell the
         // live reader how far the screen now goes.
         if (!reads.finishInitialLoad(ticket)) {

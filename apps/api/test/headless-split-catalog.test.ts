@@ -41,6 +41,8 @@ async function catalogRoutes(t: TestContext) {
         fixture = 'export const privateMcpEnabled = () => true;';
       } else if (context.parentURL?.endsWith('/mcp-tools/installed-apps.ts') && specifier === '../app-installed-tool-discovery.js') {
         fixture = "export const installedToolSchemas = async () => [{ name: 'installed_fixture' }];";
+      } else if (/\/(mcp-server-v1|catalog)\.ts$/.test(context.parentURL ?? '') && specifier.endsWith('/workspace-apps.js')) {
+        fixture = 'export const workspaceHasApps = async () => globalThis.catalogHasApps !== false;';
       }
       if (!fixture) return nextResolve(specifier, context);
       const real = new URL(specifier.replace(/\.js$/, '.ts'), context.parentURL).href;
@@ -48,7 +50,7 @@ async function catalogRoutes(t: TestContext) {
       return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
     },
   });
-  t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); });
+  t.after(() => { hooks.deregister(); Reflect.deleteProperty(globalThis, 'catalogPrincipal'); Reflect.deleteProperty(globalThis, 'catalogHasApps'); });
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
   return mcpServerV1Routes;
 }
@@ -155,6 +157,40 @@ test('workspace capabilities track discovery, larger profiles and missing permis
   }
 });
 
+test('without an App its tools are not listed, and the next list has them once there is one', async t => {
+  const routes = await catalogRoutes(t);
+  const { APP_TOOL_NAMES } = await import('../src/lib/agent-tools.js');
+  for (const [kind, role] of [['oauth', 'member'], ['oauth', 'admin'], ['agent', 'member'], ['oauth', 'guest']] as const) {
+    Object.assign(globalThis, { catalogPrincipal: { org_id: 'org', user_id: 'user', token_id: 'fixture', kind, role, scopes: [...REMOTE_MCP_SCOPES],
+      gateway_employees: [{ employee_id: 'employee', disabled_tools: [] }] } });
+    const rpc = async (method: string, params = {}) => (await (await routes.request('/', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })).json() as any);
+    const list = async (hasApps: boolean) => {
+      Object.assign(globalThis, { catalogHasApps: hasApps });
+      const { tools } = (await rpc('tools/list')).result;
+      const report = kind === 'agent' ? null : JSON.parse((await rpc('tools/call', { name: 'workspace_capabilities', arguments: {} })).result.content[0].text);
+      return { tools, names: tools.map((tool: { name: string }) => tool.name) as string[], report };
+    };
+    const without = await list(false), withApp = await list(true);
+    if (role === 'guest') {
+      assert.deepEqual(without, withApp, 'a guest is not told whether there is an App');
+      continue;
+    }
+    const label = `${kind} ${role}`;
+    assert.deepEqual(without.names, withApp.names.filter((name) => !APP_TOOL_NAMES.has(name)), label);
+    assert.ok(withApp.names.includes('module_list') && withApp.names.includes('capability_list'), label);
+    assert.ok(without.names.includes('app_run_get'), label);
+    t.diagnostic(`${label}: ${without.names.length} of ${withApp.names.length} tools, ${Math.round(JSON.stringify(without.tools).length / 4)} of ${Math.round(JSON.stringify(withApp.tools).length / 4)} tokens`);
+    if (!without.report) continue;
+    assert.deepEqual(without.report.available_tools, without.names, label);
+    assert.match(without.report.app_tools, /No App is installed/);
+    assert.equal('app_tools' in withApp.report, false);
+    for (const name of APP_TOOL_NAMES) assert.equal(name in without.report.requires_permission, false, name);
+  }
+});
+
 test('personal and employee catalogs retain their wire order and report only listed capabilities', async t => {
   const mcpServerV1Routes = await catalogRoutes(t);
   const human = await import('../src/lib/mcp-tools/human.js');
@@ -230,13 +266,13 @@ test('personal and employee catalogs retain their wire order and report only lis
     [...HUMAN_READ_TOOLS], [...HUMAN_WRITE_TOOLS], responses, human.buildHumanToolSchemas([]), employee]));
   // Count, list bytes/hash, initialize capabilities bytes/hash, then workspace result bytes/hash when listed.
   assert.deepEqual(snapshot, {
-    member: [98, 82613, 'f465db49d629293c77bd36edbe3c40c92b6790dfd841fd5518a46f15e17b3124', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3859, '4c597a97d57528590889393a03f475fa6c68199373025b1db7551d0604ad342b'],
-    admin: [99, 83217, 'ff9b5a77e3d660783e522e47fe42876a0d1449e857b3559cf606c86766e69406', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3890, '30d780fa9a89615ec5543b2a112e451393637e183615be135564df891468ca20'],
-    guest: [49, 27880, '6ecb41f43e0cf34ef48ca14e5e0bc892e81ed2e70285a398258902a78f9fa668', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3802, 'f732b1502bcd95429233ffc80d9d760e595f4032526b42d9293aed8a574930a0'],
-    tasks: [16, 13006, '65f70eb1fcbceaffd58fbda5887c2114380c4f4b4b9c5e970ca388b8a94d2c4a', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
+    member: [98, 82707, '8536b702b2d3c3525d22e01a7ad5c8020424ad0da8fa6e5d59ebc18131015622', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3859, '4c597a97d57528590889393a03f475fa6c68199373025b1db7551d0604ad342b'],
+    admin: [99, 83311, '73025204105d5285898f5eaf02966538fb89650afb556f12387587f6cf371ffb', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3890, '30d780fa9a89615ec5543b2a112e451393637e183615be135564df891468ca20'],
+    guest: [49, 27974, '22ba44d89cd54792b9f529a43ed2c553765a46d26a55ad459223dc2713bd80b1', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3802, 'f732b1502bcd95429233ffc80d9d760e595f4032526b42d9293aed8a574930a0'],
+    tasks: [16, 13100, '10cc5b690965d7b8e411bebd24b0346b726193c37bed64cdb99936fe7d10003b', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
     employee: [82, 80223, '22d0abfed7567bb688dbc458fe7c4e4c9bd5a9a289ca424fd708da2b91c2827a', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019'],
-    apps: [107, 91173, 'c9af83e486a792e59f9a7580e9e6707e11477aedd654e3c99bd3ab7eb0f524fc', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3514, '725a7dd9f7d4245400bd03f0f427cafa6b290ece41a38dfd3c987e550ee0bb52'],
+    apps: [107, 91267, 'dc31cd5939e1e25a0f9f8c3bc22d4b7981cd62c210b43b50b6e737d9d6e81880', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 3514, '725a7dd9f7d4245400bd03f0f427cafa6b290ece41a38dfd3c987e550ee0bb52'],
     private: [34, 17958, '251ceff099c0cc21e58822dcd3995bf4a4968071f62a877c311ee62900d95ceb', 12, 'ba8e230d1afc3aa130cb8466ad81050412fa42bbe94eee7a4d564a13bb37a019', 6364, '48c6bae9ad35bfc3bc58ea20b82766cf086914131a71c34642540764e1acbc0a'],
-    legacy: [147042, '9217ca9e696d1aec1ccc72fc0aa82d703734970135468f639a39e9a57bf290aa'],
+    legacy: [147136, '17e4611e5e796cf64b7f4849b20ccd3dd04b03b3697a7bf88e774bb989d0ce49'],
   });
 });

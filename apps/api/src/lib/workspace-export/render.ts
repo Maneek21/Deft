@@ -3,7 +3,9 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { jsonToMarkdown } from '@deft/doc-schema';
-import { evaluateSheet, SHEET_LIMITS, sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { mayBeCutOff } from '../sheet-jobs.js';
+import { runSheetJob } from '../sheet-worker-runner.js';
 import { archiveFileName, visibleFilesSql } from './attachments.js';
 import { BODY_FETCH_LIMIT, col } from './datasets.js';
 import { exportableMessage } from './datasets-content.js';
@@ -178,9 +180,15 @@ export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: A
   for await (const row of snapshot.rows<DocumentSpreadsheetRow>(documentSpreadsheetCsvQuery(ctx), { fetchLimit: BODY_FETCH_LIMIT })) {
     let csv: string;
     try {
-      const computed = row.computed_json && row.computed_json.formatVersion === 1
-        ? row.computed_json
-        : evaluateSheet(row.snapshot_json, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      const stored = row.computed_json?.formatVersion === 1 ? row.computed_json : null;
+      // Values that may come from a cut-off calculation are worked out again, to the end.
+      const computed = stored && !mayBeCutOff(stored) ? stored : (await runSheetJob<'values'>(
+        Object.keys(row.snapshot_json.cells).length * 50, () => ({ kind: 'values', source: { snapshotJson: JSON.stringify(row.snapshot_json) } }),
+      )).result.computed;
+      if (computed.incomplete) {
+        await writer.omit({ kind: 'document', id: row.id, reason: 'Its formulas could not all be calculated, so it has no CSV file; it is in data/document_spreadsheets.jsonl.' });
+        continue;
+      }
       csv = sheetToCsv(row.snapshot_json, computed);
     } catch {
       await writer.omit({ kind: 'document', id: row.id, reason: 'Its spreadsheet content could not be rendered as CSV; it is in data/document_spreadsheets.jsonl.' });

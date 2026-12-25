@@ -23,6 +23,7 @@ import {
   visibleWikiCitationCountSql,
 } from '../lib/wiki-provenance.js';
 import { lockWikiPageForLinkWrite } from '../lib/wiki-page-link-lock.js';
+import { escapeSearchLike } from '../lib/search-like.js';
 import { retrieveContext } from '../lib/retrieve-context.js';
 import { llm } from '../lib/llm.js';
 import { getOrgAIConfig, hasUsableReasonProvider } from '../lib/org-ai-config.js';
@@ -67,6 +68,8 @@ export const wikiRoutes = new Hono();
 
 /** A whole page for an answer, without the text before the last save: that one is in the history, for those who may read it. */
 const { previous_content: _previousContent, ...pageColumns } = getTableColumns(wikiPages);
+/** The same for the export file, without the embedding: search makes it from the text, and nothing reads it from the file. */
+const { embedding: _embedding, ...exportColumns } = pageColumns;
 
 // Helper: generate slug from title
 function slugify(title: string): string {
@@ -195,8 +198,9 @@ wikiRoutes.get('/', async (c) => {
     const ftsCondition = query
       ? sql`search_vector @@ websearch_to_tsquery('english', ${query})`
       : null;
-    const fallbackPattern = query ? `%${query}%` : null;
-    const fallbackSlugPattern = query ? `%${query.toLowerCase().replace(/\s+/g, '-')}%` : null;
+    // The typed text matches itself: `%`, `_` and `\` are not wildcards here.
+    const fallbackPattern = query ? `%${escapeSearchLike(query)}%` : null;
+    const fallbackSlugPattern = query ? `%${escapeSearchLike(query.toLowerCase().replace(/\s+/g, '-'))}%` : null;
     const fallbackCondition = query && fallbackPattern && fallbackSlugPattern
       ? or(
           ilike(wikiPages.title, fallbackPattern),
@@ -208,7 +212,7 @@ wikiRoutes.get('/', async (c) => {
 
     const viewer = await peopleViewer(user.org_id, user.id);
 
-    const fetchPageBatch = async (conditions: any[], useFullText: boolean) => db.select({
+    const fetchPageBatch = async (conditions: any[], useFullText: boolean, countMatches = false) => db.select({
       id: wikiPages.id,
       type: wikiPages.type,
       scope: wikiPages.scope,
@@ -232,6 +236,8 @@ wikiRoutes.get('/', async (c) => {
       created_via: wikiPages.created_via,
       created_at: wikiPages.created_at,
       updated_at: wikiPages.updated_at,
+      // The fallback reads the text of every page, so its count comes with the rows instead of from a second read.
+      ...(countMatches ? { match_count: sql<number>`(count(*) OVER ())::int` } : {}),
       ...(useFullText && query ? { rank: sql<number>`ts_rank(search_vector, websearch_to_tsquery('english', ${query}))` } : {}),
     })
       .from(wikiPages)
@@ -247,10 +253,14 @@ wikiRoutes.get('/', async (c) => {
     let conditions = ftsCondition ? [...baseConditions, ftsCondition] : baseConditions;
     let pages = await fetchPageBatch(conditions, !!ftsCondition);
     let searchMode = ftsCondition ? 'full_text' : 'list';
+    let matchCount: number | undefined;
 
     if (query && pages.length === 0 && fallbackCondition) {
       conditions = [...baseConditions, fallbackCondition];
-      pages = await fetchPageBatch(conditions, false);
+      const counted = await fetchPageBatch(conditions, false, true);
+      // Without a row there is no count: nothing matches, or the page asked for is empty and the matches are counted below.
+      if (counted.length > 0 || (offset === 0 && limit > 0)) matchCount = counted[0]?.match_count ?? 0;
+      pages = counted.map(({ match_count: _matchCount, ...row }) => row);
       searchMode = 'fallback';
     }
 
@@ -302,13 +312,16 @@ wikiRoutes.get('/', async (c) => {
       }
     }
 
-    const [countResult] = await db.select({ count: sql<number>`count(*)` })
-      .from(wikiPages)
-      .where(and(...conditions));
+    if (matchCount === undefined) {
+      const [countResult] = await db.select({ count: sql<number>`count(*)` })
+        .from(wikiPages)
+        .where(and(...conditions));
+      matchCount = Number(countResult?.count || 0);
+    }
 
     return c.json({
       pages: pages.map(p => ({ ...p, link_count: linkCounts[p.id] || 0 })),
-      total: Number(countResult?.count || 0),
+      total: matchCount,
       page,
       limit,
       search_mode: searchMode,
@@ -730,7 +743,7 @@ wikiRoutes.get('/export', async (c) => {
     const viewer = await peopleViewer(user.org_id, user.id);
 
     const pages = await db.select({
-      ...pageColumns,
+      ...exportColumns,
       space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
       origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(

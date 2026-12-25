@@ -15,8 +15,9 @@ import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js'
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { noticeSenderName, peopleViewer } from '../lib/people-visibility.js';
 import { GUEST_PROJECT_CREATE_REFUSAL, insertProject, projectNamingSchema, PROJECT_PREFIX_TAKEN } from '../lib/project-create.js';
+import { newestProjectUpdates } from '../lib/project-updates.js';
 import { projectOrder } from '../lib/project-order.js';
-import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
+import { canAddTasksToProjectSql, projectAliasColumns, projectHiddenFromGuestSql, visibleListedProjectSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { personalAccountRefusal } from '../lib/agent-management.js';
@@ -48,6 +49,7 @@ export const projectRoutes = new Hono();
 // Query flags:
 //   ?include_archived=true  — include is_archived=true rows (default: exclude)
 //   ?space_id=…             — add linked_to_space: the project is linked to that chat, which the reader is in
+// Each project has newest_update (or null) and can_post_update, by the rules of lib/project-updates.ts.
 // Soft-deleted rows (is_deleted=true) are always excluded from this endpoint.
 // See GET /api/projects/recently-deleted for the 7-day recovery window.
 projectRoutes.get('/', async (c) => {
@@ -57,12 +59,14 @@ projectRoutes.get('/', async (c) => {
     const spaceId = c.req.query('space_id');
     // A guest is not shown a project's task counter (it counts every task ever
     // made there, including those hidden from them: lib/task-visibility.ts).
-    const guest = (await peopleViewer(user.org_id, user.id)).guest;
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const guest = viewer.guest;
+    const updates = newestProjectUpdates(viewer);
 
     const conditions = [
       eq(projects.org_id, user.org_id),
       // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
-      visibleProjectSql(user.id),
+      visibleListedProjectSql(user.id, user.org_id),
       eq(projects.is_deleted, false),
     ];
     if (!includeArchived) {
@@ -79,21 +83,9 @@ projectRoutes.get('/', async (c) => {
       lead_id: projects.lead_id,
       can_add_tasks: canAddTasksToProjectSql(user.id, projectAliasColumns('projects')),
       task_counter: guest ? sql<number | null>`NULL::int` : projects.task_counter,
-      total_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and ${visibleTaskSql(user.id)}
-      )`.as('total_tasks'),
-      done_tasks: sql<number>`(
-        select count(*)::int from "tasks"
-        where "tasks"."project_id" = "projects"."id"
-          and "tasks"."is_deleted" = false
-          and "tasks"."status" = 'done'
-          and ${visibleTaskSql(user.id)}
-      )`.as('done_tasks'),
       is_archived: projects.is_archived,
       created_at: projects.created_at,
+      newest: updates.columns,
       ...(spaceId ? { linked_to_space: sql<boolean>`EXISTS (
         SELECT 1 FROM project_spaces link
         JOIN space_members reader ON reader.space_id = link.space_id AND reader.user_id = ${user.id}
@@ -101,10 +93,35 @@ projectRoutes.get('/', async (c) => {
       )` } : {}),
     })
       .from(projects)
+      .leftJoinLateral(updates.newest, updates.on)
+      .leftJoin(users, updates.writer)
       .where(and(...conditions))
       .orderBy(...projectOrder);
 
-    return c.json(result);
+    // The tasks this person may see, counted for all listed projects in one statement.
+    const counts = result.length > 0
+      ? await db.select({
+          project_id: tasks.project_id,
+          total: sql<number>`count(*)::int`,
+          done: sql<number>`(count(*) filter (where ${tasks.status} = 'done'))::int`,
+        })
+          .from(tasks)
+          .where(and(
+            eq(tasks.org_id, user.org_id),
+            sql`${tasks.project_id} = any(${sql.param(result.map((project) => project.id))}::text[])`,
+            eq(tasks.is_deleted, false),
+            visibleTaskSql(user.id, undefined, user.org_id),
+          ))
+          .groupBy(tasks.project_id)
+      : [];
+    const countsOf = new Map(counts.map((row) => [row.project_id, row]));
+
+    return c.json(result.map(({ newest, ...project }) => ({
+      ...project,
+      ...updates.of(newest, project),
+      total_tasks: countsOf.get(project.id)?.total ?? 0,
+      done_tasks: countsOf.get(project.id)?.done ?? 0,
+    })));
   } catch (err) {
     console.error('Failed to fetch projects:');
     return c.json({ error: 'Failed to fetch projects', code: 'INTERNAL_ERROR' }, 500);

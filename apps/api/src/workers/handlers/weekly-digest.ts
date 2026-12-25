@@ -11,6 +11,7 @@ import {
 import { eq, and } from 'drizzle-orm';
 import { generateWeeklyDigest } from '../../services/weekly-digest.js';
 import { emitToUser } from '../../socket.js';
+import { syncNotificationToAttention } from '../../lib/attention.js';
 import type { JobData } from '../types.js';
 
 export async function handleWeeklyDigest(job: JobData): Promise<void> {
@@ -77,6 +78,7 @@ export async function handleWeeklyDigest(job: JobData): Promise<void> {
 
           // Emit via socket
           if (notification) {
+            await syncNotificationToAttention(notification, { deliver: false }).catch(() => console.warn('[weekly-digest] notice attention copy failed'));
             emitToUser(notification.org_id, manager.userId, 'notification:new', notification);
           }
 

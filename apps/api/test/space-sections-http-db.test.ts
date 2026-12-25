@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import test, { after, before, beforeEach } from 'node:test';
 import pg from 'pg';
 import { oauthGrants } from '@deft/db/schema';
@@ -20,6 +21,7 @@ import { authMiddleware } from '../src/middleware/auth.js';
 import { mcpAccessRoutes } from '../src/routes/mcp-access.js';
 import { spaceSectionRoutes } from '../src/routes/space-sections.js';
 import { spaceRoutes } from '../src/routes/spaces.js';
+import { setupSocket } from '../src/socket.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -299,4 +301,33 @@ test('the database keeps a section and its channels with one person in their wor
   await assert.rejects(add(member, fx.spaces.other), /space_section_channels_member_fk/);
   await assert.rejects(add(member, fx.spaces.team, fx.otherOrgId), /_fk/);
   await assert.rejects(fx.client.query("INSERT INTO space_sections (id, org_id, user_id, name, position) VALUES ($1, $2, $3, 'X', 1)", [randomUUID(), fx.orgId, outsider]), /is not in workspace/);
+});
+
+test('each change tells the open pages of the same person, and names only the workspace', opts, async () => {
+  const io = setupSocket(createServer());
+  const told: unknown[] = [];
+  const to = io.to.bind(io);
+  (io as unknown as { to: unknown }).to = (room: string) => ({ emit: (event: string, payload: unknown) => { told.push([room, event, payload]); return to(room).emit(event, payload); } });
+  try {
+    const { owner } = fx.people as Record<string, string>;
+    const room = await channel([owner!]);
+    const one = [[`org-user:${fx.orgId}:${owner}`, 'space_sections:changed', { org_id: fx.orgId }]];
+    const tells = async (what: string, change: () => Promise<{ status: number }>, wanted: unknown[] = one) => {
+      told.length = 0;
+      const { status } = await change();
+      assert.equal(status < 300, wanted.length > 0, `${what}: ${status}`);
+      assert.deepEqual(told, wanted, what);
+    };
+    const first = await make(owner!, 'First'), second = await make(owner!, 'Second');
+    let made = '';
+    await tells('made', async () => { const res = await call(owner!, 'POST', '/space-sections', { name: 'Third' }); made = res.body.section.id; return res; });
+    await tells('ordered', () => call(owner!, 'PUT', '/space-sections/order', { ids: [made, second.id, first.id] }));
+    await tells('placed', () => put(owner!, room, first.id));
+    await tells('renamed', () => call(owner!, 'PATCH', `/space-sections/${first.id}`, { name: 'Work' }));
+    await tells('deleted', () => call(owner!, 'DELETE', `/space-sections/${made}`));
+    await tells('refused', () => call(owner!, 'PATCH', `/space-sections/${randomUUID()}`, { name: 'Work' }), []);
+    told.length = 0;
+    assert.equal((await call(owner!, 'GET', '/space-sections')).body.live, true);
+    assert.deepEqual(told, []);
+  } finally { io.close(); }
 });

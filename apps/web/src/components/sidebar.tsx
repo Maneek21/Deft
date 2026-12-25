@@ -26,6 +26,7 @@ import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
 import { onProjectChange } from '@/lib/project-changes';
+import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -113,18 +114,6 @@ type Space = {
   is_default: boolean;
   is_muted?: boolean;
   member_ids?: string[];
-};
-
-type Project = {
-  id: string;
-  name: string;
-  prefix: string;
-  color: string | null;
-  description: string | null;
-  lead_id: string | null;
-  task_counter: number;
-  total_tasks: number;
-  done_tasks: number;
 };
 
 type CoreNavigationItem = {
@@ -496,25 +485,17 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [projects, setProjects] = useState<Project[]>([]);
+  const projects = useProjectList(sessionCacheScope).projects ?? [];
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settingsProject, setSettingsProject] = useState<Project | null>(null);
 
   const currentView = searchParams.get('view');
   const currentProjectId = searchParams.get('project');
 
-  useEffect(() => {
-    if (!user) return;
-    async function load() {
-      const res = await api.get('/api/projects');
-      if (res.ok) setProjects(await res.json());
-    }
-    load();
-    return onProjectChange(({ id, action }) => {
-      if (action !== 'updated') setProjects((now) => now.filter((project) => project.id !== id));
-      load().catch(() => {});
-    });
-  }, [user]);
+  useEffect(() => onProjectChange(({ id, action }) => {
+    if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
+    readProjectList(sessionCacheScope).catch(() => {});
+  }), [sessionCacheScope]);
 
   const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;
@@ -582,7 +563,8 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
         <CreateProjectModal
           onClose={() => setCreateProjectOpen(false)}
           onCreated={(p) => {
-            setProjects((prev) => [...prev, p]);
+            changeProjectList(sessionCacheScope, (now) => [...now, p]);
+            readProjectListAgain(sessionCacheScope).catch(() => {});
             setCreateProjectOpen(false);
             router.push(taskProjectHref(searchParams, p.id));
           }}

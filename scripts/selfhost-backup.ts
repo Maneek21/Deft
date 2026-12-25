@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
@@ -47,6 +47,21 @@ function filesBelow(directory: string): string[] {
   });
 }
 
+async function sha256OfFile(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(path), hash);
+  return hash.digest('hex');
+}
+
+/** One `sha256sum` line for every file of the backup, ordered by path. */
+export async function checksumLines(artifact: string): Promise<string> {
+  const lines: string[] = [];
+  for (const path of filesBelow(artifact).filter((file) => basename(file) !== 'SHA256SUMS').sort()) {
+    lines.push(`${await sha256OfFile(path)}  ${relative(artifact, path).replaceAll('\\', '/')}\n`);
+  }
+  return lines.join('');
+}
+
 async function streamToFile(command: string, args: string[], path: string, gzip: boolean) {
   const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'inherit'] });
   const processDone = new Promise<void>((resolveProcess, reject) => {
@@ -73,9 +88,11 @@ export async function main(argv = process.argv.slice(2)) {
     run('docker', [...compose, 'stop', 'deft']);
     restart = true;
   }
+  let captured = false;
+  let startError: unknown = null;
   try {
     await streamToFile('docker', [...compose, 'exec', '-T', 'postgres', 'pg_dump', '-U', 'postgres', '--clean', '--if-exists', '--no-owner', '--no-privileges', 'deft'], resolve(artifact, 'database.sql.gz'), true);
-    await streamToFile('docker', [...compose, 'run', '--rm', '--no-deps', '--entrypoint', 'tar', 'deft', '-C', '/app/uploads', '-czf', '-', '.'], resolve(artifact, 'uploads.tar.gz'), false);
+    await streamToFile('docker', [...compose, 'run', '--rm', '--no-deps', '--entrypoint', 'tar', 'deft', '-C', '/app/uploads', '-cf', '-', '.'], resolve(artifact, 'uploads.tar'), false);
 
     const containerId = run('docker', [...compose, 'ps', '-aq', 'deft'], true);
     if (containerId) {
@@ -99,19 +116,25 @@ export async function main(argv = process.argv.slice(2)) {
       writeFileSync(resolve(artifact, 'running-image-repo-digests.json'), `${run('docker', ['image', 'inspect', imageId, '--format', '{{json .RepoDigests}}'], true)}\n`);
     }
     for (const file of ['.env', 'docker-compose.yml', 'compose.prod.yml', 'compose.release.yml', 'release-manifest.json', 'SHA256SUMS']) {
-      if (existsSync(file)) copyFileSync(file, resolve(artifact, basename(file)));
+      if (existsSync(file)) copyFileSync(file, resolve(artifact, file === 'SHA256SUMS' ? 'release-SHA256SUMS' : file));
     }
-    writeFileSync(resolve(artifact, 'README.txt'), 'Restore database.sql.gz with psql -v ON_ERROR_STOP=1 into a clean database. Extract uploads.tar.gz, then overlay legacy-container-uploads into the uploads volume. Upgrade backups also overlay captured legacy files into the corrected volume before migration. Use the recorded running image digest and preserved .env/keyrings.\n');
-    const sums = filesBelow(artifact)
-      .filter((path) => basename(path) !== 'SHA256SUMS')
-      .sort()
-      .map((path) => `${createHash('sha256').update(readFileSync(path)).digest('hex')}  ${relative(artifact, path).replaceAll('\\', '/')}`)
-      .join('\n');
-    writeFileSync(resolve(artifact, 'SHA256SUMS'), `${sums}\n`);
+    writeFileSync(resolve(artifact, 'README.txt'), 'Restore database.sql.gz with psql -v ON_ERROR_STOP=1 into a clean database. Extract uploads.tar, then overlay legacy-container-uploads into the uploads volume. Upgrade backups also overlay captured legacy files into the corrected volume before migration. Use the recorded running image digest and preserved .env/keyrings.\n');
+    captured = true;
   } finally {
-    if (restart) run('docker', [...compose, 'start', 'deft']);
+    if (restart) {
+      try {
+        run('docker', [...compose, 'start', 'deft']);
+      } catch (error) {
+        // The capture's own error, if there is one, is the one to report.
+        startError = error;
+        if (!captured) console.error('[FAIL] Deft did not start again:', error instanceof Error ? error.message : error);
+      }
+    }
   }
+  // Everything is captured: the app is back while the files are read again.
+  writeFileSync(resolve(artifact, 'SHA256SUMS'), await checksumLines(artifact));
   console.log(`[OK] Complete recovery artifact written: ${artifact}`);
+  if (startError) throw startError;
 }
 
 if (process.argv[1]?.endsWith('selfhost-backup.ts')) {

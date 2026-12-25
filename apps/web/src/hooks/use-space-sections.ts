@@ -1,16 +1,22 @@
 'use client';
 
-import { useCallback } from 'react';
-import useSWR from 'swr';
+import { useCallback, useEffect } from 'react';
+import type { Socket } from 'socket.io-client';
+import useSWR, { mutate as swrMutate } from 'swr';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
-import { SPACE_SECTIONS_PATH as PATH, type SpaceSection } from '@/lib/space-sections';
+import { getSocket } from '@/lib/socket';
+import { isSpaceSectionsKey, SPACE_SECTIONS_PATH as PATH, type SpaceSection } from '@/lib/space-sections';
+
+/** The server tells this page of changes made elsewhere. One older than this page does not say so. */
+let live = false;
 
 async function readSections(): Promise<SpaceSection[]> {
   const res = await api.get(PATH);
   if (!res.ok) throw new Error(`Unable to load the sections (${res.status})`);
-  const body = await res.json() as { sections?: unknown } | null;
+  const body = await res.json() as { sections?: unknown; live?: unknown } | null;
+  live = body?.live === true;
   return Array.isArray(body?.sections) ? body.sections as SpaceSection[] : [];
 }
 
@@ -25,16 +31,47 @@ async function accepted(sent: Promise<Response>): Promise<Response> {
 
 // One change after the other, so the last one made here is the last one the server gets.
 let queue: Promise<unknown> = Promise.resolve();
+/** Changes made here that are on their way. The list is read after each. */
+let sending = 0;
 function inTurn<T>(send: () => Promise<T>): Promise<T> {
-  const turn = queue.then(send);
+  sending += 1;
+  const turn = queue.then(send).finally(() => { sending -= 1; });
   queue = turn.catch(() => undefined);
   return turn;
 }
 
-/** The person's own sections. They are read again when the window comes back, so another device's change shows. */
+/** Reads the sections again when the server tells of a change made elsewhere, and after a lost connection. Returns the way to stop. */
+export function followSpaceSections(socket: Pick<Socket, 'on' | 'off'>): () => void {
+  const again = () => { swrMutate(isSpaceSectionsKey).catch(() => undefined); };
+  let lost = false;
+  const onChanged = () => { if (sending === 0) again(); };
+  const onLost = () => { lost = true; };
+  // Sent once this connection is told of changes. The first one after loading has missed nothing.
+  const onBack = () => { if (lost) again(); lost = false; };
+  socket.on('space_sections:changed', onChanged);
+  socket.on('disconnect', onLost);
+  socket.on('presence:init', onBack);
+  return () => {
+    socket.off('space_sections:changed', onChanged);
+    socket.off('disconnect', onLost);
+    socket.off('presence:init', onBack);
+  };
+}
+
+/** The person's own sections. The app's frame reads them again when they change elsewhere (followSpaceSections). */
 export function useSpaceSections() {
   const { sessionCacheScope } = useAuth();
-  const { data, error, mutate } = useSWR<SpaceSection[]>(sessionSWRKey(sessionCacheScope, PATH), readSections);
+  const { data, error, mutate } = useSWR<SpaceSection[]>(sessionSWRKey(sessionCacheScope, PATH), readSections, { revalidateOnFocus: !live });
+
+  // Nothing is told without a connection.
+  useEffect(() => {
+    const onLook = () => {
+      const token = localStorage.getItem('deft-access-token');
+      if (live && token && !getSocket(token).connected) mutate().catch(() => undefined);
+    };
+    window.addEventListener('focus', onLook);
+    return () => window.removeEventListener('focus', onLook);
+  }, [mutate]);
 
   /** Shows `next` at once and sends the change; a refusal shows the server's list instead, and throws. */
   const change = useCallback(async (next: (sections: SpaceSection[]) => SpaceSection[], send: () => Promise<Response>) => {

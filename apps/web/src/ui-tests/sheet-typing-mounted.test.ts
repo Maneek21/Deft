@@ -763,6 +763,7 @@ test('an unchanged edit ends without a message when the column becomes a pick-li
   for (const start of [() => keyboard.press('F2'), () => page.getByLabel('Formula bar').click()]) {
     await cell('B2').click();
     await start();
+    await page.getByRole('button', { name: 'Commit edit' }).waitFor({ timeout: 2000 });
     await setColumn(page, 1, PICK_LIST);
     await editIsOver(sheet);
     assert.equal(await page.getByRole('alert').count(), 0);

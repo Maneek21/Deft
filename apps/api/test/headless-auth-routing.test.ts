@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
+import { keyHashing } from '../src/lib/password-hashing.js';
 import { resolveMcpPrincipal, mcpTokenVerificationCacheForTests as cache } from '../src/lib/mcp-token.js';
 import { mcpResourceUrl } from '../src/lib/public-url.js';
 
@@ -84,7 +85,7 @@ for (const change of ['rotation', 'deactivation', 'removal', 'permissions'] as c
     const comparing = new Promise<void>(resolve => { entered = resolve; });
     const resume = new Promise<void>(resolve => { release = resolve; });
     const compare = bcrypt.compare;
-    t.mock.method(bcrypt, 'compare', async (value: string, stored: string) => {
+    t.mock.method(keyHashing, 'compare', async (value: string, stored: string) => {
       entered();
       await resume;
       return compare(value, stored);

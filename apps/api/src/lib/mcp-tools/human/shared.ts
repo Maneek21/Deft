@@ -2,7 +2,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db.js';
 import { events, messages, projects, spaceMembers, spaces, tasks } from '@deft/db/schema';
 import { visibleTaskCondition } from '../../task-visibility.js';
-import { canAddTasksToProjectSql, visibleProjectSql } from '../../project-visibility.js';
+import { canAddTasksToProjectSql, visibleListedProjectSql, visibleProjectSql } from '../../project-visibility.js';
 import { isDeletedProject, PROJECT_DELETED } from '../../deleted-project.js';
 import { errorResult, type ToolResult } from '../types.js';
 import { liveHumanCalendarEventCondition } from '../../calendar-event-visibility.js';
@@ -331,7 +331,7 @@ export async function resolveProjectForHumanTask(
       WHERE org_id = ${ctx.org_id}
         AND is_archived = false
         AND is_deleted = false
-        AND ${visibleProjectSql(ctx.user_id)}
+        AND ${visibleListedProjectSql(ctx.user_id, ctx.org_id)}
       ORDER BY updated_at DESC
       LIMIT 200
     `);

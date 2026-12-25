@@ -12,7 +12,7 @@
  */
 import type { prepareEmployeeApiKey } from './agent-token-material.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import bcrypt from 'bcryptjs';
+import { keyHashing } from './password-hashing.js';
 import { eq, and, isNotNull, isNull, not, notExists, sql } from 'drizzle-orm';
 import { db } from './db.js';
 import { lastUseUpdate } from './headless-auth-last-use.js';
@@ -38,7 +38,7 @@ const compareCounts = { prefix: 0, gateway: 0 };
 /** Every bearer compare in this module goes through here so tests can count them per loop. */
 async function compareBearer(bearer: string, storedHash: string, loop: 'prefix' | 'gateway'): Promise<boolean> {
   compareCounts[loop] += 1;
-  return bcrypt.compare(bearer, storedHash);
+  return keyHashing.compare(bearer, storedHash);
 }
 
 /**
@@ -225,7 +225,7 @@ export async function issueScopedEmployeeMcpToken(params: {
   const raw = params.prepared?.raw ?? params.rawToken ?? randomBytes(32).toString('base64url');
   if (raw.length < 16) throw new Error('issueScopedEmployeeMcpToken: token is too short');
   const prefix = raw.slice(0, 18);
-  const tokenHash = params.prepared?.hash ?? await bcrypt.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
+  const tokenHash = params.prepared?.hash ?? await keyHashing.hash(raw, params.bcryptRounds ?? BCRYPT_ROUNDS);
   const now = new Date();
 
   return (params.executor ?? db).transaction(async (tx) => {
@@ -313,7 +313,7 @@ export async function issuePersonalMcpToken(params: {
   const secret = randomBytes(32).toString('base64url');
   const raw = `deft_mcp_${secret}`;
   const prefix = raw.slice(0, 18);
-  const hash = await bcrypt.hash(raw, BCRYPT_ROUNDS);
+  const hash = await keyHashing.hash(raw, BCRYPT_ROUNDS);
   const [row] = await withApprovalScopeGuard(params, tx => tx
     .insert(mcpTokens)
     .values({

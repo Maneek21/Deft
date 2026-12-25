@@ -21,7 +21,7 @@ import {
   humanAttentionDigest, humanCalendarAvailability, humanCalendarEventCancel, humanCalendarEventUpdate, humanCalendarGet, humanCalendarList,
   humanEventsQuery, humanFetch, humanSearch, type HumanToolContext,
 } from '../src/lib/mcp-tools/human.js';
-import { calendarDayInZone } from '../src/lib/task-dates.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../src/lib/task-dates.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { calendarRoutes } from '../src/routes/calendar.js';
@@ -207,7 +207,8 @@ test('an accepted invitation is not made to repeat', opts, async () => {
 
 test('Home, Defty and the personal AI apps give the same dates', opts, async () => {
   const { member, member2, owner } = fx.people;
-  const soon = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 60_000);
+  // On a whole minute, and at least one away: it must still be ahead when the last question is asked.
+  const soon = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 120_000);
   const start = new Date(soon.getTime() - 14 * DAY);
   const event = await create({ title: 'Stand-up repeat', start: start.toISOString(), end: new Date(start.getTime() + 1_800_000).toISOString(),
     repeat: { frequency: 'daily', timezone: 'UTC' }, metadata: { attendees: [{ email: emails.get(member2) }] } });
@@ -216,9 +217,9 @@ test('Home, Defty and the personal AI apps give the same dates', opts, async () 
   for (const who of [member, member2]) {
     const home = (await call(who, 'GET', '/api/dashboard?tz=UTC')).body.calendar_events.filter((row: any) => row.id === event.id);
     assert.equal(home.length, 1);
-    // Defty goes by the asker's own day, which is the next one already from 23:00 UTC in Berlin.
-    const date = who === member ? calendarDayInZone('Europe/Berlin', 0, soon) : today;
-    const defty = await executeToolCall('check_calendar', { date }, fx.orgId, who);
+    // Defty is asked for a day where the asker is: late in the evening it is already the next one in Berlin.
+    const theirDay = calendarDayInZone(await resolveViewerTimezone({ userId: who, orgId: fx.orgId }), 0, soon);
+    const defty = await executeToolCall('check_calendar', { date: theirDay }, fx.orgId, who);
     assert.deepEqual((defty.result as any[]).map((row) => [row.title, row.timestamp.toISOString()]), [['Stand-up repeat', soon.toISOString()]]);
     const period = { from: new Date(soon.getTime() - 1000).toISOString(), until: new Date(soon.getTime() + 3 * DAY).toISOString() };
     const list = read(await humanCalendarList(period, ctx(who)));

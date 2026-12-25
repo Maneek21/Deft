@@ -3,13 +3,14 @@
 // How a project is doing: the line under a project's name (its newest update),
 // the form that posts or corrects one, and the list of earlier ones. The
 // server decides who may post, correct and delete (lib/project-updates.ts in
-// the API); each answer says it for this reader.
+// the API); each answer says it for this reader. The line comes with the list
+// of projects; the earlier updates are read when their list is opened.
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { Pencil, Trash2, X } from 'lucide-react';
 import { useSWRConfig } from 'swr';
-import useSWRInfinite from 'swr/infinite';
+import useSWRInfinite, { unstable_serialize } from 'swr/infinite';
 import {
   isProjectNoteTooLong, PROJECT_HEALTH, PROJECT_HEALTH_LABELS, PROJECT_NOTE_TOO_LONG_ERROR, type ProjectHealth,
 } from '@deft/shared/project-health';
@@ -18,6 +19,7 @@ import { hasTaskDescription, taskDescriptionHtml } from '@deft/shared/rich-text'
 import { api } from '@/lib/api';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
+import { readProjectListAgain, useProjectList } from '@/lib/project-list';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { formatDateTime, formatFullDate, formatShortDate } from '@/lib/time';
 import ConfirmDialog from './confirm-dialog';
@@ -44,23 +46,40 @@ const QUIET = 'text-[12px] leading-4 text-[var(--outline)]';
 
 const path = (projectId: string, updateId?: string) => `/api/projects/${encodeURIComponent(projectId)}/updates${updateId ? `/${encodeURIComponent(updateId)}` : ''}`;
 
-function useProjectUpdates(scope: SessionScope, projectId: string) {
+function useProjectUpdates(scope: SessionScope, projectId: string, listOpen: boolean) {
   const { mutate } = useSWRConfig();
-  const read = useSWRInfinite<UpdatesPage>((index: number, before: UpdatesPage | null) => {
+  const list = useProjectList(scope);
+  const project = list.projects?.find(({ id }) => id === projectId);
+  // A server older than this page, or a project the list does not have yet: the updates themselves say it.
+  const listed = project?.can_post_update !== undefined;
+  const apart = list.projects !== undefined && !listed;
+  const pagesOf = (index: number, before: UpdatesPage | null) => {
     if (index === 0) return sessionSWRKey(scope ?? null, path(projectId));
     return before?.next_cursor ? sessionSWRKey(scope ?? null, `${path(projectId)}?cursor=${encodeURIComponent(before.next_cursor)}`) : null;
-  }, fetchScoped);
+  };
+  const reading = listOpen || apart;
+  const read = useSWRInfinite<UpdatesPage>((index: number, before: UpdatesPage | null) => (reading ? pagesOf(index, before) : null), fetchScoped);
   const pages = read.data ?? [];
   const seen = new Set<string>();
+  const updates = pages.flatMap((page) => page?.updates ?? []).filter((update) => !seen.has(update.id) && seen.add(update.id));
+  const newest = project?.newest_update;
   return {
-    updates: pages.flatMap((page) => page?.updates ?? []).filter((update) => !seen.has(update.id) && seen.add(update.id)),
-    canPost: pages[0]?.can_post === true,
-    more: Boolean(pages.at(-1)?.next_cursor),
-    loaded: pages.length > 0,
-    loadingMore: read.size > pages.length && !read.error,
-    failed: Boolean(read.error),
-    loadMore: () => void read.setSize(pages.length + 1),
-    refresh: async () => { await Promise.all([read.mutate(), mutate(marksKey(scope))]).catch(() => undefined); },
+    latest: listed ? newest && { ...newest, edited: newest.edited_at !== null } : updates[0],
+    canPost: listed ? project?.can_post_update === true : pages[0]?.can_post === true,
+    /** The line can be drawn; `failed`: it could not be read. */
+    known: listed || pages.length > 0,
+    failed: apart ? Boolean(read.error) : list.failed,
+    list: {
+      updates, more: Boolean(pages.at(-1)?.next_cursor), loaded: pages.length > 0, failed: Boolean(read.error),
+      loadingMore: read.size > pages.length && !read.error, loadMore: () => void read.setSize(pages.length + 1),
+    },
+    refresh: async () => {
+      await Promise.all([
+        // A list that is closed is read when it is opened, however soon that is.
+        reading ? read.mutate() : mutate(unstable_serialize(pagesOf)),
+        readProjectListAgain(scope), ...(list.olderServer ? [mutate(marksKey(scope))] : []),
+      ]).catch(() => undefined);
+    },
   };
 }
 
@@ -223,12 +242,12 @@ export function ProjectUpdateLine({ sessionScope, projectId, openList = false, o
   /** The address asked for the list: a notice about a mention leads there. */
   openList?: boolean; onListClosed?: () => void;
 }) {
-  const state = useProjectUpdates(sessionScope, projectId);
   const toast = useToast();
   const [shown, setShown] = useState<'list' | 'new' | null>(openList ? 'list' : null);
+  const state = useProjectUpdates(sessionScope, projectId, shown === 'list');
+  const { latest, list } = state;
   const [editing, setEditing] = useState<ProjectUpdate | null>(null);
   const [deleting, setDeleting] = useState<ProjectUpdate | null>(null);
-  const [latest] = state.updates;
   useEffect(() => { if (openList) setShown('list'); }, [openList]);
   const closeList = () => { setShown(null); onListClosed?.(); };
 
@@ -247,14 +266,14 @@ export function ProjectUpdateLine({ sessionScope, projectId, openList = false, o
   const add = state.canPost && <button type="button" onClick={() => setShown('new')} className="deft-btn deft-btn-secondary deft-btn-sm flex-shrink-0">Add an update</button>;
   return (
     <section aria-label="How this project is doing" className="flex min-h-9 flex-shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-2.5 md:pl-6 md:pr-[18px]">
-      {!state.loaded && !state.failed && <div role="status" aria-label="Loading updates" className="skeleton h-5 w-56 max-w-full" />}
-      {!state.loaded && state.failed && (
+      {!state.known && !state.failed && <div role="status" aria-label="Loading updates" className="skeleton h-5 w-56 max-w-full" />}
+      {!state.known && state.failed && (
         <p role="alert" className="flex items-center gap-2 text-[12px] leading-4 text-[var(--on-surface-variant)]">
           Updates could not load.
           <button type="button" onClick={() => void state.refresh()} className="deft-btn deft-btn-ghost deft-btn-sm">Retry</button>
         </p>
       )}
-      {state.loaded && !latest && <><p className={QUIET}>No update yet</p>{add}</>}
+      {state.known && !latest && <><p className={QUIET}>No update yet</p>{add}</>}
       {latest && (
         <>
           <ProjectHealthPill health={latest.health} since={latest.created_at} />
@@ -272,24 +291,24 @@ export function ProjectUpdateLine({ sessionScope, projectId, openList = false, o
       {shown === 'list' && !editing && (
         <AppDialog onClose={closeList} title="Updates" width={560}
           headerActions={<button type="button" onClick={closeList} aria-label="Close" className="deft-icon-button"><X size={16} aria-hidden="true" /></button>}>
-          {!state.loaded && (state.failed
+          {!list.loaded && (list.failed
             ? <LoadFailed what="the updates" onRetry={() => void state.refresh()} />
             : <div role="status" aria-label="Loading updates" className="flex flex-col gap-2">{[0, 1, 2].map((row) => <div key={row} className="skeleton h-12 w-full" />)}</div>)}
-          {state.loaded && state.updates.length === 0 && <p className={`${QUIET} py-2`}>No update yet</p>}
-          {state.updates.length > 0 && (
-            <ul>{state.updates.map((update) => <UpdateRow key={update.id} update={update} onEdit={() => setEditing(update)} onDelete={() => setDeleting(update)} />)}</ul>
+          {list.loaded && list.updates.length === 0 && <p className={`${QUIET} py-2`}>No update yet</p>}
+          {list.updates.length > 0 && (
+            <ul>{list.updates.map((update) => <UpdateRow key={update.id} update={update} onEdit={() => setEditing(update)} onDelete={() => setDeleting(update)} />)}</ul>
           )}
-          {state.loaded && state.failed && <LoadFailed what="more updates" onRetry={() => void state.refresh()} />}
-          {state.more && !state.failed && (
-            <button type="button" onClick={state.loadMore} disabled={state.loadingMore} className="deft-btn deft-btn-secondary mt-2 w-full">
-              {state.loadingMore ? 'Loading...' : 'Show more'}
+          {list.loaded && list.failed && <LoadFailed what="more updates" onRetry={() => void state.refresh()} />}
+          {list.more && !list.failed && (
+            <button type="button" onClick={list.loadMore} disabled={list.loadingMore} className="deft-btn deft-btn-secondary mt-2 w-full">
+              {list.loadingMore ? 'Loading...' : 'Show more'}
             </button>
           )}
         </AppDialog>
       )}
       {shown === 'new' && <UpdateForm projectId={projectId} update={null} onClose={() => setShown(null)} onDone={async () => { await state.refresh(); setShown(null); }} />}
       {editing && <UpdateForm key={editing.id} projectId={projectId} update={editing} onClose={() => setEditing(null)} onDone={async () => { await state.refresh(); setEditing(null); }} />}
-      {deleting && <ConfirmDialog title="Delete this update?" message={`Nobody will see it any more.${deleting.id === latest?.id && state.updates.length > 1 ? ' The project then shows the update before it.' : ''}`} confirmLabel="Delete" danger
+      {deleting && <ConfirmDialog title="Delete this update?" message={`Nobody will see it any more.${deleting.id === latest?.id && list.updates.length > 1 ? ' The project then shows the update before it.' : ''}`} confirmLabel="Delete" danger
         onConfirm={() => void remove(deleting)} onCancel={() => setDeleting(null)} />}
     </section>
   );

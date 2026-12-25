@@ -1,7 +1,9 @@
 // GET /api/dashboard as it was before its reads were batched (commit 85688a3d3), so speed-dashboard-db.test.ts can
 // compare the two answers on the same rows. Not a test of its own. The handler and its helpers are word for word.
-// Two things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), and the
-// order of the projects. The route as it was gave them none; it is given the present one, so that the bytes still agree.
+// Three things are not the route's own: the calendar invitation read (the route imports it; here a stand-in does), the
+// order of the projects, and that the agent activity hands on who may read its content. The route as it was gave the
+// projects no order; it is given the present one, so that the bytes still agree. Without the answers handed on, the
+// facts would ask that rule in statements of their own, which the route as it was did not send.
 import {visibleCaptureActionSql} from '../src/lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, lte, inArray, count } from 'drizzle-orm';
@@ -9,7 +11,7 @@ import { db } from '../src/lib/db.js';
 import { roomReadMarker } from '../src/lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../src/lib/document-draft-params.js';
 import { withActionReceipts } from '../src/lib/agent-action-receipts.js';
-import { withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
+import { actionRowVersion, contentAnswersOf, withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../src/lib/standup-automation.js';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
@@ -363,6 +365,7 @@ dashboardBeforeRoutes.get('/', async (c) => {
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
+      row_version: actionRowVersion(),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -373,7 +376,10 @@ dashboardBeforeRoutes.get('/', async (c) => {
       ))
       .orderBy(desc(agentActions.created_at))
       .limit(12)
-      .then(async (rows) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent))));
+      .then(async (listed) => {
+        const { rows, answers } = contentAnswersOf(listed);
+        return withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
+      });
 
     const recentDecisions = await db.select({
       id: wikiPages.id,

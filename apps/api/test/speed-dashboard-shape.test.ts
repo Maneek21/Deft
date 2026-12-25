@@ -142,7 +142,7 @@ test('the ids of direct chats go to the database as one value, at more chats tha
 });
 
 test('the projects\' ids go to the database as one value, at more projects than a statement can list', async () => {
-  const taskCounts = () => seen.statements.findIndex((text) => /from "tasks" where .*group by "tasks"\."project_id"/.test(text));
+  const taskCounts = () => seen.statements.findIndex((text) => /from "tasks" where [^]*group by "tasks"\."project_id"/.test(text));
   assert.equal((await home()).status, 200);
   const one = { statements: seen.statements.length, text: seen.statements[taskCounts()]!, binds: seen.binds[taskCounts()]! };
 

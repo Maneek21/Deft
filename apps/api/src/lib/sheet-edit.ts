@@ -35,6 +35,7 @@ import {
   type ColumnMeta,
   type ColumnType,
   type PickListOption,
+  type SheetComputedV1,
   type SheetSnapshotV1,
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
@@ -397,6 +398,12 @@ export type AppliedSheetOpsResult = {
   cellKeysTouched: string[];
 };
 
+/** What a cell shows; in a calculation that was cut off, a cell without a result says so. */
+export function shownValue(computed: SheetComputedV1, key: string): string {
+  const value = computed.values[key];
+  return computed.incomplete && value?.d === '#LIMIT!' ? 'not calculated' : value?.d ?? '';
+}
+
 export function applySheetOpsToSnapshot(
   base: SheetSnapshotV1,
   ops: readonly SheetEditOp[],
@@ -723,8 +730,8 @@ export function applySheetOpsToSnapshot(
       cellRef: formatA1Ref(rIdx, cIdx),
       beforeRaw: beforeRaw ?? null,
       afterRaw: afterRaw ?? null,
-      beforeDisplay: baseComputed.values[ck]?.d ?? '',
-      afterDisplay: nextComputed.values[ck]?.d ?? '',
+      beforeDisplay: shownValue(baseComputed, ck),
+      afterDisplay: shownValue(nextComputed, ck),
       baseHash: cellHash(beforeRaw ?? null),
     };
   }

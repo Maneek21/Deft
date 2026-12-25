@@ -91,7 +91,7 @@ export const tellAdminsOfDailyLimit = (orgId: string, employeeId: string) => tel
 export async function tellAgentAdmins(orgId: string, employeeId: string, reason: 'limit' | 'offline') {
   const offline = reason === 'offline';
   const subtype = offline ? 'agent_runtime_offline' : 'agent_daily_limit';
-  await db.transaction(async (tx) => {
+  const notices = await db.transaction(async (tx) => {
     // Calls refused at the same moment tell them once.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${subtype}:${employeeId}`}, 0))`);
     if (offline) await tx.update(agentChannelConnections).set({ status: 'disconnected', updated_at: new Date() })
@@ -118,8 +118,8 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
             AND told.metadata->>'subtype' = ${subtype} AND told.metadata->>'agent_employee_id' = ${employeeId}
             AND told.created_at >= ${offline ? sql`now() - interval '24 hours'` : sessionMidnight})`,
       ));
-    if (admins.length === 0) return;
-    await tx.insert(notifications).values(admins.map((admin) => ({
+    if (admins.length === 0) return [];
+    return tx.insert(notifications).values(admins.map((admin) => ({
       org_id: orgId,
       user_id: admin.id,
       type: 'system' as const,
@@ -127,6 +127,9 @@ export async function tellAgentAdmins(orgId: string, employeeId: string, reason:
       body: offline ? 'New work will be delivered when the agent checks in.' : admin.personal ? 'It continues after the daily reset.' : 'It continues after the daily reset. Raise its daily limit to let it continue now.',
       link: admin.personal ? '/settings/mcp-access' : `/settings/agent-employees/${employeeId}/${offline ? 'developer' : 'heartbeats'}`,
       metadata: { subtype, agent_employee_id: employeeId },
-    })));
+    }))).returning();
   });
+  if (notices.length === 0) return;
+  const { syncNotificationToAttention } = await import('./attention.js');
+  for (const notice of notices) await syncNotificationToAttention(notice, { deliver: false }).catch(() => console.warn('[agent-notice] notice attention copy failed'));
 }
