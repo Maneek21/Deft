@@ -26,11 +26,29 @@ function readThroughRoom() {
 }
 
 /**
+ * True when `userId` is in every room whose text an update added to the page.
+ * A company page keeps the room it came from, but text from another room is
+ * not that room's to read. The page's log names the room each update cites
+ * (executeWikiUpdate). An update that cites no room adds nothing to check.
+ */
+export function wikiPageTextFromOwnRoomsSql(userId: string | SQLWrapper, orgId: SQLWrapper, pageId: SQLWrapper): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM wiki_ops_log added
+    WHERE added.org_id = ${orgId} AND added.page_id = ${pageId} AND added.operation = 'update'
+      AND added.details->>'source_space_id' IS NOT NULL
+      AND added.details->'changed_fields' ?| ARRAY['title', 'content', 'summary']
+      AND NOT EXISTS (SELECT 1 FROM space_members added_member
+        WHERE added_member.space_id = added.details->>'source_space_id' AND added_member.user_id = ${userId})
+  )`;
+}
+
+/**
  * A company (scope 'org') page `userId` may read. Owners, admins, members and
  * agents read every one (fullWorkspaceViewSql, from org_members, never the
  * session). Anyone else, a guest or an unknown role, reads one only when it
  * came out of one of their own rooms: its space_id or origin_space_id is a
- * space they are a member of. A citation from their room is not enough.
+ * space they are a member of, and no update added text from a room they are
+ * not in. A citation from their room is not enough.
  */
 export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: string): SQL {
   const pageOrg = orgId ? sql`${orgId}` : wikiPages.org_id;
@@ -42,6 +60,7 @@ export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: stri
       AND (guest_page_space.id = ${wikiPages.space_id} OR guest_page_space.id = ${wikiPages.origin_space_id})
       AND EXISTS (SELECT 1 FROM org_members guest_page_om WHERE guest_page_om.org_id = ${wikiPages.org_id}
         AND guest_page_om.user_id = ${userId} AND guest_page_om.is_active = true)
+      AND ${wikiPageTextFromOwnRoomsSql(userId, wikiPages.org_id, wikiPages.id)}
   ))`;
 }
 
@@ -235,6 +254,18 @@ export async function resolveVisibleWikiSlugs(executor: Pick<NodePgDatabase, 'se
     ids.add(id);
   }
   return { ids: [...ids] };
+}
+
+/**
+ * The company pages that text from the room `spaceId` may be added to without
+ * a person choosing the page: those of the same room, and those of no room.
+ * Guests read a company page through its room (orgWikiPageReadableSql).
+ */
+export function orgWikiPageTakesRoomTextSql(spaceId: string | null): SQL {
+  const sameRoom = (column: SQLWrapper) => spaceId
+    ? sql`(${column} IS NULL OR ${column} = ${spaceId})`
+    : sql`${column} IS NULL`;
+  return sql`(${sameRoom(wikiPages.space_id)} AND ${sameRoom(wikiPages.origin_space_id)})`;
 }
 
 /**

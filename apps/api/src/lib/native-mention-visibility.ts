@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql, wikiPageTextFromOwnRoomsSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -80,7 +80,8 @@ export function nativeSourceAccessSql(
             SELECT 1 FROM space_members gsm JOIN spaces gs ON gs.id = gsm.space_id
             WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id)
               AND EXISTS (SELECT 1 FROM org_members gom WHERE gom.org_id = w.org_id
-                AND gom.user_id = ${userId} AND gom.is_active = true))))
+                AND gom.user_id = ${userId} AND gom.is_active = true)
+              AND ${wikiPageTextFromOwnRoomsSql(userId, sql`w.org_id`, sql`w.id`)})))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id

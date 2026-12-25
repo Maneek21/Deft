@@ -5,7 +5,7 @@ import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog,
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
 import { visibleProjectSql } from '../../../project-visibility.js';
-import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
+import { orgWikiPageTakesRoomTextSql, visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
@@ -558,6 +558,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
 
     const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
     const titleKey = title.toLowerCase();
+    // A slug names one page. A title may match a company page of another room, whose guests would read this text.
+    const sameRoom = requestedSlug || scope !== 'org' ? sql`true` : orgWikiPageTakesRoomTextSql(sourceMessage?.space_id ?? spaceId);
     const existingRows = await db.execute(sql`
       SELECT *
       FROM wiki_pages
@@ -566,6 +568,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         AND ${visibleWikiPageCondition(ctx.user_id)}
         AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
         AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
+        AND ${sameRoom}
       ORDER BY updated_at DESC
       LIMIT 1
     `);
