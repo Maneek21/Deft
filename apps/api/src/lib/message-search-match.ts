@@ -15,50 +15,80 @@ const MARKDOWN_LINK = /!?\[([^\]]*)\]\((?:https?:|mailto:|\/|#)[^)\s]*(?:\s+"[^"
 const MARKDOWN_MARK = /\*+|__|~~|`+/;
 const MARKDOWN_ESCAPE = /\\([!-\/:-@[-`{-~])/;
 
+/** An older mention, `<@id|Riya>`, as plain text writes it and as HTML does. */
+const OLD_MENTION = /<@[^|<>]+\|([^<>]+)>/;
+const OLD_MENTION_IN_HTML = /&lt;@[^|&<>]+\|((?:[^&<>]|&(?!gt;))+)&gt;/;
+/** The line that opens a block of code, with its language. */
+const CODE_FENCE = /((?:^|\n)[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?```+)[^\n`]*(?=\n|$)/;
+/** Text in which every `<` opens a tag that ends, with no other `<` or `>` in it. */
+const WHOLE_TAGS = /^(?:[^<]|<[a-z\/!](?:[^<>"']|"[^<>"]*"|'[^<>']*')*>)*$/;
+
 /** As the chat tells an editor's message (HTML) from a plain or Markdown one. */
-const isHtml = (body: SQL) => sql`(${body} ~ ${re(/^\s*</)} AND ${body} ~* ${re(/<\/?[a-z][\s>]/)} OR ${body} ~* ${re(HTML_BLOCK_FIRST)})`;
+const isHtml = (body: SQL) => sql`(${body} ~ ${re(/^\s*</)} AND (${body} ~* ${re(/<\/?[a-z][\s>]/)} OR ${body} ~* ${re(HTML_BLOCK_FIRST)}))`;
 const decoded = (text: SQL) => [['&nbsp;', ' '], ['&lt;', '<'], ['&gt;', '>'], ['&quot;', '"'], ['&#39;', "''"], ['&amp;', '&']]
   .reduce((read, [entity, sign]) => sql`replace(${read}, ${sql.raw(`'${entity}'`)}, ${sql.raw(`'${sign}'`)})`, text);
-const oneSpace = (text: SQL) => sql`regexp_replace(translate(${text}, chr(160), ' '), ${re(/\s+/)}, ' ', 'g')`;
+/** The message holds a marker or an older mention, which are not read as they are stored. */
+const isMarked = (content: SQL) => sql`(${content} LIKE '%[[%' OR ${content} LIKE '%<@%' OR ${content} LIKE '%&lt;@%')`;
+
+/** The words of a search with one space between them, as `shownMatch` looks for them. */
+const wordsOf = (query: string) => query.replace(/[\s\u00a0]+/g, ' ').trim();
+
+/** How a sign may be stored, as a regular expression: HTML writes some in its own way. */
+const STORED_SIGN: Record<string, string> = { '"': '"|&quot;', "'": "''|&#39;", '<': '&lt;', '>': '>|&gt;', '&': '&' };
 
 /**
  * What a stored message must hold for its words to match, and quick to look
  * for, so only few messages are read as a person sees them: the longest run
- * of letters and digits, or else a sign that is always stored as typed, and
- * the signs HTML writes in its own way. (A word with only a part of it in bold
- * is therefore not found.)
+ * of letters and digits, or else one sign, and in HTML that part somewhere
+ * outside the tags. It never leaves out a message that `shownMatch` finds,
+ * but for a word with only a part of it in bold.
  */
-function storedParts(words: string): SQL[] {
-  const content = messages.content;
+export function quickMatch(query: string, content: SQL = sql`${messages.content}`): SQL[] {
+  const words = wordsOf(query);
   const runs = words.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
-  const part = runs.length > 0
-    ? runs.reduce((longest, run) => (run.length > longest.length ? run : longest))
-    : words.match(/[^\s&<>"'\\]/u)?.[0];
+  const run = runs.reduce((longest, next) => (next.length > longest.length ? next : longest), '');
+  const sign = run ? '' : words.match(/[^\s&<>"']/u)?.[0] ?? words[0] ?? '';
+  const stored = (like: string, entity: string) => sql`(${content} LIKE ${sql.raw(`'%${like}%'`)} OR ${content} LIKE ${sql.raw(`'%${entity}%'`)})`;
+  // A search as long as an address can be is no regular expression to build.
+  const outside = run ? sql`lower(${Array.from(run).slice(0, 40).join('')})`
+    : sign in STORED_SIGN ? sql.raw(`'(?:${STORED_SIGN[sign]})'`) : sql`${sign.replace(/[!-/:-@[-`{-~]/, String.raw`\$&`)}::text`;
   return [
-    ...(part ? [ilike(content, `%${escapeSearchLike(part)}%`)] : []),
+    ...(run || !(sign in STORED_SIGN) ? [ilike(content, `%${escapeSearchLike(run || sign)}%`)] : []),
     ...(words.includes('&') ? [sql`${content} LIKE '%&%'`] : []),
-    ...(words.includes('<') ? [sql`(${content} LIKE '%&lt;%' OR ${content} NOT LIKE '<%' AND ${content} LIKE '%<%')`] : []),
-    ...(words.includes('>') ? [sql`(${content} LIKE '%&gt;%' OR ${content} NOT LIKE '<%' AND ${content} LIKE '%>%')`] : []),
+    ...(words.includes('<') ? [stored('<', '&lt;')] : []),
+    ...(words.includes('>') ? [stored('>', '&gt;')] : []),
+    ...(words.includes('"') ? [stored('"', '&quot;')] : []),
+    ...(words.includes("'") ? [stored("''", '&#39;')] : []),
+    sql`(${content} LIKE '%[[%' OR NOT ${isHtml(content)} OR lower(${content}) ~ ('(?:^|>)[^<>]*' || ${outside}) OR ${content} !~* ${re(WHOLE_TAGS)})`,
   ];
+}
+
+/** The messages in which a person can read the words. Each one is read whole: see `quickMatch`. */
+export function shownMatch(query: string, content: SQL = sql`${messages.content}`): SQL {
+  const words = wordsOf(query);
+  const pattern = `%${escapeSearchLike(words)}%`;
+  // Line breaks and empty space matter only between two words.
+  const spaced = (text: SQL) => (words.includes(' ') ? sql`regexp_replace(${text}, ${re(/[\s\u00a0]+/)}, ' ', 'g')` : text);
+  const holds = (body: SQL, written: SQL) => {
+    const unlinked = without(without(body, CODE_FENCE, String.raw`\1`), MARKDOWN_LINK, String.raw`\1`);
+    return sql`CASE WHEN ${isHtml(written)}
+      THEN ${spaced(decoded(without(without(body, LINE_TAG, ' '), ANY_TAG)))} ILIKE ${pattern}
+      ELSE ${spaced(unlinked)} ILIKE ${pattern}
+        OR ${spaced(decoded(without(without(unlinked, MARKDOWN_MARK), MARKDOWN_ESCAPE, String.raw`\1`)))} ILIKE ${pattern} END`;
+  };
+  const unmarked = without(without(content, FILE_MARKER, String.raw` \1 `), OTHER_MARKER);
+  const named = without(without(unmarked, OLD_MENTION, String.raw`@\1`), OLD_MENTION_IN_HTML, String.raw`@\1`);
+  return sql`CASE WHEN ${isMarked(content)} THEN ${holds(named, without(content, FILE_MARKER))} ELSE ${holds(content, content)} END`;
 }
 
 /**
  * Messages in which a person can read `query`: letter case, line breaks and
  * bold words make no difference; tags, ids, markers and the address behind a
- * link are not read. `%` and `_` stand for themselves.
+ * link are not read. `%` and `_` stand for themselves. No words find nothing.
  */
-export function messageSearchMatch(query: string): SQL {
-  const words = query.replace(/[\s\u00a0]+/g, ' ');
-  const pattern = `%${escapeSearchLike(words)}%`;
-  const body = sql`shown.body`;
-  const unlinked = without(body, MARKDOWN_LINK, String.raw`\1`);
-  const content = sql`${messages.content}`;
-  const visible = sql`(SELECT CASE WHEN ${isHtml(sql`shown.written`)}
-      THEN ${oneSpace(decoded(without(without(body, LINE_TAG, ' '), ANY_TAG)))} ILIKE ${pattern}
-      ELSE ${oneSpace(unlinked)} ILIKE ${pattern}
-        OR ${oneSpace(decoded(without(without(unlinked, MARKDOWN_MARK), MARKDOWN_ESCAPE, String.raw`\1`)))} ILIKE ${pattern} END
-    FROM (SELECT ${without(without(content, FILE_MARKER, String.raw` \1 `), OTHER_MARKER)} AS body, ${without(content, FILE_MARKER)} AS written) shown)`;
-  return and(...storedParts(words), visible)!;
+export function messageSearchMatch(query: string, content: SQL = sql`${messages.content}`): SQL {
+  if (!wordsOf(query)) return sql`false`;
+  return and(...quickMatch(query, content), shownMatch(query, content))!;
 }
 
 /** Webhooks escape literal hyphens and dots in Markdown. Keep the original match for all messages. */

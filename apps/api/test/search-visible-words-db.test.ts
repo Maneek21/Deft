@@ -32,6 +32,13 @@ const MESSAGES: Record<string, string> = {
   markdown: 'Read **the whole** story [on our page](https://bakery.example/long-story) now',
   hook: slackPayloadToMarkdown({ text: 'Build web-3 took 4.2 min_max!' })!,
   plain: 'blank page',
+  minutes: '< 5 minutes left',
+  most: '<= 10 loaves',
+  heart: '<3',
+  more: '<- a > b',
+  told: '<@old_id_7|Riya> has the keys',
+  toldHtml: '<p>&lt;@old_id_8|Riya&gt; has the van</p>',
+  fence: 'Try this:\n```haskell\nmain = bake\n```',
 };
 const ids = new Map<string, string>();
 
@@ -94,4 +101,25 @@ test('Defty\'s message search follows the same rule', async () => {
   };
   assert.deepEqual(await names('blank'), ['plain']);
   assert.deepEqual(await names('order flour'), ['bold']);
+});
+
+test('a plain message that starts with < is found by its signs', async () => {
+  assert.deepEqual(await found('<'), ['heart', 'minutes', 'more', 'most', 'signs', 'typed']);
+  assert.deepEqual(await found('>'), ['more']);
+  for (const [words, name] of [['< 5 minutes left', 'minutes'], ['<= 10', 'most'], ['<3', 'heart'], ['a > b', 'more']] as const) assert.deepEqual(await found(words), [name], words);
+});
+
+test('quotes and a backslash are found, and no words find nothing', async () => {
+  assert.deepEqual(await found('"'), ['signs']);
+  assert.deepEqual(await found("'"), ['signs']);
+  // As written in Markdown too, where it stands before a sign.
+  assert.deepEqual(await found('\\'), ['hook', 'typed']);
+  for (const blank of ['', '  ', '\u00a0']) assert.deepEqual(await found(blank), [], JSON.stringify(blank));
+});
+
+test('an older mention is read as its name, and the language of a block of code is not read', async () => {
+  assert.deepEqual(await found('@riya has the'), ['told', 'toldHtml']);
+  assert.deepEqual(await found('old_id'), []);
+  assert.deepEqual(await found('haskell'), []);
+  assert.deepEqual(await found('main = bake'), ['fence']);
 });

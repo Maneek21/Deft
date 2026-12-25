@@ -68,7 +68,7 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
 /**
  * The messages group of search, one page at a time, newest first (ties by id):
  * messages of the caller's org whose text contains `q`, spaces around it left
- * out (any text when `q` is blank: a filter without words), never a deleted one,
+ * out (any text when `q` is blank and a filter is set; without one, nothing), never a deleted one,
  * only in a space the caller may read (a space they are in, or a public space
  * a member of the workspace, never a guest, may read before joining: the same
  * rule as the spaces group). Optional filters: author, space, dates
@@ -85,7 +85,7 @@ export async function searchMessagesPage(i: {
     eq(messages.org_id, user.org_id),
     eq(messages.is_deleted, false),
     isConversationMessageSql(messages.metadata),
-    ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words || q)] : []),
+    ...(words || !hasMessageFilter(filters) ? [messageSearchMatch(words)] : []),
     ...await messageFilterConditions(user, filters),
   ];
   if (cursor) conditions.push(sql`(${messages.created_at}, ${messages.id}) < (${cursor.at}::timestamp, ${cursor.id})`);
@@ -241,7 +241,7 @@ searchRoutes.get('/messages', async (c) => {
     const q = c.req.query('q') || '';
     const parsed = messageFiltersSchema.safeParse(c.req.query());
     if (!parsed.success) return c.json(FILTERS_REFUSED, 400);
-    if (q.length < 1 && !hasMessageFilter(parsed.data)) return c.json({ messages: [], next_cursor: null });
+    if (!q.trim() && !hasMessageFilter(parsed.data)) return c.json({ messages: [], next_cursor: null });
     // Postgres text can't hold NUL.
     if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
     const rawLimit = c.req.query('limit');
@@ -290,7 +290,7 @@ searchRoutes.get('/', async (c) => {
       wiki: [], privateNotes: [], decisions: [], modules: [], files: [],
     };
 
-    if (q.length < 1 && !filtered) return c.json(nothing);
+    if (!q.trim() && !filtered) return c.json(nothing);
     // Postgres text can't hold NUL.
     if (q.includes('\u0000')) return c.json({ error: 'q is not valid', code: 'VALIDATION_ERROR' }, 400);
 

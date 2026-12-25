@@ -14,16 +14,22 @@ for (const [query, part, words] of [
 ] as const) {
   test(`message search for ${query} first looks for ${part} in the stored text`, () => {
     const { sql, params } = compile(query);
-    assert.deepEqual(params, [`%${part}%`, `%${words}%`, `%${words}%`, `%${words}%`]);
-    assert.match(sql, /^\("messages"\."content" ilike \$1 and \(SELECT CASE WHEN /);
+    assert.equal(params[0], `%${part}%`);
+    assert.deepEqual([...new Set(params.slice(2))], [`%${words}%`]);
+    // Then whether it is outside the tags, and last the whole message.
+    assert.match(sql, /^\("messages"\."content" ilike \$1 and \("messages"\."content" LIKE '%\[\[%' .* and CASE WHEN .* END\)$/s);
   });
 }
 
 test('signs that HTML writes in its own way have a first look too', () => {
-  assert.match(compile('a & b').sql, /^\("messages"\."content" ilike \$1 and "messages"\."content" LIKE '%&%' and \(SELECT CASE/);
-  for (const [query, stored] of [['<', '%&lt;%'], ['>', '%&gt;%']] as const) {
-    assert.ok(compile(query).sql.startsWith(`(("messages"."content" LIKE '${stored}' OR "messages"."content" NOT LIKE '<%' AND "messages"."content" LIKE '%${query}%') and (SELECT CASE`), query);
+  assert.match(compile('a & b').sql, /^\("messages"\."content" ilike \$1 and "messages"\."content" LIKE '%&%' and \(/);
+  for (const [query, stored] of [['<', '%&lt;%'], ['>', '%&gt;%'], ['"', '%&quot;%'], ["'", '%&#39;%']] as const) {
+    assert.ok(compile(query).sql.startsWith(`(("messages"."content" LIKE '%${query === "'" ? "''" : query}%' OR "messages"."content" LIKE '${stored}') and (`), query);
   }
+});
+
+test('no words find nothing', () => {
+  for (const query of ['', '  ', '\u00a0\n']) assert.equal(compile(query).sql, 'false');
 });
 
 test('escaped webhook posts are found by MCP search as they are read', () => {
