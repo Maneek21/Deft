@@ -10,7 +10,7 @@ import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages, users } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
+import { decisionState, lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
@@ -37,31 +37,29 @@ import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, canWriteMemoryScope } fr
 import { enqueueSavedNativeMentionPublication } from '../lib/native-mentions.js';
 import { buildWikiGraphEdges, type WikiGraphNodeFacts } from '../lib/wiki-graph-edges.js';
 
+type WikiChange = { orgId: string; actorId: string; title: string; body: string; slug: string; pageId: string };
+
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
-async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
-  try {
-    const batchSize = 500;
-    let cursor: string | undefined;
-    for (;;) {
-      const members = await db.select({ user_id: orgMembers.user_id, scope: wikiPages.scope, space_id: wikiPages.space_id })
-        .from(orgMembers)
-        .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
-        .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
-          cursor === undefined ? undefined : gt(orgMembers.user_id, cursor),
-          eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id, orgId)))
-        .orderBy(orgMembers.user_id).limit(batchSize);
-      const page = members[0];
-      if (!page) return;
-      // Knowledge mentions use the chat preference too. Ordinary updates also respect room mute and mentions-only.
-      await createNotificationsIfAllowed(members.map(({ user_id }) => ({
-        org_id: orgId, user_id, type: 'wiki_update' as const, title, body,
-        link: `/knowledge?slug=${slug}`, metadata: { wiki_page_id: pageId },
-      })), { channel: 'chat', spaceId: page.scope === 'space' ? page.space_id : null });
-      if (members.length < batchSize) return;
-      cursor = members[members.length - 1]!.user_id;
-    }
-  } catch {
-    // Non-critical
+async function writeWikiNotices({ orgId, actorId, title, body, slug, pageId }: WikiChange, executor: Pick<CoreDatabaseTransaction, 'select' | 'insert' | 'execute'>) {
+  const batchSize = 500;
+  let cursor: string | undefined;
+  for (;;) {
+    const members = await executor.select({ user_id: orgMembers.user_id, scope: wikiPages.scope, space_id: wikiPages.space_id })
+      .from(orgMembers)
+      .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
+      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
+        cursor === undefined ? undefined : gt(orgMembers.user_id, cursor),
+        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id, orgId)))
+      .orderBy(orgMembers.user_id).limit(batchSize);
+    const page = members[0];
+    if (!page) return;
+    // Knowledge mentions use the chat preference too. Ordinary updates also respect room mute and mentions-only.
+    await createNotificationsIfAllowed(members.map(({ user_id }) => ({
+      org_id: orgId, user_id, type: 'wiki_update' as const, title, body,
+      link: `/knowledge?slug=${slug}`, metadata: { wiki_page_id: pageId },
+    })), { channel: 'chat', spaceId: page.scope === 'space' ? page.space_id : null }, executor);
+    if (members.length < batchSize) return;
+    cursor = members[members.length - 1]!.user_id;
   }
 }
 
@@ -246,7 +244,7 @@ wikiRoutes.get('/', async (c) => {
       .where(and(...conditions))
       .orderBy(
         ...(useFullText && query
-          ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiPages.confidence)]
+          ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiWeightSql)]
           : [desc(wikiWeightSql), desc(wikiPages.updated_at)])
       )
       .limit(limit)
@@ -535,7 +533,7 @@ wikiRoutes.get('/graph', async (c) => {
         eq(spaces.org_id, user.org_id),
       ))
       .where(and(...conditions))
-      .orderBy(desc(wikiPages.confidence))
+      .orderBy(desc(wikiWeightSql))
       .limit(limit);
 
     // The pages the viewer could see in this scope before the limit ("showing N of M"), read beside the lines.
@@ -763,11 +761,11 @@ wikiRoutes.get('/export', async (c) => {
     })
       .from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
-      .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at));
+      .orderBy(desc(wikiWeightSql), desc(wikiPages.updated_at));
 
     if (format === 'md') {
       const md = pages.map(p =>
-        `# ${p.title}\n\n> Type: ${p.type} | Scope: ${p.scope} | Confidence: ${Math.round(p.confidence * 100)}% | v${p.version}\n\n${p.summary ? `*${p.summary}*\n\n` : ''}${p.content}\n\n---\n`
+        `# ${p.title}\n\n> Type: ${p.type}${decisionState(p).is_reversed ? ' (reversed)' : ''} | Scope: ${p.scope} | Confidence: ${Math.round(p.confidence * 100)}% | v${p.version}\n\n${p.summary ? `*${p.summary}*\n\n` : ''}${p.content}\n\n---\n`
       ).join('\n');
       return new Response(md, {
         headers: { 'Content-Type': 'text/markdown', 'Content-Disposition': 'attachment; filename="wiki-export.md"', 'Cache-Control': 'private, no-store' },
@@ -1000,6 +998,7 @@ wikiRoutes.post('/ask', async (c) => {
         score: hit.score,
         scope: hit.scope ?? null,
         confidence: hit.confidence ?? null,
+        ...(typeof hit.metadata?.is_reversed === 'boolean' ? { is_reversed: hit.metadata.is_reversed } : {}),
         slug: typeof hit.metadata?.slug === 'string' ? hit.metadata.slug : null,
         type: typeof hit.metadata?.type === 'string' ? hit.metadata.type : hit.source_type,
         summary: typeof hit.metadata?.summary === 'string' ? hit.metadata.summary : null,
@@ -1260,7 +1259,7 @@ wikiRoutes.post('/', async (c) => {
         metadata: metadata ?? null,
         confidence: confidence ?? 1.0,
         tags: tags && tags.length > 0 ? tags : [],
-      }).returning();
+      }).returning(pageColumns);
       if (!created) throw new Error('Page insert returned no row');
       // A person tagged in the new page is told without a separate action.
       await enqueueSavedNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -1292,20 +1291,20 @@ wikiRoutes.post('/', async (c) => {
         details: { title, type, scope },
         performed_by: user.id,
       });
+      // The notices too: a request sent again does not write them. If they fail, the page is made without them.
+      await tx.transaction((notices) => writeWikiNotices({ orgId: user.org_id, actorId: user.id, pageId: created.id, slug,
+        title: `New wiki page: ${title}`, body: `A new ${type} page was created` }, notices))
+        .catch(() => console.warn('[wiki] notices about a new page failed'));
       return created;
     };
     // A request sent again with its Idempotency-Key is answered with the page the first one made.
-    const { value: page, replayed } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
+    const { value: page } = await nativeCreate<Omit<typeof wikiPages.$inferSelect, 'previous_content'>>({
       orgId: user.org_id, userId: user.id, operation: 'wiki_page',
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data, create: createPage,
       replay: async (tx, id) => (await tx.select(pageColumns).from(wikiPages).where(and(
         eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id),
       )).limit(1))[0],
     });
-    if (replayed) return c.json(page, 201);
-
-    await notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug, page.id);
-
     return c.json(page, 201);
   } catch (err) {
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
@@ -1462,7 +1461,9 @@ wikiRoutes.patch('/:slug', async (c) => {
       performed_by: user.id,
     });
 
-    await notifyWikiChange(user.org_id, user.id, `Wiki updated: ${existing.title}`, `Fields changed: ${Object.keys(updates).join(', ')}`, slug, existing.id);
+    // The change is saved: whether its notices are written does not alter the answer.
+    await writeWikiNotices({ orgId: user.org_id, actorId: user.id, pageId: existing.id, slug,
+      title: `Wiki updated: ${existing.title}`, body: `Fields changed: ${Object.keys(updates).join(', ')}` }, db).catch(() => {});
 
     return c.json({ success: true, slug });
   } catch (err) {

@@ -8,7 +8,7 @@ import { retrieveContext, type ContextResult } from '../../../retrieve-context.j
 import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
-import { wikiWeightSql } from '../../../wiki-low-confidence.js';
+import { decisionState, wikiWeightSql } from '../../../wiki-low-confidence.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
 import { listTeamSummaries } from '../../team-context.js';
 import { timeZoneFacts } from '../../../calendar-local-time.js';
@@ -61,6 +61,7 @@ type HumanWikiSnippet = {
   summary: string | null;
   type: string;
   confidence: number;
+  is_reversed?: boolean;
   scope?: string | null;
   tier?: string | null;
   space_id?: string | null;
@@ -292,6 +293,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
             summary: wikiPages.summary,
             type: wikiPages.type,
             confidence: wikiWeightSql,
+            tags: wikiPages.tags,
             scope: wikiPages.scope,
             space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.space_id, ctx.org_id),
             origin_space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.origin_space_id, ctx.org_id),
@@ -331,6 +333,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
           summary: row.summary,
           type: row.type,
           confidence: row.confidence,
+          ...decisionState(row),
           scope: row.scope,
           tier: row.scope === 'org' ? 'org' : row.scope === 'user' ? 'user' : null,
           space_id: row.space_id,
@@ -475,12 +478,12 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
   const conditions = [eq(wikiPages.org_id, ctx.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(ctx.user_id)];
   if (args.type) conditions.push(eq(wikiPages.type, args.type as any));
   const rows = await db
-    .select({ slug: wikiPages.slug, title: wikiPages.title, summary: wikiPages.summary, type: wikiPages.type, updated_at: wikiPages.updated_at })
+    .select({ slug: wikiPages.slug, title: wikiPages.title, summary: wikiPages.summary, type: wikiPages.type, tags: wikiPages.tags, updated_at: wikiPages.updated_at })
     .from(wikiPages)
     .where(and(...conditions))
     .orderBy(desc(wikiPages.updated_at))
     .limit(limit);
-  return textResult(rows);
+  return textResult(rows.map(({ tags, ...row }) => ({ ...row, ...decisionState({ type: row.type, tags }) })));
 }
 
 export async function humanMemoryWrite(args: { title?: string; body?: string; type?: string; confidence?: number }, ctx: HumanToolContext): Promise<ToolResult> {

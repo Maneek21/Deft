@@ -43,6 +43,7 @@ import {
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
+import { decisionState } from './wiki-low-confidence.js';
 import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember, orgAgentMemoryReadableSql } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
@@ -2398,7 +2399,7 @@ async function executeToolCallFor(
           content: read.page.content,
           summary: read.page.summary,
           confidence: read.page.confidence,
-          ...(read.page.type === 'decision' ? { is_reversed: (read.page.tags ?? []).includes('reversed') } : {}),
+          ...decisionState(read.page),
           version: read.page.version,
           updated_at: read.page.updated_at,
           linked_pages: read.linked_pages,

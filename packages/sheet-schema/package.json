@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "tsx --test test/ydoc.test.ts test/formula-parser.test.ts test/functions.test.ts test/format.test.ts test/evaluator.test.ts test/excel-compat.test.ts test/sort-tester-contract.test.ts test/perf.test.ts test/anchors-diff-csv.test.ts test/csv-header-formula-refs.test.ts test/csv-lines-limits.test.ts",
-    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
+    "typecheck:fast": "pnpm dlx tsc-rs@0.9.0 --noEmit"
   },
   "exports": {
     ".": "./src/index.ts"

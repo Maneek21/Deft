@@ -106,60 +106,62 @@ decisionRoutes.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json();
 
-  const [existing] = await db
-    .select({ id: wikiPages.id, tags: wikiPages.tags, scope: wikiPages.scope })
-    .from(wikiPages)
-    .where(
-      and(
-        eq(wikiPages.id, id),
-        eq(wikiPages.org_id, user.org_id),
-        eq(wikiPages.type, 'decision'),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
-      ),
-    )
-    .limit(1);
+  // The decision is read and changed under one lock: two changes at the same time follow each other.
+  const refusal = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: wikiPages.id, tags: wikiPages.tags, scope: wikiPages.scope })
+      .from(wikiPages)
+      .where(
+        and(
+          eq(wikiPages.id, id),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.type, 'decision'),
+          eq(wikiPages.is_deleted, false),
+          visibleWikiPageCondition(user.id),
+        ),
+      )
+      .limit(1)
+      .for('no key update');
 
-  if (!existing) {
-    return c.json({ error: 'Decision not found', code: 'NOT_FOUND' }, 404);
-  }
-  // W2-AI-001: a guest never writes team-wide (org) memory.
-  if (!canWriteMemoryScope(user.role, existing.scope)) {
-    return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
-  }
-
-  const updates: Record<string, any> = {};
-
-  if (typeof body.is_reversed === 'boolean') {
-    if (body.is_reversed) {
-      // The tag alone says that it was taken back: how sure the decision was stays as it is.
-      const currentTags: string[] = existing.tags ?? [];
-      updates.tags = currentTags.includes('reversed')
-        ? currentTags
-        : [...currentTags, 'reversed'];
-    } else {
-      const currentTags: string[] = existing.tags ?? [];
-      updates.tags = currentTags.filter((t) => t !== 'reversed');
+    if (!existing) {
+      return { status: 404, body: { error: 'Decision not found', code: 'NOT_FOUND' } } as const;
     }
-  }
+    // W2-AI-001: a guest never writes team-wide (org) memory.
+    if (!canWriteMemoryScope(user.role, existing.scope)) {
+      return { status: 403, body: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE } } as const;
+    }
 
-  if (body.tags !== undefined) {
-    // Union provided tags with existing (after applying is_reversed mutation above)
-    const base: string[] = updates.tags ?? existing.tags ?? [];
-    const incoming: string[] = body.tags;
-    const merged = Array.from(new Set([...base, ...incoming]));
-    updates.tags = merged;
-  }
+    const updates: Record<string, any> = {};
 
-  if (Object.keys(updates).length === 0) {
-    return c.json({ error: 'No valid fields to update', code: 'VALIDATION_ERROR' }, 400);
-  }
+    if (typeof body.is_reversed === 'boolean') {
+      if (body.is_reversed) {
+        // The tag alone says that it was taken back: how sure the decision was stays as it is.
+        const currentTags: string[] = existing.tags ?? [];
+        updates.tags = currentTags.includes('reversed')
+          ? currentTags
+          : [...currentTags, 'reversed'];
+      } else {
+        const currentTags: string[] = existing.tags ?? [];
+        updates.tags = currentTags.filter((t) => t !== 'reversed');
+      }
+    }
 
-  updates.updated_at = new Date();
+    if (body.tags !== undefined) {
+      // Union provided tags with existing (after applying is_reversed mutation above)
+      const base: string[] = updates.tags ?? existing.tags ?? [];
+      const incoming: string[] = body.tags;
+      const merged = Array.from(new Set([...base, ...incoming]));
+      updates.tags = merged;
+    }
 
-  const wasReversed = (existing.tags ?? []).includes('reversed');
-  const isReversed = ((updates.tags as string[] | undefined) ?? existing.tags ?? []).includes('reversed');
-  await db.transaction(async (tx) => {
+    if (Object.keys(updates).length === 0) {
+      return { status: 400, body: { error: 'No valid fields to update', code: 'VALIDATION_ERROR' } } as const;
+    }
+
+    updates.updated_at = new Date();
+
+    const wasReversed = (existing.tags ?? []).includes('reversed');
+    const isReversed = ((updates.tags as string[] | undefined) ?? existing.tags ?? []).includes('reversed');
     await tx
       .update(wikiPages)
       .set(updates)
@@ -172,7 +174,9 @@ decisionRoutes.patch('/:id', async (c) => {
         performed_by: user.id,
       });
     }
+    return null;
   });
+  if (refusal) return c.json(refusal.body, refusal.status);
 
   const [updated] = await db
     .select({
@@ -185,7 +189,7 @@ decisionRoutes.patch('/:id', async (c) => {
       updated_at: wikiPages.updated_at,
     })
     .from(wikiPages)
-    .where(eq(wikiPages.id, id))
+    .where(and(eq(wikiPages.id, id), eq(wikiPages.org_id, user.org_id)))
     .limit(1);
 
   if (!updated) {

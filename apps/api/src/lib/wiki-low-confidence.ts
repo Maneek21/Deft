@@ -2,7 +2,7 @@ import { and, lt, sql, type SQL } from 'drizzle-orm';
 import { wikiPages } from '@deft/db/schema';
 
 /** A decision that was taken back (routes/decisions.ts): its tag says so, whatever its confidence. */
-const reversedDecisionSql = sql`COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`;
+export const reversedDecisionSql = sql<boolean>`COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`;
 
 /** A page with a low confidence, to be looked at by somebody. Not a reversed decision: nobody relies on it any more. */
 export const lowConfidencePageSql: SQL = and(
@@ -15,3 +15,7 @@ export const lowConfidencePageSql: SQL = and(
  * decision counts little however sure it was, so it does not stand before what holds now.
  */
 export const wikiWeightSql = sql<number>`CASE WHEN ${reversedDecisionSql} THEN LEAST(${wikiPages.confidence}, 0.2::real) ELSE ${wikiPages.confidence} END`;
+
+/** For an agent: whether a decision was taken back. Nothing for any other page. */
+export const decisionState = (page: { type: string; tags?: string[] | null }): { is_reversed?: boolean } =>
+  (page.type === 'decision' ? { is_reversed: (page.tags ?? []).includes('reversed') } : {});

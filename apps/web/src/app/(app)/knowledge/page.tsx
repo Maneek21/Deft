@@ -36,8 +36,9 @@ import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
-import { addressWithoutPage, graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { addressWithoutPage, graphKeyOf, scopeOfAddress, stepsBackToList, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
+import { useLeaveQuestion } from '@/lib/use-leave-question';
 
 
 /** A link or a slider that stands alone is 44 px where a finger uses it. */
@@ -203,6 +204,14 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [error, setError] = useState<string | null>(null);
   // One key for one written text: pressing Create again after a lost answer does not make a second page.
   const createIntent = useRef(createNativeCreateIntent('wiki:create-page'));
+  const sentKey = useRef<string | null>(null);
+  /** The key is done with: the next press, here or in another window, makes a new page. */
+  const giveUpKey = () => { if (sentKey.current) createIntent.current.acknowledgeSuccess(sentKey.current); };
+  // Closed while a request is under way, its key stays: the page may be made yet.
+  const close = () => {
+    if (!saving) giveUpKey();
+    onClose();
+  };
   // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
   const dirty = Boolean(title || content || summary || tags);
 
@@ -222,12 +231,17 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         tags: parsedTags,
       };
       const key = await createIntent.current.keyFor(body);
+      sentKey.current = key;
       const res = await api.post('/api/wiki', body, { headers: { 'Idempotency-Key': key } });
       if (res.ok) {
         createIntent.current.acknowledgeSuccess(key);
         onCreated();
         onClose();
-      } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
+        return;
+      }
+      // The page this key made has been deleted since.
+      if (res.status === 404) createIntent.current.acknowledgeSuccess(key);
+      setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
     } catch {
       setError('The page could not be created. What you wrote is still here.');
     } finally {
@@ -239,9 +253,9 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     <AppDialog
       title="Create page"
       width={520}
-      onClose={() => { if (!dirty) onClose(); }}
+      onClose={() => { if (!dirty) close(); }}
       headerActions={
-        <button type="button" onClick={onClose} aria-label="Close create page" className="deft-icon-button">
+        <button type="button" onClick={close} aria-label="Close create page" className="deft-icon-button">
           <X size={16} aria-hidden="true" />
         </button>
       }
@@ -250,7 +264,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         // here, beside the buttons, where it is seen however far the form is scrolled.
         <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
           {error && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
-          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
+          <button type="button" onClick={close} className="deft-btn deft-btn-secondary">
             Cancel
           </button>
           <button type="button" onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()} aria-busy={saving} className="deft-btn deft-btn-primary">
@@ -430,6 +444,15 @@ export default function KnowledgePage() {
   const openedForm = useRef(editForm);
   /** What leaves the open draft, held while the person is asked whether to throw it away. */
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const changed = editing && JSON.stringify(editForm) !== JSON.stringify(openedForm.current);
+  const changedNow = useRef(changed);
+  changedNow.current = changed;
+  /** Leaves the draft at once when nothing was typed, else asks first. */
+  const leaveDraft = useCallback((leave: () => void) => {
+    if (changedNow.current) setLeaving(() => leave);
+    else leave();
+  }, []);
+  const letLeave = useLeaveQuestion(changed, leaveDraft);
   const [saving, setSaving] = useState(false);
   /** The version the open draft was started from. */
   const [baseVersion, setBaseVersion] = useState(1);
@@ -694,6 +717,12 @@ export default function KnowledgePage() {
     setSaveError(null);
     setDeleteError(false);
     if (searchParams.get('slug')) {
+      // The list this page was opened from is there already: no second one is written.
+      const steps = stepsBackToList(searchParams);
+      if (steps > 0) {
+        window.history.go(-steps);
+        return;
+      }
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
       const qs = next.toString();
@@ -702,7 +731,7 @@ export default function KnowledgePage() {
   }, [router, searchParams]);
 
   /** Opens a page beside the map, and writes it and the map's scope to the address: Back then closes it. */
-  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+  const showFromMap = useCallback((slug: string, how: 'key' | 'pointer') => {
     const next = withGraphScope(searchParams, graphScope.current);
     focusPanel.current = how === 'key';
     next.set('view', 'graph');
@@ -719,6 +748,11 @@ export default function KnowledgePage() {
       router.push(`/knowledge?${next.toString()}`);
     }
   }, [router, searchParams, inPanel, selectedSlug]);
+  const openFromMap = useCallback((slug: string, how: 'key' | 'pointer' = 'pointer') => {
+    // The page that is open already is not left.
+    if (slug === selectedSlug) showFromMap(slug, how);
+    else leaveDraft(() => showFromMap(slug, how));
+  }, [showFromMap, leaveDraft, selectedSlug]);
 
   /** The panel's own Back: as the browser's Back when the map opened it, else the address loses the page. */
   const closePanel = useCallback(() => {
@@ -815,17 +849,28 @@ export default function KnowledgePage() {
     setEditing(true);
   };
 
-  /** Leaves the draft at once when nothing was typed, else asks first. */
-  const leaveDraft = (leave: () => void) => {
-    if (editing && JSON.stringify(editForm) !== JSON.stringify(openedForm.current)) setLeaving(() => leave);
-    else leave();
-  };
-
   const cancelEditing = () => {
     setEditing(false);
     // The page under the draft is not the newest one: read it again.
     if (conflict !== null) setDetailReloadToken((n) => n + 1);
   };
+  const cancelNow = useRef(cancelEditing);
+  cancelNow.current = cancelEditing;
+
+  // Escape does what Cancel does, wherever the focus is; a menu, a list or a dialog that is open takes it first. On a
+  // phone the sheet over the map has its own.
+  const sheetTakesEscape = mapPanel && isPhone;
+  useEffect(() => {
+    if (!editing || sheetTakesEscape) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      leaveDraft(() => cancelNow.current());
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [editing, sheetTakesEscape, leaveDraft]);
 
   /** `base` is the version this save may replace: the one the draft started from, or a newer one the person was told of. */
   const saveEdit = async (base: number) => {
@@ -856,6 +901,8 @@ export default function KnowledgePage() {
       } else if (res.ok) {
         if (activeSlug.current !== savedSlug) return;
         setEditing(false);
+        // A question that still stands was about words that are saved now.
+        setLeaving(null);
         setConflict(null);
         refreshPages();
         // A new mention draws a new line.
@@ -1077,8 +1124,7 @@ export default function KnowledgePage() {
     }
   };
 
-  const openKnowledgeView = (view: KnowledgeView) => {
-    if (view === (showGraph ? 'graph' : viewMode)) return;
+  const showKnowledgeView = (view: KnowledgeView) => {
     // A page open beside the map closes with it, in the same render: the whole page never shows in between.
     setSelectedSlug(null);
     setInPanel(false);
@@ -1095,6 +1141,9 @@ export default function KnowledgePage() {
     next.set('view', view);
     next.delete('slug');
     router.push(`/knowledge?${next.toString()}`);
+  };
+  const openKnowledgeView = (view: KnowledgeView) => {
+    if (view !== (showGraph ? 'graph' : viewMode)) leaveDraft(() => showKnowledgeView(view));
   };
 
   // The changes are read each time they are shown: a page may have been changed since.
@@ -1197,7 +1246,7 @@ export default function KnowledgePage() {
 
         {leaving && (
           <ConfirmDialog title="Discard what you wrote?" message="Your changes to this page have not been saved." confirmLabel="Discard" cancelLabel="Keep writing" danger
-            onConfirm={() => { setLeaving(null); leaving(); }} onCancel={() => setLeaving(null)} />
+            onConfirm={() => { setLeaving(null); letLeave(); setEditing(false); leaving(); }} onCancel={() => setLeaving(null)} />
         )}
 
         {/* Delete confirmation */}

@@ -167,6 +167,53 @@ test('the list of changes names who made each one, and has decisions taken back 
   assert.deepEqual(guest.find(([operation]: [string]) => operation === 'create'), ['create', 'Ana Reyes']);
 });
 
+/** Runs `work` while another connection holds the row; `held` is called once it waits, and then the row is let go. */
+async function whileHeld<T>(lock: string, id: string, work: () => Promise<T>, held: () => Promise<void> = async () => {}): Promise<T> {
+  const other = new pg.Client({ connectionString: url });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query(lock, [id]);
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    const done = work();
+    done.catch(() => {});
+    for (let i = 0; i < 100 && !(await q('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount; i += 1) await new Promise((tick) => setTimeout(tick, 50));
+    await held();
+    await other.query('COMMIT');
+    return await done;
+  } finally {
+    await other.end();
+  }
+}
+
+test('a decision changed twice at the same time: one entry in the list of changes, and every tag stays', { skip }, async () => {
+  const made = await call(ana, 'POST', '/api/wiki', { ...text('We rent the hall'), type: 'decision', tags: ['hall'] });
+  const path = `/api/decisions/${made.body.id}`;
+  const answers = await whileHeld('SELECT id FROM wiki_pages WHERE id=$1 FOR UPDATE', made.body.id, () => Promise.all([
+    call(ben, 'PATCH', path, { is_reversed: true }), call(ana, 'PATCH', path, { is_reversed: true }), call(ana, 'PATCH', path, { tags: ['summer'] }),
+  ]));
+  assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200]);
+  assert.equal(await count('wiki_ops_log', "page_id=$1 AND operation='reverse'", [made.body.id]), 1);
+  const { rows: [{ tags }] } = await q('SELECT tags FROM wiki_pages WHERE id=$1', [made.body.id]);
+  assert.deepEqual([...tags].sort(), ['hall', 'reversed', 'summer']);
+});
+
+test('a new page is stored together with the notices about it', { skip }, async () => {
+  const body = text('Keys of the cellar');
+  const stored = () => count('wiki_pages', 'org_id=$1 AND title=$2', [orgId, body.title]);
+  const key = randomUUID();
+  // While Ben's notice cannot be written yet, the page is not there without it.
+  const made = await whileHeld('SELECT id FROM users WHERE id=$1 FOR UPDATE', ben, () => call(ana, 'POST', '/api/wiki', body, key),
+    async () => assert.equal(await stored(), 0));
+  assert.equal(made.status, 201);
+  const again = await call(ana, 'POST', '/api/wiki', body, key);
+  assert.equal(again.body.id, made.body.id);
+  assert.deepEqual(Object.keys(again.body).sort(), Object.keys(made.body).sort(), 'both answers have the same fields');
+  const { rows: notices } = await q("SELECT id, title FROM notifications WHERE user_id=$1 AND metadata->>'wiki_page_id'=$2", [ben, made.body.id]);
+  assert.deepEqual(notices.map((notice) => notice.title), ['New wiki page: Keys of the cellar'], 'told once');
+  assert.equal(await count('job_queue', "org_id=$1 AND name='notification-attention-sync' AND data->'notificationIds' ? $2", [orgId, notices[0]!.id]), 1, 'and it goes to his Inbox');
+});
+
 test('a decision taken back keeps its confidence, and does not come before what holds now', { skip }, async () => {
   const old = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Monday', 'The release train leaves on Monday.'), type: 'decision', confidence: 1 });
   const current = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Thursday', 'The release train leaves on Thursday.'), type: 'decision', confidence: 0.6 });
@@ -201,6 +248,14 @@ test('an entry of a room with a text cannot be emptied; one that never had a tex
   const bare = await call(ana, 'POST', path, { type: 'fact', title: 'Lift', content: null });
   const renamed = await call(ana, 'PATCH', `${path}/${bare.body.id}`, { title: 'Lift key', content: null });
   assert.deepEqual([renamed.status, renamed.body.title, renamed.body.content], [200, 'Lift key', '']);
+  // A page a guest may read here and not change answers alike, whatever the text is.
+  await q("UPDATE wiki_pages SET scope='org', origin_space_id=space_id WHERE id=$1", [entry.body.id]);
+  assert.equal((await call(gus, 'GET', path)).body.entries.some((one: any) => one.id === entry.body.id), true, 'he reads it');
+  for (const content of [null, 'At the gate.', 'long '.repeat(400_000)]) {
+    const refused = await call(gus, 'PATCH', `${path}/${entry.body.id}`, { content });
+    assert.deepEqual([refused.status, refused.body.code], [404, 'NOT_FOUND'], String(content).slice(0, 12));
+  }
+  await q("UPDATE wiki_pages SET scope='space' WHERE id=$1", [entry.body.id]);
   // Someone outside the room learns nothing about the entry.
   assert.equal((await call(ben, 'PATCH', `${path}/${entry.body.id}`, { content: null })).status, 403);
   assert.equal((await call(ana, 'PATCH', `${path}/${randomUUID()}`, { content: null })).status, 404);

@@ -118,7 +118,7 @@ export function AgentEditSetting({ scope }: { scope: SessionScope }) {
         {failed && <Callout tone="error" urgent>{failed}</Callout>}
       </div>
       <p className="mt-3 text-[12px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
-        Saying &ldquo;just do it&rdquo; or &ldquo;suggest it&rdquo; in a request overrides this for that request. Drives that require suggestions, and workspaces on Conservative trust, always suggest. Defty also always suggests in documents and sheets that guests can open.
+        Saying &ldquo;just do it&rdquo; or &ldquo;suggest it&rdquo; in a request overrides this for that request. Drives that require suggestions, and workspaces on Conservative trust, always suggest. Defty and the workspace&apos;s agents also always suggest in documents and sheets that guests can open.
       </p>
     </section>
   );

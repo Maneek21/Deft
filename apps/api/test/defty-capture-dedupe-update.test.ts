@@ -617,6 +617,27 @@ for (const status of ['converted', 'dismissed'] as const) test(`batch evidence t
   assert.deepEqual(intents, [{ id: firstIntentId }]);
 });
 
+test('a draft that was dismissed is proposed again when new messages arrive', async () => {
+  const reference = `CELLAR-${crypto.randomUUID().slice(0, 8)}`;
+  const first = await seedMessage(`${reference}: the cellar key hangs behind the bar.`);
+  const propose = (messageIds: string[], content: string) => queueDeftyKnowledgeCapture({
+    orgId: ORG_ID, sourceUserId: USER_ID, spaceId: SPACE_ID, messageId: messageIds.at(-1)!, content,
+    title: `${reference} cellar key`, wikiType: 'fact', captureKind: 'note_candidate', extraction: 'llm',
+    metadata: { source: 'chat_knowledge_batch', batch_capture: true, batch_message_ids: messageIds },
+  });
+  const draft = await propose([first], `${reference}: the cellar key hangs behind the bar.`);
+  assert.equal(draft.queued, true);
+  await db.update(workIntents).set({ status: 'dismissed' }).where(and(eq(workIntents.org_id, ORG_ID), eq(workIntents.source_message_id, first)));
+  await db.update(agentActions).set({ approval_status: 'rejected' }).where(eq(agentActions.id, draft.actionId!));
+  assert.equal((await propose([first], `${reference}: the cellar key hangs behind the bar.`)).skippedReason, 'knowledge_batch_already_captured');
+
+  const second = await seedMessage(`${reference}: since May the cellar key is with the night porter.`);
+  const again = await propose([first, second], `${reference}: since May the cellar key is with the night porter.`);
+  assert.equal(again.queued, true, again.skippedReason);
+  assert.ok(again.actionId);
+  assert.notEqual(again.actionId, draft.actionId);
+});
+
 test('concurrent batch classifiers share one evidence-level intent and approval', async () => {
   const reference = `BATCH-${crypto.randomUUID().slice(0, 8)}`;
   const content = `The tasting team settled ${reference} as the single launch packing reference.`;
