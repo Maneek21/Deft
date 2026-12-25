@@ -30,7 +30,13 @@ export async function setup({ api, company, db }) {
     name: 'Tell Tomas', trigger_type: 'task.status_changed', trigger_config: { to_status: 'in_review' }, action_type: 'notify',
     action_config: { actions: [{ kind: 'notify', user_id: company.people.member2.id, title: 'Ready to look at' }] },
   });
-  made = { stand, long };
+  // A comment as an agent employee leaves it in the history, and what Defty would like to do in a room.
+  await db(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, new_value) VALUES (gen_random_uuid()::text, $1, $2, $3, 'commented', 'comment', gen_random_uuid()::text)`, [org, long.id, company.people.member2.id]);
+  const signs = await task({ title: 'Collect the road signs' });
+  const said = await api('member', 'POST', `/api/messages/${company.spaces.launch}`, { content: '<p>The road signs are here.</p>' });
+  await db(`INSERT INTO agent_actions (id, org_id, user_id, message_id, source, action, params, approval_tier) VALUES (gen_random_uuid()::text, $1, $2, $3, 'mention', 'update_task_status', $4, 'quick')`,
+    [org, company.people.member.id, (said.message ?? said).id, JSON.stringify({ task_identifier: `FAIR-${signs.number}`, new_status: 'done' })]);
+  made = { stand, long, signs };
 }
 
 export async function run({ open, photo, video, step, check, seen, api, company, until, sleep }) {
@@ -118,6 +124,41 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     }
   }
 
+  // ── Another task and back, then Try again ──
+  if (!before) {
+    const [task, other] = [await newTask({ title: 'Test the loudspeaker' }), await newTask({ title: 'Charge the radios' })];
+    const page = await open('member');
+    await goTo(page, task);
+    await lose(page, 'PATCH', `**/api/tasks/${task.id}`, { never: true });
+    await pick(page, 'Status', 'In Progress');
+    await said(page).getByText('Status “In Progress” was not saved.').waitFor();
+    for (const next of [other, task]) {
+      await page.locator(`[data-task-card="${next.id}"]`).getByRole('button', { name: new RegExp(next.title) }).first().click();
+      await panel(page).getByRole('heading', { name: next.title, exact: true }).waitFor();
+    }
+    await said(page).getByRole('button', { name: 'Try again' }).click();
+    await check('Try again after another task was open shows the new status in the task and on the board', async () => {
+      await panel(page).getByRole('group', { name: 'Status', exact: true }).getByText('In Progress').waitFor();
+      await page.locator('[data-column="in_progress"]').getByText(task.title).first().waitFor();
+    });
+    await shot(page, 'Try again after another task was open');
+  }
+
+  // ── The receipt of what Defty did ──
+  if (!before) {
+    const page = await open('member');
+    await page.goto(`/chat?space=${company.spaces.launch}`);
+    const receipt = page.locator('[data-action-receipt]').last();
+    await page.locator('[data-approval-card]').filter({ hasText: /road signs|FAIR-/ }).last().getByRole('button', { name: 'Update task' }).click();
+    await check('An approved change leaves a receipt', () => receipt.getByText(/moved/).waitFor());
+    console.log(`Receipt: ${(await receipt.innerText()).replace(/\s+/g, ' ')}`);
+    await shot(page, 'a receipt');
+    await page.reload();
+    await check('The receipt is there after a reload, and names the task', () => receipt.getByText(new RegExp(`FAIR-${made.signs.number}`)).waitFor());
+    console.log(`Receipt after a reload: ${(await receipt.innerText()).replace(/\s+/g, ' ')}`);
+    await shot(page, 'a receipt after a reload');
+  }
+
   // ── Escape ──
   {
     const task = await newTask({ title: 'Count the chairs' });
@@ -146,6 +187,7 @@ export async function run({ open, photo, video, step, check, seen, api, company,
     await both('The history has dates and names, and no program text', async () => {
       await panel(page).getByText('Mar 12, 2027').last().waitFor();
       await panel(page).getByText(/Outdoors/).last().waitFor();
+      await panel(page).getByText('commented', { exact: true }).waitFor();
       return !/T00:00|[0-9a-f]{8}-[0-9a-f]{4}/.test(await panel(page).getByRole('tabpanel').innerText());
     }, () => panel(page).getByText(/T00:00:00/).first().waitFor());
     await panel(page).getByRole('tabpanel').scrollIntoViewIfNeeded();
