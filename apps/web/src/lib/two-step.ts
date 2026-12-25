@@ -41,7 +41,12 @@ export function storeEnrolToken(token: string, reason?: TwoStepPending['reason']
   else sessionStorage.removeItem(ENROL_REASON_KEY);
 }
 export function takeEnrolToken(): string | null {
-  return sessionStorage.getItem(ENROL_TOKEN_KEY);
+  try {
+    return sessionStorage.getItem(ENROL_TOKEN_KEY);
+  } catch {
+    // Storage is refused: no setup is under way here.
+    return null;
+  }
 }
 /** Why the stored enrol-only token was issued, if it was a recovery code. */
 export function takeEnrolReason(): TwoStepPending['reason'] {
@@ -53,8 +58,10 @@ export function signedOutDestination(): '/two-step-setup' | '/login' {
   return takeEnrolToken() ? '/two-step-setup' : '/login';
 }
 export function clearEnrolToken(): void {
-  sessionStorage.removeItem(ENROL_TOKEN_KEY);
-  sessionStorage.removeItem(ENROL_REASON_KEY);
+  try {
+    sessionStorage.removeItem(ENROL_TOKEN_KEY);
+    sessionStorage.removeItem(ENROL_REASON_KEY);
+  } catch { /* storage is refused: nothing was stored */ }
 }
 
 export class TwoStepError extends Error {

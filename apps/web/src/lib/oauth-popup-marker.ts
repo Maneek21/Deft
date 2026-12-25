@@ -12,7 +12,9 @@ export const OAUTH_MARKER_QUERY = 'from=oauth';
 /** True when this tab will return to the MCP authorization page after sign-in. */
 export function returnsToOAuthAuthorize(): boolean {
   if (typeof window === 'undefined') return false;
-  const destination = sessionStorage.getItem('deft-redirect-after-login');
+  let destination: string | null = null;
+  // Storage is refused: this tab keeps no destination.
+  try { destination = sessionStorage.getItem('deft-redirect-after-login'); } catch { /* none */ }
   return destination === '/oauth/authorize' || Boolean(destination?.startsWith('/oauth/authorize?'));
 }
 
