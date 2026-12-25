@@ -12,6 +12,7 @@ import pg from 'pg';
 const { closeDb } = await import('../src/lib/db.js');
 const { calendarDayInZone } = await import('../src/lib/task-dates.js');
 const { dashboardRoutes } = await import('../src/routes/dashboard.js');
+const { queryCompactTasks } = await import('../src/lib/task-compact-query.js');
 const { taskRoutes } = await import('../src/routes/tasks.js');
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -129,4 +130,24 @@ test('the last week of the pace is the number of tasks shipped', async () => {
   const insights = await read('/dashboard/my-insights');
   assert.equal(insights.activity.tasks_completed, 3);
   assert.deepEqual(insights.pace.map((week: { completed: number }) => week.completed), [1, 0, 1, 3]);
+});
+
+test('a finished or cancelled task is overdue in no group and no query, but for who asks for that status', async () => {
+  const assignee = randomUUID();
+  await person(assignee);
+  try {
+    const [open, done, cancelled] = [await task({ assignee, due: -1 }), await task({ assignee, due: -1, status: 'done' }), await task({ assignee, due: -1, status: 'cancelled' })];
+    const today = await task({ assignee, due: 0 });
+    // The groups in the order of their names: Earlier, Overdue, Today.
+    const { data } = await read(`/tasks/table?project_id=${project}&assignee=${assignee}&tz=UTC&group=due_date:asc&sort=number:asc:last`, assignee);
+    assert.deepEqual(data.map((row: { id: string }) => row.id), [done, cancelled, open, today]);
+    const query = async (statuses?: string[]) => ids(await queryCompactTasks({ due: 'overdue', assignee_ids: [assignee], statuses }, { orgId: org, userId: assignee }));
+    assert.deepEqual(await query(), [open]);
+    assert.deepEqual(await query(['done']), [done]);
+    assert.deepEqual(await query(['todo', 'cancelled']), [open, cancelled].sort());
+  } finally {
+    await c.query('DELETE FROM tasks WHERE assignee_id=$1', [assignee]);
+    await c.query('DELETE FROM org_members WHERE user_id=$1', [assignee]);
+    await c.query('DELETE FROM users WHERE id=$1', [assignee]);
+  }
 });

@@ -136,11 +136,12 @@ function sortValue(task: Task, field: SortField): string | number {
   }
 }
 
-function dueBucket(value: string | null): string {
+function dueBucket(value: string | null, status: string): string {
   // A due date is a calendar date, counted from the viewer's local today (lib/due-date.ts).
   const days = dueDayOffset(value);
   if (days === null) return 'No due date';
-  if (days < 0) return 'Overdue';
+  // As the server groups them (task-table-sql.ts): a finished or cancelled task is not overdue.
+  if (days < 0) return status === 'done' || status === 'cancelled' ? 'Earlier' : 'Overdue';
   if (days === 0) return 'Today';
   if (days <= 7) return 'Next 7 days';
   return 'Later';
@@ -151,7 +152,7 @@ function taskGroup(task: Task, field: string): string {
     case 'status': return statusLabel(task.status);
     case 'priority': return task.priority.toUpperCase();
     case 'assignee': return task.assignee_name || 'Unassigned';
-    case 'due_date': return dueBucket(task.due_date);
+    case 'due_date': return dueBucket(task.due_date, task.status);
     case 'project': return task.project_name;
     case 'labels': return task.labels[0]?.name || 'No labels';
     default: return '';

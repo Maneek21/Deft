@@ -34,3 +34,16 @@ test('the select box edge is the input border when empty, and the ring round the
   assert.match(empty, /(^|;)border-color:var\(--input-border\)/);
   assert.match(empty, /(^|;)background:transparent/);
 });
+
+test('grouped by due date, a finished or cancelled task is under Earlier, not Overdue', () => {
+  const past = (id: string, status: string) => ({ ...task(id), status, due_date: '2020-01-02T00:00:00.000Z' });
+  const html = renderToStaticMarkup(createElement(TaskTable, {
+    tasks: [past('open', 'todo'), past('finished', 'done'), past('dropped', 'cancelled')], projectPrefix: 'BCN',
+    onTaskClick: () => {}, onTaskPatch: async () => true, members: [], availableLabels: [], selectedTaskId: null,
+    viewConfig: { ...DEFAULT_TASK_VIEW_CONFIG, groupBy: { field: 'due_date', direction: 'asc' } }, onViewConfigChange: () => {},
+  } as never));
+  const order = ['>Earlier', 'Task finished', '>Overdue', 'Task open'].map((words) => html.indexOf(words));
+  assert.ok(order.every((at) => at > 0), String(order));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(html.indexOf('Task dropped') < html.indexOf('>Overdue'));
+});
