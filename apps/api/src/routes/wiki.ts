@@ -18,6 +18,7 @@ import {
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
   readableSpaceIdsSubquerySql,
+  guestWikiOpsLogDetails,
   sanitizeWikiOpsLogDetails,
   visibleMessageCitationPredicateSql,
   visibleWikiCitationCountSql,
@@ -82,14 +83,10 @@ function slugify(title: string): string {
 }
 
 function visibleWikiOpsLogCondition(userId: string, orgId: string) {
-  const primaryVisible = or(
-    sql`${wikiOpsLog.page_id} IS NULL`,
-    and(
-      eq(wikiPages.org_id, orgId),
-      eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(userId),
-    ),
-  );
+  // The readable pages are found once for the whole query: the log has many entries for each page.
+  const readable = (column: 'id' | 'slug') => sql`(SELECT ${wikiPages[column]} FROM ${wikiPages}
+    WHERE ${wikiPages.org_id} = ${orgId} AND ${wikiPages.is_deleted} = false AND ${visibleWikiPageCondition(userId, orgId)})`;
+  const primaryVisible = sql`(${wikiOpsLog.page_id} IS NULL OR ${wikiOpsLog.page_id} IN ${readable('id')})`;
   const detailsPageIdExpr = (key: 'page_a' | 'page_b') => sql`CASE
     WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
       AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'object'
@@ -110,20 +107,8 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
     const slugExpr = detailsPageSlugExpr(key);
     return sql`(
       (${idExpr} IS NULL AND ${slugExpr} IS NULL)
-      OR (${idExpr} IS NOT NULL AND EXISTS (
-        SELECT 1 FROM wiki_pages
-        WHERE wiki_pages.id = ${idExpr}
-          AND wiki_pages.org_id = ${orgId}
-          AND wiki_pages.is_deleted = false
-          AND ${visibleWikiPageCondition(userId)}
-      ))
-      OR (${idExpr} IS NULL AND ${slugExpr} IS NOT NULL AND EXISTS (
-        SELECT 1 FROM wiki_pages
-        WHERE wiki_pages.slug = ${slugExpr}
-          AND wiki_pages.org_id = ${orgId}
-          AND wiki_pages.is_deleted = false
-          AND ${visibleWikiPageCondition(userId)}
-      ))
+      OR (${idExpr} IS NOT NULL AND ${idExpr} IN ${readable('id')})
+      OR (${idExpr} IS NULL AND ${slugExpr} IS NOT NULL AND ${slugExpr} IN ${readable('slug')})
     )`;
   };
   return and(
@@ -600,7 +585,8 @@ wikiRoutes.get('/log', async (c) => {
       .limit(limit)
       .offset(offset);
 
-    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+    const readable = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+    const entries = viewer.guest ? guestWikiOpsLogDetails(readable) : readable;
 
     const [countResult] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)
