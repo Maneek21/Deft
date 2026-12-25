@@ -631,6 +631,11 @@ test('an attention item about a hidden task is not shown to a guest; members unc
       VALUES ($1, $2, $3, 'task_update', 'needs_you', $1, 'task', $4, $5)`, [id, org, userId, taskIds[key], `item ${titleOf(key)}`]);
     return id;
   };
+  const visible = async (userId: string) => sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
+    .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, userId), visibleAttentionCondition(userId, 'all'))))
+    .map((row) => row.id));
+  // Among them a notice of a mention in a task the member sees, from an earlier test.
+  const before = await visible(member);
   const hidden = await item(guest, 'outOrg');
   const hiddenUnassigned = await item(guest, 'looseOrg');
   const shown = await item(guest, 'inOrg');
@@ -640,15 +645,12 @@ test('an attention item about a hidden task is not shown to a guest; members unc
   await c.query(`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title, metadata)
     VALUES ($1, $2, $3, 'agent_assistance', 'needs_you', $1, 'agent_channel_event', $4, 'needs help', $5)`,
   [helpItem, org, guest, randomUUID(), JSON.stringify({ task_id: taskIds.looseOrg })]);
-  const visible = async (userId: string) => sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
-    .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, userId), visibleAttentionCondition(userId, 'all'))))
-    .map((row) => row.id));
   const forGuest = await visible(guest);
   assert.equal(forGuest.includes(hidden), false);
   assert.equal(forGuest.includes(hiddenUnassigned), false, 'an unassigned hidden task');
   assert.equal(forGuest.includes(helpItem), false, 'a help request about a hidden task');
   assert.equal(forGuest.includes(shown), true);
-  assert.deepEqual(await visible(member), [memberItem]);
+  assert.deepEqual(await visible(member), sorted([...before, memberItem]));
   const narrowed = sorted((await db.select({ id: attentionItems.id }).from(attentionItems)
     .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, guest), visibleAttentionCondition(guest, ['task']))))
     .map((row) => row.id));

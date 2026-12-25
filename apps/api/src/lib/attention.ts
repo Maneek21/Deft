@@ -619,6 +619,8 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceType = 'message';
       sourceId = messageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `mention:${sourceId}`;
+      // In a task or a comment on one: there is no message to ask who may read it, the notice's own rule names the task.
+      if (!messageId && taskId) sourceType = 'notification';
       break;
     case 'message':
       lane = metadata.action_required === true || metadata.is_direct_message !== false ? 'needs_you' : 'updates';

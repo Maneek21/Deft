@@ -41,6 +41,12 @@ export const nativeMentionsEnabled = () => process.env.DEFT_NATIVE_MENTIONS_ENAB
 /** The people named by a native mention: the durable native publication owns their notice. */
 export const nativeMentionRecipients = (content: string): string[] => (nativeMentionsEnabled() ? extractNativeMentions(content)
   .filter((ref) => ref.resource_type === 'person').map((ref) => ref.resource_id) : []);
+/** Whether `personId` is named in `content` by an author who may tell them (the people rule, as publication applies it). */
+export async function nativeMentionReaches(author: { orgId: string; userId: string }, content: string, personId: string): Promise<boolean> {
+  return nativeMentionRecipients(content).includes(personId)
+    && canSeePerson(await visiblePersonIds(await peopleViewer(author.orgId, author.userId)), personId);
+}
+
 export type NativeMentionContext = {
   orgId: string; userId: string; employeeId?: string;
   /** Everyone who reads the answer: what not all of them can see is unavailable (defty-audience.ts). */
@@ -580,23 +586,24 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
  * as the person types, and a publication whose content a later save replaced
  * stops at its hash check, so only the save after a pause tells anyone.
  * `previous` is what a task or wiki page said before this save (nothing for a
- * new one): the tags the save added are this person's.
+ * new one): the tags the save added are this person's. Answers whether a
+ * publication was queued.
  */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
   options: { delay?: number; revision?: string; previous?: string | null } = {},
-) {
-  if (!nativeMentionsEnabled()) return;
+): Promise<boolean> {
+  if (!nativeMentionsEnabled()) return false;
   const actor = await activeActor(ctx, executor);
-  if (actor?.kind !== 'human') return;
+  if (actor?.kind !== 'human') return false;
   const refs = sourceReferences(source.kind, content);
   if (!refs.some(ref => ref.resource_type === 'person')) {
     const [state] = await executor.select({ published: nativeReferenceStates.published_person_ids, refs: nativeReferenceStates.current_refs })
       .from(nativeReferenceStates).where(and(
         eq(nativeReferenceStates.org_id, ctx.orgId), eq(nativeReferenceStates.source_kind, source.kind), eq(nativeReferenceStates.source_id, source.id),
       ));
-    if (!state || !(state.published.length || state.refs.some(ref => ref.resource_type === 'person'))) return;
+    if (!state || !(state.published.length || state.refs.some(ref => ref.resource_type === 'person'))) return false;
   }
   // Recorded with the save, in its transaction: the publication may run after someone else has saved.
   if (manyEditors(source.kind)) {
@@ -613,6 +620,7 @@ export async function enqueueNativeMentionPublication(
       // A dedupe key stays taken until its finished row is pruned. A save that
       // returns to earlier content must still queue, so saves add their revision.
       dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}${edition}` });
+  return true;
 }
 
 /** The publication for a person's save of a task or wiki page: `previous` is always needed here. */

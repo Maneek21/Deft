@@ -2,7 +2,7 @@ import { ADDED_AN_ASSIGNEE, personalWorkAllowedSql } from '../lib/agent-personal
 import {createNativeTask} from '../lib/native-task-create.js';
 import { Hono } from 'hono';
 import { isTaskCommentTooLong, stripNativeMentionAtoms, NativeMentionLimitError, TASK_COMMENT_TOO_LONG_ERROR } from '@deft/shared';
-import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionsEnabled } from '../lib/native-mentions.js';
+import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, nativeMentionReaches, nativeMentionsEnabled } from '../lib/native-mentions.js';
 import { z } from 'zod';
 import { eq, and, desc, asc, sql, inArray, ilike, lt, or, isNull, getTableColumns, type SQL } from 'drizzle-orm';
 import { loadMessageForMember, readableSpaceSql } from '../lib/space-membership.js';
@@ -285,7 +285,7 @@ async function resolveMentions(content: string | null | undefined, orgId: string
 /**
  * Task 6.4 — create `mention` notifications for each resolved user + emit the
  * socket event so their notification panel updates live. Silently no-ops when
- * there are no mentions.
+ * there are no mentions. Answers who is named, and who of them was told.
  */
 async function dispatchMentionNotifications(params: {
   content: string | null | undefined;
@@ -296,10 +296,11 @@ async function dispatchMentionNotifications(params: {
   taskPrefix: string;
   taskNumber: number;
   surface: 'description' | 'comment';
-}): Promise<string[]> {
+}): Promise<{ named: string[]; told: string[] }> {
   const { content, taskId, orgId, authorId, authorName, taskPrefix, taskNumber, surface } = params;
   const mentionedIds = await resolveMentions(content, orgId, authorId);
-  if (mentionedIds.length === 0) return [];
+  const told: string[] = [];
+  if (mentionedIds.length === 0) return { named: [], told };
 
   const taskRef = `${taskPrefix}-${taskNumber}`;
   const link = `/tasks?task=${taskRef}`;
@@ -322,13 +323,14 @@ async function dispatchMentionNotifications(params: {
         metadata: { task_id: taskId, surface },
       }, { channel: 'tasks', isMention: true });
       if (notification) {
+        told.push(userId);
         await emitVisibleNotification(notification);
       }
     } catch (err) {
       console.error('Failed to create mention notification:');
     }
   }
-  return mentionedIds;
+  return { named: mentionedIds, told };
 }
 
 /**
@@ -1546,11 +1548,12 @@ taskRoutes.post('/:id/comments', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
+    let mentionsQueued = false;
     const comment = await db.transaction(async tx => {
       const [inserted] = await tx.insert(taskComments).values({
         org_id: user.org_id, task_id: taskId, user_id: user.id, content: parsed.data.content,
       }).returning();
-      await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
+      mentionsQueued = await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
         { kind: 'task_comment', id: inserted!.id }, parsed.data.content);
       return inserted;
     });
@@ -1570,8 +1573,8 @@ taskRoutes.post('/:id/comments', async (c) => {
       kind: users.kind,
     }).from(users).where(eq(users.id, user.id)).limit(1);
 
-    // Notify task assignee about the comment (if not the commenter) and
-    // dispatch `mention` notifications for any @-mentions in the body.
+    // Dispatch `mention` notifications for any @-mentions in the body, and
+    // notify the task assignee about the comment (if not the commenter, nor mentioned).
     let commentProjectPrefix: string | null | undefined;
     let resolvedPlainMentionIds: string[] = [];
     try {
@@ -1586,7 +1589,25 @@ taskRoutes.post('/:id/comments', async (c) => {
       const number = commentedTask?.number ?? 0;
       const taskId_str = `${prefix}-${number}`;
 
-      if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id) {
+      // Task 6.4 — mention notifications for this comment.
+      let told: string[] = [];
+      if (commentedTask) {
+        ({ named: resolvedPlainMentionIds, told } = await dispatchMentionNotifications({
+          content: parsed.data.content,
+          taskId,
+          orgId: user.org_id,
+          authorId: user.id,
+          authorName: userData?.name ?? null,
+          taskPrefix: prefix,
+          taskNumber: number,
+          surface: 'comment',
+        }));
+      }
+
+      if (commentedTask?.assignee_id && commentedTask.assignee_id !== user.id
+        // One notice per comment: the mention says more.
+        && !told.includes(commentedTask.assignee_id)
+        && !(mentionsQueued && await nativeMentionReaches({ orgId: user.org_id, userId: user.id }, parsed.data.content, commentedTask.assignee_id))) {
         const notification = await createNotificationIfAllowed({
           org_id: user.org_id,
           user_id: commentedTask.assignee_id,
@@ -1599,20 +1620,6 @@ taskRoutes.post('/:id/comments', async (c) => {
         if (notification) {
           await emitVisibleNotification(notification);
         }
-      }
-
-      // Task 6.4 — mention notifications for this comment.
-      if (commentedTask) {
-        resolvedPlainMentionIds = await dispatchMentionNotifications({
-          content: parsed.data.content,
-          taskId,
-          orgId: user.org_id,
-          authorId: user.id,
-          authorName: userData?.name ?? null,
-          taskPrefix: prefix,
-          taskNumber: number,
-          surface: 'comment',
-        });
       }
     } catch (err) {
       console.error('Comment notification error:');
