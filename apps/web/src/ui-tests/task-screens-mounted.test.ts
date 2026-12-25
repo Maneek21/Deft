@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -132,6 +133,9 @@ before(async () => {
     },
     plugins: [{ name: 'next-stubs', setup(b: any) {
       b.onResolve({ filter: /^next\/(link|image|dynamic)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+      // No project has fields of its own now; a test can give some.
+      b.onLoad({ filter: /use-project-resolved-config\.ts$/ }, (args: any) => ({ loader: 'ts',
+        contents: readFileSync(args.path, 'utf8').replace('custom_fields: [],', 'custom_fields: (window as any).__deftTestData.customFields,') }));
       b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: STUBS[args.path], loader: 'js', resolveDir: web }));
     } }],
   });
@@ -141,9 +145,9 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false }: Options = {}) {
-  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean; customFields?: unknown[]; zone?: string };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false, customFields = [], zone }: Options = {}) {
+  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch, ...(zone && { timezoneId: zone }) });
   t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
@@ -157,7 +161,7 @@ async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190,
     (window as any).__deftOffline = data.offline;
     (window as any).__deftTestUser = data.user;
     localStorage.setItem('tasks:folded-columns', JSON.stringify(data.folded));
-  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user, sharesReads });
+  }, { width, folded, projects, failing, tasks, refused, answers, unlisted, pages, records, projectsLater, keeps, offline, user, sharesReads, customFields });
   await page.evaluate(`window.__deftApiOverride = ${SERVER}`);
   if (held) await hold(page, held);
   await page.addScriptTag({ content: js });
@@ -3897,4 +3901,168 @@ test('on a phone the status box of a subtask holds every status whole', async (t
     return [Math.max(...['Backlog', 'In Progress', 'In Review', 'Cancelled'].map((word) => pen.measureText(word).width)) + 20, select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)];
   });
   assert.ok(needs <= has, `${needs} px of words in ${has}`);
+});
+
+const again = (page: any) => messages(page).getByRole('button', { name: 'Try again' }).click();
+/** To another task and back to the first, each on the screen. */
+const thereAndBack = async (page: any) => {
+  await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+  await heading(page, 'Print run on Press 2').waitFor();
+  await goTo(page, AT_T4);
+  await heading(page, 'Saddle stitch and trim').waitFor();
+};
+
+test('Try again after another task was opened and this one again shows what it saved, in the task and in its card', async (t) => {
+  const label = { id: 'l1', name: 'Urgent', color: '#c00' };
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error', 'POST /api/tasks/t4/labels': 'network-error' }, answers: { 'GET /api/tasks/labels': [label] } });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved.').waitFor();
+  await thereAndBack(page);
+  await works(page);
+  await again(page);
+  await fieldOf(page, 'Status').getByText('Done').waitFor();
+  await column(page, 'done').locator('[data-task-card="t4"]').waitFor();
+
+  await refuse(page, { 'PATCH /api/tasks/t4': 'network-error' });
+  await retitle(page, 'Saddle stitch by Friday');
+  await titleBox(page).press('Enter');
+  await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+  await thereAndBack(page);
+  await works(page);
+  await again(page);
+  await heading(page, 'Saddle stitch by Friday').waitFor();
+  await page.locator('[data-task-card="t4"]').getByText('Saddle stitch by Friday').first().waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Try again on a label after another task was opened and this one again shows the label', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'POST /api/tasks/t4/labels': 'network-error' }, answers: { 'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }] } });
+  await panelOf(page).getByRole('button', { name: 'Label', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Labels' }).getByRole('button', { name: 'Urgent' }).click();
+  await messages(page).getByText('The label “Urgent” was not added.').waitFor();
+  await page.keyboard.press('Escape');
+  await thereAndBack(page);
+  await works(page);
+  await again(page);
+  await panelOf(page).getByRole('button', { name: 'Remove Urgent' }).waitFor();
+});
+
+test('Try again after the task was closed tells the list and reads nothing', async (t) => {
+  for (const offline of [false, true]) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, offline, tasks: [TOGETHER, ...TASKS.slice(1)], refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await pick(page, 'Status', 'Done');
+    await messages(page).getByText('Status “Done” was not saved.').waitFor();
+    await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+    await panelOf(page).waitFor({ state: 'detached' });
+    await works(page);
+    const before = await panelReads(page);
+    await again(page);
+    await column(page, 'done').locator('[data-task-card="t4"]').waitFor();
+    // Longer than the panel waits for the server to tell of its own change.
+    await page.waitForTimeout(1700);
+    assert.deepEqual(await panelReads(page), before);
+    assert.equal(await panelOf(page).count(), 0);
+  }
+});
+
+test('Try again while another task is open tells the list, and leaves the open one alone', async (t) => {
+  const { page } = await open(t, { at: AT_T4, keeps: true, refused: { 'PATCH /api/tasks/t4': 'network-error' } });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  await pick(page, 'Status', 'Done');
+  await messages(page).getByText('Status “Done” was not saved.').waitFor();
+  await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+  await heading(page, 'Print run on Press 2').waitFor();
+  await works(page);
+  await again(page);
+  await column(page, 'done').locator('[data-task-card="t4"]').waitFor();
+  assert.equal(await heading(page, 'Print run on Press 2').count(), 1);
+  await fieldOf(page, 'Status').getByText('In Progress').waitFor();
+});
+
+test('a field of the project that is not saved shows the saved value again, and Try again saves it', async (t) => {
+  const customFields = [{ id: 'paper', label: 'Paper', type: 'text' }, { id: 'copies', label: 'Copies', type: 'number' }, { id: 'proof', label: 'Proof by', type: 'date' }, { id: 'press', label: 'Press contact', type: 'user' }];
+  const metadata = { paper: 'Coated', copies: 200, proof: null, press: null };
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, customFields, tasks: [{ ...TASKS[0]!, metadata }, ...TASKS.slice(1)], refused: { 'PATCH /api/tasks/t4': 'network-error' },
+    answers: { 'GET /api/members': [{ id: 'u-mara', name: 'Mara Lind', avatar_url: null, kind: 'human' }] } });
+  const field = (name: string) => panelOf(page).getByLabel(name, { exact: true });
+  for (const [name, typed, saved] of [['Paper', 'Uncoated', 'Coated'], ['Copies', '350', '200']] as const) {
+    await field(name).fill(typed);
+    await field(name).blur();
+    await messages(page).getByText(`${name} “${typed}” was not saved.`).waitFor();
+    assert.equal(await field(name).inputValue(), saved);
+  }
+  // Leaving a field as it is sends nothing, so the message keeps its offer.
+  const sentSoFar = await sent(page, 'PATCH', '/api/tasks/t4');
+  await field('Paper').focus();
+  await field('Paper').blur();
+  assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), sentSoFar);
+
+  await field('Proof by').fill('2026-12-31');
+  await messages(page).getByText('Proof by “Dec 31, 2026” was not saved.').waitFor();
+  assert.equal(await field('Proof by').inputValue(), '');
+  await field('Press contact').selectOption('u-mara');
+  await messages(page).getByText('Press contact “Mara Lind” was not saved.').waitFor();
+  assert.equal(await field('Press contact').inputValue(), '');
+  assert.doesNotMatch(await messages(page).innerText(), /u-mara|2026-12-31/);
+
+  await works(page);
+  await messages(page).locator('[data-toast]').filter({ hasText: 'Paper' }).getByRole('button', { name: 'Try again' }).click();
+  await page.waitForFunction(() => (document.querySelector('[aria-label="Paper"]') as HTMLInputElement).value === 'Uncoated');
+  assert.deepEqual(errors, []);
+});
+
+test('the history says that an agent commented, and has a plain line for a field it does not know', async (t) => {
+  const line = (id: string, action: string, field: string | null, old_value: string | null, new_value: string | null) =>
+    ({ id, action, field, old_value, new_value, user_name: 'Claude', user_kind: 'agent', created_at: '2026-12-01T09:00:00.000Z' });
+  const { page } = await open(t, { at: AT_T4, answers: { 'GET /api/tasks/t4/activity': [
+    line('a1', 'commented', 'comment', null, '7f0c-comment'),
+    line('a2', 'field_changed', 'press_slot', 'slot-1', 'slot-2'),
+    line('a3', 'created', 'template', null, '7f0c-template'),
+    line('a4', 'field_changed', 'assignee', null, 'Mara Lind'),
+    line('a5', 'field_changed', 'assignee', '7f0c-person', null),
+    line('a6', 'field_changed', 'label', null, 'Urgent'),
+  ], 'GET /api/members': [{ id: 'u-mara', name: 'Mara Lind', avatar_url: null, kind: 'human' }] } });
+  await panelOf(page).getByRole('tab', { name: 'Activity' }).click();
+  await panelOf(page).getByText('changed Labels').waitFor();
+  const words = (await panelOf(page).getByRole('tabpanel').innerText()).replace(/\s+/g, ' ');
+  for (const said of ['commented', 'updated this task', 'created this task', 'changed Assignee: none → Mara Lind', 'changed Assignee: someone else → none', 'changed Labels: none → Urgent']) assert.ok(words.includes(said), `${said} in ${words}`);
+  assert.doesNotMatch(words, /7f0c|slot|comment:|template/);
+});
+
+test('the start date is its own calendar day west of UTC, as shown and as edited', async (t) => {
+  for (const zone of ['America/Los_Angeles', 'Asia/Kolkata']) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, zone, tasks: [{ ...TASKS[0]!, start_date: '2026-12-10T00:00:00.000Z' }, ...TASKS.slice(1)] });
+    const button = panelOf(page).getByRole('button', { name: 'Start date, Dec 10, 2026' });
+    await button.getByText('Dec 10, 2026').waitFor();
+    const input = button.locator('xpath=following-sibling::input');
+    assert.equal(await input.inputValue(), '2026-12-10');
+    await input.fill('2026-12-14', { force: true });
+    await panelOf(page).getByRole('button', { name: 'Start date, Dec 14, 2026' }).waitFor();
+    assert.equal((await kept(page)).start_date, '2026-12-14');
+  }
+});
+
+test('the names of labels are read once for a history, and again for a label it did not name before', async (t) => {
+  const line = (id: string, field: string, new_value: string) =>
+    ({ id, action: `${field}_changed`, field, old_value: null, new_value, user_name: 'Priya Shah', user_kind: 'human', created_at: '2026-12-01T09:00:00.000Z' });
+  const lines = [line('a1', 'labels', 'l1'), line('a2', 'labels', 'gone')];
+  const { page } = await open(t, { at: AT_T4, keeps: true, tasks: [TOGETHER, ...TASKS.slice(1)], answers: {
+    'GET /api/tasks/labels': [{ id: 'l1', name: 'Urgent', color: '#c00' }, { id: 'l2', name: 'Print', color: '#00c' }], 'GET /api/tasks/t4/activity': lines,
+  } });
+  await panelOf(page).getByRole('tab', { name: 'Activity' }).click();
+  await panelOf(page).getByText('Urgent').waitFor();
+  await panelOf(page).getByText('another label').waitFor();
+  const reads = await sent(page, 'GET', '/api/tasks/labels');
+  const grow = (all: unknown[]) => page.evaluate((rows: unknown) => { (window as any).__deftTestData.answers['GET /api/tasks/t4/activity'] = rows; }, all);
+  await grow([line('a3', 'priority', 'p0'), ...lines]);
+  await pick(page, 'Priority', 'P0 — Urgent');
+  await panelOf(page).getByText('P0 (Critical)').waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(await sent(page, 'GET', '/api/tasks/labels'), reads);
+  await grow([line('a4', 'labels', 'l2'), line('a3', 'priority', 'p0'), ...lines]);
+  await pick(page, 'Priority', 'P3 — Low');
+  await panelOf(page).getByText('Print', { exact: true }).waitFor();
+  assert.equal(await sent(page, 'GET', '/api/tasks/labels'), reads + 1);
 });

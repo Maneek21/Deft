@@ -1121,7 +1121,7 @@ export default function TasksPage() {
     marks.changed(updatedTask.id);
     setTasks((prev) => prev.map((t) => (t.id === updatedTask.id ? { ...t, ...listRow(updatedTask) } : t)));
     // As it is now: the answer may come after another task was opened, or this one closed.
-    setSelectedTask((open) => (open?.id === updatedTask.id ? updatedTask : open));
+    setSelectedTask((open) => (open?.id === updatedTask.id ? { ...open, ...updatedTask } : open));
   };
 
   // Fix 1: sync filter changes to URL

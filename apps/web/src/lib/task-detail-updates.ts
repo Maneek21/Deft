@@ -17,7 +17,8 @@ export async function saveSubtaskStatus(
 }
 
 export function taskActivitySummary(action: string | undefined, field: string | null | undefined): string | null {
-  if (field) return null;
+  // An agent's comment names the comment, and a task made from a template the template: by id.
+  if (field && action !== 'commented' && action !== 'created') return null;
   if (action === 'parent_deleted') return 'deleted the task this was a subtask of';
   return action === 'created' ? 'created this task' : (action ?? 'updated this task').replaceAll('_', ' ');
 }
