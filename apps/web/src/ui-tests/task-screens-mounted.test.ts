@@ -3790,3 +3790,69 @@ test('a project archived while another page was open is not shown when Tasks ope
   await card(page, 'b1').waitFor();
   assert.deepEqual(errors, []);
 });
+
+const askedFrom = (page: any): Promise<string[]> => page.evaluate(() => [...new Set((window as any).__deftApiCalls.filter((c: any) => c.path.startsWith('/api/tasks/table')).map((c: any) => new URLSearchParams(c.path.split('?')[1]).get('date_from')))] as string[]);
+
+test('Escape in a date of the filter closes the menu and uses nothing of what was typed', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
+  const keys = await dateKeys(page);
+  const from = page.getByLabel('From', { exact: true });
+  for (const typed of [keys('2027-11-15'), '2027-11-15']) {
+    await page.getByRole('button', { name: /^Due/ }).first().click();
+    await from.focus();
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Escape');
+    await from.waitFor({ state: 'detached' });
+    await page.waitForTimeout(900);
+    assert.deepEqual(await askedFrom(page), ['2026-12-26'], typed);
+  }
+  assert.equal(new URLSearchParams(await page.evaluate(() => location.search)).get('dateFrom'), '2026-12-26');
+  assert.deepEqual(errors, []);
+});
+
+test('a date of the filter that is emptied with the keyboard is taken away, and half of one changes nothing', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  const from = page.getByLabel('From', { exact: true });
+  const inAddress = () => page.evaluate(() => new URLSearchParams(location.search).get('dateFrom'));
+  const empty = async (parts: number) => {
+    await page.getByRole('button', { name: /^Due/ }).first().click();
+    await from.focus();
+    for (let part = 0; part < parts; part += 1) { await page.keyboard.press('Backspace'); await page.keyboard.press('ArrowRight'); }
+  };
+  await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  await empty(1);
+  await page.waitForTimeout(900);
+  assert.equal(await inAddress(), '2026-12-26', 'half of a date');
+  await page.mouse.click(5, 5);
+  await from.waitFor({ state: 'detached' });
+  assert.equal(await inAddress(), '2026-12-26');
+  await empty(3);
+  assert.equal(await inAddress(), '2026-12-26', 'not before the pause');
+  await page.waitForFunction(() => !location.search.includes('dateFrom'));
+  assert.equal(await from.count(), 1, 'the menu stays open');
+  await goTo(page, '/tasks?project=p1&view=table&dateFrom=2026-12-27');
+  await page.keyboard.press('Escape');
+  await from.waitFor({ state: 'detached' });
+  await empty(3);
+  await page.mouse.click(5, 5);
+  await page.waitForFunction(() => !location.search.includes('dateFrom'));
+  assert.deepEqual(errors, []);
+});
+
+test('fast typing in the search of a filter keeps every letter', async (t) => {
+  const members = ['Priya Shah', 'Rahul Mehta', 'Rahel Stern'].map((name, at) => ({ id: `u${at}`, name, email: null, avatar_url: null, kind: 'human' }));
+  const { page, errors } = await open(t, { answers: { 'GET /api/members': members, 'GET /api/tasks/labels': [{ id: 'l1', name: 'Print', color: '#336699' }, { id: 'l2', name: 'Paper', color: '#993366' }] } });
+  for (const [menu, label, typed, left] of [['Assignee', 'Search members...', 'rahul mehta', 'Rahul Mehta'], ['Labels', 'Search labels...', 'paper', 'Paper']] as const) {
+    await page.getByRole('button', { name: menu, exact: true }).click();
+    const search = page.getByLabel(label);
+    await search.click();
+    await page.keyboard.type(typed);
+    assert.equal(await search.inputValue(), typed);
+    assert.ok(await search.evaluate((el: Element) => el === document.activeElement));
+    const choices = await page.getByRole('dialog', { name: menu }).getByRole('checkbox').allTextContents();
+    assert.deepEqual(choices.filter((name: string) => name !== 'My tasks').map((name: string) => name.endsWith(left)), [true]);
+    await page.keyboard.press('Escape');
+  }
+  assert.deepEqual(errors, []);
+});
