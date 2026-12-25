@@ -36,6 +36,7 @@ import { COLLAB_LIMITS, setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src
 import { SIZE_WARNING_BYTES, writeStore } from '../src/collab/persistence.js';
 import { collabStateForTest, collabTestSeams } from '../src/collab/server.js';
 import { closeDb, db } from '../src/lib/db.js';
+import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
@@ -351,6 +352,41 @@ test('a sheet stored with U+0000 is read, opened, changed and sorted without it'
       return row.snapshot_json.cells[opened.a3] === 'North' && row.snapshot_json.cells[opened.a2] === 'Southwind';
     }, 'the stored copies follow', 20_000);
     assert.equal(client.closes.length, 0);
+  });
+});
+
+test('TODAY() is the date in the workspace\'s time zone, open or closed, for people, files and agents', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    const sheet = await openSheetFor(t, 'Dates');
+    sheet.cells.set(sheet.a1, '=TODAY()');
+    sheet.cells.set(sheet.b1, '=TEXT(TODAY(),"YYYY-MM-DD")');
+    await pollUntil(async () => (await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { populated_cell_count: number } })
+      .sheet.populated_cell_count === 2, 'the formulas are there');
+    const { rows: [org] } = await fx!.client.query('SELECT timezone FROM orgs WHERE id = $1', [fx!.orgId]);
+    t.after(() => fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, org.timezone]));
+    // These two never have the same date.
+    const zones = ['Pacific/Kiritimati', 'Pacific/Pago_Pago'];
+    const check = async () => {
+      for (const zone of zones) {
+        await fx!.client.query('UPDATE orgs SET timezone = $2 WHERE id = $1', [fx!.orgId, zone]);
+        const date = () => new Date().toLocaleDateString('en-CA', { timeZone: zone });
+        const before = date();
+        const body = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`)).json() as { sheet: { computed: SheetComputedV1 } };
+        const csv = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet/export.csv`)).text();
+        const agent = await readSheetRangeForAgent(fx!.orgId, fx!.people.member, { document_id: sheet.id, range: 'B1' });
+        const page = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}`)).json() as { document: { time_zone?: string } };
+        if (before !== date()) continue; // midnight came in between
+        assert.equal(body.sheet.computed.values[sheet.b1]?.d, before, zone);
+        assert.ok(csv.includes(before), `${zone}: ${csv}`);
+        assert.ok(JSON.stringify(agent.result).includes(before), zone);
+        assert.equal(page.document.time_zone, zone);
+      }
+    };
+    await check();
+    sheet.client.destroy();
+    await collabStateForTest().unloadIdle(5000);
+    await check();
   });
 });
 

@@ -61,6 +61,7 @@ import { db } from './db.js';
 import { longestIncreasing, matchingRanges } from './document-sequence.js';
 import { DocumentRefusal } from './documents.js';
 import { finishedValues } from './sheet-values.js';
+import { getOrgTimezone } from './task-dates.js';
 import { currentDocumentJson, type VersionKind } from './document-versions.js';
 
 export type BlockChange = {
@@ -385,8 +386,9 @@ export async function compareVersionsDetailed(i: {
       if (!endSheet) throw versionNotFound();
 
       const lastSheet = endSheet;
+      const timeZone = await getOrgTimezone(i.orgId, tx);
       return async () => {
-        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs }), i.signal);
+        const valuesOf = (sheet: SheetSnapshotV1) => finishedValues(sheet, evaluateSheet(sheet, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs }), timeZone, i.signal);
         const fullDiff = diffSheetSnapshots(startSheet, lastSheet, {
           fromComputed: await valuesOf(startSheet),
           toComputed: await valuesOf(lastSheet),

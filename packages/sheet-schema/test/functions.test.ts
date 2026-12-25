@@ -180,6 +180,21 @@ describe('curated 66 spreadsheet functions', () => {
     assertNum(evalFormula('=EOMONTH("2026-01-10", 1)'), 46081); // 2026-02-28
   });
 
+  it('reads TODAY() and NOW() in the time zone it is given, also in what is built on them', () => {
+    const snap = createEmptySnapshot(3, 3);
+    const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
+    snap.cells[k(0, 0)] = '=TODAY()';
+    snap.cells[k(0, 1)] = '=NOW()';
+    snap.cells[k(0, 2)] = a1ToCanonical('=A1+1', snap.rows, snap.cols);
+    const at = new Date('2026-12-06T20:30:00.000Z'); // 2:00 on 7 December in Kolkata
+    const values = (timeZone?: string) => evaluateSheet(snap, { now: at, timeZone }).values;
+    assertNum(values('Asia/Kolkata')[k(0, 0)]!, 46363);
+    assertNum(values('Asia/Kolkata')[k(0, 1)]!, 46363 + 2 / 24, 1e-6);
+    assertNum(values('Asia/Kolkata')[k(0, 2)]!, 46364);
+    assertNum(values('America/New_York')[k(0, 0)]!, 46362);
+    for (const zone of [undefined, 'UTC', 'Not/AZone']) assertNum(values(zone)[k(0, 0)]!, 46362);
+  });
+
   it('evaluates information functions (5)', () => {
     const data = { A1: 42, A2: 'txt' };
     assertBool(evalFormula('=ISBLANK(A3)', data), true);

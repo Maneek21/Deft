@@ -11,9 +11,9 @@ import { runSheetJob } from './sheet-worker-runner.js';
  * `snapshot`. Values that stopped at the limit of steps stay as they are: that
  * limit gives the same everywhere. Throws when no worker is free or it fails.
  */
-export async function finishedValues(snapshot: SheetSnapshotV1, computed: SheetComputedV1, signal?: AbortSignal): Promise<SheetComputedV1> {
+export async function finishedValues(snapshot: SheetSnapshotV1, computed: SheetComputedV1, timeZone: string, signal?: AbortSignal): Promise<SheetComputedV1> {
   if (computed.incomplete !== 'time') return computed;
-  const { result } = await runSheetJob<'values'>(Infinity, () => ({ kind: 'values', source: { snapshotJson: JSON.stringify(snapshot) } }), { signal });
+  const { result } = await runSheetJob<'values'>(Infinity, () => ({ kind: 'values', timeZone, source: { snapshotJson: JSON.stringify(snapshot) } }), { signal });
   return result.computed;
 }
 

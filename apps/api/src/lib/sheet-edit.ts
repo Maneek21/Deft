@@ -412,6 +412,7 @@ export function applySheetOpsToSnapshot(
   base: SheetSnapshotV1,
   ops: readonly SheetEditOp[],
   idSeed: string,
+  timeZone?: string,
 ): AppliedSheetOpsResult {
   const next: SheetSnapshotV1 = {
     meta: { ...base.meta },
@@ -579,8 +580,8 @@ export function applySheetOpsToSnapshot(
   }
 
   // Evaluate both base & proposed once for display strings in suggestion payloads.
-  const baseComputed = evaluateSheet(base, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
-  const nextComputed = evaluateSheet(next, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const baseComputed = evaluateSheet(base, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+  const nextComputed = evaluateSheet(next, { timeZone, maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
 
   const baseRowIdx = new Map(base.rows.map((id, i) => [id, i]));
   const baseColIdx = new Map(base.cols.map((id, i) => [id, i]));

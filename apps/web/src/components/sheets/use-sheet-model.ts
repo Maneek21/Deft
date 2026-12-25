@@ -434,8 +434,10 @@ export function useSheetModel(args: {
   canEdit: boolean;
   userId?: string | null;
   userColor?: string;
+  /** The workspace's, for TODAY() and NOW(). */
+  timeZone?: string;
 }): SheetModel {
-  const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor } = args;
+  const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor, timeZone } = args;
 
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
   const lastCutRef = useRef<CutStep | null>(null);
@@ -450,7 +452,7 @@ export function useSheetModel(args: {
       }
     }
     snapshot ??= createEmptySnapshot();
-    const computed = initialComputed ?? new SheetEvaluator(snapshot).evaluateAll();
+    const computed = initialComputed ?? new SheetEvaluator(snapshot).evaluateAll({ timeZone });
     return {
       snapshot, computed, filters: [], sort: null, remoteMoves: 0,
       visibleRowIndices: computeVisibleRowIndices(snapshot, computed, [], null),
@@ -478,15 +480,15 @@ export function useSheetModel(args: {
   // Sync static read-only snapshot updates
   useEffect(() => {
     if (ydoc || !initialSnapshot) return;
-    const computed = initialComputed ?? new SheetEvaluator(initialSnapshot).evaluateAll();
+    const computed = initialComputed ?? new SheetEvaluator(initialSnapshot).evaluateAll({ timeZone });
     setView((prev) => updateView(prev, { snapshot: initialSnapshot, computed }, true));
-  }, [ydoc, initialSnapshot, initialComputed]);
+  }, [ydoc, initialSnapshot, initialComputed, timeZone]);
 
   // Bind live Y.Doc + UndoManager
   useEffect(() => {
     if (!ydoc) return;
 
-    const live = new LiveSheetValues(ydoc);
+    const live = new LiveSheetValues(ydoc, timeZone);
     const rebuildFromDoc = (remote: boolean, change?: Y.Transaction) => {
       try {
         const values = live.read(change);
@@ -533,7 +535,7 @@ export function useSheetModel(args: {
       undoManagerRef.current = null;
       lastCutRef.current?.stop();
     };
-  }, [ydoc]);
+  }, [ydoc, timeZone]);
 
   const rowIndexMap = useMemo(() => new Map(snapshot.rows.map((id, i) => [id, i])), [snapshot.rows]);
   const colIndexMap = useMemo(() => new Map(snapshot.cols.map((id, i) => [id, i])), [snapshot.cols]);

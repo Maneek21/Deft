@@ -49,7 +49,7 @@ export class SheetUnreadable extends Error {}
 export class SheetNeedsWorker extends Error {}
 
 /** One calculation's limits. */
-export type SheetJobLimits = Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs'> & { inline: boolean };
+export type SheetJobLimits = Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'> & { inline: boolean };
 /** A few milliseconds of formulas; a sheet with more goes to a worker. */
 export const INLINE_LIMITS: SheetJobLimits = { maxSteps: 25_000, maxDurationMs: SHEET_LIMITS.maxServerEvalMs, inline: true };
 /** The limit that decides is the one in steps, so a slow machine gives the same values; the time is a last resort. */
@@ -63,13 +63,15 @@ export type XlsxFile = { type: 'xlsx'; bytes: Uint8Array; hasHeader: boolean };
 export type ImportMode = 'replace' | 'append';
 export type ImportFormat = 'CSV' | 'Excel';
 
-export type SheetJob =
+/** `timeZone`: the workspace's, for TODAY() and NOW(). */
+export type SheetJob = { timeZone?: string } & (
   | { kind: 'sort'; source: SheetSource; colId: string; direction: 'asc' | 'desc'; preserveHeaderRow?: boolean; expectedState?: string }
   | { kind: 'import'; source: SheetSource; file: CsvFile | XlsxFile; mode: ImportMode }
   | { kind: 'create'; file: CsvFile }
   | { kind: 'preview'; bytes: Uint8Array }
   | { kind: 'export'; source: SheetSource; format: ImportFormat; title: string; strictNeutralize?: boolean }
-  | { kind: 'values'; source: SheetSource };
+  | { kind: 'values'; source: SheetSource }
+);
 
 /** A change to a sheet, complete with everything a store writes. It fits only the state it was made from. */
 export type PreparedSheetChange = {
@@ -325,7 +327,7 @@ async function importJob(job: Extract<SheetJob, { kind: 'import' }>, limits: She
 }
 
 /** A new sheet's stored content: the snapshot as the schema reads it, its values, its search text and its size. Throws SheetValidationError or SheetJobRefusal. */
-export function newSheetContent(sheet: SheetSnapshotV1, limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs'>) {
+export function newSheetContent(sheet: SheetSnapshotV1, limits: Pick<EvaluateOptions, 'maxSteps' | 'maxDurationMs' | 'timeZone'>) {
   const snapshot = validateSheetSnapshot(sheet);
   const ydoc = sheetToYDoc(snapshot);
   const sizeBytes = encodedStateBytes(ydoc);
@@ -343,7 +345,8 @@ export const EXPORT_INCOMPLETE_MESSAGE = 'Deft could not finish calculating this
 
 /** Runs one job. `signal` stops the reading of an Excel file. */
 export async function executeSheetJob<K extends SheetJob['kind']>(job: Extract<SheetJob, { kind: K }>, limits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[K]>;
-export async function executeSheetJob(job: SheetJob, limits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[SheetJob['kind']]> {
+export async function executeSheetJob(job: SheetJob, jobLimits: SheetJobLimits, signal?: AbortSignal): Promise<SheetJobResults[SheetJob['kind']]> {
+  const limits = { ...jobLimits, timeZone: job.timeZone };
   try {
     switch (job.kind) {
       case 'sort': return sortJob(job, limits);
