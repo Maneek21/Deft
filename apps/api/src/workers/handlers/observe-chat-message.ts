@@ -35,8 +35,9 @@ type ObserveChatMessageJobData = {
 };
 
 // The only rooms whose messages are sorted with the AI provider. Everything
-// else (direct messages, agent conversations) uses Deft's own rules.
-const AI_SORTED_ROOM_TYPES = ['public', 'private'];
+// else (private channels, direct messages, agent conversations) uses Deft's
+// own rules.
+const AI_SORTED_ROOM_TYPES = ['public'];
 
 const EXPLICIT_KNOWLEDGE_UPDATE_CAPTURE_DELAY_MS = 30_000;
 
@@ -379,8 +380,8 @@ export async function loadClassificationContext(input: {
 }
 
 /**
- * Whether the model's reading of a message could change anything. Its results
- * have three uses, and the call is left out only when none can apply:
+ * Whether sorting a message could change anything. Its results have three
+ * uses, and it is left out only when none can apply:
  * - knowledge: the Knowledge job (chat-knowledge-batch.ts) reads the facts and
  *   decisions of public rooms and of private rooms Defty is in;
  * - a blocked alert, which also needs a concrete blocked signal in the text;

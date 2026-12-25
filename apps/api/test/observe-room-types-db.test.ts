@@ -1,6 +1,7 @@
 /**
- * Sorting of chat messages: the AI provider sorts channels only. Direct
- * messages and agent conversations are sorted by Deft's own rules.
+ * Sorting of chat messages: the AI provider sorts public channels only.
+ * Private channels, direct messages and agent conversations are sorted by
+ * Deft's own rules.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -80,19 +81,17 @@ async function sorted(message: { id: string; space_id: string }) {
 const alertsFor = (messageId: string) => db.select().from(jobQueue)
   .where(and(eq(jobQueue.name, 'blocked-alert'), sql`${jobQueue.data}->>'messageId' = ${messageId}`));
 
-for (const type of ['public', 'private'] as const) {
-  test(`a message in a ${type} channel is sorted once, with the earlier messages`, { skip }, async () => {
-    await say(type, `The ${type} printer order went out on Monday`, 5);
-    const { observation, row } = await sorted(await say(type, 'The second printer arrives on Thursday morning'));
-    assert.equal(asked.length, 1);
-    assert.match(asked[0]!, /The second printer arrives/);
-    assert.match(asked[0]!, new RegExp(`The ${type} printer order went out`));
-    assert.equal(row.confidence, 0.9, 'the answer is used');
-    assert.ok(observation.completed_at);
-  });
-}
+test('a message in a public channel is sorted once, with the earlier messages', { skip }, async () => {
+  await say('public', 'The first printer order went out on Monday', 5);
+  const { observation, row } = await sorted(await say('public', 'The second printer arrives on Thursday morning'));
+  assert.equal(asked.length, 1);
+  assert.match(asked[0]!, /The second printer arrives/);
+  assert.match(asked[0]!, /The first printer order went out/);
+  assert.equal(row.confidence, 0.9, 'the answer is used');
+  assert.ok(observation.completed_at);
+});
 
-for (const type of ['dm', 'group_dm', 'agent_conversation'] as const) {
+for (const type of ['private', 'dm', 'group_dm', 'agent_conversation'] as const) {
   test(`a message in a ${type} room is sorted by Deft's own rules`, { skip }, async () => {
     await say(type, 'The printer order went out on Monday', 5);
     const { observation, row } = await sorted(await say(type, 'Please look at BCN-17 before Thursday, thank you'));
@@ -104,14 +103,16 @@ for (const type of ['dm', 'group_dm', 'agent_conversation'] as const) {
   });
 }
 
-test('a blocked message in a direct message still raises its alert', { skip }, async () => {
-  const message = await say('dm', "I'm blocked by the missing customs form and can't continue");
-  const { observation, row } = await sorted(message);
-  assert.equal(asked.length, 0);
-  assert.equal(row.blocked, true);
-  assert.equal(observation.status, 'captured');
-  assert.equal((await alertsFor(message.id)).length, 1);
-});
+for (const type of ['private', 'dm'] as const) {
+  test(`a blocked message in a ${type} room still raises its alert`, { skip }, async () => {
+    const message = await say(type, "I'm blocked by the missing customs form and can't continue");
+    const { observation, row } = await sorted(message);
+    assert.equal(asked.length, 0);
+    assert.equal(row.blocked, true);
+    assert.equal(observation.status, 'captured');
+    assert.equal((await alertsFor(message.id)).length, 1);
+  });
+}
 
 test('a direct message that is caught up later is sorted the same way', { skip }, async () => {
   const message = await say('dm', 'The invoices from November are in the shared folder now');
