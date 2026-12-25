@@ -189,6 +189,42 @@ test('free time is asked for on the same clock', options, async () => {
   assert.equal((await humanCalendarAvailability({ from: '2026-12-26', until: '2026-12-25' }, asha)).isError, true);
 });
 
+test('what has begun and lasts into the time asked for is in it', options, async () => {
+  const ana = await someone('America/New_York');
+  const titles = async (from: string, until: string) => {
+    const listed = answer(await humanCalendarList({ from, until }, ana)).map((row: any) => row.title);
+    assert.deepEqual(await busy(ana, from, until), listed, 'free time and the list agree');
+    return listed;
+  };
+  // Over the night of the clock change, and for three days.
+  await make(ana, '2027-03-13T23:00', '2027-03-14T04:00', { title: 'Night shift' });
+  await make(ana, '2027-03-12T10:00', '2027-03-15T16:00', { title: 'Fair' });
+  await make(ana, '2027-03-13', '2027-03-15', { title: 'Trip', all_day: true });
+  await series(ana.user_id, 'Late call', '2027-03-08T04:30:00.000Z', '2027-03-08T06:00:00.000Z', 'America/New_York');
+  assert.deepEqual(await titles('2027-03-14T03:30', '2027-03-14T05:00'), ['Fair', 'Trip', 'Night shift']);
+  assert.deepEqual(await titles('2027-03-14T04:00', '2027-03-14T05:00'), ['Fair', 'Trip'], 'one that ends at the start of the time is not in it');
+  // The same moment, exactly: still the 14th there, already the 15th in UTC.
+  assert.deepEqual(await titles('2027-03-15T02:00:00Z', '2027-03-15T03:00:00Z'), ['Fair', 'Trip']);
+  // Sunday 23:30 to Monday 01:00, on its second date.
+  assert.deepEqual(await titles('2027-03-15T00:30', '2027-03-15T02:00'), ['Fair', 'Late call']);
+  assert.deepEqual(await titles('2027-03-15T16:00', '2027-03-15T17:00'), []);
+  assert.deepEqual(await titles('2027-03-12T08:00', '2027-03-12T09:00'), []);
+});
+
+test('free time is not cut short at 200 events, and a cut that is needed is said', options, async () => {
+  const ana = await someone('UTC');
+  const many = (count: number, from: string) => ws.run(sql`INSERT INTO events (id, org_id, source, event_type, title, timestamp, user_id, metadata)
+    SELECT gen_random_uuid()::text, ${ws.orgId}, 'ics', 'calendar_event', 'Slot ' || n, at, ${ana.user_id},
+      jsonb_build_object('start', to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'end', to_char(at + interval '5 minutes', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+    FROM generate_series(1, ${count}::int) n, LATERAL (SELECT ${from}::timestamp + n * interval '10 minutes' AS at) slot`);
+  await many(300, '2028-05-01T00:00:00');
+  const all = answer(await humanCalendarAvailability({ from: '2028-05-01', until: '2028-06-01' }, ana));
+  assert.deepEqual([all.busy.length, all.busy.at(-1).title, 'complete_until' in all], [300, 'Slot 300', false]);
+  await many(800, '2028-05-10T00:00:00');
+  const cut = answer(await humanCalendarAvailability({ from: '2028-05-01', until: '2028-06-01' }, ana));
+  assert.deepEqual([cut.busy.length, cut.complete_until], [900, localIso(new Date(cut.busy.at(-1).start), 'UTC')]);
+});
+
 test('across a clock change the hour stays the hour that was said', options, async () => {
   const ana = await someone('America/New_York');
   assert.equal(times(await make(ana, '2027-03-12T09:00', '2027-03-12T10:00'))[0], '2027-03-12T14:00:00.000Z');
@@ -277,7 +313,8 @@ test('an event that repeats in Deft: each date is found, read and changed on the
   // 09:00 on both sides of the clock change, asked for to the minute.
   assert.deepEqual(await list('2027-03-08T08:59', '2027-03-08T09:01'), [['Weekly', '2027-03-08', 'Mon, 8 Mar 2027, 09:00 to 09:30 (America/New_York)']]);
   assert.deepEqual(await list('2027-03-15T08:59', '2027-03-15T09:01'), [['Weekly', '2027-03-15', 'Mon, 15 Mar 2027, 09:00 to 09:30 (America/New_York)']]);
-  assert.deepEqual(await list('2027-03-15T09:01', '2027-03-15T10:00'), []);
+  assert.deepEqual(await list('2027-03-15T09:30', '2027-03-15T10:00'), []);
+  assert.deepEqual(await list('2027-03-15T09:29', '2027-03-15T10:00'), [['Weekly', '2027-03-15', 'Mon, 15 Mar 2027, 09:00 to 09:30 (America/New_York)']], 'it has begun and lasts into the time');
   // An all-day date is on its date, not on the evening before.
   assert.deepEqual(await list('2027-03-15T12:00', '2027-03-16'), []);
   assert.deepEqual(await list('2027-03-16T14:00', '2027-03-16T15:00'), [['Cleaning', '2027-03-16', 'Tue, 16 Mar 2027, all day']]);

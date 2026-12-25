@@ -258,10 +258,10 @@ export async function eventsOnDays<T extends EventTimes>(days: Days, read: (sing
   return datesOnDays(await read(and(notRepeatingSql, eventOnDaysSql(days))!, and(repeatingSql, began, notOver)!), days);
 }
 
-/** The dates that start from `from` up to, but not at, `to`, and those that began earlier and last past `from`. */
-export function seriesDatesDuring(event: EventTimes, from: Date, to: Date): SeriesDay[] {
+/** The dates that start from `from` up to, but not at, `to`, and those that began earlier and last past `from`, at most `limit`. */
+export function seriesDatesDuring(event: EventTimes, from: Date, to: Date, limit = MAX_DATES): SeriesDay[] {
   const length = Math.max(0, lengthOf(event) ?? 0);
-  return seriesDates(event, new Date(from.getTime() - length), to).filter((day) => day.start >= from || (day.end !== null && day.end > from));
+  return seriesDates(event, new Date(from.getTime() - length), to).filter((day) => day.start >= from || (day.end !== null && day.end > from)).slice(0, limit);
 }
 
 /** `rows` with each repeating event as its dates on those days, earliest first. An all-day date is on its days in every time zone. */

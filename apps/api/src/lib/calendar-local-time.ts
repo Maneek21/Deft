@@ -6,9 +6,9 @@
 // its date (task-dates.ts), so its dates are never moved by a zone.
 import { and, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
-import { isDateOnly, type SeriesRange } from './event-repeat.js';
+import { isDateOnly, seriesDatesDuring, type SeriesDay, type SeriesRange } from './event-repeat.js';
 import { instantOf, wallClock, zoneFormat } from './ics-series.js';
-import { dateOnlyEventSql, type SavedTimezone } from './task-dates.js';
+import { dateOnlyEventSql, dateOnlyLastsPastSql, lastsPastSql, type SavedTimezone } from './task-dates.js';
 
 const DAY = 86_400_000;
 const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?))?$/;
@@ -74,6 +74,26 @@ export function eventsStartingInSql(from: CalendarTime | null, until: CalendarTi
       from ? gte(events.timestamp, from.instant) : undefined,
       until ? lte(events.timestamp, until.instant) : undefined),
   )!;
+}
+
+/** The day `from` is on, on the reader's clock: where an all-day event is looked for. */
+const dayOfTime = (from: CalendarTime, zone: string): Date =>
+  new Date(Math.floor((from.wall ?? wallClock(from.instant.getTime(), knownZone(zone))) / DAY) * DAY);
+
+/** Events that began before `from` and last past it. An all-day event is there on each of its days, on the reader's clock. */
+export function eventsLastingIntoSql(from: CalendarTime, zone: string): SQL {
+  const day = dayOfTime(from, zone);
+  return or(
+    and(sql`${dateOnlyEventSql} is true`, lte(events.timestamp, day),
+      or(gte(events.timestamp, day), dateOnlyLastsPastSql(day.toISOString().slice(0, 10)))),
+    and(sql`${dateOnlyEventSql} is not true`, lt(events.timestamp, from.instant), lastsPastSql(from.instant)),
+  )!;
+}
+
+/** The dates of a repeating event in a range, with those that began before it and last into it. */
+export function seriesDatesIn(event: Parameters<SeriesRange>[0], from: CalendarTime, until: CalendarTime, zone: string, limit: number): SeriesDay[] {
+  const { to } = seriesRange(null, until)(event);
+  return seriesDatesDuring(event, isDateOnly(event) ? dayOfTime(from, zone) : from.instant, to!, limit);
 }
 
 /** The same range for the dates of a repeating event (lib/event-repeat.ts): all day by the date, else by the instant. */
