@@ -32,9 +32,9 @@ async function syncFoldersAbove(dir: string): Promise<void> {
 /** Folders whose own entry is on disk, or on its way there, in this process. */
 const madeDirectories = new Map<string, Promise<void>>();
 
-/** Make a folder for files. The folders above it are synced once per process; a failed sync is tried again by the next call. */
-export async function makeDirectory(dir: string): Promise<void> {
-  await mkdir(dir, { recursive: true });
+/** Make a folder for files. The folders above it are synced once per process; a failed sync is tried again by the next call. `mode`: who may use the ones it makes. */
+export async function makeDirectory(dir: string, mode?: number): Promise<void> {
+  await mkdir(dir, { recursive: true, mode });
   let synced = madeDirectories.get(dir);
   if (!synced) {
     synced = syncFoldersAbove(dir).catch((error: unknown) => {

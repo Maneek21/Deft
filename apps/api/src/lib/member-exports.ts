@@ -25,7 +25,7 @@
  */
 import { fork } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { constants, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,7 @@ import { isBuiltServer } from './built-server.js';
 import { db } from './db.js';
 import { workerExecArgv } from './document-import-worker-runner.js';
 import { deliverWithRelease } from './drive-file-store.js';
+import { makeDirectory } from './sync-directory.js';
 import { env } from './env.js';
 import { LocalFileStore, StoredFileChangedError } from './file-store.js';
 import { logNumber, logSignal } from './log-metadata.js';
@@ -610,7 +611,7 @@ function runProcess(request: DownloadRequest): { stop: () => void; answer: Promi
   let kill: () => void = () => undefined;
   let stopped: Failure | null = null;
   const stop = (failure: Failure) => { stopped ??= failure; kill(); };
-  const answer = mkdir(request.folder, { recursive: true, mode: 0o700 }).then(() => new Promise<Outcome>((resolve) => {
+  const answer = makeDirectory(request.folder, 0o700).then(() => new Promise<Outcome>((resolve) => {
     if (stopped) { resolve({ ok: false, failure: stopped }); return; }
     const child = fork(childFile, [], {
       execArgv: [...workerExecArgv(), ...CHILD_MEMORY], stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: childEnvironment(),
