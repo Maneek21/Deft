@@ -107,7 +107,8 @@ export function BrowserNotificationSettings() {
   const shownFor = useRef<string | null | undefined>(undefined);
 
   const loadStatus = async () => {
-    if (app && shownFor.current !== account) return;
+    // Without a session the answer is 401, and that would send a page nobody is signed in on to "session expired".
+    if (app && (!account || shownFor.current !== account)) return;
     const load = ++loads.current.asked;
     // The devices asked for now may lack the row a renewal is about to make.
     const renewed = renewing.current > 0;
@@ -133,7 +134,7 @@ export function BrowserNotificationSettings() {
 
   /** Shows what is known, then saves a new push address if the phone has one and shows this phone's new row. */
   const refreshInApp = async () => {
-    if (!app || !account) { void loadStatus(); return; }
+    if (!app || !account) return;
     renewing.current += 1;
     void loadStatus();
     await refreshAppPush(app, account).catch(() => undefined);
