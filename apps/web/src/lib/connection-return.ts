@@ -3,7 +3,10 @@ import type { Socket } from 'socket.io-client';
 /** Since when a connection is lost, for a part that opens meanwhile. */
 const lostSince = new WeakMap<object, number>();
 
-/** After a restart every window connects again at about the same time: what they read then is spread over this long. */
+/**
+ * After a restart every window connects again at about the same time: what they read then is spread over this long, as
+ * the badge's reads are (hooks/use-inbox-count.ts).
+ */
 const REJOIN_SPREAD_MS = 3_000;
 export const spreadDelay = () => Math.random() * REJOIN_SPREAD_MS;
 
