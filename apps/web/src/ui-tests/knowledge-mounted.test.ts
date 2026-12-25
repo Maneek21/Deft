@@ -1692,3 +1692,73 @@ test('the channel panel: when the server says that a text is missing, its words 
   assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
   assert.deepEqual(errors, []);
 });
+
+/** With a session of its own, as in the app: an unanswered request and the list under an @ belong to one. */
+const signedIn = async (page: any) => {
+  await page.evaluate(() => localStorage.setItem('deft-access-token', `x.${btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's', exp: 4102444800 }))}.x`));
+  await page.reload();
+};
+
+test('a new page: when the one made before is deleted meanwhile, the next press makes a new one; closing the window gives the request up', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages');
+  await signedIn(page);
+  const keys: string[] = [];
+  let answer: 'gone' | 'lost' | 'made' | Promise<void> = 'gone';
+  await page.route('**/api/wiki', async (route: any) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    keys.push(await route.request().headerValue('idempotency-key'));
+    if (typeof answer === 'object') { await answer; return route.abort(); }
+    if (answer === 'lost') return route.abort();
+    if (answer === 'gone') return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'The previously created resource is no longer available', code: 'NOT_FOUND' }) });
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'n', slug: 'new' }) });
+  });
+  const form = page.getByRole('dialog', { name: 'Create page' });
+  const create = form.getByRole('button', { name: 'Create', exact: true });
+  const said = form.getByText('The page could not be created. What you wrote is still here.');
+  const write = async () => {
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await form.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
+    await form.getByRole('textbox', { name: 'Content' }).fill('At nine.');
+  };
+  await write();
+  await create.click();
+  await said.waitFor();
+  answer = 'made';
+  await create.click();
+  await form.waitFor({ state: 'detached' });
+  assert.equal(new Set(keys).size, 2, 'the deleted page is not asked for again');
+
+  for (const name of ['Cancel', 'Close create page']) {
+    keys.length = 0;
+    answer = 'lost';
+    await write();
+    await create.click();
+    await said.waitFor();
+    await form.getByRole('button', { name }).click();
+    await write();
+    await create.click();
+    await said.waitFor();
+    assert.equal(new Set(keys).size, 2, `${name}: the same words are a new page`);
+    await form.getByRole('button', { name }).click();
+  }
+
+  // Closed while its request is still under way: written once more, the same words ask for that same page.
+  keys.length = 0;
+  let end = () => {};
+  answer = new Promise<void>((resolve) => { end = resolve; });
+  await write();
+  await create.click();
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] [aria-busy="true"]'));
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  // Another window, closed before anything was sent from it, does not give that request up.
+  await write();
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  answer = 'made';
+  await write();
+  await create.click();
+  await form.waitFor({ state: 'detached' });
+  end();
+  assert.equal(keys.length, 2);
+  assert.equal(new Set(keys).size, 1);
+  assert.deepEqual(errors, []);
+});

@@ -203,6 +203,14 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [error, setError] = useState<string | null>(null);
   // One key for one written text: pressing Create again after a lost answer does not make a second page.
   const createIntent = useRef(createNativeCreateIntent('wiki:create-page'));
+  const sentKey = useRef<string | null>(null);
+  /** The key is done with: the next press, here or in another window, makes a new page. */
+  const giveUpKey = () => { if (sentKey.current) createIntent.current.acknowledgeSuccess(sentKey.current); };
+  // Closed while a request is under way, its key stays: the page may be made yet.
+  const close = () => {
+    if (!saving) giveUpKey();
+    onClose();
+  };
   // A click outside or Escape must not throw away what was typed; Cancel and the cross still close.
   const dirty = Boolean(title || content || summary || tags);
 
@@ -222,12 +230,17 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         tags: parsedTags,
       };
       const key = await createIntent.current.keyFor(body);
+      sentKey.current = key;
       const res = await api.post('/api/wiki', body, { headers: { 'Idempotency-Key': key } });
       if (res.ok) {
         createIntent.current.acknowledgeSuccess(key);
         onCreated();
         onClose();
-      } else setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
+        return;
+      }
+      // The page this key made has been deleted since.
+      if (res.status === 404) createIntent.current.acknowledgeSuccess(key);
+      setError(await refusalWords(res, 'The page could not be created. What you wrote is still here.'));
     } catch {
       setError('The page could not be created. What you wrote is still here.');
     } finally {
@@ -239,9 +252,9 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
     <AppDialog
       title="Create page"
       width={520}
-      onClose={() => { if (!dirty) onClose(); }}
+      onClose={() => { if (!dirty) close(); }}
       headerActions={
-        <button type="button" onClick={onClose} aria-label="Close create page" className="deft-icon-button">
+        <button type="button" onClick={close} aria-label="Close create page" className="deft-icon-button">
           <X size={16} aria-hidden="true" />
         </button>
       }
@@ -250,7 +263,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         // here, beside the buttons, where it is seen however far the form is scrolled.
         <div className="-mx-5 flex flex-wrap justify-end gap-2 border-t border-[var(--ghost-border)] px-5 pt-3">
           {error && <p role="alert" className="basis-full text-[13px]" style={{ color: 'var(--error)' }}>{error}</p>}
-          <button type="button" onClick={onClose} className="deft-btn deft-btn-secondary">
+          <button type="button" onClick={close} className="deft-btn deft-btn-secondary">
             Cancel
           </button>
           <button type="button" onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()} aria-busy={saving} className="deft-btn deft-btn-primary">
