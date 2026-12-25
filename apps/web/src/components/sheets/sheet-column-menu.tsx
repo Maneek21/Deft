@@ -2,7 +2,7 @@
 
 // Column header menu: rename, type & format, pick-list options, view-local
 // sort/filter, permanent sort, insert left/right, and delete column.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownAZ,
   ArrowUpZA,
@@ -62,6 +62,11 @@ export function SheetColumnMenu({
   const [filterVal, setFilterVal] = useState(activeFilter?.value ?? '');
   const [newOptionLabel, setNewOptionLabel] = useState('');
 
+  // Escape leaves the name as it was, and Enter has saved it: leaving the field saves nothing then.
+  const nameSettledRef = useRef(false);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { closeRef.current?.focus({ preventScroll: true }); }, []);
+
   const options: PickListOption[] = meta.options ?? [];
 
   const addOption = () => {
@@ -78,14 +83,12 @@ export function SheetColumnMenu({
 
   return (
     <div
-      role="dialog"
-      aria-label={`Column ${meta.name} options`}
-      className="deft-menu-surface z-30 flex max-h-[calc(100dvh-10rem)] w-72 flex-col gap-3 overflow-y-auto p-3 text-[12px] [&>*]:shrink-0"
+      className="flex flex-col gap-3 px-3 py-1.5 text-[12px] [&>*]:shrink-0"
       style={{ color: 'var(--on-surface)' }}
     >
       <div className="flex items-center justify-between">
         <span className="font-semibold">Column {colIndex + 1}</span>
-        <button type="button" aria-label="Close column menu" onClick={onClose} className="deft-icon-button">
+        <button ref={closeRef} type="button" aria-label="Close column menu" onClick={onClose} className="deft-icon-button">
           <X size={14} />
         </button>
       </div>
@@ -99,9 +102,11 @@ export function SheetColumnMenu({
               value={name}
               maxLength={SHEET_LIMITS.maxLabelChars}
               onChange={(e) => setName(e.target.value)}
-              onBlur={() => { if (name.trim() && name !== meta.name) onUpdateMeta({ name: name.trim() }); }}
+              onBlur={() => { if (!nameSettledRef.current && name.trim() && name !== meta.name) onUpdateMeta({ name: name.trim() }); }}
               onKeyDown={(e) => {
+                nameSettledRef.current = e.key === 'Escape';
                 if (e.key === 'Enter' && name.trim()) {
+                  nameSettledRef.current = true;
                   onUpdateMeta({ name: name.trim() });
                   onClose();
                 }

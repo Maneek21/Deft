@@ -992,3 +992,69 @@ test('typed and pasted text is saved without U+0000', async (t) => {
   assert.equal(await at(1, 0), 'Southwind');
   assert.deepEqual(errors, []);
 });
+
+test('Ctrl+Z takes back a row that was added or deleted, without a press on a cell first', async (t) => {
+  const { cell, at, page, errors, keyboard } = await open(t);
+  const rows = async () => Number(await page.locator('[role="grid"]').getAttribute('aria-rowcount')) - 1;
+  const undone = async (what: string) => {
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    await keyboard.press('Control+z');
+    assert.equal(await rows(), 20, what);
+  };
+  await cell('B2').click();
+  for (const [item, count] of [['Insert row above', 21], ['Insert row below', 21], ['Delete row 2', 19]] as const) {
+    await page.getByRole('button', { name: 'Row 2 actions' }).click();
+    await page.getByRole('menuitem', { name: item }).click();
+    assert.equal(await rows(), count);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
+    await undone(item);
+  }
+  await page.getByRole('button', { name: 'Row', exact: true }).click();
+  assert.equal(await rows(), 21);
+  await undone('the Row button');
+  await keyboard.press('Control+Shift+z');
+  assert.equal(await rows(), 21, 'and again');
+  assert.equal(await at(1, 1), 'Tea');
+  assert.deepEqual(errors, []);
+});
+
+test('the column menu opens at its arrow, and Escape closes it and gives the keyboard back to the sheet', async (t) => {
+  const { cell, at, selected, page, errors, keyboard } = await open(t);
+  const menu = page.getByRole('dialog', { name: /^Column .* options$/ });
+  await cell('B2').click();
+  for (const letter of ['A', 'D']) {
+    const arrow = page.getByRole('button', { name: `Column ${letter} menu` });
+    await arrow.click();
+    const [from, box] = [await arrow.boundingBox(), await menu.boundingBox()];
+    assert.ok(Math.abs(box!.x - from!.x) < 2, `${letter}: ${box!.x} and ${from!.x}`);
+    assert.ok(box!.y >= from!.y && box!.y - from!.y < 60);
+    await keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-cell') === '1:1');
+  }
+  assert.equal(await selected(), 'B2');
+  await keyboard.press('Delete');
+  assert.equal(await at(1, 1), null);
+  // At the right edge it stays on the screen.
+  await page.getByRole('button', { name: 'Column H menu' }).click();
+  const last = (await menu.boundingBox())!;
+  assert.ok(last.x + last.width <= 1000);
+  assert.deepEqual(errors, []);
+});
+
+test('a column name typed in the menu is saved by a press outside it, and not by Escape', async (t) => {
+  const { cell, page, errors, keyboard } = await open(t);
+  const rename = async (name: string) => {
+    await page.getByRole('button', { name: /^Column A.* menu$/ }).click();
+    await page.getByLabel('Column name').fill(name);
+  };
+  await rename('Item');
+  await keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Column A menu' }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await rename('Item');
+  await cell('F5').click();
+  await page.getByRole('button', { name: 'Column A · Item menu' }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.deepEqual(errors, []);
+});

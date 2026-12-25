@@ -26,7 +26,7 @@ import {
   type ColumnMeta,
   type ComputedCellValue,
 } from '@deft/sheet-schema';
-import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
+import { AnchoredOverlay, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { collaboratorName } from '@/lib/collab-people';
 import { beginsWithYear, LAST_DATE, typedDate, typedWith, yearFirstDate } from '@/lib/typed-date';
 import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
@@ -143,6 +143,7 @@ export function SheetGrid({
   const draftRef = useRef('');
   const cellBarRef = useRef<HTMLDivElement>(null);
   const rowMenuAnchor = useRef<HTMLElement | null>(null);
+  const colMenuAnchor = useRef<HTMLElement | null>(null);
   // The cell being edited by its own ids, and what it held when the editor opened: others may move or change it.
   // `pickList`: the edit began in a pick-list, and the column has been one ever since.
   const editTargetRef = useRef<{ rowId: string; colId: string; raw: CellRawValue | null; text: string; pickList: boolean } | null>(null);
@@ -792,8 +793,9 @@ export function SheetGrid({
 
   // A menu can move rows and columns, so what is being typed goes into its own cell first.
   const finishEdit = () => commitEdit(false, false);
-  const openColumnMenu = (colId: string) => {
+  const openColumnMenu = (colId: string, button: HTMLElement) => {
     finishEdit();
+    colMenuAnchor.current = button;
     setRowMenuId(null);
     setOpenColMenuId((cur) => (cur === colId ? null : colId));
   };
@@ -804,6 +806,32 @@ export function SheetGrid({
     const rowId = snapshot.rows[rowIndex] ?? null;
     setRowMenuId((cur) => (cur === rowId ? null : rowId));
   };
+
+  const closeColumnMenu = () => {
+    // A name being typed there is saved as when its field is left.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('[data-overlay]')) active.blur();
+    setOpenColMenuId(null);
+  };
+  // A header that was scrolled away is gone, and the menu stays where it was.
+  useLayoutEffect(() => {
+    if (colMenuAnchor.current && !colMenuAnchor.current.isConnected) colMenuAnchor.current = null;
+  });
+
+  // After a menu the keyboard is the sheet's again: what was pressed in it is gone, and so may the row or column be.
+  const focusActiveCellRef = useRef(focusActiveCell);
+  focusActiveCellRef.current = focusActiveCell;
+  const menuOpen = rowMenuId !== null || openColMenuId !== null;
+  useEffect(() => {
+    if (!menuOpen) return;
+    return () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        // Not when the focus went on to something else.
+        if (!active || active === document.body || active.closest('button')?.parentElement?.getAttribute('role') === 'row') focusActiveCellRef.current();
+      });
+    };
+  }, [menuOpen]);
 
   const editFromToolbar = () => {
     // Dates and pick-lists have their own control in the cell; everything else is typed in the formula bar.
@@ -894,6 +922,16 @@ export function SheetGrid({
     },
     [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, selectAll, toggleCheckbox, canWriteSelection, commitEdit, cancelEdit, goOnInInput, typing, typedInCellRef],
   );
+
+  // Undo and redo work from the sheet's buttons too. A field keeps its own.
+  const onSheetKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const key = e.key.toLowerCase();
+    if (e.defaultPrevented || !canEdit || editing || !(e.metaKey || e.ctrlKey) || (key !== 'z' && key !== 'y')) return;
+    if (!(e.target instanceof HTMLButtonElement)) return;
+    e.preventDefault();
+    if (key === 'y' || e.shiftKey) model.redo();
+    else model.undo();
+  };
 
   // Column drag resize
   const startColResize = (colId: string, startWidth: number, e: MouseEvent) => {
@@ -1327,6 +1365,7 @@ export function SheetGrid({
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       style={{ background: 'var(--surface)' }}
       {...typing.compositionProps}
+      onKeyDown={onSheetKeyDown}
     >
       <span className="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
       <SheetToolbar
@@ -1386,7 +1425,7 @@ export function SheetGrid({
         onToggleRange={() => setRangeMode((on) => !on)}
         onSelectAll={selectAll}
         onOpenComment={activeThreadId && onOpenComment ? () => onOpenComment(activeThreadId) : undefined}
-        onColumnMenu={() => { if (activeColId) openColumnMenu(activeColId); }}
+        onColumnMenu={(button) => { if (activeColId) openColumnMenu(activeColId, button); }}
         onRowMenu={(button) => { if (activeSrcRowIdx !== undefined) openRowMenu(activeSrcRowIdx, button); }}
       />
 
@@ -1492,9 +1531,11 @@ export function SheetGrid({
                           type="button"
                           tabIndex={-1}
                           aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                          aria-haspopup="dialog"
+                          aria-expanded={openColMenuId === colId}
                           onClick={(e) => {
                             e.stopPropagation();
-                            openColumnMenu(colId);
+                            openColumnMenu(colId, e.currentTarget);
                           }}
                           className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                         >
@@ -1549,9 +1590,11 @@ export function SheetGrid({
                         type="button"
                         tabIndex={-1}
                         aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                        aria-haspopup="dialog"
+                        aria-expanded={openColMenuId === colId}
                         onClick={(e) => {
                           e.stopPropagation();
-                          openColumnMenu(colId);
+                          openColumnMenu(colId, e.currentTarget);
                         }}
                         className="flex h-6 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-[var(--bg-hover)]"
                       >
@@ -1588,7 +1631,15 @@ export function SheetGrid({
 
         {/* Column Options Popover */}
         {openColMenuId && openColMeta && openColIdx >= 0 && (
-          <div className="fixed right-6 top-36 z-40">
+          <AnchoredOverlay
+            key={openColMenuId}
+            open
+            onClose={closeColumnMenu}
+            anchorRef={colMenuAnchor}
+            width={288}
+            align="start"
+            ariaLabel={`Column ${openColMeta.name} options`}
+          >
             <SheetColumnMenu
               colId={openColMenuId}
               colIndex={openColIdx}
@@ -1596,7 +1647,7 @@ export function SheetGrid({
               canEdit={canEdit}
               activeSort={model.sort}
               activeFilter={model.filters.find((f) => f.colId === openColMenuId) ?? null}
-              onClose={() => setOpenColMenuId(null)}
+              onClose={closeColumnMenu}
               onUpdateMeta={(patch) => model.updateColMeta(openColMenuId, patch)}
               onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir })}
               onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, snapshot.meta.frozenRows > 0); }}
@@ -1606,7 +1657,7 @@ export function SheetGrid({
               onInsertRight={() => model.insertCol(openColIdx + 1)}
               onDeleteCol={() => model.deleteCols([openColMenuId])}
             />
-          </div>
+          </AnchoredOverlay>
         )}
       </div>
 
