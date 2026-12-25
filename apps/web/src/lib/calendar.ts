@@ -202,6 +202,12 @@ export function eventTimeOnDay(event: EventTimes, day: string): string {
   return dateKeyInUserTimezone(event.metadata.end) === day ? `Until ${formatEventTime(event.metadata.end)}` : 'All day';
 }
 
+/** Above the hours of a day rather than in them: an all-day event, one without a start, and one of a day or longer. */
+export function isAboveHours(event: EventTimes): boolean {
+  const { start, end } = event.metadata ?? {};
+  return isAllDayEvent(event) || !start || Date.parse(end) - Date.parse(start) >= DAY_MS;
+}
+
 export function bucketByDay(data: CalendarData, visible?: { from: Date; to: Date }): Map<string, DayBucket> {
   const buckets = new Map<string, DayBucket>();
   const ensure = (k: string) => {

@@ -4,7 +4,7 @@ import { useEffect, useRef, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, buildWeekDates, calNoteHref, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, type ItemTint } from '@/lib/calendar';
+import { CalEvent, DayBucket, buildWeekDates, calNoteHref, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
 
@@ -50,11 +50,11 @@ export function WeekView({
     if (bucket) {
       for (const e of bucket.events) {
         const tint = getEventTint(e.source);
-        // Also a day that an event of several days fills.
-        if (e.metadata?.start && eventTimeOnDay(e, key) !== 'All day') {
-          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata, key), tint, event: e });
+        if (isAboveHours(e)) {
+          const time = eventTimeOnDay(e, key);
+          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e, time: e.metadata?.start && time !== 'All day' ? time : undefined });
         } else {
-          allDay.push({ id: eventKey(e), title: e.title, type: 'event', tint, event: e });
+          timed.push({ id: eventKey(e), title: e.title, ...eventSpan(e.metadata, key), tint, event: e });
         }
       }
       for (const t of bucket.tasks) {
@@ -128,11 +128,12 @@ export function WeekView({
                 const fill = { '--cal-fg': item.tint.fg, '--cal-bg': item.tint.bg, color: 'var(--on-surface)' } as CSSProperties;
                 const shape = 'deft-control hover:brightness-95 deft-cal-item @container block w-full truncate rounded-[var(--radius-sm)] pl-1.5 pr-1 py-0.5 text-[11px] leading-4';
                 const dot = <span aria-hidden="true" data-cal-dot="" className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle @max-[112px]:hidden" style={{ background: item.tint.fg }} />;
+                const clock = time && <><span className="deft-num" style={{ color: 'var(--on-surface-variant)' }}>{time}</span>{' '}</>;
                 return event ? (
-                  <button type="button" key={item.id} data-testid="week-all-day-event" title={item.title}
+                  <button type="button" key={item.id} data-testid="week-all-day-event" title={time ? `${time}, ${item.title}` : item.title}
                     className={`text-left cursor-pointer ${shape}`} style={fill}
                     onClick={() => onEventClick?.(event)}>
-                    {dot}{item.title}
+                    {dot}{clock}{item.title}
                   </button>
                 ) : href ? (
                   <Link key={item.id} href={href} title={item.title} className={shape} style={fill}>
@@ -142,7 +143,7 @@ export function WeekView({
                   // A reminder: the day's list has the whole of it.
                   <button type="button" key={item.id} aria-label={`Reminder, ${time}, ${item.title}`} title={`${time}, ${item.title}`}
                     className={`text-left cursor-pointer ${shape}`} style={fill} onClick={() => onShowDayList?.(col.key)}>
-                    {dot}<span className="deft-num" style={{ color: 'var(--on-surface-variant)' }}>{time}</span> {item.title}
+                    {dot}{clock}{item.title}
                   </button>
                 );
               })}

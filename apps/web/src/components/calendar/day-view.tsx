@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, plural, type ItemTint } from '@/lib/calendar';
+import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
@@ -64,8 +64,7 @@ export function DayView({
 
   if (bucket) {
     for (const e of bucket.events) {
-      // Also a day that an event of several days fills.
-      if (!e.metadata?.start || eventTimeOnDay(e, dateKey) === 'All day') {
+      if (isAboveHours(e)) {
         allDayEvents.push(e);
       } else {
         timedEvents.push({ event: e, ...eventSpan(e.metadata, dateKey) });
@@ -123,6 +122,9 @@ export function DayView({
                 style={allDayRowStyle} onClick={() => onEventClick?.(e)}>
                 <span aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventTint(e.source).fg }} />
                 <span className="min-w-0 truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{e.title}</span>
+                {e.metadata?.start && eventTimeOnDay(e, dateKey) !== 'All day' && (
+                  <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{eventTimeOnDay(e, dateKey)}</span>
+                )}
               </button>
               {e.url && (
                 <a href={e.url} target="_blank" rel="noopener noreferrer" aria-label="Open source event"

@@ -88,11 +88,18 @@ test('a trip of three days is on each of them in Month and Week, and its window 
   await done();
 
   const week = await calendar('view=week&date=2026-03-11', { events: [trip] });
-  // The first and last day by their hours, the day between as a whole.
-  assert.deepEqual(await week.page.getByTestId('week-event').evaluateAll((all: HTMLElement[]) =>
-    all.map((box) => [box.closest('[data-day-column]')!.getAttribute('data-day-column'), box.offsetTop, box.offsetHeight])), [['2026-03-10', 540, 900], ['2026-03-12', 0, 960]]);
-  assert.equal(await week.page.locator('[data-all-day="2026-03-11"]').getByRole('button', { name: 'Trip to Porto' }).count(), 1);
+  // Longer than a day, it is above the hours on each day, with its start and its end: a box from midnight would hide its title.
+  assert.equal(await week.page.getByTestId('week-event').count(), 0);
+  assert.deepEqual(await week.page.getByTestId('week-all-day-event').evaluateAll((all: HTMLElement[]) => all.map((one) => [one.parentElement!.getAttribute('data-all-day'), one.innerText])),
+    [['2026-03-10', '9:00 AM Trip to Porto'], ['2026-03-11', 'Trip to Porto'], ['2026-03-12', 'Until 4:00 PM Trip to Porto']]);
   await week.done();
+
+  const day = await calendar('view=day&date=2026-03-12', { events: [trip, event('night', 'Night train', '2026-03-11T22:00:00.000Z', '2026-03-12T07:00:00.000Z')] });
+  assert.match(await day.page.getByTestId('day-all-day').innerText(), /Trip to Porto\s+Until 4:00 PM/);
+  // Shorter than a day, it is in the hours of both days.
+  assert.deepEqual(await day.page.getByTestId('day-event').evaluateAll((all: HTMLElement[]) => all.map((box) => [box.getAttribute('aria-label'), box.offsetTop, box.offsetHeight])),
+    [['Night train, Mar 11, 10:00 PM – Mar 12, 7:00 AM', 0, 420]]);
+  await day.done();
 });
 
 const address = (page: any) => page.evaluate(() => window.location.search);
