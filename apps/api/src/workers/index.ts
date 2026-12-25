@@ -545,6 +545,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/attention-delivery.js');
       return mod.handleAttentionDelivery;
     }
+    case 'attention-wake': {
+      const mod = await import('./handlers/attention-wake.js');
+      return mod.handleAttentionWake;
+    }
     case 'message-alerts': {
       const mod = await import('./handlers/message-alerts.js');
       return mod.handleMessageAlerts;

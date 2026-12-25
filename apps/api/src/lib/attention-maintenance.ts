@@ -189,6 +189,7 @@ export async function maintainAttentionSystem(
       itemId: item.id,
       state: 'open_unseen',
       resolution: 'snooze_elapsed',
+      dueBy: now,
     });
   }
 

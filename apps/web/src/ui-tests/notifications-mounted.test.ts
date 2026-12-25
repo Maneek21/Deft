@@ -441,6 +441,25 @@ test('in Activity a read that only failed does not hide that the other was refus
   }
 });
 
+test('a notice that comes while the page is open stays new: only what was new when the page opened is marked by itself', async (t) => {
+  const { page, server } = await open(t, { width: 1280, height: 800, rows: listOf(3) });
+  await row(page, 'n3').waitFor();
+  await readAgain(page);
+  server.rows = [{ ...listOf(1, { state: 'open_unseen' })[0]!, id: 'back', title: 'BCN-30 was given to you' }, ...server.rows];
+  server.unseen = 1;
+  await readAgain(page);
+  await row(page, 'back').getByText('New', { exact: true }).waitFor({ state: 'attached' });
+  await readAgain(page);
+  await page.waitForTimeout(200);
+  assert.deepEqual(server.posted, []);
+  // Opened again, it has been on screen.
+  const again = await open(t, { width: 1280, height: 800, rows: server.rows, unseen: 1 });
+  await row(again.page, 'back').waitFor();
+  await again.page.waitForTimeout(200);
+  assert.deepEqual(again.server.posted, ['mark-all-seen']);
+  assert.deepEqual(server.errors, []);
+});
+
 test('"These were not marked as seen" stands on its own tab, and goes when a retry works', async (t) => {
   let broken = true;
   const { page } = await open(t, { width: 1280, height: 800, unseen: 3, fails: (p) => broken && p.endsWith('/mark-all-seen') });
