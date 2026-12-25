@@ -8,12 +8,13 @@ import { AgentMentionHelp } from '../agent-mention-help';
 export type NativeMentionPopupRef = { onKeyDown: (event: KeyboardEvent) => boolean };
 export type NativeMentionPopupProps = {
   items: NativeProjection[]; command: (item: NativeProjection) => void; loading?: boolean; error?: string;
-  query?: string; onTakesKeys?: (takesKeys: boolean) => void;
+  /** What was typed after the @. `query`: the same in chat, whose list explains a name that is no agent's. */
+  words?: string; query?: string; onTakesKeys?: (takesKeys: boolean) => void;
 };
 const note = (item: NativeProjection) => item.ask_for_access ?? (item.not_in_room ? 'Not in this room' : item.description);
 
 export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentionPopupProps>(
-  function NativeMentionPopup({ items, command, loading, error, query, onTakesKeys }, ref) {
+  function NativeMentionPopup({ items, command, loading, error, words, query, onTakesKeys }, ref) {
     const { orgMembers, orgMembersLoaded = orgMembers.length > 0 } = useChatContext();
     const handle = query && orgMembersLoaded && !loading && !error ? findUnboundAiHandle(query, orgMembers, items) : null;
     // What can be picked: an agent this person may not use is shown and passed over.
@@ -23,6 +24,10 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
     // The chat composer sees Enter before the suggestion plugin does.
     useLayoutEffect(() => { onTakesKeys?.(!nothing); }, [nothing, onTakesKeys]);
     const [index, setIndex] = useState(0);
+    // Other words or other rows start at the first row. The same ones, only read again, keep the choice.
+    const listed = JSON.stringify([words, items.map((item) => [item.ref.resource_type, item.ref.resource_id])]);
+    const [indexIn, setIndexIn] = useState(listed);
+    if (!loading && indexIn !== listed) { setIndexIn(listed); setIndex(0); }
     const place = Math.min(index, Math.max(0, open.length - 1));
     const selected = open[place] ?? -1;
     const list = useRef<HTMLDivElement>(null);
