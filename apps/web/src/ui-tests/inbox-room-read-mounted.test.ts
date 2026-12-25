@@ -6,7 +6,8 @@ import path from 'node:path';
 import { appHtml } from '../../test/mounted/app-styles';
 
 // A room's one entry in an open Notifications page and in the badge, over the real page, hooks and SWR cache: it counts
-// up as messages come, and when the room is read in chat (here or in another tab) it leaves the list and the number.
+// up as messages come, and when the room is read in chat (here or in another tab) it leaves the list and the number. A direct
+// chat's is in Needs you, a channel's in Updates.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -17,7 +18,7 @@ const STUBS: Record<string, string> = {
   'next/navigation': `const router = { push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} };
 export const useRouter = () => router;
 export const usePathname = () => '/inbox';
-const search = new URLSearchParams();
+const search = new URLSearchParams(location.search);
 export const useSearchParams = () => search;
 export const useParams = () => ({});`,
   'next/dynamic': 'export default function dynamic() { return () => null; }',
@@ -60,7 +61,10 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-test('a room read in chat leaves the open list and the number; a next message brings its entry back', async (t) => {
+for (const { name, lane, title, space } of [
+  { name: 'a direct chat in Needs you', lane: 'needs_you', title: 'Ada sent you a message', space: 'dm' },
+  { name: 'a channel in Updates', lane: 'updates', title: 'Ada in #yard', space: 'yard' },
+] as const) test(`${name}: read in chat, it leaves the open list and the number; a next message brings its entry back`, async (t) => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 700 } });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -68,8 +72,8 @@ test('a room read in chat leaves the open list and the number; a next message br
   const errors: string[] = [];
   page.on('pageerror', (error: Error) => errors.push(error.message));
   const entry = (body: string, event_count: number) => ({
-    id: 'room-entry', org_id: 'org', user_id: 'me', kind: 'message', lane: 'needs_you', priority: 'normal', state: 'open_unseen', source_type: 'message', source_id: body,
-    title: 'Ada sent you a message', body, link: `/chat?space=dm&message=${body}`, metadata: { space_id: 'dm', message_id: body }, last_event_at: new Date().toISOString(),
+    id: 'room-entry', org_id: 'org', user_id: 'me', kind: 'message', lane, priority: 'normal', state: 'open_unseen', source_type: 'message', source_id: body,
+    title, body, link: `/chat?space=${space}&message=${body}`, metadata: { space_id: space, message_id: body }, last_event_at: new Date().toISOString(),
     event_count, snoozed_until: null, created_at: new Date().toISOString(), approval: null,
   });
   let items = [entry('hello', 1)];
@@ -77,32 +81,38 @@ test('a room read in chat leaves the open list and the number; a next message br
     const url = new URL(route.request().url());
     if (!url.pathname.startsWith('/api/')) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css: '' }) });
     const answer = url.pathname === '/api/attention'
-      ? { items, counts: { needs_you: { count: items.length, unseen: items.length }, updates: { count: 0, unseen: 0 } }, next_cursor: null } : [];
+      ? { items: url.searchParams.get('lane') === lane ? items : [],
+        counts: { needs_you: { count: 0, unseen: 0 }, updates: { count: 0, unseen: 0 }, [lane]: { count: items.length, unseen: items.length } }, next_cursor: null } : [];
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify(answer) });
   });
-  await page.goto(`${ORIGIN}/inbox`);
+  await page.goto(`${ORIGIN}/inbox?lane=${lane}`);
   await page.addScriptTag({ content: js });
   const row = page.locator('[data-notification="room-entry"]');
-  const badge = (value: string) => page.waitForFunction((wanted: string) => document.querySelector('[data-badge]')?.textContent === wanted, value);
+  const tab = page.getByRole('tab', { name: lane === 'updates' ? /^Updates/ : /^Needs you/ });
+  /** The number on the tab of the entry's list; the badge has the same for Needs you, and none for Updates. */
+  const number = async (value: string) => {
+    await tab.filter({ hasText: value === '0' ? /^\D*$|\b0\b/ : value }).waitFor();
+    await page.waitForFunction((wanted: string) => document.querySelector('[data-badge]')?.textContent === wanted, lane === 'needs_you' ? value : '0');
+  };
   const sends = (event: string, payload: unknown) => page.evaluate(([name, value]: [string, unknown]) => (window as any).serverSends(name, value), [event, payload]);
   await row.getByText('hello').waitFor();
-  await badge('1');
+  await number('1');
 
   items = [entry('are you there', 2)];
   await sends('attention:new', items[0]);
   await row.getByText('are you there').waitFor();
   await row.getByText('1 more').waitFor({ state: 'attached' });
-  await badge('1');
+  await number('1');
 
   items = [];
   await sends('attention:updated', { ...entry('are you there', 2), state: 'resolved' });
   await row.waitFor({ state: 'detached' });
-  await badge('0');
+  await number('0');
 
   items = [entry('lunch?', 1)];
   await sends('attention:new', items[0]);
   await row.getByText('lunch?').waitFor();
   assert.equal(await row.getByText('more').count(), 0);
-  await badge('1');
+  await number('1');
   assert.deepEqual(errors, []);
 });
