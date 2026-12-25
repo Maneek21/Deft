@@ -651,6 +651,54 @@ test('approved action with no durable execution outcome pauses fail closed witho
   assert.equal(tasks.rows[0]?.count, '0');
 });
 
+test('a step that ran before the plan stopped is not run a second time', { skip: !canRun }, async () => {
+  const defty = await ensureDeftyEmployee(orgId);
+  const start = async (label: string) => {
+    const title = `${label} ${suffix}`;
+    const planId = await createApprovedPlan(defty.employeeId, [dependencySteps(title)[0]!]);
+    const rows = async () => ({
+      plan: (await client.query('SELECT status, error, steps FROM agent_plans WHERE id = $1', [planId])).rows[0],
+      actions: await planAction(planId),
+      tasks: (await client.query('SELECT id FROM tasks WHERE org_id = $1 AND title = $2', [orgId, title])).rows,
+    });
+    // As a restart finds it: the step begun, nothing of its outcome noted in the plan.
+    const interrupt = () => client.query(
+      `UPDATE agent_plans SET status = 'approved', context = '{}'::jsonb, current_step = 0,
+         steps = (SELECT jsonb_agg(step - 'result' || '{"status":"running"}') FROM jsonb_array_elements(steps) step) WHERE id = $1`, [planId]);
+    return { planId, rows, interrupt, run: () => handlePlanExecutor(planJob(planId)) };
+  };
+
+  const done = await start('Ran once');
+  await done.run();
+  const first = await done.rows();
+  assert.deepEqual([first.plan.status, first.actions.length, first.tasks.length], ['completed', 1, 1], JSON.stringify(first.plan));
+  await done.interrupt();
+  await done.run();
+  const again = await done.rows();
+  assert.deepEqual([again.plan.status, again.actions.length, again.tasks.length], ['completed', 1, 1], JSON.stringify(again.plan));
+  assert.equal(again.plan.steps[0].result.task_id, first.tasks[0].id, 'the plan goes on with what the step made');
+
+  // Its outcome was never noted: nobody can say whether it was done, so the plan stops there.
+  const unknown = await start('Outcome unknown');
+  await unknown.run();
+  await unknown.interrupt();
+  await client.query('UPDATE agent_actions SET executed_at = NULL, result = NULL WHERE plan_id = $1', [unknown.planId]);
+  await unknown.run();
+  const stopped = await unknown.rows();
+  assert.deepEqual([stopped.plan.status, stopped.actions.length, stopped.tasks.length], ['paused', 1, 1]);
+  assert.match(stopped.plan.error, /outcome is not known/);
+
+  // One that failed is tried again.
+  const failed = await start('Failed first');
+  await client.query('UPDATE projects SET is_archived = true WHERE id = $1', [projectId]);
+  try { await failed.run(); } finally { await client.query('UPDATE projects SET is_archived = false WHERE id = $1', [projectId]); }
+  assert.equal((await failed.rows()).tasks.length, 0);
+  await failed.interrupt();
+  await failed.run();
+  const retried = await failed.rows();
+  assert.deepEqual([retried.plan.status, retried.tasks.length], ['completed', 1], JSON.stringify(retried.plan));
+});
+
 test('membership revocation blocks approved-result replay before plan continuation', { skip: !canRun }, async () => {
   const defty = await ensureDeftyEmployee(orgId);
   const taskTitle = `Revoked replay ${suffix}`;

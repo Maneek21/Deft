@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { canonicalCapabilityJson } from '@deft/shared';
 import { db, withDbAdvisoryLock } from './db.js';
 import { agentActions, agentEmployees, agentPlans, orgs, tasks, messages } from '@deft/db/schema';
-import { eq, and, sql, type SQL } from 'drizzle-orm';
+import { eq, and, desc, isNull, sql, type SQL } from 'drizzle-orm';
 import { planCreatorKeepsRoomsSql } from './plan-room-access.js';
 import { lockPlanRoomAccess } from './room-access-lock.js';
 
@@ -25,9 +25,11 @@ import { executeToolCall } from './agent-context.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction } from './agent-approval.js';
 import {
   executeActionDirect,
+  isModuleTaskLinkWriteAction,
   isModuleWriteAction,
   preflightPlanActionInput,
 } from './agent-actions.js';
+import { isModuleRecordBulkCreateAction } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
@@ -789,6 +791,25 @@ async function executeReviewedPlanDependency(params: {
   }
 }
 
+/**
+ * What an earlier run of this step that needed no approval of its own came to, when the plan stopped before it could
+ * note that down: a step that was done is not done again. Null when there was none, or when it failed and may be tried
+ * again. App records keep their own idempotency key (executeActionDirect).
+ */
+async function earlierDirectRun(orgId: string, userId: string, planId: string, step: PlanStep): Promise<PlanWriteResult | null> {
+  if (isModuleWriteAction(step.tool) || isModuleTaskLinkWriteAction(step.tool) || isModuleRecordBulkCreateAction(step.tool)) return null;
+  const [run] = await db.select({
+    id: agentActions.id, result: agentActions.result, error: agentActions.error, executed_at: agentActions.executed_at,
+  }).from(agentActions).where(and(
+    eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.plan_id, planId), eq(agentActions.plan_step_id, step.id),
+    eq(agentActions.source, 'plan'), eq(agentActions.action, step.tool), eq(agentActions.approval_status, 'approved'),
+    isNull(agentActions.runtime_request_key),
+  )).orderBy(desc(agentActions.created_at)).limit(1);
+  if (!run || run.error) return null;
+  if (run.executed_at) return { actionId: run.id, success: true, result: run.result };
+  throw new PlanApprovalBoundaryError(`Plan step '${step.id}' was started before and its outcome is not known. Check whether it was done, then ask for a new plan for the rest.`);
+}
+
 export async function executePlan(
   planId: string,
   orgId: string,
@@ -1314,12 +1335,13 @@ async function executePlanUnlocked(
           const noProject = ownAction ? null : await noProjectForNewTask(orgId, userId, plan.agent_employee_id);
           if (noProject) throw new PlanApprovalBoundaryError(noProject);
         }
+        const runsDirectly = !priorDecision && (autoExec || (!isDependency && !destructiveStep));
         const execResult = priorDecision && priorDecision.key === null
           // Still pending (checked above): keep waiting on that row.
           ? { actionId: priorDecision.id, success: false, result: null, requiresApproval: true,
             error: priorDecision.error ?? 'Action requires human approval', approvalTier: priorDecision.tier }
-          : !priorDecision && (autoExec || (!isDependency && !destructiveStep))
-          ? await executeActionDirect(
+          : runsDirectly
+          ? await earlierDirectRun(orgId, userId, planId, step) ?? await executeActionDirect(
             step.tool,
             resolvedParams,
             orgId,
@@ -1343,6 +1365,12 @@ async function executePlanUnlocked(
             agentEmployeeId: plan.agent_employee_id,
             approvalTier: tier,
           });
+
+        // A failure is kept with its action, so that trying the step again is told apart from a step whose outcome is not known.
+        if (runsDirectly && !execResult.success && !execResult.requiresApproval) {
+          await db.update(agentActions).set({ error: execResult.error ?? 'Action execution failed' })
+            .where(and(eq(agentActions.id, execResult.actionId), eq(agentActions.org_id, orgId), isNull(agentActions.error), isNull(agentActions.executed_at)));
+        }
 
         if (execResult.success) {
           completeStep(step, resolvedParams, execResult.result);
