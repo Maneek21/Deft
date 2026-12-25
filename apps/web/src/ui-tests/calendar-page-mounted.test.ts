@@ -102,6 +102,23 @@ test('a trip of three days is on each of them in Month and Week, and its window 
   await day.done();
 });
 
+test('"+N more" says the time its first event has on that day, in Week and Day', async () => {
+  // Enough night trains to fold in Week and on a phone, and as many meetings that begin on the day itself.
+  const events = Array.from({ length: 9 }, (_, i) => [
+    event(`night-${i}`, `Night train ${i}`, '2026-03-11T22:00:00.000Z', '2026-03-12T07:00:00.000Z'),
+    event(`talk-${i}`, `Talk ${i}`, '2026-03-12T10:00:00.000Z', '2026-03-12T11:00:00.000Z'),
+  ]).flat();
+  const names = (page: any, id: string) => page.getByTestId(id).evaluateAll((all: HTMLElement[]) => all.map((one) => [one.getAttribute('aria-label')!.replace(/^\d+/, 'N'), one.title === one.getAttribute('aria-label')]));
+  const week = await calendar('view=week&date=2026-03-12', { events });
+  await week.page.getByTestId('week-event-more').nth(2).waitFor();
+  assert.deepEqual(await names(week.page, 'week-event-more'), [['N more events at 10:00 PM', true], ['N more events at 12:00 AM', true], ['N more events at 10:00 AM', true]]);
+  await week.done();
+  const day = await calendar('view=day&date=2026-03-12', { events }, { phone: true });
+  await day.page.getByTestId('day-event-more').nth(1).waitFor();
+  assert.deepEqual(await names(day.page, 'day-event-more'), [['N more events at 12:00 AM', true], ['N more events at 10:00 AM', true]]);
+  await day.done();
+});
+
 const address = (page: any) => page.evaluate(() => window.location.search);
 const openView = async (page: any, name: string, search: string) => {
   await page.getByRole('tab', { name, exact: true }).click();

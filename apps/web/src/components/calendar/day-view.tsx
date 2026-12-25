@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, startOnDay, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
@@ -307,7 +307,7 @@ export function DayView({
 
           {more.map((box) => {
             const first = timedEvents[box.indices[0]!]!.event;
-            const label = moreEventsLabel(box.indices.length, formatEventTime(first.metadata.start));
+            const label = moreEventsLabel(box.indices.length, startOnDay(first, dateKey));
             // Its size follows the plan's 44 px target rule: at least 44 px wide everywhere (the column cap,
             // and minWidth below), and 44 px tall on coarse pointers and narrow screens (the layout's touch
             // floor). On a fine pointer its height follows the event boxes' desktop floor, like every other target.

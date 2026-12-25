@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { plural } from '@/lib/calendar';
-import { dateKeyInUserTimezone, timePartsInUserTimezone } from '@/lib/time';
+import { eventDayKey, plural, type CalEvent } from '@/lib/calendar';
+import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 
 export const ROW_HEIGHT = 60;
 /** Room above the first hour shown for its label, which sits above the hour line. */
@@ -77,6 +77,9 @@ export function eventSpan(metadata: { start: string; end?: string }, day: string
   const endMin = dateKeyInUserTimezone(end) === day ? minuteOf(end) : 24 * 60;
   return { startMin, durationMin: Math.max(30, endMin - startMin) };
 }
+
+/** The time an event in the hours of `day` has there from: midnight for one that began on an earlier day. */
+export const startOnDay = (event: CalEvent, day: string) => eventDayKey(event) === day ? formatEventTime(event.metadata.start) : '12:00 AM';
 
 /*
  * One rule for a narrow event box, in Week and in Day, decided by the box's own width (a container query): the title,
