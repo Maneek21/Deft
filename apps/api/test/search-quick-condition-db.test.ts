@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import { and, sql } from 'drizzle-orm';
 
 const { closeDb, db } = await import('../src/lib/db.js');
-const { quickMatch, shownMatch } = await import('../src/lib/message-search-match.js');
+const { messageSearchMatch, quickMatch, shownMatch } = await import('../src/lib/message-search-match.js');
 after(closeDb);
 
 // The same made-up messages on every run.
@@ -26,10 +26,10 @@ const PARTS = [
 const STARTS = ['', '', '<', ' <', '<p>', '<p class="x">', '\n<p>', '<h1>', '<@abc-1|Riya> '];
 const WORDS = [
   '<', '>', '&', '"', "'", '\\', '…', '*', '`', '|', '@', '_', '%', '/', '.', '""', '\\\\', '"\'', '<>', '< 5', '<=', '<3', '&lt;', '" <', '> "',
-  'order', 'flour', 'href', 'p', 'riya', '5', 'istanbul', 'İSTANBUL', '50%', 'min_max', 'c:\\oven', "don't", '"quoted"', 'a > b', '< 5 minutes left', '<= 10', '@riya', 'abc', 'pdf', 'order flour', 'strong', 'plan".pdf', 'k',
+  'order', 'flour', 'href', 'p', 'riya', '5', 'istanbul', 'İSTANBUL', '50%', 'min_max', 'c:\\oven', "don't", '"quoted"', 'a > b', '< 5 minutes left', '<= 10', '@riya', 'abc', 'pdf', 'order flour', 'strong', 'plan".pdf', 'k', 'Ⓐ', 'ⓐ',
 ];
 const MESSAGES = [
-  '< 5 minutes left', '<= 10', '<3', '<b and a > b', 'a > b', '<p>5 <6 order</p>', '<p>a <b order</p>', '<p>a <b order <br> c</p>', "<p>I <b don't order</p>", '<a "order', '<p>\u212Aorder</p>',
+  '< 5 minutes left', '<= 10', '<3', '<b and a > b', 'a > b', '<p>5 <6 order</p>', '<p>a <b order</p>', '<p>a <b order <br> c</p>', "<p>I <b don't order</p>", '<a "order', '<p>\u212Aorder</p>', '<p>Ⓐ</p>',
   ...Array.from({ length: 4000 }, () => one(STARTS) + Array.from({ length: 1 + below(7) }, () => one(PARTS) + one(['', ' ', ' '])).join('')),
 ];
 
@@ -46,6 +46,30 @@ test('the quick condition holds for each message in which the words can be read'
     found += rows.filter((row) => row.shown).length;
   }
   assert.ok(found > 20_000, `${found} found`);
+});
+
+test('a sign with a small and a capital form is found in both', async () => {
+  for (const words of ['Ⓐ', 'ⓐ']) {
+    const { rows } = await db.execute(sql`SELECT (${messageSearchMatch(words, sql`made.content`)}) AS found FROM (SELECT ${'<p>Ⓐ</p>'}::text AS content) made`) as unknown as { rows: Array<{ found: boolean }> };
+    assert.equal(rows[0]!.found, true, words);
+  }
+});
+
+test('a long message is read in a time that grows with its length', async () => {
+  const long = (start: string, part: string, end: string) => start + part.repeat(Math.floor(60_000 / part.length)) + end;
+  for (const message of [
+    long('<p>', '<p "" ', '<p "<p>'), long('<p>', '<a "" ', '"<a>'), long('<p>', '<a "', ''), long('<p>', '&lt;@a|', ''), long('<p>&lt;@a|', '&', '&gt;'), long('', '&lt;@a|&gt;', ''),
+    long('```', 'a', '`'), long('', '\n```a', ''), long('', '[[file:', ''), long('', '[a](', ''),
+    long('', '[', 'a](/x " [a](/) "z'), long('', '[a](/x', ' " [a](/) "z'), long('', '[[file:a:b:', '][[file:a:b:c]]'), long('', '[[deft:', '][[deft:a]]'), long('', '\\*', ''),
+  ]) {
+    let best = Infinity;
+    for (let turn = 0; turn < 3; turn++) {
+      const from = performance.now();
+      await db.execute(sql`SELECT (${shownMatch('order flour', sql`made.content`)}) AS shown FROM (SELECT ${message}::text AS content OFFSET 0) made`);
+      best = Math.min(best, performance.now() - from);
+    }
+    assert.ok(best < 250, `${message.slice(0, 20)} ${best} ms`);
+  }
 });
 
 test('a message that holds the words only in its tags is not read whole', async () => {

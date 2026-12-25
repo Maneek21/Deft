@@ -26,6 +26,16 @@ test('signs that HTML writes in its own way have a first look too', () => {
   }
 });
 
+test('code blocks and links are read once, and only in a message that holds them', () => {
+  const { sql } = compile('order flour');
+  // Once for a message with a marker and once for one without.
+  for (const part of ["LIKE '%```%'", "LIKE '%](%'", '[^\\n`]*', '(?:https?:|mailto:']) assert.equal(sql.split(part).length - 1, 2, part);
+});
+
+test('no expression looks ahead or back', () => {
+  assert.doesNotMatch(compile('order flour').sql, /\(\?<?[=!]/);
+});
+
 test('no words find nothing', () => {
   for (const query of ['', '  ', '\u00a0\n']) assert.equal(compile(query).sql, 'false');
 });

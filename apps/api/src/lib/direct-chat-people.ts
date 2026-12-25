@@ -11,11 +11,11 @@ export const isDirectChatSql = sql`${spaces.type} IN ('dm', 'group_dm')`;
 /**
  * The name of `users` in a direct chat of `reader`, also of somebody who left
  * the workspace and of a paused agent. A guest is told a paused agent's name
- * only where the chat's stored name holds it: its list of people leaves it out.
+ * only where it is a whole name in the chat's stored name: its list of people leaves it out.
  */
 export function directChatPersonNameSql(reader: Reader): SQL<string> {
   return sql<string>`CASE WHEN ${visibleLiveMemberForOrg(reader.org_id)} OR ${fullWorkspaceViewSql(reader.id, sql`${reader.org_id}`)}
-    OR strpos(${spaces.name}, ${users.name}) > 0 THEN ${users.name} ELSE 'Someone' END`;
+    OR strpos(', ' || ${spaces.name} || ', ', ', ' || ${users.name} || ', ') > 0 THEN ${users.name} ELSE 'Someone' END`;
 }
 
 /**
