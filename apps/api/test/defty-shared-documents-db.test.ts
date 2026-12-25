@@ -395,6 +395,20 @@ test('edit_document in a public room: refused with the shared code on a document
   assert.ok(action.executed_at && !action.error);
   assert.deepEqual(await blocks(open.id), [[open.a, 'Alpha intro'], [open.b, `Beta ${token('tidied')}`]]);
   assert.ok(!applied.reply?.content.includes(LEFT_OUT_LINE), 'nothing was left out');
+
+  // The room with the guest, and a document shared with that guest: every reader can open it, so nothing is held back, and Defty suggests.
+  const shared = await workspaceDocument(token('es'), `Edit shared ${token('t')}`, token('sharedbody'));
+  await fx.share(shared.id, { user: guest }, 'view');
+  const suggestedCall = editCall(`toolu_m629_edit_shared_${run}`, shared.id, shared.b, `Beta ${token('sharedtidied')}`);
+  const suggested = await askDefty({ asker: member, spaceId: room, content: '@Defty tidy the plan, just do it', calls: [suggestedCall] });
+  const waiting = suggested.results.get(suggestedCall.id);
+  assert.ok(waiting && !waiting.isError, text(waiting));
+  assert.equal(waiting.content.withheld, undefined, 'every reader can open it: not withheld');
+  assert.deepEqual([waiting.content.landing, waiting.content.reason, waiting.content.undo], ['suggest', 'guest_can_open', undefined]);
+  assert.deepEqual((await editActions(shared.id)).map((row) => [row.approval_status, row.executed_at]), [['pending', null]], 'one action, waiting');
+  assert.equal((await suggestionsOf(shared.id)).length, 1, 'one suggestion');
+  assert.deepEqual(await blocks(shared.id), [[shared.a, 'Alpha intro'], [shared.b, `Beta ${token('sharedbody')}`]], 'nothing written');
+  assert.ok(!suggested.reply?.content.includes(LEFT_OUT_LINE), 'nothing was left out');
 });
 
 test('169 review 4: a read that answered, a refused lookup and a refused edit in one batch: only the edit\'s refusal', { skip }, async () => {

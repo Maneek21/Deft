@@ -356,9 +356,7 @@ test('with no guest who can open it, the edit goes straight in as before', { ski
   await setMode(member, 'direct');
   const left = await insertRoom([member, guest]);
   const switchedOff = await insertRoom([member, await fx.addPerson({ role: 'guest', active: false })]);
-  const elsewhere = await insertRoom([member, guest]);
   const withoutGuest = await insertRoom([member]);
-  assert.ok(elsewhere);
   const direct = [['direct', 'request_direct'], ['direct', 'request_direct']];
   for (const kind of ['document', 'spreadsheet'] as const) {
     assert.deepEqual(await landingsOf(await insertItem(kind, { driveId: fx.workspaceDriveId })), direct, `${kind}: the Workspace drive, which gives guests nothing`);
@@ -412,13 +410,17 @@ test('the asker accepts the suggestion: written once; until then the guest reads
     const suggestion = await assertSuggested(item, reply, kind);
 
     const base = `/api/documents/${item.id}`;
-    const opened = await fx.request(guest, 'GET', base);
-    assert.equal(opened.status, 200, `${kind}: the guest can open it`);
-    for (const path of [base, `${base}/suggestions`, `${base}/suggestions/${suggestion.id}`, `${base}/versions`, `${base}/sheet`]) {
+    // The status first: an answer that failed for another reason would hide the text too.
+    const reads: Array<[string, number]> = [
+      [base, 200], [`${base}?content=1`, 200], [`${base}/suggestions`, 200], [`${base}/suggestions/${suggestion.id}`, 403],
+      [`${base}/versions`, 403], [`${base}/sheet`, kind === 'spreadsheet' ? 200 : 400],
+    ];
+    for (const [path, status] of reads) {
       const seen = await fx.request(guest, 'GET', path);
-      assert.ok(!(await seen.text()).includes(phrase), `${kind}: ${path}`);
+      const answered = await seen.text();
+      assert.equal(seen.status, status, `${kind}: ${path}: ${answered}`);
+      assert.ok(!answered.includes(phrase), `${kind}: ${path}`);
     }
-    assert.equal((await fx.request(guest, 'GET', `${base}/suggestions/${suggestion.id}`)).status, 403);
 
     const review = await fx.request(member, 'GET', `${base}/suggestions/${suggestion.id}`);
     assert.equal(review.status, 200);
@@ -481,12 +483,18 @@ test('a check that fails, before the write or inside it, writes nothing', { skip
       const item = await insertItem(kind, { driveId: await memberDrive() });
       checksAsked = 0;
       failingCheck = check;
-      const outcome = await askDefty({ asker: member, spaceId: await memberDm(), content: 'Tighten the second part, just do it', item, body: 'Beta new' })
-        .catch((error: unknown) => ({ failed: String(error) }));
+      const dm = await memberDm();
+      // The run ends there: the model gets no result to go on with, and the asker gets the reply of a run that failed.
+      await assert.rejects(askDefty({ asker: member, spaceId: dm, content: 'Tighten the second part, just do it', item, body: 'Beta new' }),
+        { message: 'the model was given no result for its edit' });
       failingCheck = null;
-      const label = `${kind}, the check ${check} the write: ${text(outcome)}`;
-      assert.ok(checksAsked > 0, `${label}: it was asked`);
-      assert.notEqual((outcome as any).content?.landing, 'direct', label);
+      const label = `${kind}, the check ${check} the write`;
+      assert.equal(checksAsked, check === 'before' ? 1 : 2, `${label}: stopped at the check that failed`);
+      assert.equal(providerCalls.length, 1, label);
+      const { rows: [reply] } = await fx.client.query(`SELECT metadata FROM messages WHERE org_id = $1 AND space_id = $2
+        AND metadata->>'is_agent_reply' = 'true' ORDER BY created_at DESC LIMIT 1`, [fx.orgId, dm]);
+      assert.deepEqual([reply.metadata.model, reply.metadata.document_edits, reply.metadata.pending_actions], ['agent-error', undefined, undefined], label);
+      assert.deepEqual(await suggestionsOf(item.id), [], label);
       assert.equal(await bodyOf(item), 'Beta body', label);
       assert.deepEqual(await agentVersions(item.id), [], label);
     }
