@@ -44,6 +44,8 @@ async function mount(view: string) {
   await tab.goto('http://127.0.0.1/page');
   await tab.evaluate((name: string) => { (window as any).__view = name; }, view);
   await tab.addScriptTag({ content: script });
+  // A dialog takes the focus one frame after it opens; words typed before that would leave the field with it.
+  if (view === 'template') await tab.waitForFunction(() => document.activeElement !== document.body);
   return tab;
 }
 /** The Enter that ends a word, as Safari sends it. */
