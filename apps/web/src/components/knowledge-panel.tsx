@@ -142,8 +142,12 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
   }, [spaceId]);
 
   // A row leaves only when the server agreed.
+  /** Entries whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const handleDelete = async (id: string) => {
     setEntryToDelete(null);
+    if (deleting.current.has(id)) return;
+    deleting.current.add(id);
     setDeleteFailedId(null);
     try {
       const res = await api.delete(`/api/spaces/${spaceId}/knowledge/${id}`);
@@ -153,6 +157,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
       // A read begun before the delete may still bring the page: only a new one counts.
       void loadRef.current();
     } catch {
+      deleting.current.delete(id);
       setDeleteFailedId(id);
     }
   };
@@ -237,7 +242,7 @@ export function KnowledgePanel({ spaceId, onClose }: Props) {
                 onEdit={() => { setEditingId(entry.id); setExpandedId(entry.id); }}
                 onCancelEdit={() => setEditingId(null)}
                 onSaved={() => { setEditingId(null); reread(); }}
-                onDelete={() => setEntryToDelete(entry)}
+                onDelete={() => { if (!deleting.current.has(entry.id)) setEntryToDelete(entry); }}
                 deleteFailed={deleteFailedId === entry.id}
                 spaceId={spaceId}
               />

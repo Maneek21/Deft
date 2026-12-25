@@ -413,6 +413,26 @@ for (const [what, file, list, row, first, confirm, says] of [
     await page.until('it is deleted', () => deletes().length === 1);
     assert.deepEqual(deletes(), [`${list}/x1`]);
   });
+  test(`${what} that is being deleted is not deleted twice`, async () => {
+    let answer = () => {};
+    const wait = new Promise<void>((resolve) => { answer = resolve; });
+    const page = await show(file, { api: (method, at) => method === 'DELETE' ? { wait, status: 500, body: { error: 'x', code: 'X' } } : at === list ? { body: [row] } : undefined });
+    const target: any = await page.until('the button', () => page.all('button').find((one) => (typeof first === 'string' ? page.nameOf(one) === first : first.test(one.getAttribute('title') ?? ''))));
+    const question = () => page.document.querySelector('[role="dialog"], [role="alertdialog"]') as any;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+    target.click();
+    await page.click(confirm, await page.until('the question', question));
+    await page.until('the box closes', () => !question());
+    target.click();
+    await settle();
+    assert.equal(Boolean(question()), false);
+    answer();
+    await settle();
+    // One that failed can be asked for again.
+    target.click();
+    await page.click(confirm, await page.until('the question', question));
+    await page.until('the second delete', () => page.calls.filter((call) => call.method === 'DELETE').length === 2);
+  });
 }
 
 /** A refused delete leaves the thing on the page and says so. */

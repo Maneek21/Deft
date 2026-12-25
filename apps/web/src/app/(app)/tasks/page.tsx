@@ -852,7 +852,9 @@ export default function TasksPage() {
 
   const handleBulkDelete = () => {
     const count = selectedTaskIds.size;
-    const subtasks = tasks.reduce((sum, task) => sum + (selectedTaskIds.has(task.id) ? task.subtask_count : 0), 0);
+    const chosen = tasks.filter((task) => selectedTaskIds.has(task.id));
+    // A subtask that is selected itself goes too, and is not one that stays.
+    const subtasks = chosen.reduce((sum, task) => sum + task.subtask_count - (task.parent_task_id && selectedTaskIds.has(task.parent_task_id) ? 1 : 0), 0);
     setPendingBulkAction({
       title: count === 1 ? 'Delete the selected task?' : `Delete ${count} tasks?`,
       message: [
@@ -1238,15 +1240,21 @@ export default function TasksPage() {
     const task = tasks.find((t) => t.id === taskId) ?? (selectedTask?.id === taskId ? selectedTask : null);
     // Read now: someone may have added one since the list was read.
     const detail = await api.fetch(`/api/tasks/${taskId}`, { once: true }).then((res) => (res.ok ? res.json() : null)).catch(() => null) as { subtasks?: Array<{ title: string }> } | null;
+    if (deleting.current.has(taskId)) return;
     setPendingDelete({ id: taskId, title: task?.title ?? '', subtasks: detail?.subtasks?.map((subtask) => subtask.title) ?? task?.subtask_count ?? 0 });
   };
 
+  /** Tasks whose delete is on its way or done: a second one would only be refused. */
+  const deleting = useRef(new Set<string>());
   const runPendingDelete = async () => {
     if (!pendingDelete) return;
     const taskId = pendingDelete.id;
     setPendingDelete(null);
+    if (deleting.current.has(taskId)) return;
+    deleting.current.add(taskId);
     const res = await api.delete(`/api/tasks/${taskId}`).catch(() => null);
     if (!res?.ok) {
+      deleting.current.delete(taskId);
       const reason = res ? taskRefusalText(res.status, await res.json().catch(() => null)) : 'Check your connection and try again.';
       toast({ message: `The task was not deleted. ${reason}`, tone: 'error' });
       return;

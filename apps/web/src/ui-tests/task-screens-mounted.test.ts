@@ -4035,6 +4035,70 @@ test('a title that was not saved is given up when the box is emptied', async (t)
   }
 });
 
+test('the question before deleting several tasks does not count a subtask that is selected itself', async (t) => {
+  const child = { ...task(9, 'Fold the cover', 'todo'), parent_task_id: 't4' };
+  const { page } = await open(t, { at: '/tasks?project=p1&view=table', tasks: [{ ...TASKS[0]!, subtask_count: 2 }, child, TASKS[1]!] });
+  await page.getByRole('row', { name: /Saddle stitch and trim/ }).waitFor();
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  const select = (name: string) => page.getByRole('checkbox', { name: `Select ${name}` }).locator('xpath=..').click();
+  const ask = async () => {
+    await page.getByRole('region', { name: 'Selected tasks' }).getByRole('button', { name: 'More' }).click();
+    await page.getByRole('button', { name: 'Delete selected tasks' }).click();
+    return dialogOf(page, 'Delete 2 tasks?');
+  };
+  await select('Saddle stitch and trim');
+  await select('Fold the cover');
+  const question = await ask();
+  await question.getByText('They will be deleted for everyone. Their subtask stays and becomes a task of its own. This cannot be undone.').waitFor();
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  // Without its parent it is a task like another.
+  await select('Saddle stitch and trim');
+  await select('Print run on Press 2');
+  await (await ask()).getByText('They will be deleted for everyone. This cannot be undone.').waitFor();
+});
+
+test('while a task or a view is being deleted, deleting it again does nothing', async (t) => {
+  const { page } = await open(t, { at: AT_T4, answers: { 'GET /api/tasks/saved-views': [{ id: 'v1', name: 'Press week', user_id: 'u-priya', is_shared: true, config: {} }] } });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const twice = async (path: string, title: string, confirm: string, press: () => Promise<void>) => {
+    await hold(page, `DELETE ${path}`);
+    await press();
+    await dialogOf(page, title).getByRole('button', { name: confirm }).click();
+    await dialogOf(page, title).waitFor({ state: 'detached' });
+    await press();
+    await page.waitForTimeout(200);
+    assert.equal(await dialogOf(page, title).count(), 0);
+    await letGo(page);
+    await page.waitForTimeout(200);
+    assert.equal(await sent(page, 'DELETE', path), 1);
+    assert.equal(await messages(page).getByText('was not deleted').count(), 0);
+  };
+  await twice('/api/tasks/saved-views/v1', 'Delete this view?', 'Delete view', async () => {
+    await page.getByRole('button', { name: /^Views/ }).click();
+    await page.getByRole('button', { name: 'Delete Press week' }).click();
+  });
+  await twice('/api/tasks/t4', 'Delete this task?', 'Delete task', async () => {
+    await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+  });
+  await panelOf(page).waitFor({ state: 'detached' });
+});
+
+test('a task that was not deleted can be deleted again', async (t) => {
+  const { page } = await open(t, { at: AT_T4, refused: { 'DELETE /api/tasks/t4': 'network-error' } });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  const remove = async () => {
+    await panelOf(page).getByRole('button', { name: 'Task options' }).click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await dialogOf(page, 'Delete this task?').getByRole('button', { name: 'Delete task' }).click();
+  };
+  await remove();
+  await messages(page).getByText('The task was not deleted. Check your connection and try again.').waitFor();
+  await works(page);
+  await remove();
+  await panelOf(page).waitFor({ state: 'detached' });
+});
+
 test('the history says that an agent commented, and has a plain line for a field it does not know', async (t) => {
   const line = (id: string, action: string, field: string | null, old_value: string | null, new_value: string | null) =>
     ({ id, action, field, old_value, new_value, user_name: 'Claude', user_kind: 'agent', created_at: '2026-12-01T09:00:00.000Z' });
