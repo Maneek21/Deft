@@ -114,3 +114,17 @@ test('only an address inside this Deft is opened', () => {
     assert.equal(safePostLoginDestination(outside), null, outside);
   }
 });
+
+test('a control character, a very long address and an address that is no page are not opened', () => {
+  for (const refused of ['/ta\nsks', '/tasks\u0000', '/tasks?q=a\tb', '/tasks#\u007f', '/tasks%00', '/d/plan%0A', '/d/plan%250A', `/tasks?q=${'a'.repeat(4088)}`]) {
+    assert.equal(safePostLoginDestination(refused), null, JSON.stringify(refused.slice(0, 40)));
+  }
+  for (const page of ['/api', '/app-experience-bootstrap', '/app-experience-bootstrap.js', '/invite', '/login', '/two-step-setup', '/signup', '/forgot-password', '/reset-password', '/confirm-email', '/stop-emails']) {
+    for (const address of [page, `${page}/`, `${page}/more`, `${page}?x=1`, `${page}#x`, `${page.toUpperCase()}/x`, `/tasks/..${page}`, `/%${page.charCodeAt(1).toString(16)}${page.slice(2)}/x`]) {
+      assert.equal(safePostLoginDestination(address), null, address);
+    }
+  }
+  for (const inside of ['/invited', '/apiary/hives', '/api-notes', '/login-help', '/app-experience-bootstrap-notes', '/settings/api-access', '/d/invite', '/oauth/authorize?client_id=a', '/tasks?q=two%0Alines', `/tasks?q=${'a'.repeat(4087)}`]) {
+    assert.equal(safePostLoginDestination(inside), inside);
+  }
+});
