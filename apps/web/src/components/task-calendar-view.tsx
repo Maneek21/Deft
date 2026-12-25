@@ -106,7 +106,7 @@ export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix,
     if (!task || task.due_date?.slice(0, 10) === dueDate) return;
     setRescheduleError(null);
     const ok = await onTaskReschedule(taskId, dueDate);
-    if (!ok) setRescheduleError(`${projectPrefix}-${task.number} could not be rescheduled. Its previous date was restored.`);
+    if (!ok) setRescheduleError(`${projectPrefix || task.project_prefix}-${task.number} could not be rescheduled. Its previous date was restored.`);
   };
 
   return (
@@ -251,7 +251,7 @@ function AgendaTaskRow<T extends CalendarTask>({ task, projectPrefix, hidePrefix
       <StatusMark status={task.status} size={14} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[14px] font-medium leading-5 text-[var(--on-surface)]">{task.title}</span>
-        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--outline)]">{!hidePrefixIds && <RecordKey value={`${projectPrefix}-${task.number}`} />}<span className="truncate">{task.assignee_name || 'Unassigned'}</span></span>
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--outline)]">{!hidePrefixIds && <RecordKey value={`${projectPrefix || task.project_prefix}-${task.number}`} />}<span className="truncate">{task.assignee_name || 'Unassigned'}</span></span>
       </span>
       <PriorityTag priority={task.priority} />
     </button>

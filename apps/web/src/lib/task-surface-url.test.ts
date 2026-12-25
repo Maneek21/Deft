@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from './task-surface-url';
+import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref, taskViewPatch } from './task-surface-url';
 
 const searchOf = (href: string) => new URL(href, 'https://deft.invalid').searchParams;
 
@@ -60,4 +60,14 @@ test('a person\'s list keeps its person while its filters change, and no other v
   assert.equal(searchOf(taskSurfaceHref(at, { status: null })).get('person'), 'noah');
   assert.equal(searchOf(taskSurfaceHref(at, { view: 'table' }, 'p1')).get('person'), null);
   assert.equal(searchOf(taskProjectHref(at, 'p1')).get('person'), null);
+});
+
+test('My Tasks stays when it is shown another way, and a project says its own', () => {
+  let search = new URLSearchParams('view=my&priority=p1&person=noah');
+  for (const [view, layout] of [['table', 'table'], ['timeline', 'timeline'], ['calendar', 'calendar'], ['board', null]] as const) {
+    search = searchOf(taskSurfaceHref(search, taskViewPatch(true, view)));
+    assert.deepEqual([search.get('view'), search.get('layout'), search.get('priority'), search.get('person'), search.get('project')], ['my', layout, 'p1', 'noah', null]);
+  }
+  assert.equal(searchOf(taskProjectHref(new URLSearchParams('view=my&layout=table'), 'p1')).get('layout'), null);
+  assert.equal(searchOf(taskSurfaceHref(new URLSearchParams('view=board&project=p1'), taskViewPatch(false, 'table'))).toString(), 'view=table&project=p1');
 });

@@ -3700,3 +3700,52 @@ test('the filter Project is there in My Tasks, and neither offered nor used insi
     assert.equal(await page.getByText('Clear all').count(), 0, at);
   }
 });
+
+test('My Tasks stays My Tasks in every view, on a screen and on a phone', async (t) => {
+  const mine = { assignee_id: 'u-priya', due_date: `${new Date().toISOString().slice(0, 7)}-15T00:00:00.000Z` };
+  const beacon = { ...PROJECT, id: 'p2', name: 'Beacon', prefix: 'BCN' };
+  const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine }, { ...task(1, 'Book the hall', 'todo'), ...mine, id: 'b1', project_id: 'p2', project_prefix: 'BCN', project_name: 'Beacon' }];
+  for (const width of [1190, 390]) {
+    const { page, errors } = await open(t, { at: '/tasks?view=my&priority=p1', width, projects: [PROJECT, beacon], tasks, keeps: true, answers: { 'GET /api/members': [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }] } });
+    const choose = async (name: string) => {
+      if (width > 390) return page.getByRole('tab', { name, exact: true }).click();
+      await page.getByRole('button', { name: /^Task view/ }).click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    };
+    await page.getByRole('region', { name: 'Beacon' }).waitFor();
+    for (const name of ['Table', 'Timeline', 'Calendar', 'Board']) {
+      await choose(name);
+      await page.waitForFunction((layout: string | null) => new URLSearchParams(location.search).get('layout') === layout, name === 'Board' ? null : name.toLowerCase());
+      for (const title of ['Saddle stitch and trim', 'Book the hall']) await page.getByText(title).first().waitFor();
+      if (name !== 'Board') for (const key of ['FEST-4', 'BCN-1']) await page.getByText(key, { exact: true }).first().waitFor({ state: 'attached' });
+      await page.getByRole('heading', { level: 1, name: 'My Tasks' }).waitFor();
+      const search = new URLSearchParams(await page.evaluate(() => location.search));
+      assert.deepEqual([search.get('view'), search.get('priority'), search.get('project')], ['my', 'p1', null], `${name} at ${width}`);
+      assert.equal(await page.getByRole('button', { name: /^Add task on/ }).count(), 0, 'no project is open to add to');
+      if (name === 'Calendar') assert.equal(await page.getByText('Unassigned').count(), 0, 'the list names the person by id alone');
+    }
+    assert.equal(await sent(page, 'GET', '/api/tasks/table'), 0, 'it is read whole in each');
+    assert.deepEqual(errors, []);
+  }
+});
+
+test('the table of My Tasks sorts, changes a task and takes its density without leaving', async (t) => {
+  const tasks = TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' }));
+  const answers = { 'GET /api/members': [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }] };
+  const { page, errors } = await open(t, { at: '/tasks?view=my&layout=table', tasks, answers, keeps: true });
+  // The list names the person by id alone.
+  await page.locator('.task-table-row').first().getByText('P', { exact: true }).waitFor();
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  const titles = () => page.locator('.task-table-row').evaluateAll((rows: Element[]) => rows.map((row) => /Print|Saddle|Spot/.exec(row.textContent!)![0]));
+  assert.deepEqual(await titles(), ['Print', 'Saddle', 'Spot']);
+  await page.getByLabel('Priority for Print run on Press 2').selectOption('p0');
+  await page.waitForFunction(() => (window as any).__deftLastPatch?.priority === 'p0');
+  await page.getByRole('button', { name: /^Views/ }).click();
+  await page.getByRole('button', { name: 'compact' }).click();
+  await page.waitForTimeout(100);
+  const search = new URLSearchParams(await page.evaluate(() => location.search));
+  assert.deepEqual([search.get('view'), search.get('layout')], ['my', 'table']);
+  await changed(page, 't4', null);
+  await page.waitForFunction(() => document.querySelectorAll('.task-table-row').length === 2);
+  assert.deepEqual(errors, []);
+});

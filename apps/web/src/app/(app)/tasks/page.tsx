@@ -5,7 +5,7 @@ import useSWR from 'swr';
 import { useAuth } from '@/lib/auth-context';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { api, isSameWebSession } from '@/lib/api';
-import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref } from '@/lib/task-surface-url';
+import { isCurrentTaskRoute, taskFiltersFromSearch, taskProjectHref, taskSurfaceHref, taskViewPatch } from '@/lib/task-surface-url';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { rememberProject } from '@/lib/last-project';
 import { moduleRecordReturnHrefFromTask } from '@/lib/module-list-context';
@@ -181,8 +181,8 @@ type ShownList = {
 };
 
 /** What a board opens with: what it showed last in this session, or nothing yet. A page of the table is the server's. */
-function openBoard(scope: string | null, board: string | null, view: TaskSurfaceView): ShownList {
-  const kept = board === null || view === 'table' ? null : keptBoard<Task>(scope, board);
+function openBoard(scope: string | null, board: string | null, paged: boolean): ShownList {
+  const kept = board === null || paged ? null : keptBoard<Task>(scope, board);
   return { scope, board, tasks: kept ?? [], whole: kept !== null, readIn: boardsGeneration(), remembered: kept !== null, load: kept ? 'ready' : 'loading' };
 }
 
@@ -234,12 +234,14 @@ export default function TasksPage() {
   // Fix 1: derive view from URL (falls back to 'board')
   type View = TaskSurfaceView;
   const requestedView = searchParams.get('view');
-  const view: View = parseTaskSurfaceView(requestedView) ?? 'board';
+  const isMyTasksView = requestedView === 'my';
+  const view: View = parseTaskSurfaceView(isMyTasksView ? searchParams.get('layout') : requestedView) ?? 'board';
+  /** A project's table is read page by page. My Tasks is read whole, whatever shows it. */
+  const paged = view === 'table' && !isMyTasksView;
 
   // The address alone says which project is open, and the list on the screen is that board's or none: when the address
   // changes, the new board is taken before anything is drawn.
   const currentProjectId = searchParams.get('project');
-  const isMyTasksView = requestedView === 'my';
   /** The list across projects is this person's, not the reader's own: a number on Home's Team card opens it. */
   const personId = isMyTasksView ? searchParams.get('person') || null : null;
   const selectedProject = useMemo(
@@ -247,10 +249,10 @@ export default function TasksPage() {
     [isMyTasksView, projects, searchParams],
   );
   const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
-  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, view));
+  const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, paged));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {
-    list = openBoard(sessionCacheScope, board, view);
+    list = openBoard(sessionCacheScope, board, paged);
     setList(list);
   }
   const { tasks, load: taskLoad } = list;
@@ -562,8 +564,8 @@ export default function TasksPage() {
     const current = () => request === taskLoadSeqRef.current
       && isCurrentTaskRoute(requestedRoute, routeRef.current)
       && isSameWebSession(session, api.getAccessToken());
-    if (view === 'table') {
-      const params = taskTableParams({ mine: isMyTasksView, personId, projectId: isMyTasksView ? filters.projectId : board, filters, layout: layoutConfig });
+    if (paged) {
+      const params = taskTableParams({ mine: false, projectId: board, filters, layout: layoutConfig });
       if (at.cursor) params.set('cursor', at.cursor);
       params.set('page_size', isMobile ? '50' : '200');
       params.set('without', 'description');
@@ -608,7 +610,7 @@ export default function TasksPage() {
     if (!current()) return null;
     show(data, true);
     return true;
-  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, view, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
+  }, [board, readable, routeIdentity, isMyTasksView, personId, personQuery, paged, filters, layoutConfig.sort, layoutConfig.groupBy, isMobile, sessionCacheScope, changeList, marks, readAgain]);
 
   const loadTasks = useCallback(async (at: TablePageAt = FIRST_TABLE_PAGE, move = false) => {
     const reading = readTasks(at, move);
@@ -637,7 +639,7 @@ export default function TasksPage() {
       // A whole read under way may be older than these changes: they come after it.
       const brought = await listReadRef.current;
       const { board: onScreen, whole } = listRef.current;
-      if (view === 'table' || board === null || (brought !== board && !(whole && onScreen === board))) return false;
+      if (paged || board === null || (brought !== board && !(whole && onScreen === board))) return false;
       const wholeRead = taskLoadSeqRef.current;
       const session = api.getAccessToken();
       const began = marks.begin();
@@ -665,7 +667,7 @@ export default function TasksPage() {
     const reading = before.then(read);
     changedReadRef.current = { board, last: reading };
     return reading;
-  }, [board, isMyTasksView, personQuery, view, changeList, marks, readAgain]);
+  }, [board, isMyTasksView, personQuery, paged, changeList, marks, readAgain]);
   /** One task was made, copied or refused here: its row, or the whole list where that is not enough. */
   const loadTask = async (id: unknown) => {
     if (typeof id !== 'string' || !(await readChangedTasks([id]))) await loadTasks();
@@ -694,12 +696,12 @@ export default function TasksPage() {
     const changes = createTaskListChanges({
       readChanged: readChangedTasks,
       readAll: () => {
-        if (view !== 'table') return loadTasks();
+        if (!paged) return loadTasks();
         const asked = requestedTablePageRef.current;
         return loadTasks(asked, asked.cursor !== shownTablePageRef.current.cursor);
       },
-    }, view === 'table' ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
-    readAgainRef.current = (ids) => { if (view === 'table') changes.everything(); else changes.changed(ids); };
+    }, paged ? TASK_TABLE_WINDOW_MS : TASK_CHANGES_WINDOW_MS);
+    readAgainRef.current = (ids) => { if (paged) changes.everything(); else changes.changed(ids); };
     const stopForgotten = onBoardsForgotten(() => changes.everything());
     const scope = () => ({
       projectId: selectedProject?.id ?? null,
@@ -709,15 +711,15 @@ export default function TasksPage() {
     });
     /** The shown tasks that wait for one of these: the event of a task does not name them. */
     const readWaiting = (payload: TaskEventPayload) => {
-      const waiting = view === 'table' ? [] : tasksWaitingFor(shownTasksRef.current, taskEventIds(payload));
+      const waiting = paged ? [] : tasksWaitingFor(shownTasksRef.current, taskEventIds(payload));
       if (waiting.length > 0) changes.changed(waiting);
     };
     const onTaskEvent = (payload: TaskEventPayload) => {
       if (taskEventTouches(payload, ['status'])) readWaiting(payload);
       if (!taskEventConcernsList(payload, scope())) return;
       // The table does not show the place on the board.
-      if (view === 'table' && taskOnlyMoved(payload)) return;
-      if (view === 'table' || taskEventNeedsWholeList(payload, scope())) changes.everything();
+      if (paged && taskOnlyMoved(payload)) return;
+      if (paged || taskEventNeedsWholeList(payload, scope())) changes.everything();
       else changes.changed(taskEventIds(payload));
     };
     // No list shows a description, but the mark of a sign-off says whether it changed.
@@ -732,7 +734,7 @@ export default function TasksPage() {
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
       changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
-      if (view === 'table') changes.everything();
+      if (paged) changes.everything();
     };
     // What changed while the connection was lost was told to nobody here. The server says `presence:init` once this
     // connection hears the workspace again.
@@ -763,7 +765,7 @@ export default function TasksPage() {
       socket.off('task:description_changed', onDescription);
       socket.off('task:deleted', onDeleted);
     };
-  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, view, marks, setTasks]);
+  }, [selectedProject?.id, isMyTasksView, loadTasks, readChangedTasks, paged, marks, setTasks]);
 
   const readLabels = useCallback(async () => {
     const res = await api.get('/api/tasks/labels');
@@ -1035,6 +1037,12 @@ export default function TasksPage() {
     });
   }, [tasks, filters, orgMembers, deftyUserId]);
 
+  /** The list across projects names the assignee by id alone. */
+  const withAssignee = (task: Task): Task => {
+    const member = task.assignee_name ? undefined : orgMembers.find((candidate) => candidate.id === task.assignee_id);
+    return member ? { ...task, assignee_name: member.name, assignee_avatar: member.avatar_url } : task;
+  };
+
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
     const map = new Map<string, { name: string; prefix: string; color: string; tasks: Task[] }>();
@@ -1201,7 +1209,8 @@ export default function TasksPage() {
     setLayoutConfig(config);
     setUserSelectedView(true);
     setQuery({
-      view: config.view,
+      // One that names no project shows My Tasks its way, and does not leave it.
+      ...taskViewPatch(isMyTasksView && config.projectId === null, config.view),
       project: config.projectId,
       assignee: config.filters.assigneeIds.length ? config.filters.assigneeIds.join(',') : null,
       priority: config.filters.priorities.length ? config.filters.priorities.join(',') : null,
@@ -1212,7 +1221,7 @@ export default function TasksPage() {
       dateTo: config.filters.dateTo,
       filterProject: config.filters.projectId,
     });
-  }, [setQuery]);
+  }, [setQuery, isMyTasksView]);
 
   const showAgentDispatchNotice = (createdData?: Record<string, unknown> | null, explicitNotice?: { message: string } | null) => {
     const rawNotice = explicitNotice ?? (createdData?.agent_dispatch_notice as { queued?: unknown; message?: unknown } | null | undefined);
@@ -1391,7 +1400,7 @@ export default function TasksPage() {
 
   const personName = personId && orgMembers.find((member) => member.id === personId)?.name;
   const personTitle = personName ? `${personName}’s tasks` : 'Tasks of one person';
-  const total = view === 'table' && tablePage.serverBacked && !isMyTasksView ? tablePage.total : filteredTasks.length;
+  const total = paged && tablePage.serverBacked ? tablePage.total : filteredTasks.length;
   const filtered = filters.assigneeIds.length + filters.priorities.length + filters.status.length + filters.labels.length > 0
     || Boolean(filters.projectId || filters.dueDate || filters.dateFrom || filters.dateTo);
   // No project is open: the address names none that can be, or an open task belongs to one that is not in the list.
@@ -1557,7 +1566,7 @@ export default function TasksPage() {
           viewSwitcher={
             <div className="flex min-w-0 items-center gap-1.5">
               <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
-                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
+                onSelect={(value) => { setQuery(taskViewPatch(isMyTasksView, value)); setUserSelectedView(true); }} />
               <HoursLink />
             </div>
           }
@@ -1585,7 +1594,7 @@ export default function TasksPage() {
                   label: option.label,
                   icon: option.icon,
                   onSelect: () => {
-                    setQuery({ view: option.value });
+                    setQuery(taskViewPatch(isMyTasksView, option.value));
                     setUserSelectedView(true);
                   },
                 })), ...(docsTabOffered ? [{
@@ -1681,8 +1690,8 @@ export default function TasksPage() {
           ) : listWaits || (taskLoad === 'loading' && tasks.length === 0) ? (
             // Before the first answer there is nothing to count: no column says 0, and no list says it is empty.
             <div className="h-full" aria-busy="true"><TasksLoading board={view === 'board'} /></div>
-          ) : isMyTasksView ? (
-            /* My Tasks: grouped by project */
+          ) : isMyTasksView && (view === 'board' || view === 'table' || groupedByProject.length === 0) ? (
+            /* My Tasks: grouped by project, but for its timeline and calendar, which are one for all */
             <div className="h-full overflow-y-auto">
               {groupedByProject.length === 0 && taskLoad === 'ready' && (
                 <EmptyState
@@ -1715,7 +1724,7 @@ export default function TasksPage() {
                     />
                   ) : (
                     <TaskTable
-                      tasks={group.tasks}
+                      tasks={group.tasks.map(withAssignee)}
                       projectPrefix={group.prefix}
                       onTaskClick={handleTaskClick}
                       onTaskPatch={handleTaskPatch}
@@ -1734,7 +1743,7 @@ export default function TasksPage() {
               ))}
             </div>
           ) : (
-            /* Project view: one canonical renderer per task view */
+            /* One canonical renderer per task view */
             <div className="flex flex-col h-full">
               <div className="min-h-0 flex-1 overflow-hidden">
             {view === 'board' ? (
@@ -1786,11 +1795,11 @@ export default function TasksPage() {
               />
             ) : view === 'calendar' ? (
               <TaskCalendarView
-                tasks={filteredTasks}
+                tasks={isMyTasksView ? filteredTasks.map(withAssignee) : filteredTasks}
                 projectPrefix={selectedProject?.prefix || ''}
                 hidePrefixIds={resolvedConfig?.hide_prefix_ids}
                 onTaskClick={handleTaskClick}
-                onAddOnDate={canAddTasks ? (iso) => {
+                onAddOnDate={selectedProject && canAddTasks ? (iso) => {
                   setQuickCreateStatus(undefined);
                   setQuickCreateDueDate(iso);
                   setQuickCreateOpen(true);
@@ -1798,7 +1807,7 @@ export default function TasksPage() {
                 onTaskReschedule={(taskId, dueDate) => handleTaskPatch(taskId, { due_date: dueDate })}
               />
             ) : (
-              view === 'timeline' && selectedProject && (
+              view === 'timeline' && (selectedProject || isMyTasksView) && (
                 <Suspense fallback={<div role="status" aria-label="Loading the timeline" className="flex items-center justify-center py-12 text-[var(--outline)]"><Loader2 size={20} className="animate-spin" aria-hidden="true" /></div>}>
                   <TaskTimeline
                     tasks={filteredTasks}
@@ -1807,7 +1816,7 @@ export default function TasksPage() {
                       if (task) handleTaskClick(task);
                     }}
                     onTaskPatch={handleTaskPatch}
-                    projectPrefix={selectedProject.prefix}
+                    projectPrefix={selectedProject?.prefix || ''}
                   />
                 </Suspense>
               )

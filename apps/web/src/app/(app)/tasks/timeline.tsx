@@ -40,6 +40,8 @@ type TimelineTask = {
   start_date: string | null;
   due_date: string | null;
   assignee_name: string | null;
+  /** Its key begins with this where the tasks are of more than one project. */
+  project_prefix?: string;
 };
 
 type DatePatch = { start_date?: string | null; due_date?: string | null };
@@ -102,7 +104,7 @@ export default function TaskTimeline({
       start_date: shifted.start_date,
       due_date: shifted.due_date,
     });
-    if (!ok) setDragError(`Could not reschedule ${projectPrefix}-${task.number}. The previous dates were restored.`);
+    if (!ok) setDragError(`Could not reschedule ${projectPrefix || task.project_prefix}-${task.number}. The previous dates were restored.`);
   };
 
   return (
@@ -224,7 +226,7 @@ export default function TaskTimeline({
                   className="flex min-h-9 min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-2 py-1 text-left max-md:min-h-11 [@media(pointer:coarse)]:min-h-11 hover:bg-[var(--bg-hover)]"
                 >
                   <StatusMark status={task.status} size={14} />
-                  <RecordKey value={`${projectPrefix}-${task.number}`} />
+                  <RecordKey value={`${projectPrefix || task.project_prefix}-${task.number}`} />
                   <span className="truncate text-[13px] text-[var(--on-surface)]" title={task.title}>{task.title}</span>
                 </button>
               ))}
@@ -269,7 +271,7 @@ function TimelineRow({
   const start = parseLocalDate(task.start_date) ?? parseLocalDate(task.due_date);
   const end = parseLocalDate(task.due_date) ?? start;
   // The status is said in words too: the bar shows it by colour, and a short bar has no room for the mark.
-  const title = `${projectPrefix}-${task.number} ${task.title} · ${statusWord}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
+  const title = `${projectPrefix || task.project_prefix}-${task.number} ${task.title} · ${statusWord}${start ? ` · ${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}${end && end.getTime() !== start?.getTime() ? ` – ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}`;
 
   return (
     <div className="flex h-11 border-b border-[var(--ghost-border)] max-md:h-12 [@media(pointer:coarse)]:h-12">
@@ -281,7 +283,7 @@ function TimelineRow({
         title={title}
       >
         <StatusMark status={task.status} size={14} />
-        <RecordKey value={`${projectPrefix}-${task.number}`} />
+        <RecordKey value={`${projectPrefix || task.project_prefix}-${task.number}`} />
         <span className="truncate text-[13px] font-medium text-[var(--on-surface)]">{task.title}</span>
       </button>
       <div className="relative flex-shrink-0" style={{ width: canvasWidth }}>
