@@ -35,9 +35,10 @@ function readThroughRoom() {
  *
  * Up to 170 an update could also give a page its room (origin_space_id), or
  * change it. What the page held before came from elsewhere, so such a page is
- * never without other text. The update says so in its fields. One that did
- * not record its room cites the message the page names as its origin, and the
- * page was not made from that message.
+ * never without other text. The update says so in its fields; since 171 one
+ * names origin_space_id only when it moves the page (space_id), and never
+ * fills the origin message. One that did not record its room cites the
+ * message the page names as its origin, and the page was not made from it.
  */
 function wikiPageHasNoTextFromSql(orgId: SQLWrapper, pageId: SQLWrapper, outside: (room: SQL) => SQL): SQL {
   const room = sql`COALESCE(added.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
@@ -56,7 +57,8 @@ function wikiPageHasNoTextFromSql(orgId: SQLWrapper, pageId: SQLWrapper, outside
   ) AND NOT EXISTS (
     SELECT 1 FROM wiki_ops_log gave JOIN wiki_pages given ON given.id = gave.page_id
     WHERE gave.org_id = ${orgId} AND gave.page_id = ${pageId} AND gave.operation IN ('update', 'human_mcp_upsert_update')
-      AND ((gave.details->'changed_fields' ? 'origin_space_id' AND NOT gave.details->'changed_fields' ?| ARRAY['scope', 'space_id'])
+      AND ((gave.details->'changed_fields' ? 'origin_space_id' AND (NOT gave.details->'changed_fields' ? 'space_id'
+          OR (gave.details->'changed_fields' ? 'origin_message_id' AND gave.details->>'source_message_id' = given.origin_message_id)))
         OR (gave.details->>'source_message_id' = given.origin_message_id AND NOT gave.details ? 'source_space_id' AND NOT EXISTS (
           SELECT 1 FROM wiki_ops_log made WHERE made.org_id = gave.org_id AND made.page_id = gave.page_id
             AND made.operation IN ('create', 'human_mcp_upsert_create') AND made.details->>'source_message_id' = given.origin_message_id)))

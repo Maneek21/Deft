@@ -189,6 +189,8 @@ test('a page that an update gave its room is not read through that room', { skip
     ['save', [['create', { title: 'x' }], ['human_mcp_upsert_update', { source_message_id: cited }]], false],
     ['extract', [['update', { source_message_id: cited, appended_text: 'x' }]], false],
     ['made-from-it', [['human_mcp_upsert_create', { source_message_id: cited }], ['human_mcp_upsert_update', { source_message_id: cited, source_space_id: room }]], true],
+    ['opened-with-room', [['create', { title: 'x' }], ['update', { changed_fields: ['scope', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
+    ['left-another-room', [['update', { changed_fields: ['scope', 'space_id', 'origin_space_id', 'origin_message_id'], source_message_id: cited, source_space_id: room }]], false],
     ['moved-by-hand', [['create', { title: 'x' }], ['update', { changed_fields: ['scope', 'space_id', 'origin_space_id'], source_space_id: room }]], true],
   ];
   for (const [key, entries, readable] of pages) {
