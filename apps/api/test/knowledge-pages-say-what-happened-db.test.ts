@@ -167,6 +167,37 @@ test('the list of changes names who made each one, and has decisions taken back 
   assert.deepEqual(guest.find(([operation]: [string]) => operation === 'create'), ['create', 'Ana Reyes']);
 });
 
+/** Runs `work` while another connection holds the row; `held` is called once it waits, and then the row is let go. */
+async function whileHeld<T>(lock: string, id: string, work: () => Promise<T>, held: () => Promise<void> = async () => {}): Promise<T> {
+  const other = new pg.Client({ connectionString: url });
+  await other.connect();
+  try {
+    await other.query('BEGIN');
+    await other.query(lock, [id]);
+    const { rows: [{ pid }] } = await other.query('SELECT pg_backend_pid() AS pid');
+    const done = work();
+    done.catch(() => {});
+    for (let i = 0; i < 100 && !(await q('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [pid])).rowCount; i += 1) await new Promise((tick) => setTimeout(tick, 50));
+    await held();
+    await other.query('COMMIT');
+    return await done;
+  } finally {
+    await other.end();
+  }
+}
+
+test('a decision changed twice at the same time: one entry in the list of changes, and every tag stays', { skip }, async () => {
+  const made = await call(ana, 'POST', '/api/wiki', { ...text('We rent the hall'), type: 'decision', tags: ['hall'] });
+  const path = `/api/decisions/${made.body.id}`;
+  const answers = await whileHeld('SELECT id FROM wiki_pages WHERE id=$1 FOR UPDATE', made.body.id, () => Promise.all([
+    call(ben, 'PATCH', path, { is_reversed: true }), call(ana, 'PATCH', path, { is_reversed: true }), call(ana, 'PATCH', path, { tags: ['summer'] }),
+  ]));
+  assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200]);
+  assert.equal(await count('wiki_ops_log', "page_id=$1 AND operation='reverse'", [made.body.id]), 1);
+  const { rows: [{ tags }] } = await q('SELECT tags FROM wiki_pages WHERE id=$1', [made.body.id]);
+  assert.deepEqual([...tags].sort(), ['hall', 'reversed', 'summer']);
+});
+
 test('a decision taken back keeps its confidence, and does not come before what holds now', { skip }, async () => {
   const old = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Monday', 'The release train leaves on Monday.'), type: 'decision', confidence: 1 });
   const current = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Thursday', 'The release train leaves on Thursday.'), type: 'decision', confidence: 0.6 });
