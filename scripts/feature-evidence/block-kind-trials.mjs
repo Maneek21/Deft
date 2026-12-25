@@ -42,6 +42,15 @@ if (group === 'failing') {
   const parts = await all(([from, count]) => window.failingTrials(from, count));
   Object.assign(summary, { failed: parts.reduce((sum, one) => sum + one.failed, 0), bad: parts.flatMap((one) => one.bad) });
   isRight = summary.failed > 0 && summary.bad.length === 0;
+} else if (group === 'cases') {
+  // The fixed cases of an undo end as they do without the repair.
+  const [ends] = await all(async () => {
+    const found = [];
+    for (const { name, expect } of window.cases) if (name.startsWith('taking back')) found.push({ name, expect, without: (await window.run(name, false)).saved });
+    return found;
+  });
+  summary.cases = ends;
+  isRight = ends.length === 2 && ends.every(({ expect, without }) => expect === without);
 } else if (group === 'quiet') {
   summary.bad = (await all(([from, count]) => window.quietTrials(from, count))).flat();
   isRight = summary.bad.length === 0;

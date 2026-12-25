@@ -26,6 +26,7 @@ jobs:
           - { group: everyone, count: 2000 }
           - { group: formatted, count: 2000 }
           - { group: restart, count: 2000 }
+          - { group: cases, count: 1 }
           - { group: failing, count: 1500 }
           - { group: quiet, count: 2000 }
     steps:
