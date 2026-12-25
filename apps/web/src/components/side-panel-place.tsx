@@ -13,7 +13,8 @@ const fillsScreen = () => window.innerWidth < 768;
 
 /** Whether a side panel fills the screen. */
 export function usePanelFillsScreen() {
-  const [fills, setFills] = useState(false);
+  // Known from the first draw: beside the room for one frame, a panel would leave a phone's room no width, and its place is lost.
+  const [fills, setFills] = useState(() => typeof window !== 'undefined' && fillsScreen());
   useEffect(() => {
     const check = () => setFills(fillsScreen());
     check();

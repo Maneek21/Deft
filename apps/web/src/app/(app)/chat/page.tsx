@@ -52,9 +52,18 @@ export default function ChatPage() {
   // The message the channel was last sent to. A thread that opens or closes over the channel, also with a link to one of
   // its replies, sends it nowhere: what it shows stays. `visit` counts the links, so one followed again goes there again.
   const isReply = !!urlMessageId && !!urlThreadId && urlThreadId !== urlMessageId;
+  // Back from a thread to the link the channel was opened with leaves the channel where it is too.
+  const traversed = useRef(false);
+  useEffect(() => {
+    const onTraverse = () => { traversed.current = true; };
+    window.addEventListener('popstate', onTraverse);
+    return () => window.removeEventListener('popstate', onTraverse);
+  }, []);
+  useEffect(() => { traversed.current = false; }, [searchKey]);
   const [sentTo, setSentTo] = useState({ urlSpaceId, urlThreadId, urlMessageId, messageId: urlMessageId, isReply, visit: 0 });
   if (sentTo.urlSpaceId !== urlSpaceId || sentTo.urlThreadId !== urlThreadId || sentTo.urlMessageId !== urlMessageId) {
-    const stays = sentTo.urlSpaceId === urlSpaceId && (isReply || (!urlMessageId && !!(urlThreadId || sentTo.urlThreadId)));
+    const stays = sentTo.urlSpaceId === urlSpaceId && (isReply || (!urlMessageId && !!(urlThreadId || sentTo.urlThreadId))
+      || (traversed.current && !urlThreadId && !!sentTo.urlThreadId && urlMessageId === sentTo.messageId));
     setSentTo({ urlSpaceId, urlThreadId, urlMessageId, ...(stays ? { messageId: sentTo.messageId, isReply: sentTo.isReply } : { messageId: urlMessageId, isReply }),
       visit: !stays && urlMessageId && urlMessageId !== sentTo.urlMessageId ? sentTo.visit + 1 : sentTo.visit });
   }

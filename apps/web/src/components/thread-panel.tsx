@@ -435,8 +435,12 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId, messageId, threadNoteKey]);
 
+  // The address of the step this panel added to the history when it opened over the room.
+  const ownStep = useRef<string | null>(null);
   const closeThread = useCallback(() => {
-    router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
+    // Its own step is taken back, so Back does not stop at the same room twice.
+    if (ownStep.current && ownStep.current === window.location.pathname + window.location.search) router.back();
+    else router.replace(spaceId ? `/chat?space=${spaceId}` : '/chat');
     onClose();
   }, [onClose, router, spaceId]);
 
@@ -455,7 +459,14 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     const frame = window.requestAnimationFrame(() => {
       if (window.location.href !== href) return;
       if (linkedThread === messageId) window.history.replaceState(null, '', nextUrl);
-      else router.replace(nextUrl);
+      // Opening a thread over the room is a step of its own, so Back returns to the room. Another thread takes its place.
+      else if (linkedThread) {
+        if (ownStep.current) ownStep.current = nextUrl;
+        router.replace(nextUrl);
+      } else if (ownStep.current !== nextUrl) {
+        ownStep.current = nextUrl;
+        router.push(nextUrl);
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [messageId, router, spaceId]);

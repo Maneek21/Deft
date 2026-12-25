@@ -288,6 +288,41 @@ test('Back and Forward move the mark in the menu to the room they open', async (
   assert.deepEqual(await marked(page), ['/chat?space=space-a']);
 });
 
+for (const phone of [false, true]) test(`${phone ? 'on a phone' : 'on a desktop'} Back from a thread returns to its room, where the person was reading`, async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b', ...(phone ? { width: 390, height: 844, phone } : {}) });
+  await page.evaluate("window.__deftRouter.push('/chat?space=space-a&message=a130')");
+  await words(page, 'a130').waitFor();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { document.querySelector('[data-message-id="a120"]')!.scrollIntoView({ block: 'center' }); });
+  await page.waitForTimeout(200);
+  const before = await top(page, 'a120');
+  const openThread = async () => {
+    if (phone) {
+      await row(page, 'a120').getByRole('button', { name: 'Open message actions' }).click();
+      await page.getByRole('button', { name: 'Reply in thread' }).click();
+    } else {
+      await words(page, 'a120').hover();
+      await row(page, 'a120').getByRole('button', { name: 'Reply', exact: true }).click();
+    }
+    await page.waitForURL(/thread=a120/);
+  };
+  const reply = page.locator('[data-placeholder="Reply..."]');
+  await openThread();
+  await reply.first().waitFor();
+  await page.goBack();
+  await reply.first().waitFor({ state: 'detached' });
+  await page.waitForTimeout(400);
+  assert.equal(new URL(page.url()).search, '?space=space-a&message=a130');
+  still(await top(page, 'a120'), before, 'what was read');
+  // Closed by its own button, the thread leaves no step behind.
+  await openThread();
+  await page.getByRole('button', { name: phone ? 'Back to the chat' : 'Close thread' }).click();
+  await reply.first().waitFor({ state: 'detached' });
+  await page.waitForTimeout(300);
+  await page.goBack();
+  await row(page, 'b0').waitFor();
+});
+
 for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
   const page = await open(t, { width });
   await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });
