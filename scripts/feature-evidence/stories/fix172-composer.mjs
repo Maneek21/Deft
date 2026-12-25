@@ -161,15 +161,23 @@ export async function run({ open, photo: shoot, video, step, check, seen, api, c
   });
   await photo(page, 'the schedule menu on a phone turned sideways');
 
-  // A reload right after sending
+  // A reload right after sending, and the same words again
+  const sent = async (text) => (await api('member', 'GET', `/api/messages/${company.spaces.launch}`)).messages.filter(({ content }) => content.includes(text)).length;
   page = await at('member', 'launch');
   await type(page, 'The poster is printed.');
   await page.keyboard.press('Enter');
-  await row(page, 'The poster is printed.').waitFor();
-  await page.reload(); // No photo: the tool waits for what the reload cut off.
+  await page.reload(); // No photo on this page: the tool waits for what the reload cut off.
   await row(page, 'The poster is printed.').waitFor();
   await box(page).waitFor();
-  await check('After a reload the box is empty', () => same(() => words(page), []));
+  await check('A message sent just before a reload is there', () => soon(async () => await sent('The poster is printed.') === 1));
+  await check('After the reload the box is empty', () => same(() => words(page), []));
+  await box(page).click();
+  await type(page, 'The poster is printed.');
+  await page.keyboard.press('Enter');
+  await check('The same words sent again are a second message', () => soon(async () => await sent('The poster is printed.') === 2));
+  page = await at('member', 'launch');
+  await check('The room shows both', () => soon(async () => await page.locator('[data-message-id]').filter({ hasText: 'The poster is printed.' }).count() === 2));
+  await photo(page, 'the same words sent again after a reload');
 
   await video('A list, an address and everybody', ['member', 'admin'], async (priya, leo) => {
     for (const screen of [priya, leo]) { await screen.goto(room('launch')); await seen(screen, 'I can take photos from ten.'); }
