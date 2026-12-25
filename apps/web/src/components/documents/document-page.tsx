@@ -85,7 +85,7 @@ import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
-import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
+import { suggestionMaker, suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
   documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentKnowledgeKey, documentMentionedInKey, documentSheetKey,
   documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
@@ -887,9 +887,10 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
 
   // The agent that made the suggestion under review, named through the viewer's members list (unknown: "an agent").
   // Opened from a link, the review can be here before those two lists: no name is given until they are in or have failed.
-  const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
-    ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
-  const reviewAgentName = reviewAgent ? names.get(reviewAgent) ?? null : null;
+  const underReview = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
+    ? suggestions.data.mine.find((s) => s.id === reviewing) : undefined;
+  const reviewAgent = underReview?.agent_user_id ?? null;
+  const reviewAgentName = underReview ? suggestionMaker(underReview, names) : null;
   const readingAgentName = (!suggestions.data && !suggestions.error) || (!!reviewAgent && !reviewAgentName && !members.data && !members.error);
   const review: SuggestionReviewProps | null = reviewing ? {
     documentId,

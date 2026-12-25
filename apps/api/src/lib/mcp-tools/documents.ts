@@ -87,6 +87,7 @@ import { actionAskerAuthoritySql, agentMayActOnEventSql, currentAgentActionSourc
 import { visibleDocumentIdSql } from '../document-access-sql.js';
 import { drivesVisibleToAll, holdDocumentToolResponse, storableRef } from '../document-audience.js';
 import { documentsVisibleToAudience, roomReadableByAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from '../defty-audience.js';
+import { personAppName } from '../person-app-name.js';
 import { taskAliasColumns } from '../task-visibility.js';
 import {
   acceptedAutonomousEventSql,
@@ -320,7 +321,7 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -342,7 +343,7 @@ export async function humanSheetWriteCells(args: unknown, ctx: HumanToolContext)
   const key = mcpSheetEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidSheetEdit();
   const outcome = await runMcpSheetEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
+    orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
@@ -423,7 +424,7 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
   if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
-    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(), reader: readerOf(ctx),
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(await personAppName(ctx)), reader: readerOf(ctx),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);

@@ -275,6 +275,63 @@ test('a person\'s MCP document_edit lands by their own setting', { skip }, async
   assert.equal(refused.content.error, 'You can only comment on this document');
 });
 
+test('a person\'s own app is named on its suggestion, in history and on the highlight', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  const grantId = randomUUID();
+  await fx.client.query(`INSERT INTO oauth_grants (id, org_id, user_id, client_id, app_name, scopes) VALUES ($1, $2, $3, 'client-own-app', $4, '{write:workspace}')`,
+    [grantId, fx.orgId, member, 'Claude\u202e']);
+  const key = async (name: string) => {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO mcp_tokens (id, org_id, user_id, principal_kind, name, token_hash, token_prefix, scopes)
+      VALUES ($1, $2, $3, 'human', $4, 'x', $5, '{write:workspace}')`, [id, fx.orgId, member, name, id.slice(0, 18)]);
+    return id;
+  };
+  const through = (extra: Record<string, unknown>) => ({ ...personCtx(member), ...extra });
+  const highlights = async (documentId: string) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, (await readCurrentDocument(documentId, fx.orgId))!);
+    const list = doc.getMap('deft_meta').get('agent_highlights') as Array<Record<string, unknown>>;
+    doc.destroy();
+    return list.map((h) => h.appName);
+  };
+  const cases: Array<[Record<string, unknown>, string | null]> = [
+    [{ grant_id: grantId }, 'Claude'],
+    [{ token_id: await key('Claude Code') }, 'Claude Code'],
+    // A key's own name is its owner's note: nobody else reads it.
+    [{ token_id: await key('Home laptop') }, null],
+    // Another person's connection names nothing.
+    [{ ...personCtx(member2), grant_id: grantId }, null],
+  ];
+  for (const [index, [extra, name]] of cases.entries()) {
+    const ctx = through(extra);
+    const owner = ctx.user_id;
+    const ownerName = (await fx.client.query('SELECT name FROM users WHERE id = $1', [owner])).rows[0].name;
+    await setMode(owner, 'suggest');
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`app${index}`), `Own app ${index}`);
+    const queued = await person('document_edit', replaceB(doc, 'Beta through an app'), ctx);
+    assert.equal(queued.content.landing, 'suggest', queued.text);
+    const list = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/suggestions`)).json() as any;
+    assert.equal(list.mine[0].app_name, name);
+    const other = await (await fx.request(fx.people.admin, 'GET', `/api/documents/${doc.id}/suggestions`)).json() as any;
+    assert.deepEqual(Object.keys(other.others[0]).sort(), ['asker_name', 'pending'], 'someone else reads neither the app nor the edit');
+    const { suggestion } = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/suggestions/${list.mine[0].id}`)).json() as any;
+    const applied = await fx.request(owner, 'POST', `/api/documents/${doc.id}/suggestions/${suggestion.id}/apply`, { block_ids: 'all', revision: suggestion.revision });
+    assert.equal(applied.status, 200, await applied.clone().text());
+
+    await setMode(owner, 'direct');
+    const direct = await person('document_edit', replaceB(doc, 'Beta again', {}), ctx);
+    assert.equal(direct.content.landing, 'direct', direct.text);
+    const { versions } = await (await fx.request(owner, 'GET', `/api/documents/${doc.id}/versions`)).json() as any;
+    const made = versions.filter((v: any) => v.kind === 'agent');
+    const maker = name ? `${name} (AI app)` : 'AI app';
+    assert.deepEqual(made.map((v: any) => [v.name, v.app_name]), Array(2).fill([`${maker}, at ${ownerName}'s request: Tighten the second paragraph`, name]));
+    assert.deepEqual(await highlights(doc.id), Array(2).fill(name ?? undefined));
+  }
+  await setMode(member, null);
+  await setMode(member2, null);
+});
+
 test('an employee sees a document only through its own grants, never an open drive\'s default role', { skip }, async () => {
   const word = token('grantword');
   // The open Workspace drive gives members edit by default; the employee gets nothing from it.

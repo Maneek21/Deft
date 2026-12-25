@@ -134,7 +134,7 @@ const HIGHLIGHT_MAP = 'deft_meta';
 const HIGHLIGHT_KEY = 'agent_highlights';
 
 /** One entry of `deft_meta.agent_highlights`: people by id only (the header). */
-type AgentHighlight = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };
+type AgentHighlight = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string; appName?: string };
 
 /** The stored name of an agent version: it names nobody (the header). */
 export function agentEditVersionName(summary: string): string {
@@ -522,7 +522,7 @@ async function editImagesInTx(tx: Tx, i: { orgId: string; documentId: string; as
 
 /** Runs the edit on the live document `doc` (the header); returns its edit_details. */
 function editInDoc(doc: Y.Doc, i: {
-  actionId: string; agentUserId: string; askerId: string; summary: string; ops: DocumentEditOp[]; selectedBlockIds?: string[];
+  actionId: string; agentUserId: string; askerId: string; appName?: string | null; summary: string; ops: DocumentEditOp[]; selectedBlockIds?: string[];
   fromProposal?: JSONContent;
   /** The images the edit may show (editImagesInTx); every other image in a changed block becomes the placeholder. */
   keepImages?: ReadonlySet<string>;
@@ -557,6 +557,7 @@ function editInDoc(doc: Y.Doc, i: {
   const order = (current.content ?? []).map(idOf);
   const details: EditDetails = {
     action_id: i.actionId, agent_user_id: i.agentUserId, asker_user_id: i.askerId, summary: i.summary,
+    ...(i.appName ? { app_name: i.appName } : {}),
     changed_block_ids: result.changedBlockIds, before: result.before, after_hashes: {}, previous_sibling_ids: {},
   };
   const afterHashes = new Map<string, string | null>();
@@ -573,7 +574,7 @@ function editInDoc(doc: Y.Doc, i: {
 
   const shown = result.changedBlockIds.filter((id) => after.has(id));
   const until = new Date(Date.now() + AGENT_HIGHLIGHT_MS).toISOString();
-  updateHighlights(doc, (list) => [...list, { blockIds: shown, agentUserId: i.agentUserId, askerUserId: i.askerId, until }]);
+  updateHighlights(doc, (list) => [...list, { blockIds: shown, agentUserId: i.agentUserId, askerUserId: i.askerId, until, ...(i.appName ? { appName: i.appName } : {}) }]);
   return details;
 }
 
@@ -641,7 +642,9 @@ export type AgentEditWriteOptions = {
  * `opts.expectedRevision`), having written nothing.
  */
 export async function applyDocumentEditDirect(i: { orgId: string; documentId: string; agentUserId: string; askerId: string;
-  actionId: string; ops: DocumentEditOp[]; summary: string; selectedBlockIds?: string[] },
+  actionId: string; ops: DocumentEditOp[]; summary: string; selectedBlockIds?: string[];
+  /** The app a person's own edit came through (person-app-name.ts). */
+  appName?: string | null },
 opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds: string[] }> {
   const [kindRow] = await db.select({ kind: documents.kind }).from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
@@ -672,7 +675,7 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
       },
       mutate: (doc) => {
         outcome.details = editInDoc(doc, {
-          actionId: i.actionId, agentUserId: i.agentUserId, askerId: i.askerId, summary, ops: i.ops, selectedBlockIds: i.selectedBlockIds,
+          actionId: i.actionId, agentUserId: i.agentUserId, askerId: i.askerId, appName: i.appName, summary, ops: i.ops, selectedBlockIds: i.selectedBlockIds,
           fromProposal: opts.fromProposal, keepImages: outcome.keepImages, onAgentBlocks: (blocks) => { outcome.agentBlocks = blocks; },
         });
       },

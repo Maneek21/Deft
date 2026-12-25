@@ -13,6 +13,7 @@
 // the viewer's own members list (lib/collab-people.ts).
 
 import { embedPlainLink } from '@deft/doc-schema/embeds';
+import { ownAppName } from '@/lib/collab-people';
 import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 
 /** A TipTap block, as the review route sends it. */
@@ -40,7 +41,13 @@ export type SuggestionSummary = {
   id: string; status: string; summary: string; created_at: string; expires_at: string; block_count: number;
   /** The agent that made it, by id only (named through the viewer's members list). Absent from older servers. */
   agent_user_id?: string;
+  /** Set, or null, when the person's own app made it: `agent_user_id` is then their own id. Absent on an agent's. */
+  app_name?: string | null;
 };
+
+/** Who made a suggestion, as the asker reads it: their own app by its name, an agent by their members list, null when that doesn't name it. */
+export const suggestionMaker = (s: Pick<SuggestionSummary, 'agent_user_id' | 'app_name'>, names: ReadonlyMap<string, string>): string | null =>
+  (s.app_name !== undefined ? ownAppName(s.app_name) : (s.agent_user_id && names.get(s.agent_user_id)) || null);
 
 export type SuggestionList = { mine: SuggestionSummary[]; others: Array<{ pending: number; asker_name: string }> };
 

@@ -147,6 +147,7 @@ import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
 import { actionAskerAuthoritySql, ASKER_LOST_ACCESS_REASON, askerAuthoritySql, currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { storableAppName } from './person-app-name.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -295,6 +296,9 @@ function checkedOps(ops: unknown): DocumentEditOp[] {
 function summaryOf(params: unknown): string {
   return isRecord(params) && typeof params.summary === 'string' ? params.summary.trim() : '';
 }
+
+/** The app a person's own edit came through, or null. */
+const appNameOf = (params: unknown) => (isRecord(params) ? storableAppName(params.app_name) : null);
 
 // ---------------------------------------------------------------------------
 // Proposing
@@ -696,6 +700,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
             documentId: s.document_id,
             agentUserId: s.agent_user_id,
             askerId: s.asker_user_id,
+            appName: appNameOf(action.params),
             actionId: i.actionId,
             summary: summaryOf(action.params),
             payload: s.proposed_json as SheetSuggestionPayloadV1,
@@ -720,7 +725,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
           return { changedBlockIds: res.changedKeys, versionId: res.versionId };
         })()
       : await applyDocumentEditDirect({
-          orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, actionId: i.actionId,
+          orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, appName: appNameOf(action.params), actionId: i.actionId,
           ops: checkedOps(s.ops), summary: summaryOf(action.params), selectedBlockIds: s.selected_block_ids,
         }, {
           reason: 'suggestion',
@@ -1048,6 +1053,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
             documentId,
             agentUserId,
             askerId: action.user_id,
+            appName: appNameOf(params),
             actionId,
             ops: parseSheetEditOps(direct.sheetOps),
             summary: summaryOf(params),
@@ -1060,7 +1066,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
           return { changedBlockIds: res.changedKeys, versionId: res.versionId };
         })()
       : await applyDocumentEditDirect({
-          orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
+          orgId, documentId, agentUserId, askerId: action.user_id, appName: appNameOf(params), actionId, ops: checkedOps(ops), summary: summaryOf(params),
         }, {
           beforeAppliedCheck: async (tx) => {
             if (!(await lockOwned(tx))) throw new NoLongerOwned();
@@ -1204,6 +1210,8 @@ export type SuggestionSummary = {
   id: string; status: DocumentSuggestionStatus; summary: string; created_at: Date; expires_at: Date; block_count: number;
   /** The agent that made it, by id only (M9): the asker's page names it through their own members list. */
   agent_user_id: string;
+  /** On a suggestion made through the asker's own app: that app's name, or null when it has none. Absent on an agent's. */
+  app_name?: string | null;
 };
 export type SuggestionList = {
   /** The caller's own pending suggestions on the document, oldest first. */
@@ -1238,6 +1246,7 @@ export async function listDocumentSuggestions(i: { orgId: string; documentId: st
   const mine = rows.filter((row) => row.asker === i.userId).map((row) => ({
     id: row.id, status: 'pending' as const, summary: summaryOf(row.params), created_at: row.created_at,
     expires_at: new Date(row.created_at.getTime() + SUGGESTION_TTL_MS), block_count: row.changed.length, agent_user_id: row.agent,
+    ...(row.agent === row.asker ? { app_name: appNameOf(row.params) } : {}),
   }));
   const theirs = rows.filter((row) => row.asker !== i.userId);
   const names = await namesFor(i.orgId, i.userId, theirs.map((row) => row.asker));
