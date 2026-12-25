@@ -286,10 +286,21 @@ function writeBelow(view: EditorView): void {
 
 const endsWithParagraph = (state: EditorState): boolean => state.doc.lastChild?.type.name === 'paragraph';
 
-/** True when the selection is an empty cursor in the document's last text, or the selected last block. */
+/**
+ * True when the selection is the selected last block, or an empty cursor in the document's last text; in a table that is
+ * the last text of any cell that reaches its last row.
+ */
 function atLastBlock({ selection, doc }: EditorState): boolean {
   if (selection instanceof NodeSelection) return selection.to === doc.content.size;
-  return selection.empty && selection.$head.parent.isTextblock && selection.$head.end() + selection.$head.depth === doc.content.size;
+  const { $head } = selection;
+  if (!selection.empty || !$head.parent.isTextblock) return false;
+  for (let depth = $head.depth - 1; depth >= 0; depth -= 1) {
+    const around = $head.node(depth);
+    if (around.type.name === 'tableRow') continue;
+    const rows = around.type.name === 'table' ? Number($head.node(depth + 2).attrs.rowspan ?? 1) : 1;
+    if ($head.index(depth) + rows < around.childCount) return false;
+  }
+  return true;
 }
 
 /** A click below a last block that is no paragraph, or the down arrow in it, starts a line there (onlyAfterOwnChange). */

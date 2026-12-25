@@ -31,6 +31,7 @@ const LAST: Record<string, Block> = {
   'uneven table': { type: 'table', content: [{ type: 'tableRow', content: [cell('A'), cell('B')] }, { type: 'tableRow', content: [cell('C')] }] },
   image: { type: 'image', attrs: { src: 'https://example.test/a.png', alt: 'A' } },
   callout: { type: 'callout', content: [line('Mind the step')] },
+  toggle: { type: 'details', attrs: { open: false }, content: [{ type: 'detailsSummary', content: [text('More')] }, { type: 'detailsContent', content: [line('Put away')] }] },
   'table of contents': { type: 'tableOfContents' },
 };
 
@@ -110,9 +111,9 @@ test('another person\'s change does not make the reader an editor', async () => 
   await tab.close();
 });
 
-const LAST_TEXT: Record<string, string> = { heading: 'The end', 'task list': 'Done', code: 'let a = 1;', table: 'D', callout: 'Mind the step' };
+const LAST_TEXT: Record<string, string> = { heading: 'The end', 'task list': 'Done', code: 'let a = 1;', table: 'D', callout: 'Mind the step', toggle: 'More' };
 
-for (const name of ['heading', 'task list', 'code', 'table', 'image', 'callout']) {
+for (const name of ['heading', 'task list', 'code', 'table', 'image', 'callout', 'toggle']) {
   test(`writing below the last block: ${name}`, async () => {
     const block = LAST[name]!;
     const byClick = await open([line('First'), block]);
@@ -136,5 +137,73 @@ for (const name of ['heading', 'task list', 'code', 'table', 'image', 'callout']
     assert.deepEqual(await types(byKey), ['paragraph', block.type, 'paragraph']);
     assert.match(await byKey.evaluate(() => (window as any).person.saved()), /\nBelow$/);
     await byKey.close();
+  });
+}
+
+/** Puts the cursor at the end of `words` and presses the down arrow. */
+async function downFrom(tab: any, words: string): Promise<void> {
+  await tab.locator('.ProseMirror').getByText(words, { exact: true }).click();
+  await tab.keyboard.press('End');
+  // The editor hears of a cursor the browser moved a moment later.
+  await tab.waitForTimeout(100);
+  await tab.keyboard.press('ArrowDown');
+  await tab.waitForTimeout(50);
+}
+
+test('the down arrow writes below a table from every cell that reaches its last row, and from no other', async () => {
+  const tall: Block = { type: 'tableCell', attrs: { rowspan: 2 }, content: [line('Tall')] };
+  const twoLines: Block = { type: 'tableCell', content: [line('Upper'), line('Lower')] };
+  const table: Block = { type: 'table', content: [{ type: 'tableRow', content: [cell('A'), cell('B'), tall] }, { type: 'tableRow', content: [cell('C'), twoLines] }] };
+  for (const [words, below] of [['C', true], ['Lower', true], ['Tall', true], ['A', false], ['B', false], ['Upper', false]] as const) {
+    const tab = await open([line('First'), table]);
+    await downFrom(tab, words);
+    assert.deepEqual(await types(tab), ['paragraph', 'table', ...(below ? ['paragraph'] : [])], words);
+    if (below) {
+      await tab.keyboard.type('Below');
+      assert.match(await tab.evaluate(() => (window as any).person.saved()), /\nBelow$/, words);
+    } else assert.equal(await sent(tab), 0, words);
+    await tab.close();
+  }
+});
+
+test('the down arrow in the title of an open toggle goes into it', async () => {
+  const tab = await open([line('First'), { ...LAST.toggle!, attrs: { open: true } }]);
+  await downFrom(tab, 'More');
+  assert.deepEqual([await types(tab), await sent(tab)], [['paragraph', 'details'], 0]);
+  await downFrom(tab, 'Put away');
+  await tab.keyboard.type('Below');
+  assert.deepEqual(await types(tab), ['paragraph', 'details', 'paragraph']);
+  await tab.close();
+});
+
+for (const name of ['task list', 'table', 'toggle']) {
+  test(`someone who may only read a document cannot write below its last block: ${name}`, async () => {
+    const tab = await open([line('First'), LAST[name]!]);
+    await tab.evaluate(() => (window as any).person.onlyRead());
+    const box = await tab.locator('.ProseMirror').boundingBox();
+    await tab.mouse.click(box.x + 40, box.y + box.height - 8);
+    await downFrom(tab, LAST_TEXT[name]!);
+    await tab.keyboard.type('Below');
+    assert.deepEqual([await types(tab), await sent(tab)], [['paragraph', LAST[name]!.type], 0]);
+    await tab.close();
+  });
+
+  test(`undo right after opening a document changes nothing: ${name}`, async () => {
+    for (const late of [true, false]) {
+      const tab = await open([line('First'), LAST[name]!], late);
+      const saved = await tab.evaluate(() => (window as any).person.saved());
+      await firstLine(tab).click();
+      await tab.keyboard.press('Control+z');
+      await tab.waitForTimeout(50);
+      assert.equal(await sent(tab), 0);
+      // After a line below is taken back, the document is as it was opened.
+      await downFrom(tab, LAST_TEXT[name]!);
+      await tab.keyboard.type('Below');
+      assert.deepEqual(await types(tab), ['paragraph', LAST[name]!.type, 'paragraph']);
+      await tab.keyboard.press('Control+z');
+      await tab.waitForTimeout(50);
+      assert.equal(await tab.evaluate(() => (window as any).person.saved()), saved);
+      await tab.close();
+    }
   });
 }
