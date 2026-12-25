@@ -8,6 +8,7 @@ import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
+import { lowConfidencePageSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
@@ -671,7 +672,7 @@ wikiRoutes.get('/stats', async (c) => {
       type: wikiPages.type,
     })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id), sql`confidence < 0.5`))
+      .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id), lowConfidencePageSql))
       .orderBy(wikiPages.confidence)
       .limit(10);
 
@@ -815,13 +816,13 @@ wikiRoutes.get('/doctor', async (c) => {
       updated_at: wikiPages.updated_at,
     })
       .from(wikiPages)
-      .where(and(visiblePageBase, sql`${wikiPages.confidence} < 0.5`))
+      .where(and(visiblePageBase, lowConfidencePageSql))
       .orderBy(wikiPages.confidence)
       .limit(20);
 
     const [lowConfidenceCount] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiPages)
-      .where(and(visiblePageBase, sql`${wikiPages.confidence} < 0.5`));
+      .where(and(visiblePageBase, lowConfidencePageSql));
 
     const stale = await db.select({
       id: wikiPages.id,

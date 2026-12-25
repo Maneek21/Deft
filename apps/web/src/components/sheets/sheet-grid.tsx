@@ -8,7 +8,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type CompositionEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -66,6 +65,8 @@ const FLASH_MS = 2500;
  * a zero-width space, so that an emptied clipboard or a picture, which read as no text, are never taken for it.
  */
 const BLANK_COPY = '\u200B';
+/** What copying and pasting need of the event, React's or the browser's own. */
+type GridClipboardEvent = { clipboardData: DataTransfer; preventDefault: () => void };
 type Copied = { tsv: string; internal: InternalClipboardPayload };
 function clipboardTextFor({ tsv, internal }: Copied): string {
   return !tsv && internal.matrix.some((row) => row.some((value) => value !== null)) ? BLANK_COPY : tsv;
@@ -578,7 +579,7 @@ export function SheetGrid({
   }, [normSel, snapshot, visibleRowIndices]);
 
   const handleCopy = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (editing || !effectiveSelection) return;
       e.preventDefault();
       setRangeMode(false);
@@ -595,7 +596,7 @@ export function SheetGrid({
   );
 
   const handleCut = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (editing || !canEdit || !effectiveSelection) return;
       if (!canWriteSelection()) { e.preventDefault(); return; }
       const held = selectedCells();
@@ -666,7 +667,7 @@ export function SheetGrid({
   );
 
   const handlePaste = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
+    (e: GridClipboardEvent) => {
       if (typedInCellRef.current) {
         // Pasted from a menu while typing in the cell: it goes on in the input, with the pasted text.
         e.preventDefault();
@@ -700,6 +701,24 @@ export function SheetGrid({
     },
     [editing, canEdit, internalClipFallback, normSel, pasteText, goOnInInput, typedInCellRef],
   );
+
+  // Firefox sends copy, cut and paste to where text was last selected, not to the focused cell.
+  useEffect(() => {
+    const take = (handle: (e: GridClipboardEvent) => void) => (event: ClipboardEvent) => {
+      const grid = gridRef.current;
+      if (event.defaultPrevented || !grid || !event.clipboardData || !grid.contains(document.activeElement) || grid.contains(event.target as Node)) return;
+      handle({ clipboardData: event.clipboardData, preventDefault: () => event.preventDefault() });
+    };
+    const [copy, cut, paste] = [take(handleCopy), take(handleCut), take(handlePaste)];
+    document.addEventListener('copy', copy);
+    document.addEventListener('cut', cut);
+    document.addEventListener('paste', paste);
+    return () => {
+      document.removeEventListener('copy', copy);
+      document.removeEventListener('cut', cut);
+      document.removeEventListener('paste', paste);
+    };
+  }, [handleCopy, handleCut, handlePaste]);
 
   // The toolbar buttons have no clipboard event, so they ask the browser. It may refuse.
   const writeSelection = useCallback(async () => {

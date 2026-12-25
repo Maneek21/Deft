@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { emitKnowledgeChange } from '../knowledge-events.js';
+import { knowledgeTextBy } from '../defty-pictures.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { db } from '../db.js';
 import { saveAgentMentions } from '../native-mentions.js';
@@ -266,7 +267,7 @@ export async function executeWikiCreate(
   },
 ): Promise<ToolResult> {
   const title = toPlainText(args.title ?? '').slice(0, 160);
-  const content = String(args.content ?? '').trim();
+  const content = await knowledgeTextBy({ orgId: ctx.org_id, employeeId: ctx.employee_id }, String(args.content ?? '').trim());
   if (!title) return errorResult('wiki_create requires title');
   if (!content) return errorResult('wiki_create requires content');
   if (isKnowledgePageTooLong(content)) return errorResult(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
@@ -834,7 +835,7 @@ export async function executeWikiUpdate(
         }
       }
       if (typeof patch.content === 'string') {
-        const content = patch.content.trim();
+        const content = await knowledgeTextBy({ orgId: ctx.org_id, employeeId: ctx.employee_id }, patch.content.trim(), existingPage.content);
         if (!content) refuse('wiki_update: content cannot be empty');
         if (isKnowledgePageTooLong(content, existingPage.content)) refuse(KNOWLEDGE_PAGE_TOO_LONG_ERROR);
         if (content !== existingPage.content) {

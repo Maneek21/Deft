@@ -212,6 +212,18 @@ test('the person\'s own time zone is named once', async () => {
   await page.close();
 });
 
+test('two names of one time zone are no other time zone', async () => {
+  for (const [event, person] of [['Asia/Calcutta', 'Asia/Kolkata'], ['Europe/Kyiv', 'Europe/Kiev']] as const) {
+    const one = date('2026-03-09');
+    const { page } = await calendar([{ ...one, metadata: { ...one.metadata, repeat: { ...repeat, timezone: event } } }], { zone: person });
+    await page.getByRole('button', { name: /Team sync/ }).first().click();
+    await page.getByRole('dialog', { name: 'Team sync' }).getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('dialog', { name: 'Edit event' }).getByText(`Times in ${person}`).waitFor();
+    assert.equal(await page.getByText('The dates it repeats on').count(), 0, event);
+    await page.close();
+  }
+});
+
 /** The contrast of an element's text with what is behind it. */
 const contrast = (target: any): Promise<number> => target.evaluate((element: Element) => {
   (window as any).__name ??= (value: unknown) => value;

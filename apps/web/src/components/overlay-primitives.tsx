@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -625,9 +626,16 @@ export function AnchoredOverlay({
   useReturnFocus(open, anchorRef);
   const layer = useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
 
-  useEffect(() => {
+  // Placed in the same step it opens in. One overlay can serve many buttons, and it still has the place of the last one:
+  // until it is measured again it would lie over other rows there, and a quick press would meet the menu.
+  useLayoutEffect(() => {
     if (!open) return;
     sideRef.current = null;
+    updatePosition();
+  }, [open, updatePosition, mounted]);
+
+  useEffect(() => {
+    if (!open) return;
     updatePosition();
     const frame = viewportRef ? window.requestAnimationFrame(updatePosition) : null;
     if (viewportRef) {

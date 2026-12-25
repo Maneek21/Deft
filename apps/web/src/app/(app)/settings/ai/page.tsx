@@ -162,7 +162,7 @@ export default function AISettingsPage() {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-6 border-b pb-6" style={{ borderColor: 'var(--border)' }}>
           <h1

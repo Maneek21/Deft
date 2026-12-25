@@ -637,6 +637,12 @@ div.pinned-dropdown-item + div.pinned-dropdown-item {
 }
 
 /* ── Scrollbar ───────────────────────────────────────────────── */
+/* Safari writes today's date or time in an empty field, like a real one. It is left empty, as on an iPhone, until somebody
+   goes into it. Only Safari knows the property asked for here; other browsers show their own pattern. */
+@supports (-webkit-nbsp-mode: space) {
+  input:is([type="date"], [type="time"], [type="datetime-local"])[value=""]:not(:focus, :focus-within)::-webkit-datetime-edit { opacity: 0; }
+}
+
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--surface-container-highest); border-radius: 2px; }
@@ -1716,21 +1722,27 @@ textarea.deft-input { padding-block: 7px; }
   }
 }
 
-/* Prevent iOS Safari from auto-zooming on input focus.
-   Inputs are visually 14px on desktop via Tailwind utilities; on mobile we override to 16px,
-   which is the threshold below which iOS auto-zooms. */
 @media (max-width: 767px) {
-  input,
-  textarea,
-  select,
-  [contenteditable="true"],
-  .ProseMirror {
-    font-size: 16px !important;
-  }
   .deft-page-title { font-size: 1.5rem; line-height: 1.875rem; }
   .deft-place-title { font-size: 1.25rem; line-height: 1.625rem; }
   /* DOCS-UI polish2 P3: a document's title is a field, and stays a title on a phone (26 px, above the zoom line). */
   .deft-doc-title { font-size: 1.625rem !important; line-height: 2rem; }
+}
+
+/* An iPhone zooms into a field with text under 16 px, so on a phone, upright or sideways, fields have 16 px. The three that
+   are larger on purpose keep their size: a document's title, a channel's name while it is renamed, the emoji of a status.
+   A phone sideways is up to 956 px wide; a tablet is never this low in full screen. In the base layer, because of two
+   !important rules the earlier layer wins: this one then also counts for a field with a utility such as `text-[12px]!`. */
+@layer base {
+  @media screen and (max-width: 767px), screen and (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
+    input:not(.deft-doc-title):not(.deft-place-title):not(.text-\[18px\]),
+    textarea:not(.deft-doc-title),
+    select,
+    [contenteditable="true"],
+    .ProseMirror {
+      font-size: 16px !important;
+    }
+  }
 }
 
 /* Slash menu popup positioning fix — tippy renders into body */
@@ -1776,6 +1788,9 @@ textarea.deft-input { padding-block: 7px; }
   display: flex;
   align-items: center;
   gap: 6px;
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-toggle-summary { min-height: 44px; }
 }
 .deft-toggle-summary::before {
   content: '▶';

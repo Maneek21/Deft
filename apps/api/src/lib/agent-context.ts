@@ -4,6 +4,7 @@ import { personalAgentRowSql } from './personal-agent-rule.js';
 import { taskDescriptionText } from '@deft/shared/rich-text';
 import { isConversationMessageSql } from './thread-turns.js';
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
+import { knowledgeTextBy } from './defty-pictures.js';
 import { executeNativeMentionRuntimeTool } from './native-mention-runtime-tools.js';
 import { NATIVE_MENTION_AGENT_TOOL_SCHEMAS } from './native-mention-agent-contract.js';
 import { executeModuleReadOperation, isModuleReadOperation } from './module-read-operations.js';
@@ -1920,7 +1921,8 @@ async function executeToolCallFor(
     }
 
     case 'add_knowledge': {
-      if (isKnowledgePageTooLong(params.content || params.title)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
+      const text = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, (params.content as string) || (params.title as string) || '');
+      if (isKnowledgePageTooLong(text)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations };
       const spaceName = params.space_name as string;
       const [space] = await db.select({ id: spaces.id })
         .from(spaces)
@@ -1964,7 +1966,7 @@ async function executeToolCallFor(
         type: wikiType,
         title,
         slug,
-        content: (params.content as string) || title,
+        content: text,
         confidence: 1.0,
       }).returning();
 
@@ -2408,7 +2410,8 @@ async function executeToolCallFor(
 
     case 'wiki_write': {
       if (!params || typeof params !== 'object' || Array.isArray(params)) return { result: { error: 'Invalid action target' }, citations: [] };
-      const { slug: existingSlug, title, content, type: pageType, summary, related_slugs } = params;
+      const { slug: existingSlug, title, type: pageType, summary, related_slugs } = params;
+      let content = params.content;
       const optionalText = (v: unknown) => v === undefined || v === null || typeof v === 'string';
       if (![existingSlug, title, content, pageType, summary].every(optionalText) || !(related_slugs === undefined
         || related_slugs === null || (Array.isArray(related_slugs) && related_slugs.every((s) => typeof s === 'string')))) {
@@ -2452,6 +2455,7 @@ async function executeToolCallFor(
           }).from(wikiPages)
             .where(and(eq(wikiPages.id, existing.id), eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false))).for('no key update');
           if (!current) return { notFoundSlug: existingSlug as string };
+          if (content) content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content, current.content);
           if (content && content !== current.content) {
             if (isKnowledgePageTooLong(content, current.content)) return { tooLong: true as const };
             updates.content = content;
@@ -2479,6 +2483,7 @@ async function executeToolCallFor(
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
         }
+        content = await knowledgeTextBy({ orgId, employeeId: agentEmployeeId }, content);
         if (isKnowledgePageTooLong(content)) return { result: { error: KNOWLEDGE_PAGE_TOO_LONG_ERROR }, citations: [] };
         if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
         const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);

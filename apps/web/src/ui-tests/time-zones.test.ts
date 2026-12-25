@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentZoneName, findZones, timeZones, zoneTime } from '../lib/time-zones';
+import { currentZoneName, findZones, sameZone, timeZones, zoneTime } from '../lib/time-zones';
 
 test('the list has every zone once, under its current name', () => {
   const zones = timeZones();
@@ -11,6 +11,16 @@ test('the list has every zone once, under its current name', () => {
   assert.ok(timeZones('Made/Up').includes('Made/Up'), 'the saved zone is always there');
   assert.equal(currentZoneName('Asia/Calcutta'), 'Asia/Kolkata');
   assert.equal(currentZoneName('Europe/Paris'), 'Europe/Paris');
+});
+
+test('two names of one zone are the same zone', () => {
+  for (const [one, other] of [['Asia/Calcutta', 'Asia/Kolkata'], ['Europe/Kiev', 'Europe/Kyiv'], ['Etc/UTC', 'GMT'], ['US/Eastern', 'America/New_York'],
+    ['Asia/Ulan_Bator', 'Asia/Ulaanbaatar'], ['Europe/Paris', 'Europe/Paris'], ['Made/Up', 'Made/Up']] as const) {
+    assert.ok(sameZone(one, other) && sameZone(other, one), one);
+  }
+  // The same time on the clock does not make them one.
+  assert.equal(sameZone('Asia/Kolkata', 'Asia/Colombo'), false);
+  assert.equal(sameZone('Made/Up', 'UTC'), false);
 });
 
 test('a zone is found by any part of its name, now or before', () => {

@@ -507,6 +507,23 @@ for (const width of [390, 1280]) test(`${width} px: a decision is reversed by it
   assert.deepEqual(errors, []);
 });
 
+test('an opened decision says Active or Reversed as in the list: by its tag, not by its confidence', async (t) => {
+  const look = (chip: any) => chip.evaluate((el: Element) => { const { color, backgroundColor } = getComputedStyle(el); return [el.className, el.textContent, el.innerHTML, color, backgroundColor]; });
+  for (const [state, page0] of [['Active', { ...PAGES[0], confidence: 0.2, tags: ['infra'] }], ['Reversed', { ...PAGES[0], confidence: 1, tags: ['reversed'] }]] as const) {
+    const answers: Answers = (method, url) => (url.pathname === '/api/wiki/page-0' ? { body: { ...DETAIL, ...page0 } } : listOf([page0])(method, url));
+    const { page, errors } = await open(t, '/knowledge?view=pages', { answers });
+    const chip = (place: string) => page.locator(`${place} .deft-chip:visible`, { hasText: new RegExp(`^${state}$`) });
+    const inList = await look(chip('[data-wiki-row]'));
+    await page.locator('[data-wiki-row]').getByText(page0.title).first().click();
+    await chip('[data-wiki-meta]').waitFor();
+    assert.deepEqual(await look(chip('[data-wiki-meta]')), inList);
+    assert.deepEqual(errors, []);
+  }
+  const fact = await open(t, '/knowledge?slug=page-1', { answers: (_m, url) => (url.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, tags: ['reversed'] } } : undefined) });
+  await fact.page.locator('[data-wiki-meta]').waitFor();
+  assert.equal(await fact.page.locator('[data-wiki-meta]').getByText(/^(Active|Reversed)$/).count(), 0, 'only a decision has a state');
+});
+
 const EIGHT = { mode: 'org', scope_label: 'Company', edges: [], nodes: PAGES.map(({ id, slug, title, type, confidence }) => ({ id, slug, title, type, confidence })) };
 const eight: Answers = (_method, url) => (url.pathname === '/api/wiki/graph' ? { body: EIGHT } : undefined);
 /** The pages of the graph, circle or name, that do not lie inside the drawing. */
