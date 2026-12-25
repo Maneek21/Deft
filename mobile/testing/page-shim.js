@@ -152,7 +152,7 @@
       taps,
       files,
       error,
-      ...(window.deftApp?.platform === 'android' ? { chosen, loaded: performance.timeOrigin } : {}),
+      ...(window.deftApp?.platform === 'android' ? { chosen, loaded: performance.timeOrigin, words: document.body.innerText.slice(0, 6000) } : {}),
     };
     const text = JSON.stringify(now);
     if (text !== last) { last = text; void post('/__test/page', now); }

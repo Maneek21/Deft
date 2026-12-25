@@ -1,6 +1,7 @@
 package ing.deft.uitest
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -651,11 +652,15 @@ class JourneyTest {
         }
     }
 
-    /** The page's own words, not the logo it shows while it loads. */
+    /**
+     * The page's own words, not the logo it shows while it loads. The web view can leave what it tells of a page as it
+     * was while that loaded, for good, when the phone is slow; the page itself says what it shows as well.
+     */
     private fun content(text: String) {
         waitFor("the words $text") {
-            val there = device.hasObject(By.textContains(text).pkg(APP)) || device.hasObject(By.descContains(text).pkg(APP))
-            (there && !device.hasObject(By.text("Loading…").pkg(APP))).takeIf { it }
+            val words = seen().optJSONObject("page")?.optString("words") ?: ""
+            val there = text in words || device.hasObject(By.textContains(text).pkg(APP)) || device.hasObject(By.descContains(text).pkg(APP))
+            (there && "Loading…" !in words).takeIf { it }
         }
         Thread.sleep(1000)
     }
@@ -702,12 +707,25 @@ class JourneyTest {
         }
     }
 
-    private fun find(what: BySelector, seconds: Long = 15): UiObject2 =
-        device.wait(Until.findObject(what), seconds * 1000) ?: throw AssertionError("not on the screen: $what; page: ${runCatching { page() }.getOrNull()}")
+    private fun find(what: BySelector, seconds: Long = 15): UiObject2 {
+        val end = System.currentTimeMillis() + seconds * 1000
+        do {
+            forgetTheLastLook()
+            device.findObject(what)?.let { return it }
+            Thread.sleep(300)
+        } while (System.currentTimeMillis() < end)
+        throw AssertionError("not on the screen: $what; page: ${runCatching { page() }.getOrNull()}")
+    }
+
+    /** The phone keeps a copy of what was on the screen for whoever asks again; a missed change would stay missed. */
+    private fun forgetTheLastLook() {
+        if (Build.VERSION.SDK_INT >= 34) InstrumentationRegistry.getInstrumentation().uiAutomation.clearCache()
+    }
 
     private fun <T : Any> waitFor(what: String, seconds: Int = 30, look: () -> T?): T {
         val end = System.currentTimeMillis() + seconds * 1000
         while (System.currentTimeMillis() < end) {
+            forgetTheLastLook()
             look()?.let { return it }
             Thread.sleep(300)
         }
