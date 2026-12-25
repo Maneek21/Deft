@@ -1632,3 +1632,26 @@ test('teams: a member who does not lead the team is not offered to edit it', asy
   await page.until('the team', () => page.all('h3[title]').length === 1);
   assert.equal(page.button('Edit team'), undefined);
 });
+
+test('a tag of several words is found by its words, and says when it is added already', async () => {
+  const tags = [{ id: 't1', name: 'big-move', color: null }, { id: 't2', name: 'budget', color: null }];
+  for (const appliedTags of [[], [tags[0]]]) {
+    const page = await show('components/tag-picker.tsx', {
+      named: 'TagPicker', props: { entityType: 'task', entityId: 'x', appliedTags, onTagsChange() {} },
+      api: (_method, at) => at === '/api/tags' ? { body: tags } : undefined,
+    });
+    await page.click('Tag');
+    const field = await page.until('the field', () => page.document.querySelector('input[aria-label="Search or create tag"]'));
+    await page.until('the tags', () => page.button('#budget'));
+    enter(page, field, 'Big Move');
+    await page.until('the answer', () => !page.button('#budget'));
+    if (appliedTags.length) await page.until('the word', () => page.text().includes('#big-move is already added'));
+    else assert.ok(page.button('#big-move'));
+    assert.ok(!page.button(/^Create/));
+    enter(page, field, 'big m');
+    await page.until('an offer to make it', () => page.button(/Create/));
+    assert.match(page.text(), /Create “#big-m”/);
+    enter(page, field, '…');
+    await page.until('nothing', () => page.text().includes('No tags found'));
+  }
+});

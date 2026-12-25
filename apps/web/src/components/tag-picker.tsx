@@ -14,6 +14,12 @@ type Tag = {
   color: string | null;
 };
 
+/** What is typed, as the tag is kept (createTagSchema in the API's routes/tags.ts). Empty when no letter or digit is left. */
+function tagName(typed: string): string {
+  const name = typed.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+  return /[a-z0-9]/.test(name) ? name : '';
+}
+
 type Props = {
   entityType: 'message' | 'task' | 'clip' | 'daily_note';
   entityId: string;
@@ -49,10 +55,9 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   }, [open, loadCount]);
 
   const appliedIds = new Set(appliedTags.map(t => t.id));
-  const filtered = allTags.filter(t =>
-    t.name.toLowerCase().includes(query.toLowerCase()) && !appliedIds.has(t.id)
-  );
-  const canCreate = !loadFailed && query.trim().length > 0 && !allTags.some(t => t.name === query.trim().toLowerCase().replace(/\s+/g, '-'));
+  const newName = tagName(query);
+  const filtered = allTags.filter(t => (newName ? t.name.toLowerCase().includes(newName) : !query.trim()) && !appliedIds.has(t.id));
+  const canCreate = !loadFailed && newName !== '' && !allTags.some(t => t.name === newName);
 
   const toast = useToast();
   const changeTag = async (tag: Tag, add: boolean) => {
@@ -69,9 +74,8 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
   };
 
   const createAndApply = async () => {
-    const name = query.trim().toLowerCase().replace(/\s+/g, '-');
-    if (!name) return;
-    const res = await api.post('/api/tags', { name });
+    if (!newName) return;
+    const res = await api.post('/api/tags', { name: newName });
     if (res.ok) {
       const tag = await res.json();
       await changeTag(tag, true);
@@ -118,7 +122,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
           {canCreate && (
             <button type="button" onClick={createAndApply} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 px-2 py-1.5 text-left text-[13px] text-[var(--primary)]">
               <Plus size={14} aria-hidden="true" className="flex-shrink-0" />
-              <span className="min-w-0 truncate">Create &ldquo;#{query.trim().toLowerCase().replace(/\s+/g, '-')}&rdquo;</span>
+              <span className="min-w-0 truncate">Create &ldquo;#{newName}&rdquo;</span>
             </button>
           )}
 
@@ -128,7 +132,7 @@ export function TagPicker({ entityType, entityId, appliedTags, onTagsChange, com
               <button type="button" onClick={() => setLoadCount((count) => count + 1)} className="deft-btn deft-btn-secondary deft-btn-sm">Retry</button>
             </div>
           ) : filtered.length === 0 && !canCreate && (
-            <p className="px-3 py-2 text-[13px] text-[var(--outline)]">{loading ? 'Loading...' : 'No tags found'}</p>
+            <p className="px-3 py-2 text-[13px] text-[var(--outline)]">{loading ? 'Loading...' : appliedTags.some(t => t.name === newName) ? `#${newName} is already added` : 'No tags found'}</p>
           )}
         </div>
       </AnchoredOverlay>
