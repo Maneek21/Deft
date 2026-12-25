@@ -533,6 +533,9 @@ export default function TasksPage() {
   const ownChanges = useRef(new Map<string, OwnChanges>());
   /** Tasks whose answer was left aside for a change of this person that is still on its way. */
   const asideRef = useRef(new Set<string>());
+  /** Changes are numbered as they go out. By task: the latest one whose answer gave its place, so an older answer does not. */
+  const changesSent = useRef(0);
+  const placeFrom = useRef(new Map<string, number>());
   const readAgainRef = useRef<(ids: string[]) => void>(() => {});
   const readAgain = useCallback((ids: string[]) => {
     for (const id of ids) if (marks.isChanging(id)) asideRef.current.add(id);
@@ -1062,11 +1065,13 @@ export default function TasksPage() {
 
   /**
    * Gives tasks of the list other places; with `shown`, only those that still have the place it says. `answered`: the
-   * server says so, and a card that this person is moving stays on the screen where it was put until its own answer.
+   * answer to the change of that number says so. A card that this person is moving stays on the screen where it was put
+   * until its own answer, and one whose place a later change has given keeps it.
    */
-  const givePlaces = (places: readonly PlacedTask[], { shown, answered = false }: { shown?: readonly PlacedTask[]; answered?: boolean } = {}) => {
+  const givePlaces = (all: readonly PlacedTask[], { shown, answered }: { shown?: readonly PlacedTask[]; answered?: number } = {}) => {
+    const places = answered === undefined ? all : all.filter((task) => (placeFrom.current.get(task.id) ?? 0) <= answered);
     if (places.length === 0) return;
-    const moving = new Set(answered ? [...ownChanges.current].filter(([, own]) => own.adds.some((add) => add.sort_order !== undefined)).map(([id]) => id) : []);
+    const moving = new Set(answered !== undefined ? [...ownChanges.current].filter(([, own]) => own.adds.some((add) => add.sort_order !== undefined)).map(([id]) => id) : []);
     const to = new Map(places.map((task) => [task.id, task.sort_order]));
     const from = shown && new Map(shown.map((task) => [task.id, task.sort_order]));
     const give = (row: Task): Task => (to.has(row.id) && (!from || from.get(row.id) === row.sort_order) ? { ...row, sort_order: to.get(row.id)! } : row);
@@ -1114,6 +1119,7 @@ export default function TasksPage() {
     const session = api.getAccessToken();
     const change = async (before: Promise<unknown>) => {
       await before;
+      const sent = ++changesSent.current;
       const res = isSameWebSession(session, api.getAccessToken())
         ? await api.patch(`/api/tasks/${taskId}`, { ...patch, expected_updated_at: own.row.updated_at }).catch(() => null)
         : null;
@@ -1121,19 +1127,23 @@ export default function TasksPage() {
       if (updated) {
         const { moved: _moved, ...row } = updated;
         own.row = { ...own.row, ...add, ...listRow(row) };
+        placeFrom.current.set(taskId, sent);
       }
       own.adds.splice(own.adds.indexOf(add), 1);
-      return { res, updated };
+      return { res, updated, sent };
     };
     const answer = change(own.last);
     own.last = answer;
-    const { res, updated } = await answer;
+    const { res, updated, sent } = await answer;
     show();
     if (placed) {
       const moved: PlacedTask[] = updated?.moved ?? [];
-      givePlaces(placesBefore, { shown: placed.moved });
-      givePlaces(moved, { answered: true });
-      for (const { id } of moved) marks.changed(id);
+      givePlaces(placesBefore, { shown: placed.moved, answered: sent });
+      givePlaces(moved, { answered: sent });
+      for (const { id } of moved) {
+        placeFrom.current.set(id, Math.max(sent, placeFrom.current.get(id) ?? 0));
+        marks.changed(id);
+      }
     }
     arrived();
     if (own.adds.length === 0) {

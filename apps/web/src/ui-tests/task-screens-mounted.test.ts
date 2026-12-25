@@ -3976,6 +3976,40 @@ test('the places that come with one move leave a card alone that is moved at the
   assert.deepEqual(errors, []);
 });
 
+test('two cards moved at the same time stay where they were dropped when the second answer comes first', async (t) => {
+  const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+  const { page, errors } = await open(t, { keeps: true, tasks });
+  await card(page, 't4').waitFor();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__go = {};
+    const server = w.__deftApiOverride;
+    // The server does each change as it arrives; only its answers are late.
+    w.__deftApiOverride = (method: string, bare: string, full: string) => {
+      const said = structuredClone(server(method, bare, full));
+      return method === 'PATCH' ? new Promise((resolve) => { w.__go[bare.split('/').pop()!] = () => resolve(said); }) : said;
+    };
+  });
+  await dropOn(page, 't4', 't2');
+  await page.waitForFunction(() => (window as any).__go.t4);
+  await dropOn(page, 't3', 't4');
+  await page.waitForFunction(() => (window as any).__go.t3);
+  const dropped = ['t1', 't3', 't4', 't2'];
+  assert.deepEqual(await titlesIn(page, 'todo'), dropped);
+  for (const id of ['t3', 't4']) {
+    await page.evaluate((one: string) => (window as any).__go[one](), id);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await titlesIn(page, 'todo'), dropped, `the answer for ${id}`);
+  }
+  const reads = (await boardReads(page)).length;
+  await page.evaluate(() => { const say = (window as any).__deftDeliver; say('disconnect'); say('connect'); say('presence:init', []); });
+  await page.waitForFunction((n: number) => (window as any).__deftApiCalls.filter((c: any) => c.method === 'GET' && c.path.startsWith('/api/projects/p1/tasks?')).length > n, reads);
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), dropped, 'read again');
+  assert.deepEqual(errors, []);
+});
+
 test('the board of My Tasks shows the main person of a task, and a subtask moves to another column without a place', async (t) => {
   const mine = { assignee_id: 'u-priya', sort_order: 0 };
   const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, parent_task_id: 't9' }, { ...task(3, 'Print run on Press 2', 'in_progress'), ...mine }, { ...task(7, 'Spot-check colour', 'in_progress'), ...mine }];
