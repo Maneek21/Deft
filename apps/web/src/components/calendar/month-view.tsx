@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, type CSSProperties } from 'react';
-import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, isAllDayEvent, briefFor, daySummary, type ItemTint } from '@/lib/calendar';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { CalBrief, CalEvent, CalTask, DayBucket, toDateKey, buildMonthGrid, CAL_DAYS, ITEM_COLORS, ITEM_TINTS, getEventTint, eventDayKey, isAllDayEvent, briefFor, daySummary, type ItemTint } from '@/lib/calendar';
 import { eventKey } from '@/lib/event-repeat';
 import { CalendarItem } from './calendar-item';
 import { TaskCardUnified } from '@/components/task-card-unified';
@@ -30,6 +30,29 @@ export function MonthView({
   const grid = buildMonthGrid(anchor);
   const today = dateKeyInUserTimezone(new Date());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+
+  // The list of the day opens beside the month on the first press, and the days move under the pointer: the second
+  // press of a double one counts for the day of the first, whatever is there by then, be it another day or the list.
+  const pressedDay = useRef<string | null>(null);
+  useEffect(() => {
+    const press = (event: MouseEvent) => {
+      if (event.detail > 1 && pressedDay.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      } else pressedDay.current = null;
+    };
+    const doublePress = () => {
+      const day = pressedDay.current;
+      pressedDay.current = null;
+      if (day) onDrillDown(day);
+    };
+    window.addEventListener('click', press, true);
+    window.addEventListener('dblclick', doublePress, true);
+    return () => {
+      window.removeEventListener('click', press, true);
+      window.removeEventListener('dblclick', doublePress, true);
+    };
+  }, [onDrillDown]);
 
   // DnD setup
   const sensors = useSensors(
@@ -78,7 +101,7 @@ export function MonthView({
             const isToday = key === today;
             const isSelected = key === selectedDay;
             const bucket = buckets.get(key);
-            const items = getItems(bucket, briefs);
+            const items = getItems(key, bucket, briefs);
             const overflow = items.length > MAX_ITEMS ? items.length - MAX_ITEMS : 0;
             const dots = daySummary(bucket);
 
@@ -86,8 +109,10 @@ export function MonthView({
               <DroppableDay key={i} dateKey={key}
                 inMonth={inMonth} isToday={isToday} isSelected={isSelected}
                 lastColumn={i % 7 === 6} lastRow={i >= grid.length - 7}
-                onClick={() => onSelectDay(isSelected ? '' : key)}
-                onDoubleClick={() => onDrillDown(key)}>
+                onClick={() => {
+                  pressedDay.current = key;
+                  onSelectDay(isSelected ? '' : key);
+                }}>
                 {/* Date number */}
                 {/* Today's cell keeps room under its disc for the ring it gets when chosen, so the ring clears the first item. */}
                 <div className={`flex items-center justify-between ${isToday ? 'mb-1.5' : 'mb-0.5'}`}>
@@ -145,7 +170,11 @@ export function MonthView({
                         time={item.time}
                         hasBrief={item.hasBrief}
                         tint={item.tint}
-                        onClick={item.type === 'event' && item.event ? () => onEventClick?.(item.event!) : undefined}
+                        onClick={item.type === 'event' && item.event ? (e) => {
+                          // It opens the event, not also the day behind it.
+                          e.stopPropagation();
+                          onEventClick?.(item.event!);
+                        } : undefined}
                       />
                     )
                   ))}
@@ -176,9 +205,9 @@ export function MonthView({
 
 // ── Sub-components ──
 
-function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastRow, onClick, onDoubleClick, children }: {
+function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastRow, onClick, children }: {
   dateKey: string; inMonth: boolean; isToday: boolean; isSelected: boolean; lastColumn: boolean; lastRow: boolean;
-  onClick: () => void; onDoubleClick: () => void; children: React.ReactNode;
+  onClick: () => void; children: React.ReactNode;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: dateKey });
   return (
@@ -186,7 +215,7 @@ function DroppableDay({ dateKey, inMonth, isToday, isSelected, lastColumn, lastR
       aria-current={isToday ? 'date' : undefined}
       data-day-chosen={isSelected ? 'true' : undefined}
       data-outside={inMonth ? undefined : 'true'}
-      onClick={onClick} onDoubleClick={onDoubleClick}
+      onClick={onClick}
       className="relative flex flex-col p-1 cursor-pointer transition-colors overflow-hidden"
       style={{
         // A day outside the month sits on the well, with quiet numbers; its items stay readable.
@@ -221,11 +250,12 @@ function DraggableTask({ id, children }: { id: string; children: React.ReactNode
 
 type FlatItem = { id: string; type: 'event' | 'task' | 'note' | 'reminder'; title: string; time?: string; hasBrief?: boolean; tint?: ItemTint; event?: CalEvent; task?: CalTask };
 
-function getItems(bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
+function getItems(day: string, bucket: DayBucket | undefined, briefs?: Map<string, CalBrief>): FlatItem[] {
   if (!bucket) return [];
   const items: FlatItem[] = [];
   for (const e of bucket.events) {
-    const time = isAllDayEvent(e) ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
+    // Its start, on the day it starts.
+    const time = isAllDayEvent(e) || eventDayKey(e) !== day ? undefined : formatEventTime(e.metadata?.start || e.timestamp);
     items.push({ id: eventKey(e), type: 'event', title: e.title, time, hasBrief: Boolean(briefFor(briefs, e)), tint: getEventTint(e.source), event: e });
   }
   for (const t of bucket.tasks) {
