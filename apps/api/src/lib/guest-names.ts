@@ -1,4 +1,4 @@
-// Which teams, @groups, tags and task labels a caller is given by name.
+// Which teams, @groups, tags, task labels and skills a caller is given by name.
 //
 // Owners, admins, members and agents get every one of their workspace, as
 // before. A guest gets only those of their own rooms:
@@ -8,7 +8,9 @@
 // - a group they are in, not one that somebody of their room is in: people
 //   who work for several customers are in several groups;
 // - a tag on something they can see;
-// - a label on a task they can see.
+// - a label on a task they can see;
+// - a skill the workspace wrote when an agent in one of their rooms has it;
+//   built-in skills are the same in every workspace.
 //
 // Any other one is hidden as if it did not exist: lists and searches leave it
 // out, and by id it answers like a missing one. A name inside a message or a
@@ -18,8 +20,10 @@
 // session's or token's claim). For anyone but a guest each condition is
 // `true`, so their statements stay as they are.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { labels, spaceMembers, spaces, tags, tasks, taskLabels, teamMembers, teams, userGroupMembers, userGroups, entityTags } from '@deft/db/schema';
-import type { PeopleViewer } from './people-visibility-sql.js';
+import {
+  agentEmployeeSkills, agentEmployees, entityTags, labels, skills, spaceMembers, spaces, tags, tasks, taskLabels, teamMembers, teams, userGroupMembers, userGroups,
+} from '@deft/db/schema';
+import { personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 const ALL = sql`true`;
@@ -60,6 +64,14 @@ export function labelNamedSql(viewer: PeopleViewer): SQL {
 export function labelToAddSql(viewer: PeopleViewer): SQL {
   return viewer.guest ? sql`(NOT EXISTS (SELECT 1 FROM ${taskLabels} used_label WHERE used_label.label_id = ${labels.id})
     OR ${labelNamedSql(viewer)})` : ALL;
+}
+
+/** For a query over `skills`: the ones the caller may be told of. */
+export function skillNamedSql(viewer: PeopleViewer): SQL {
+  return viewer.guest ? sql`(${skills.org_id} IS NULL OR ${skills.id} IN (SELECT named_skill_link.skill_id FROM ${agentEmployeeSkills} named_skill_link
+    JOIN ${agentEmployees} named_skill_agent ON named_skill_agent.id = named_skill_link.agent_employee_id
+    WHERE named_skill_agent.org_id = ${viewer.orgId} AND named_skill_agent.is_deleted = false
+      AND ${personVisibleSql(viewer, sql`named_skill_agent.user_id`)}))` : ALL;
 }
 
 /** For a query over `tags`: a tag on nothing at all, as one that was just made is. */
