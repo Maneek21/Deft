@@ -172,3 +172,16 @@ test('only a document, whose editor has tick boxes, offers the tick list', () =>
   registerBuiltInCommands();
   assert.deepEqual(slashRegistry.all().find(({ id }) => id === 'task-list')?.surfaces, ['document']);
 });
+
+test('on a phone turned sideways the schedule menu stays on the screen, and its last choice can be reached', async (t) => {
+  const { page, keys } = await composer.open(t, { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
+  await keys.type('later');
+  await page.getByTitle('Schedule send').click();
+  const menu = page.getByRole('dialog', { name: 'Schedule send' });
+  const last = menu.getByRole('button', { name: 'View scheduled messages' });
+  await last.scrollIntoViewIfNeeded();
+  for (const part of [menu, last]) {
+    const box = (await part.boundingBox())!;
+    assert.ok(box.y >= 0 && box.y + box.height <= 390, JSON.stringify(box));
+  }
+});

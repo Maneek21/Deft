@@ -1351,10 +1351,12 @@ export function RichComposer({
                       closeSchedule();
                     }}
                     // On a phone sideways the day and time are larger, and need the room.
-                    className="deft-menu-surface fixed z-50 w-64 py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
+                    className="deft-menu-surface fixed z-50 w-64 overflow-y-auto py-1.5 [@media(pointer:coarse)_and_(max-height:500px)]:w-80"
                     style={{
                       top: schedulePos.top,
                       right: schedulePos.right,
+                      // On a phone sideways there is less room above the box than it needs: it scrolls.
+                      maxHeight: schedulePos.top - 8,
                       transform: 'translateY(-100%)',
                       // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
                       '--motion-origin': 'top right',
