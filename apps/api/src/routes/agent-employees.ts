@@ -219,6 +219,9 @@ agentEmployeeRoutes.get('/templates', async (c) => {
   // prompt: only owners and admins see it. Built-in templates are public.
   const seesOrgPrompts = user.role === 'owner' || user.role === 'admin';
   const mapped = rows.map((t) => ({
+    id: t.id,
+    saved: t.org_id !== null,
+    ...(t.org_id !== null && seesOrgPrompts ? { trust_level: t.default_trust_level } : {}),
     role: t.role,
     name: t.name,
     ...(t.org_id === null || seesOrgPrompts ? { system_prompt: t.soul_md } : {}),

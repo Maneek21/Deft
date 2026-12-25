@@ -50,6 +50,11 @@ const TRUST_LEVELS = [
 ];
 
 type Template = {
+  id: string;
+  /** Saved in this workspace, not built in. */
+  saved: boolean;
+  /** Only for owners and admins, and only of a saved one. */
+  trust_level?: string;
   role: string;
   name: string;
   system_prompt: string;
@@ -92,6 +97,7 @@ function CreateAgentForm() {
   // Single-step BYOA wizard. We collect identity + trust level on one page,
   // POST to /api/agent-employees, then surface the API key + endpoint URL.
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [templateId, setTemplateId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -151,6 +157,26 @@ function CreateAgentForm() {
       }
     });
   }, []);
+
+  const savedTemplates = templates.filter((template) => template.saved);
+  // What the runtime and the chosen template fill in. The template's own words win over the runtime's, whichever came first.
+  const fillIn = (runtime: ReturnType<typeof getRuntimeById>, template: Template | undefined) => {
+    setRole(template?.role ?? runtime.defaultRole);
+    setExpertiseDescription(template?.expertise_description ?? runtime.defaultExpertise);
+  };
+  const chooseTemplate = (id: string) => {
+    const template = savedTemplates.find((saved) => saved.id === id);
+    setTemplateId(id);
+    fillIn(getRuntimeById(selectedRuntimeId), template);
+    setTrustLevel(template?.trust_level ?? 'conservative');
+  };
+  const chooseRuntime = (runtime: ReturnType<typeof getRuntimeById>) => {
+    setSelectedRuntimeId(runtime.id);
+    setName(runtime.defaultName);
+    setJobTitle(runtime.defaultJobTitle);
+    setWakeMode(runtime.defaultWakeMode);
+    fillIn(runtime, savedTemplates.find((saved) => saved.id === templateId));
+  };
 
   const handleRoleChange = (newRole: string) => {
     setRole(newRole);
@@ -350,6 +376,25 @@ function CreateAgentForm() {
         </div>
       )}
 
+      {savedTemplates.length > 0 && (
+        <div className="deft-soft-card p-5 mb-4">
+          <label htmlFor={`${fieldId}-template`} className="deft-section-title mb-1 block text-[var(--on-surface)]">Saved template</label>
+          <p id={`${fieldId}-template-note`} className="mb-3 text-[11px] text-[var(--on-surface-variant)]">
+            Fills in the role, the expertise and the trust level. You can still change them below.
+          </p>
+          <select
+            id={`${fieldId}-template`}
+            aria-describedby={`${fieldId}-template-note`}
+            value={templateId}
+            onChange={(e) => chooseTemplate(e.target.value)}
+            className="deft-input w-full"
+          >
+            <option value="">No template</option>
+            {savedTemplates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+          </select>
+        </div>
+      )}
+
       {/* Runtime */}
       <div className="deft-soft-card p-5 mb-4">
         <h3 className="deft-section-title mb-4 text-[var(--on-surface)]">
@@ -363,14 +408,7 @@ function CreateAgentForm() {
                 key={runtime.id}
                 type="button"
                 aria-pressed={selected}
-                onClick={() => {
-                  setSelectedRuntimeId(runtime.id);
-                  setName(runtime.defaultName);
-                  setRole(runtime.defaultRole);
-                  setJobTitle(runtime.defaultJobTitle);
-                  setWakeMode(runtime.defaultWakeMode);
-                  setExpertiseDescription(runtime.defaultExpertise);
-                }}
+                onClick={() => chooseRuntime(runtime)}
                 className={`flex items-start gap-3 rounded-xl border p-3 text-left ${selected
                   ? 'border-[var(--primary-container)] bg-[var(--bg-active)]'
                   : 'border-[var(--outline-variant)] hover:bg-[var(--bg-hover)]'}`}
@@ -411,14 +449,7 @@ function CreateAgentForm() {
                       key={runtime.id}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => {
-                        setSelectedRuntimeId(runtime.id);
-                        setName(runtime.defaultName);
-                        setRole(runtime.defaultRole);
-                        setJobTitle(runtime.defaultJobTitle);
-                        setWakeMode(runtime.defaultWakeMode);
-                        setExpertiseDescription(runtime.defaultExpertise);
-                      }}
+                      onClick={() => chooseRuntime(runtime)}
                       className={`flex items-start gap-3 rounded-xl border p-3 text-left ${selected
                         ? 'border-[var(--primary-container)] bg-[var(--bg-active)]'
                         : 'border-[var(--outline-variant)] hover:bg-[var(--bg-hover)]'}`}

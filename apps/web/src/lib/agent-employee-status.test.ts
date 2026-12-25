@@ -121,3 +121,14 @@ test('explicit disconnect overrides a recent contact timestamp', () => {
   assert.equal(agentEmployeeLifecycle(employee, NOW).label, 'Offline');
   assert.equal(agentConnectionStatus(employee, NOW).label, 'Disconnected - last seen 1m ago');
 });
+
+test('an agent that only posts messages says so instead of an unfinished setup, whatever its program', () => {
+  const poster = { ...base, runtime_kind: 'custom_mcp', disabled_tools: ['deft:post-messages-only'], certification_status: 'token_issued' };
+  for (const extra of [{}, { required_workspace_skill_installed: false }, { channel_status: 'disconnected' }, { certification_status: 'verified', last_mcp_call_at: '2026-07-12T11:59:00Z' }]) {
+    assert.deepEqual(agentEmployeeLifecycle({ ...poster, ...extra }, NOW), { label: 'Post messages only', detail: 'It does not answer questions.', tone: 'gray' });
+  }
+  assert.equal(agentEmployeeLifecycle({ ...poster, unhealthy: true }, NOW).label, 'Needs attention');
+  assert.equal(agentEmployeeLifecycle({ ...poster, is_active: false }, NOW).label, 'Paused');
+  assert.equal(agentEmployeeLifecycle({ ...poster, pending_action_count: 1 }, NOW).label, 'Approval waiting');
+  assert.equal(agentEmployeeLifecycle({ ...poster, disabled_tools: ['task_create'] }, NOW).label, 'Setup incomplete');
+});

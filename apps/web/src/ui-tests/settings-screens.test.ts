@@ -1690,3 +1690,22 @@ test('inviting an address again says it is invited, and sends the invitation aga
   enter(page, page.document.querySelector('input[type="email"]'), 'ruben@example.test');
   await page.until('nothing is offered for another address', () => !page.button('Send the invitation again'));
 });
+
+test('Connect an agent: a saved template is chosen first, and choosing the program after it keeps its words', async () => {
+  const builtIn = { id: 'b1', saved: false, role: 'custom', name: 'Built in', system_prompt: '', expertise_description: 'Built-in words' };
+  const saved = { id: 's1', saved: true, trust_level: 'standard', role: 'qa_engineer', name: 'Release checker', system_prompt: '', expertise_description: 'Checks every release' };
+  const page = await show('app/(app)/settings/agent-employees/create/page.tsx', {
+    api: (method, at) => at === '/api/agent-employees/templates' ? { body: [builtIn, saved] } : method === 'POST' ? { status: 400, body: { error: 'Stop here' } } : undefined,
+  });
+  const field: any = await page.until('the saved templates', () => page.all('select').find((select) => select.textContent.includes('Release checker')));
+  assert.ok(!field.textContent.includes('Built in'));
+  enter(page, field, 's1');
+  await page.click(/Custom Agent/);
+  await page.click(/^(?:Connect|Create)(?! an agent$).*/);
+  await page.until('the request', () => page.calls.some((call) => call.method === 'POST'));
+  const { role, expertise_description, trust_level, runtime_kind } = page.calls.find((call) => call.method === 'POST')!.body as Record<string, string>;
+  assert.deepEqual([role, expertise_description, trust_level], ['qa_engineer', 'Checks every release', 'standard']);
+  assert.notEqual(runtime_kind, 'claude_code');
+  enter(page, field, '');
+  await page.until('the start again', () => !page.all('input').some((input) => input.value === 'Checks every release'));
+});

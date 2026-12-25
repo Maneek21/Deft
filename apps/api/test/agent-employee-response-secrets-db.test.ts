@@ -161,7 +161,11 @@ test('the prompt of an organisation template is listed only to owners and admins
     const res = await appFor(userId).request('/api/agent-employees/templates');
     assert.equal(res.status, 200);
     const text = await res.text();
-    if (userId === OWNER_ID || userId === ADMIN_ID) {
+    const manager = userId === OWNER_ID || userId === ADMIN_ID;
+    const saved = (JSON.parse(text) as Array<Record<string, unknown>>).filter((template) => template.saved);
+    assert.deepEqual(saved.map((template) => template.name), ['Template t-creator', 'Template t-owner']);
+    assert.ok(saved.every((template) => typeof template.id === 'string' && ('trust_level' in template) === manager), `${ROLES[userId]}: the trust level is for who connects agents`);
+    if (manager) {
       assert.match(text, /Secret operating instructions/, `${ROLES[userId]} sees org template prompts`);
     } else {
       assert.doesNotMatch(text, /Secret operating instructions/, `${ROLES[userId]} does not see org template prompts`);
