@@ -37,7 +37,7 @@ function pushServer() {
   const rows: Row[] = [];
   const requests: string[] = [];
   const preferences = new Map<string, Record<string, unknown>>();
-  const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail' | 'lost', configured: true,
+  const state = { delete: 'ok' as 'ok' | 'fail' | 'hang' | 'offline' | 'expired', subscribe: 'ok' as 'ok' | 'fail' | 'lost' | 'cut', configured: true,
     me: 200, refresh: 'ok' as 'ok' | 'refused', status: 'ok' as 'ok' | 'fail', holdStatus: null as null | Array<() => void>,
     holdSubscribe: null as null | Array<() => void> };
   let made = 0;
@@ -77,14 +77,15 @@ function pushServer() {
       if (state.subscribe === 'fail') return reply(500, { error: 'Something broke', code: 'INTERNAL' });
       const existing = rows.find((row) => row.endpoint === sent.endpoint);
       if (existing && existing.user !== user) return reply(409, { error: 'belongs to another account', code: 'SUBSCRIPTION_CONFLICT' });
-      const row = existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
+      const row: Row = existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
       if (!existing) rows.push(row);
       row.expired = false;
       for (const endpoint of (sent.replaces ?? []) as string[]) {
         const at = rows.findIndex((one) => one.endpoint === endpoint);
         if (at >= 0) rows.splice(at, 1);
       }
-      if (state.subscribe === 'lost') throw new TypeError('the answer never came');
+      if (state.subscribe === 'cut') state.status = 'fail';
+      if (state.subscribe !== 'ok') throw new TypeError('the answer never came');
       return reply(201, { device: { id: row.id } });
     }
     if (pathname.startsWith('/api/push/') && method === 'DELETE') {
@@ -799,7 +800,8 @@ for (const [first, then] of [[true, 'sign-out'], [true, 'a new start'], [false, 
     await f.click('Enable');
     app.tokenChanged();
   }
-  Object.assign(f.server.state, { subscribe: 'lost', status: 'fail' });
+  // Saved, and from then on the server cannot be reached.
+  f.server.state.subscribe = 'cut';
   await (first ? f.click('Enable') : f.changed());
   f.server.state.subscribe = 'ok';
   const phones = () => f.server.rows.filter((row) => row.id !== 'desktop').map((row) => row.endpoint);
@@ -858,16 +860,16 @@ for (const next of ['ben', 'cy']) test(`a subscription whose answer never came i
 test('the rows still to be removed are kept up to ten, the newest ones', async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
-  await f.start('p0');
+  await f.start('ana');
+  f.server.state.subscribe = 'fail';
+  const made: unknown[] = [];
   for (let i = 0; i < 12; i += 1) {
-    if (i) await f.signIn(`p${i}`);
     await f.click('Enable');
-    f.server.state.delete = 'fail';
-    await act(async () => { await f.seen.auth.logout(); });
-    f.server.state.delete = 'ok';
+    made.push(app.endpoint());
   }
-  const kept = JSON.parse(f.page.stored('deft-app-push-remove')!) as Array<{ account: string }>;
-  assert.deepEqual(kept.map((row) => row.account), Array.from({ length: 10 }, (_, i) => `p${i + 2}:org`));
+  assert.equal(new Set(made).size, 12);
+  const kept = JSON.parse(f.page.stored('deft-app-push-remove')!) as Array<{ endpoint: string }>;
+  assert.deepEqual(kept.map((row) => row.endpoint), made.slice(2));
 });
 
 test('the card loads again when the account changes under it, and an older answer does not come over a newer one', async (t) => {

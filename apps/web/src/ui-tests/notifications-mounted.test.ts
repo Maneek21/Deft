@@ -442,7 +442,7 @@ test('what the page marks by itself is given up when it leaves the screen, and m
 });
 
 test('what the page marks by itself is also given up when the person goes to the other list or to another page; a press is not', async (t) => {
-  const { page } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
+  const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
   await row(page, 'n1').waitFor();
   await page.waitForTimeout(150);
   let answer!: () => void;
@@ -461,10 +461,14 @@ test('what the page marks by itself is also given up when the person goes to the
     assert.deepEqual(ended, wanted, to);
   }
 
-  const asked = page.waitForRequest(isMark);
+  server.unseen = 1;
+  let asked = page.waitForRequest(isMark);
   await go('/inbox');
   await asked;
+  await button(page, 'Mark seen').waitFor();
+  asked = page.waitForRequest(isMark);
   await button(page, 'Mark seen').click();
+  await asked;
   await go('/reminders');
   await page.waitForTimeout(150);
   answer();

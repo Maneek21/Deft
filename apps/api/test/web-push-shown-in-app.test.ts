@@ -56,6 +56,7 @@ fake('attention', {
 fake('app-integration-notification-delivery', { appIntegrationNotificationDeliveryCurrent: () => true });
 fake('push-subscription', { revealPushSubscription: (device: unknown) => device });
 fake('push-endpoint', {
+  isPhoneEndpoint: () => false,
   pushAgentFor(endpoint: string) {
     if (endpoint === showDuring) shown = true;
   },
