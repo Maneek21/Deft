@@ -1,16 +1,18 @@
 'use client';
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 
-export type OwnStatus = { status_emoji: string | null; status_text: string | null };
+/** `status_expires_at` is when it ends; left out or null, it does not. */
+export type OwnStatus = { status_emoji: string | null; status_text: string | null; status_expires_at?: string | null };
 
 export const NO_STATUS: OwnStatus = { status_emoji: null, status_text: null };
 /** What turning Do Not Disturb on stores as the person's status (the API's /api/users/dnd). */
 export const DO_NOT_DISTURB: OwnStatus = { status_emoji: '🌙', status_text: 'Do Not Disturb' };
 
-const same = (a: OwnStatus, b: OwnStatus) => a.status_emoji === b.status_emoji && a.status_text === b.status_text;
+const same = (a: OwnStatus, b: OwnStatus) => a.status_emoji === b.status_emoji && a.status_text === b.status_text
+  && (a.status_expires_at ?? null) === (b.status_expires_at ?? null);
 
 /**
  * Counts what has been heard about the person's own status, in the whole page: each live event and each answered save.
@@ -38,7 +40,7 @@ export function useOwnStatus() {
     heard += 1;
     const current = latest.current;
     if (!current || same(current, status)) return;
-    const next = { ...current, status_emoji: status.status_emoji, status_text: status.status_text, status_expires_at: null };
+    const next = { ...current, status_emoji: status.status_emoji, status_text: status.status_text, status_expires_at: status.status_expires_at ?? null };
     latest.current = next;
     replaceUser(next);
   }, [replaceUser]);
@@ -54,6 +56,30 @@ export function useOwnStatus() {
   }, [confirmStatus]);
 
   return { confirmStatus, saveStatus };
+}
+
+/** The end of the person's own status, for the one place that is on every page: it goes at its time, or when a sleeping computer wakes. */
+export function useOwnStatusEnd() {
+  const { user } = useAuth();
+  const { confirmStatus } = useOwnStatus();
+  const end = user?.status_expires_at ? new Date(user.status_expires_at).getTime() : null;
+  useEffect(() => {
+    if (end === null) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const look = () => {
+      clearTimeout(timer);
+      const left = end - Date.now();
+      if (left <= 0) confirmStatus(NO_STATUS);
+      // At least once a minute: a long wait does not count the time asleep.
+      else timer = setTimeout(look, Math.min(left, 60_000));
+    };
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, [end, confirmStatus]);
 }
 
 /** For `saveStatus`: `status`, once the server has accepted it. */

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } fr
 import { useRouter, usePathname } from 'next/navigation';
 import { useMailPresence } from '@/hooks/use-mail-presence';
 import { useAuth } from '@/lib/auth-context';
-import { useOwnStatus } from '@/hooks/use-own-status';
+import { useOwnStatus, useOwnStatusEnd } from '@/hooks/use-own-status';
 import { useLiveUnread, type ArrivedMessage } from '@/hooks/use-live-unread';
 
 import { NotificationLevels } from '@/lib/notification-levels';
@@ -98,6 +98,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { user, org, loading, paused, mail, sessionCacheScope, updateOrg } = useAuth();
   useMailPresence(Boolean(mail) && !paused);
   const { confirmStatus } = useOwnStatus();
+  useOwnStatusEnd();
   const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
@@ -416,12 +417,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const stopSignals = liveUnread.listen(socket, handleNewMessage);
 
     // Update org members when someone changes their status
-    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null }) => {
+    const handleStatusChanged = (data: { user_id: string; status_emoji: string | null; status_text: string | null; status_expires_at?: string | null }) => {
       // Do Not Disturb set in another tab, or with /dnd, holds pop-ups here at once.
       // The side menu and the phone's bar follow too.
       if (data.user_id === user?.id) {
         doNotDisturbRef.current = isDoNotDisturbStatus(data.status_text);
-        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text });
+        confirmStatus({ status_emoji: data.status_emoji, status_text: data.status_text, status_expires_at: data.status_expires_at });
       }
       void refreshOrgMembers(prev => prev?.map(m =>
         m.id === data.user_id ? { ...m, status_emoji: data.status_emoji, status_text: data.status_text } : m

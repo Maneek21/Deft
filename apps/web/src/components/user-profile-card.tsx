@@ -147,11 +147,11 @@ export function UserProfileCard({
           </div>
 
           {/* Status */}
-          {profile.status_emoji && (
+          {(profile.status_emoji || profile.status_text) && (
             <div className="px-4 pb-2">
               <div className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                <span>{profile.status_emoji}</span>
-                <span>{profile.status_text || ''}</span>
+                {profile.status_emoji && <span>{profile.status_emoji}</span>}
+                <span className="min-w-0 [overflow-wrap:anywhere]">{profile.status_text || ''}</span>
               </div>
             </div>
           )}

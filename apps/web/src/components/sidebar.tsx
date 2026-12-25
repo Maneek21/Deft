@@ -27,7 +27,7 @@ import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
-import { formatRelative } from '@/lib/time';
+import { formatDateTime, formatRelative } from '@/lib/time';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -80,6 +80,7 @@ import { DriveSidebarContent } from './drive/drive-sidebar';
 import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
+import { firstWholeCharacters } from '@/lib/whole-characters';
 import { accepted, DO_NOT_DISTURB, NO_STATUS, useOwnStatus, type OwnStatus } from '@/hooks/use-own-status';
 import { isDoNotDisturbStatus } from '@/lib/notification-toast';
 import { AppDialog, AppMenu, type AppMenuItem } from './overlay-primitives';
@@ -1048,12 +1049,13 @@ export function Sidebar({
         </div>
         <button onClick={() => setStatusModalOpen(true)} className="deft-control flex-1 min-w-0 rounded-[var(--radius-md)] px-1.5 text-left hover:bg-[var(--surface-container-high)]">
           <span
-            className="block truncate text-[13px] font-medium leading-[17px]"
+            className="flex items-center gap-1 text-[13px] font-medium leading-[17px]"
             style={{ color: 'var(--on-surface)' }}
           >
-            {user?.name}
+            <span className="min-w-0 truncate">{user?.name}</span>
+            {/* A place of its own, so a long name never hides it. */}
             {statusEmoji && (
-              <span className="text-[14px] ml-1">{statusEmoji}</span>
+              <span className="max-w-[40%] flex-shrink-0 truncate text-[14px]">{statusEmoji}</span>
             )}
           </span>
           <span className="block truncate text-[12px] leading-[17px]" style={{ color: 'var(--outline)' }}>
@@ -1087,9 +1089,9 @@ export function Sidebar({
             items={userMenuItems}
             ariaLabel="User menu"
             width={230}
-            header={user?.status_emoji ? (
+            header={user?.status_emoji || user?.status_text ? (
               <div className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                <span>{user.status_emoji}</span>
+                {user.status_emoji && <span>{user.status_emoji}</span>}
                 <span className="min-w-0 flex-1 truncate">{user.status_text || ''}</span>
                 <button
                   onClick={async () => {
@@ -1198,11 +1200,18 @@ export function Sidebar({
   );
 }
 
+/** How long "On lunch" lasts. */
+const LUNCH_MINUTES = 30;
+
 function StatusModal({ onClose }: { onClose: () => void }) {
+  const { user } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const [emoji, setEmoji] = useState('');
-  const [text, setText] = useState('');
-  const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  // It opens with the status as it is now, and does not change under what is typed.
+  const [present] = useState(() => ({ emoji: user?.status_emoji ?? '', text: user?.status_text ?? '', end: user?.status_expires_at ?? null }));
+  const [emoji, setEmoji] = useState(present.emoji);
+  const [text, setText] = useState(present.text);
+  /** When it ends: never, at the present end, or that many minutes after it is saved. */
+  const [ends, setEnds] = useState<'never' | 'present' | number>(present.end ? 'present' : 'never');
   const [working, setWorking] = useState<'save' | 'clear' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const textRef = useRef<HTMLInputElement>(null);
@@ -1215,7 +1224,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
 
   const presets = [
     { emoji: '\u{1F3E0}', text: 'Working remotely', expires: null },
-    { emoji: '\u{1F37D}\u{FE0F}', text: 'On lunch \u2014 back soon', expires: 30 },
+    { emoji: '\u{1F37D}\u{FE0F}', text: 'On lunch \u2014 back soon', expires: LUNCH_MINUTES },
     { emoji: '\u{1F3D6}\u{FE0F}', text: 'On vacation', expires: null },
     { emoji: '\u{1F3AF}', text: 'Heads down \u2014 do not disturb', expires: null },
     { emoji: '\u{1F912}', text: 'Out sick', expires: null },
@@ -1236,8 +1245,10 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     }
   };
   const save = () => {
-    const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 60000).toISOString() : null;
-    return change('save', { status_emoji: emoji || null, status_text: text || null },
+    // An end that passed while the window was open is no end for what is saved now.
+    const kept = ends === 'present' && present.end && new Date(present.end).getTime() > Date.now() ? present.end : null;
+    const expiresAt = typeof ends === 'number' ? new Date(Date.now() + ends * 60000).toISOString() : kept;
+    return change('save', { status_emoji: emoji || null, status_text: text || null, status_expires_at: emoji || text ? expiresAt : null },
       () => api.patch('/api/users/status', { emoji: emoji || null, text: text || null, expires_at: expiresAt }));
   };
   const clear = () => change('clear', NO_STATUS, () => api.delete('/api/users/status'));
@@ -1258,17 +1269,26 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     >
       <div className="mb-3 flex gap-2">
         <div className="w-14 flex-shrink-0">
-          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder={'\u{1F600}'} maxLength={2}
+          <input value={emoji} onChange={e => setEmoji(firstWholeCharacters(e.target.value, 2))} placeholder={'\u{1F600}'}
             aria-label="Status emoji" className="deft-input px-1 text-center text-[18px]" />
         </div>
         <input ref={textRef} value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"
           aria-label="Status" className="deft-input flex-1" />
       </div>
+      <label className="mb-3 flex items-center gap-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+        <span className="w-14 flex-shrink-0">Ends</span>
+        <select value={ends} onChange={e => setEnds(e.target.value === 'never' || e.target.value === 'present' ? e.target.value : Number(e.target.value))}
+          className="deft-input min-w-0 flex-1">
+          <option value="never">Does not end</option>
+          {present.end && <option value="present">{formatDateTime(present.end)}</option>}
+          <option value={LUNCH_MINUTES}>{LUNCH_MINUTES} minutes after you save</option>
+        </select>
+      </label>
       <div className="-mx-1 flex flex-col">
         {presets.map(p => (
-          <button key={p.text} type="button" onClick={() => { setEmoji(p.emoji); setText(p.text); setExpiresIn(p.expires); }}
+          <button key={p.text} type="button" onClick={() => { setEmoji(p.emoji); setText(p.text); setEnds(p.expires ?? 'never'); }}
             className="deft-menu-item w-full px-2 py-1.5 text-left text-[13px]">
-            {p.emoji} {p.text}
+            {p.emoji} {p.text}{p.expires && <span style={{ color: 'var(--on-surface-variant)' }}> · {p.expires} minutes</span>}
           </button>
         ))}
       </div>

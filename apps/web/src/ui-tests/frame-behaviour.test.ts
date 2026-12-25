@@ -294,6 +294,84 @@ test('Set your status is a window with named fields; it stays with what was type
   assert.deepEqual({ ...app.window.__deftLastPatch }, { emoji: '🤒', text: 'Out sick', expires_at: null });
 });
 
+const statusWindow = async (app: Awaited<ReturnType<typeof open>>) => {
+  await app.userMenu();
+  app.click(app.menuItem('Set status'));
+  const dialog = () => app.document.querySelector('[role="dialog"][aria-modal="true"]') as any;
+  await app.until('the window', dialog);
+  const field = (name: string) => dialog().querySelector(`input[aria-label="${name}"]`) as any;
+  const type = (name: string, value: string) => {
+    Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field(name), value);
+    field(name).dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  };
+  const ends = () => dialog().querySelector('select') as any;
+  const saved = async () => { app.click(app.named('Save', dialog())); await app.until('it closes', () => !dialog()); return { ...app.window.__deftLastPatch }; };
+  return { dialog, field, type, ends, saved, said: () => ends().options[ends().selectedIndex].textContent };
+};
+
+test('Set your status opens with the present status and its end, and keeps what is not changed', async (t) => {
+  const end = new Date(Date.now() + 20 * 60_000).toISOString();
+  const app = await open(t, { user: { status_emoji: '🏠', status_text: 'Working remotely', status_expires_at: end } });
+  const box = await statusWindow(app);
+  assert.deepEqual([box.field('Status emoji').value, box.field('Status').value, box.ends().value], ['🏠', 'Working remotely', 'present']);
+  box.type('Status', 'Working from the train');
+  assert.deepEqual(await box.saved(), { emoji: '🏠', text: 'Working from the train', expires_at: end });
+  await settle();
+  const again = await statusWindow(app);
+  assert.deepEqual([again.field('Status').value, again.ends().value], ['Working from the train', 'present'], 'the end is known without a reload');
+});
+
+test('lunch says that it ends after 30 minutes, and no other status does', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  assert.equal(box.said(), 'Does not end');
+  const preset = (words: string) => [...box.dialog().querySelectorAll('button')].find((el: any) => el.textContent.includes(words)) as any;
+  assert.match(preset('On lunch').textContent, /30 minutes$/);
+  app.click(preset('On lunch'));
+  await app.until('it says when', () => box.said() === '30 minutes after you save');
+  app.click(preset('On vacation'));
+  await app.until('and that others do not', () => box.said() === 'Does not end');
+  app.click(preset('On lunch'));
+  await app.until('lunch', () => box.said() === '30 minutes after you save');
+  const minutes = (new Date((await box.saved()).expires_at).getTime() - Date.now()) / 60_000;
+  assert.ok(minutes > 29 && minutes <= 30, `${minutes} minutes`);
+});
+
+test('a status goes from the side menu when it ends, without a reload', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 1500).toISOString() } });
+  assert.ok(app.aside().textContent.includes('🍜'));
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  // One set in another tab brings its end with it.
+  app.window.__deftDeliver('user:status_changed', { user_id: 'u-priya', status_emoji: '🍕', status_text: 'Pizza', status_expires_at: new Date(Date.now() + 600).toISOString() });
+  await app.until('it shows', () => app.aside().textContent.includes('🍕'));
+  await app.until('it ends too', () => !app.aside().textContent.includes('🍕'));
+});
+
+test('a status without a picture is in the menu, with Clear', async (t) => {
+  const app = await open(t, { user: { status_emoji: null, status_text: 'Back at three' } });
+  await app.userMenu();
+  const words = () => [...app.document.querySelectorAll('span')].some((el: any) => el.textContent === 'Back at three');
+  assert.ok(words());
+  app.click(app.named('Clear'));
+  await app.until('it is cleared', () => !words());
+  await app.userMenu();
+  assert.ok(!words() && !app.named('Clear'));
+});
+
+test('a picture made of several parts stays whole, and no more than two are taken', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  for (const [typed, kept] of [['👩‍💻', '👩‍💻'], ['🇳🇴', '🇳🇴'], ['👩‍👩‍👧‍👦🇳🇴🍕', '👩‍👩‍👧‍👦🇳🇴']] as const) {
+    box.type('Status emoji', typed);
+    await settle();
+    assert.equal(box.field('Status emoji').value, kept);
+    assert.ok(!box.field('Status emoji').hasAttribute('maxlength'));
+  }
+  box.type('Status emoji', '👩‍💻');
+  await settle();
+  assert.equal((await box.saved()).emoji, '👩‍💻');
+});
+
 test('in the bell, the keyboard moves on when its control is switched off or goes away, and Tab and Escape keep working', async (t) => {
   const app = await open(t, { items: bellItems(6), unseen: 6 });
   await app.openBell();

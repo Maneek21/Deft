@@ -38,12 +38,9 @@ userStatusRoutes.patch('/status', async (c) => {
     const status_emoji = emoji === undefined ? live?.emoji ?? null : emoji || null;
     const status_text = text === undefined ? live?.text ?? null : text || null;
     const end = expires_at === undefined ? live?.expiresAt ?? null : expires_at ? new Date(expires_at) : null;
-    await tx.update(users).set({
-      status_emoji,
-      status_text,
-      status_expires_at: status_emoji || status_text ? end : null,
-    }).where(eq(users.id, user.id));
-    return { status_emoji, status_text };
+    const next = { status_emoji, status_text, status_expires_at: status_emoji || status_text ? end : null };
+    await tx.update(users).set(next).where(eq(users.id, user.id));
+    return next;
   });
 
   // Broadcast status change only to people who may see this user, plus actor's own sockets
