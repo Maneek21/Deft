@@ -536,6 +536,7 @@ function forgetIfRefused(spaceId: string, status: number) {
 const PINNED_MAX_PAGES = 20;
 const NO_NOTE_IDS: readonly string[] = [];
 const NO_MEMBERS: RowMembers = [];
+const NO_MESSAGES: readonly Message[] = [];
 
 export function SpaceChat({
   spaceId,
@@ -575,6 +576,10 @@ export function SpaceChat({
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, notificationLevels, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  // The room `messages` belong to: right after a switch they are still those of the room before.
+  const [messagesSpaceId, setMessagesSpaceId] = useState<string | null>(null);
+  const [catchUps, setCatchUps] = useState(0);
   // The person's messages on their way to this room, and what is in its message box beside the text (lib/room-outbox.ts).
   const outbox = useRoomOutbox<Message>(sessionCacheScope, spaceId);
   const { sends: sendsHere, files: pendingFiles, documents: pendingDocuments } = outbox.read();
@@ -701,7 +706,8 @@ export function SpaceChat({
   // Q06: one read per room for a while, never inside a Retry-After, and a 429 read again once it may be (hooks/use-room-receipts.ts).
   const { key: pendingBySpaceKey, data: pendingByMessage, error: pendingActionsError, isLoading: pendingActionsLoading } = useRoomPendingApprovals(spaceId);
   // What waits under a message, then the receipts of what is finished.
-  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId);
+  const ofThisRoom = messagesSpaceId === spaceId;
+  const { receiptsKey, receiptsFor } = useRoomReceipts(spaceId, ofThisRoom ? messages : NO_MESSAGES, ofThisRoom && historyStatus !== 'loading' ? 1 + catchUps : 0);
   const actionsUnder = (msgId: string) => roomActions(pendingByMessage?.[msgId], receiptsFor(msgId), retainedFailures(msgId));
   // Which user each agent is, from the same read, so its approval card can sit under its own message (170, piece 32).
   // Read as soon as the room has an agent's action, so the first live answer does not show the card above it first.
@@ -776,7 +782,7 @@ export function SpaceChat({
 
   // The green dot (170): which of the messages shown were captured as Knowledge, read as the thread panel reads them.
   const knowledgeMessageIds = React.useMemo(() => messages.filter((m) => !m.is_deleted).map((m) => m.id), [messages]);
-  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots } = useMessageKnowledge(spaceId, knowledgeMessageIds);
+  const { marks: knowledgeMarks, refresh: refreshKnowledgeDots, sent: noteOwnMessage } = useMessageKnowledge(spaceId, knowledgeMessageIds);
 
   const openTaskFromMessage = async (msg: Message) => {
     const request = ++taskRequest.current;
@@ -999,7 +1005,6 @@ export function SpaceChat({
 
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
-  const [historyStatus, setHistoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [historyRetrying, setHistoryRetrying] = useState(false);
   const historyStatusRef = useRef(historyStatus);
   useEffect(() => { historyStatusRef.current = historyStatus; }, [historyStatus]);
@@ -1150,6 +1155,7 @@ export function SpaceChat({
     if (kept.length > 0) listEnd.open(true);
     let answered = false;
     setMessages(kept);
+    setMessagesSpaceId(spaceId);
     setHistoryStatus('loading');
     setHasEarlierHistory(false);
     earlierCursorRef.current = null;
@@ -1261,6 +1267,7 @@ export function SpaceChat({
       const loaded: Message[] = data.messages || data || [];
       const withoutKept = takeKept();
       setMessages((prev) => replayMessageEvents(mergeMessagesById(withoutKept(prev), loaded), events));
+      setCatchUps((count) => count + 1);
       setEarlierCursor(serverNextCursor(data));
       setHistoryStatus('ready');
       reads.finishInitialLoad(ticket);
@@ -1392,6 +1399,7 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(withoutKept(prev), read), events)
           : prev);
+        setCatchUps((count) => count + 1);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
         if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest.id, createdAt: newest.createdAt });
@@ -1500,8 +1508,9 @@ export function SpaceChat({
   // The server accepted a message of this room, wherever the person was meanwhile.
   useEffect(() => outbox.listen(() => {}, (created, documentIds) => {
     if (documentIds.length > 0) setPostingPrompts((current) => ({ ...current, [created.id]: documentIds }));
+    noteOwnMessage(created.id);
     setMessages((prev) => (prev.some((message) => message.id === created.id) ? prev : [...prev, normalizeLiveMessage(created)]));
-  }), [outbox]);
+  }), [outbox, noteOwnMessage]);
 
   // From the box of the room as it was drawn last, when Send is pressed. It can be posted after another room took the
   // screen: then what is on screen, its rows and its scrolling are not this message's.

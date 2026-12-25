@@ -123,7 +123,7 @@ const ownEntries = (viewer: TimeViewer) => and(
 
 /** A task as hours are written on it: open to the person, and theirs to add to while its project is there. */
 async function openTask(reader: Reader, viewer: TimeViewer, taskId: string, hold = false) {
-  const read = reader.select({ id: tasks.id, projectDeleted: projects.is_deleted, seesAll: seesProjectSql(viewer) }).from(tasks)
+  const read = reader.select({ id: tasks.id, projectDeleted: projects.is_deleted, seesAll: seesProjectSql(viewer), role: sql<string | null>`${timeRoleSql(viewer)}` }).from(tasks)
     .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
     .where(and(eq(tasks.id, taskId), eq(tasks.org_id, viewer.org_id), eq(tasks.is_deleted, false), eq(tasks.is_template, false), visibleTaskSql(viewer.id)))
     .limit(1);
@@ -205,16 +205,16 @@ export async function deleteTime(viewer: TimeViewer, entryId: string): Promise<v
 }
 
 /** What the task window shows: one's own hours, and for those who see all of the project what each person has. */
-export async function taskTime(viewer: TimeViewer, taskId: string) {
-  await requireTimeRole(db, viewer);
-  const task = await openTask(db, viewer, taskId);
+export async function taskTime(viewer: TimeViewer, taskId: string, reader: Reader = db) {
+  const task = await openTask(reader, viewer, taskId).catch(async (error: unknown) => { await requireTimeRole(reader, viewer); throw error; });
+  if (!task.role) throw notFound();
   const own = and(ownEntries(viewer), eq(taskTimeEntries.task_id, taskId));
-  const [sum] = await db.select({ minutes: sql<number>`COALESCE(sum(${taskTimeEntries.minutes}), 0)::int`, entries: sql<number>`count(*)::int` }).from(taskTimeEntries).where(own);
-  const entries = await db.select(ENTRY).from(taskTimeEntries).where(own)
+  // The sum and the number are of all of them, worked out before the limit.
+  const rows = await reader.select({ ...ENTRY, all_minutes: sql<number>`(sum(${taskTimeEntries.minutes}) OVER ())::int`, all_entries: sql<number>`(count(*) OVER ())::int` }).from(taskTimeEntries).where(own)
     .orderBy(desc(taskTimeEntries.day), desc(taskTimeEntries.created_at), desc(taskTimeEntries.id)).limit(TASK_ENTRIES);
-  const answer = { can_log: !task.projectDeleted, my_minutes: sum!.minutes, entries, older: Math.max(sum!.entries - entries.length, 0) };
+  const answer = { can_log: !task.projectDeleted, my_minutes: rows[0]?.all_minutes ?? 0, entries: rows.map(ownEntry), older: (rows[0]?.all_entries ?? 0) - rows.length };
   if (!task.seesAll) return answer;
-  const people = await db.select({ id: users.id, name: users.name, minutes: sql<number>`sum(${taskTimeEntries.minutes})::int` }).from(taskTimeEntries)
+  const people = await reader.select({ id: users.id, name: users.name, minutes: sql<number>`sum(${taskTimeEntries.minutes})::int` }).from(taskTimeEntries)
     .innerJoin(tasks, eq(tasks.id, taskTimeEntries.task_id))
     .innerJoin(projects, eq(projects.id, tasks.project_id))
     .innerJoin(users, eq(users.id, taskTimeEntries.user_id))
@@ -222,6 +222,14 @@ export async function taskTime(viewer: TimeViewer, taskId: string) {
     .groupBy(users.id, users.name)
     .orderBy(sql`sum(${taskTimeEntries.minutes}) DESC`, users.name, users.id);
   return { ...answer, people, total_minutes: people.reduce((all, person) => all + person.minutes, 0) };
+}
+
+/** The same for the task's own answer: null for whoever hours are not for, and on a task that has none. */
+export async function taskTimeIfOpen(viewer: TimeViewer, taskId: string, reader: Reader) {
+  return taskTime(viewer, taskId, reader).catch((error: unknown) => {
+    if (error instanceof TimeError && error.status === 404) return null;
+    throw error;
+  });
 }
 
 /** Refuses a list the person may not ask for, in the same words whether or not there are hours. */

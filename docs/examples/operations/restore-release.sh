@@ -9,6 +9,12 @@ done
 [[ "$RECOVERY" = /* ]] || { echo 'RECOVERY must be an absolute path.'; exit 1; }
 [[ "$DEFT_RESTORE_IMAGE" =~ ^ghcr\.io/maneek21/deft@sha256:[a-f0-9]{64}$ ]] || { echo 'Use the saved Deft image digest.'; exit 1; }
 (cd "$RECOVERY" && sha256sum -c SHA256SUMS)
+# Backups made before uploads were stored uncompressed hold uploads.tar.gz.
+if [ -f "$RECOVERY/uploads.tar" ] && [ -f "$RECOVERY/uploads.tar.gz" ]; then
+  echo 'RECOVERY holds both uploads.tar and uploads.tar.gz. Keep only the one of this backup.'; exit 1
+elif [ -f "$RECOVERY/uploads.tar" ]; then uploads_archive=(-xf /backup/uploads.tar)
+elif [ -f "$RECOVERY/uploads.tar.gz" ]; then uploads_archive=(-xzf /backup/uploads.tar.gz)
+else echo 'RECOVERY holds neither uploads.tar nor uploads.tar.gz.'; exit 1; fi
 RESTORE_PROJECT="${RESTORE_PROJECT:-deft-docs-restore}"
 RESTORE_DIR="${RESTORE_DIR:-deft-restore}"
 [[ "$RESTORE_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo 'RESTORE_PROJECT must use lowercase letters, digits, hyphens, or underscores.'; exit 1; }
@@ -56,7 +62,7 @@ done
 dc exec -T postgres pg_isready -U postgres -d deft
 gunzip -c "$RECOVERY/database.sql.gz" | dc exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres deft
 docker run --rm -v "${COMPOSE_PROJECT_NAME}_uploads:/target" -v "$RECOVERY:/backup:ro" alpine:3.22 \
-  tar -C /target -xzf /backup/uploads.tar.gz
+  tar -C /target "${uploads_archive[@]}"
 if [ -d "$RECOVERY/legacy-container-uploads" ]; then
   docker run --rm -v "${COMPOSE_PROJECT_NAME}_uploads:/target" \
     -v "$RECOVERY/legacy-container-uploads:/legacy:ro" alpine:3.22 cp -a /legacy/. /target/

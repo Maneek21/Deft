@@ -52,7 +52,7 @@ async function createFixture({ api, web }) {
   await writeFile(path.join(root, 'web-fixture.sh'), web, { mode: 0o755 });
   await writeFile(
     path.join(bin, 'node'),
-    `#!/bin/sh\ncase "$*" in\n  *inject-public-env.mjs*) exit 0 ;;\n  *src/server.ts*) exec "$FAKE_API" ;;\n  *'next start -p 3000'*) exec "$FAKE_WEB" ;;\n  *) echo "unexpected node invocation: $*" >&2; exit 99 ;;\nesac\n`,
+    `#!/bin/sh\ncase "$*" in\n  *inject-public-env.mjs*) exit 0 ;;\n  *src/server.ts* | dist/server/server.mjs) printf '%s' "$*" > "$TERMINATION_MARKER.api"; exec "$FAKE_API" ;;\n  *'next start -p 3000'*) exec "$FAKE_WEB" ;;\n  *) echo "unexpected node invocation: $*" >&2; exit 99 ;;\nesac\n`,
     { mode: 0o755 },
   );
 
@@ -103,6 +103,24 @@ test('exits with the web failure when the API remains alive', async (t) => {
   assert.deepEqual(await waitForExit(entrypoint, 5_000), { code: 9, signal: null });
   assert.equal(await readFile(path.join(fixture.root, 'terminated'), 'utf8'), 'terminated\n');
 });
+
+for (const [name, built, command] of [
+  ['starts the API from the built file when the image holds it', true, /^dist\/server\/server\.mjs$/],
+  ['starts the API from its sources when there is no built file', false, /^--import \S+use-api-compile-cache\.mjs --import tsx src\/server\.ts$/],
+]) {
+  test(name, async (t) => {
+    const fixture = await createFixture({ api: '#!/bin/sh\nexit 7\n', web: '#!/bin/sh\ntrap \'exit 0\' TERM\nwhile :; do sleep 0.1; done\n' });
+    t.after(async () => rm(fixture.root, { recursive: true, force: true }));
+    if (built) {
+      await mkdir(path.join(fixture.root, 'apps', 'api', 'dist', 'server'), { recursive: true });
+      await writeFile(path.join(fixture.root, 'apps', 'api', 'dist', 'server', 'server.mjs'), '');
+    }
+    const entrypoint = fixture.start();
+    t.after(() => entrypoint.kill());
+    assert.deepEqual(await waitForExit(entrypoint, 5_000), { code: 7, signal: null });
+    assert.match(await readFile(path.join(fixture.root, 'terminated.api'), 'utf8'), command);
+  });
+}
 
 const idleServer = (name) => `#!/bin/sh\ntrap 'echo ${name} >> "$TERMINATION_MARKER"; exit 0' TERM\necho ready >> "$TERMINATION_MARKER"\nwhile :; do sleep 0.1; done\n`;
 

@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -81,6 +81,19 @@ test('when the marker directory cannot be made, marking and checking fail as sto
     // And the check cannot answer either (ENOTDIR on Linux, where cells run),
     // so it fails closed too. Windows reports ENOENT here instead.
     if (process.platform !== 'win32') await rejectsWith(isSetupTokenUsed(HASH), 'storage');
+  });
+});
+
+test('a folder that cannot be synced refuses the mark', { skip: process.platform === 'win32' }, async (t) => {
+  await withDir(async (root) => {
+    const folder = await open(root, 'r');
+    const handles = Object.getPrototypeOf(folder);
+    await folder.close();
+    t.mock.method(handles, 'sync', async function (this: typeof folder) {
+      if ((await this.stat()).isDirectory()) throw Object.assign(new Error('refused'), { code: 'EINVAL' });
+    });
+    await rejectsWith(markSetupTokenUsed(HASH), 'storage');
+    assert.equal(await isSetupTokenUsed(HASH), false);
   });
 });
 

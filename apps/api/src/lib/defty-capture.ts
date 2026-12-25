@@ -16,6 +16,7 @@ import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
 import { raiseApprovalAttention } from './speed-inbox-refresh.js';
+import { actionNamesWorkIntentSql } from './work-intents.js';
 
 type ResolvedProject = { id: string; name: string };
 type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'cancelled';
@@ -1058,7 +1059,7 @@ export async function queueDeftyKnowledgeCapture(params: {
       .where(and(
         eq(agentActions.org_id, orgId),
         eq(agentActions.source, 'defty_capture'),
-        sql`${agentActions.params}->>'work_intent_id' = ${existingIntent.id}`,
+        actionNamesWorkIntentSql(existingIntent.id),
       ))
       .limit(1);
     if (existingAction) {
@@ -1453,7 +1454,7 @@ export async function queueDeftyCreateTaskCapture(params: {
       .where(and(
         eq(agentActions.org_id, orgId),
         eq(agentActions.source, 'defty_capture'),
-        sql`${agentActions.params}->>'work_intent_id' = ${existingIntent.id}`,
+        actionNamesWorkIntentSql(existingIntent.id),
       ))
       .limit(1);
     if (existingAction) {

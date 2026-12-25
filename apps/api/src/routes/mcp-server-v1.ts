@@ -40,6 +40,8 @@ import {
   type McpHumanPrincipal,
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
+import { APP_TOOL_NAMES } from '../lib/agent-tools.js';
+import { workspaceHasApps } from '../lib/workspace-apps.js';
 import { OWNER_LEFT_MESSAGE } from '../lib/agent-access-policy.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
 import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
@@ -225,7 +227,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * A "Post messages only" employee lists send_message and ping_alive; its
  * deprecated message_post stays callable but is not listed.
  */
-function agentEmployeeCatalog(
+async function agentEmployeeCatalog(
   resolved: ResolvedGateway,
   principal: Parameters<typeof privateMcpCatalog>[0],
 ) {
@@ -234,8 +236,10 @@ function agentEmployeeCatalog(
     && (!isPostMessagesOnly(employee.disabled_tools) || postingOnlyListedTool(name))
     && (!employee.personal_agent || personalToolAllowed(name))
   ));
+  // Without an App an employee can use, its tools have nothing to work on. A call to one still runs.
+  const hasApps = await workspaceHasApps(resolved.org_id, { forEmployees: true });
   const catalog = sortedCatalog([
-    ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
+    ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native') && (hasApps || !APP_TOOL_NAMES.has(tool.name))),
     ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
   ]);
   if (!resolved.gateway_employees.some((employee) => employee.personal_agent)) return catalog;
@@ -1019,7 +1023,7 @@ mcpServerV1Routes.post('/', async (c) => {
         };
       }
       const resolved = principal as ResolvedGateway;
-      const catalog = agentEmployeeCatalog(resolved, principal);
+      const catalog = await agentEmployeeCatalog(resolved, principal);
       await auditMcpDiscovery({
         resolved,
         metadata: {
@@ -1280,7 +1284,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   // Discovery describes capabilities; trust and approval policy is enforced
   // for the resolved caller at tools/call time. Conservative employees must
   // still be able to propose governed writes for human review.
-  const catalog = agentEmployeeCatalog(resolved, principal);
+  const catalog = await agentEmployeeCatalog(resolved, principal);
 
   await auditMcpDiscovery({
     resolved,

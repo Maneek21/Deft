@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createSecretKey, randomUUID, type KeyObject } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type Placeholder } from 'drizzle-orm';
 import { webSessions, users, revokedTokens, orgMembers } from '@deft/db/schema';
 import { userTwoStep } from '@deft/db/two-step';
 import { db } from './db.js';
@@ -30,8 +30,22 @@ export function emitWebSessionRevocations(sessionIds: readonly string[]) {
   for (const sessionId of sessionIds) webSessionEvents.emit('revoked', sessionId);
 }
 
+/** One key object for each secret: making it costs more than checking a signature. */
+const secretKeys = new Map<string, KeyObject>();
+function keyOf(secret: string): KeyObject | string {
+  // An empty secret stays what it is: jsonwebtoken refuses it.
+  if (!secret) return secret;
+  let key = secretKeys.get(secret);
+  if (!key) {
+    if (secretKeys.size >= 4) secretKeys.clear();
+    key = createSecretKey(Buffer.from(secret));
+    secretKeys.set(secret, key);
+  }
+  return key;
+}
+
 function claims(token: string, purpose: 'web-access' | 'web-refresh') {
-  const value = claimsSchema.parse(jwt.verify(token, purpose === 'web-access' ? env.JWT_SECRET : env.JWT_REFRESH_SECRET, { algorithms: ['HS256'] }));
+  const value = claimsSchema.parse(jwt.verify(token, keyOf(purpose === 'web-access' ? env.JWT_SECRET : env.JWT_REFRESH_SECRET), { algorithms: ['HS256'] }));
   if (value.purpose !== purpose) throw new Error('Invalid token purpose');
   return value;
 }
@@ -85,10 +99,9 @@ export async function createWebSession(identity: Identity, expectedPasswordHash?
   return pair;
 }
 
-/** `reader`: the caller's transaction, to ask on its own connection. */
-export async function verifyWebAccess(token: string, reader: Pick<typeof db, 'select'> = db) {
-  const payload = claims(token, 'web-access');
-  const hosted = isHostedMode();
+type SessionReader = Pick<typeof db, 'select'>;
+/** The session check's statement, for one session's values or for placeholders of the same names. */
+function sessionCheck(reader: SessionReader, hosted: boolean, claim: Record<'sid' | 'id' | 'org_id', string | Placeholder>) {
   // Keep the session even when membership has ended, so we can distinguish
   // an unavailable session from an inactive member before checking two-step.
   const query = reader.select({
@@ -99,11 +112,32 @@ export async function verifyWebAccess(token: string, reader: Pick<typeof db, 'se
     confirmed_at: hosted ? userTwoStep.confirmed_at : sql<null>`null`,
   }).from(webSessions)
     .leftJoin(orgMembers, activeOrgMembershipWhere(webSessions.org_id, webSessions.user_id))
-    .where(and(eq(webSessions.id, payload.sid), eq(webSessions.user_id, payload.id), eq(webSessions.org_id, payload.org_id)))
+    .where(and(eq(webSessions.id, claim.sid), eq(webSessions.user_id, claim.id), eq(webSessions.org_id, claim.org_id)))
     .limit(1);
-  const [session] = await (hosted ? query.leftJoin(userTwoStep, and(
+  return hosted ? query.leftJoin(userTwoStep, and(
     eq(userTwoStep.user_id, webSessions.user_id), inArray(orgMembers.role, [...hostedSecondStepRoles]),
-  )) : query);
+  )) : query;
+}
+// The text of the statement, hosted or not, is built once; every check still
+// asks the database. No name: it is not a prepared statement on the server,
+// so a connection pooler may stand in between.
+const buildSessionCheck = (hosted: boolean) => sessionCheck(db, hosted, {
+  sid: sql.placeholder('sid'), id: sql.placeholder('id'), org_id: sql.placeholder('org_id'),
+}).prepare('');
+const builtSessionChecks = new Map<boolean, ReturnType<typeof buildSessionCheck>>();
+function builtSessionCheck(hosted: boolean) {
+  const built = builtSessionChecks.get(hosted) ?? buildSessionCheck(hosted);
+  builtSessionChecks.set(hosted, built);
+  return built;
+}
+
+/** `reader`: the caller's transaction, to ask on its own connection. */
+export async function verifyWebAccess(token: string, reader: SessionReader = db) {
+  const payload = claims(token, 'web-access');
+  const hosted = isHostedMode();
+  const [session] = await (reader === db
+    ? builtSessionCheck(hosted).execute({ sid: payload.sid, id: payload.id, org_id: payload.org_id })
+    : sessionCheck(reader, hosted, payload));
   if (!session || session.revoked_at || session.expires_at.getTime() <= Date.now()) throw new Error('Session unavailable');
   if (!session.role) throw new OrgMembershipError();
   if (roleMustHaveSecondStep(session.role)) {

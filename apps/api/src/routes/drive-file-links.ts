@@ -148,9 +148,9 @@ fileLinkAdminRoutes.delete('/:linkId', async (c) => {
   }
 });
 
-/** The one answer for a wrong token and a link that stopped, LINK_REFUSAL_MS after the request came. */
-async function notWorking(c: Context, startedAt: number): Promise<Response> {
-  const left = LINK_REFUSAL_MS - (performance.now() - startedAt);
+/** The one answer for a wrong token and a link that stopped, `refusalMs` after the request came. */
+async function linkNotWorking(c: Context, startedAt: number, refusalMs: number): Promise<Response> {
+  const left = refusalMs - (performance.now() - startedAt);
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
   return c.json({ error: 'This link doesn’t work any more', code: 'LINK_NOT_WORKING' }, 404);
 }
@@ -160,8 +160,12 @@ async function bytesAreThere(file: { storage_key: string; size_bytes: number }):
   return file.size_bytes >= 0 && file.size_bytes <= MAX_ATTACHMENT_BYTES && await storedDriveFileSize(file.storage_key) === file.size_bytes;
 }
 
-export function createPublicFileLinkRoutes(limits: FileLinkRateLimits = createFileLinkRateLimits(), clientAddress = createRateLimitClientKey()): Hono {
+/** Only tests that are not about the time of a refusal pass another `refusalMs`. */
+export function createPublicFileLinkRoutes(
+  limits: FileLinkRateLimits = createFileLinkRateLimits(), clientAddress = createRateLimitClientKey(), refusalMs = LINK_REFUSAL_MS,
+): Hono {
   const routes = new Hono();
+  const notWorking = (c: Context, startedAt: number) => linkNotWorking(c, startedAt, refusalMs);
   const limitBody = bodyLimit({ maxSize: 4096, onError: (c) => c.json({ error: 'The request is too large', code: 'PAYLOAD_TOO_LARGE' }, 413) });
 
   routes.post('/open', limits.address, limitBody, async (c) => {

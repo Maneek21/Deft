@@ -123,7 +123,7 @@ beforeEach(async () => {
 
 after(async () => {
   for (const table of [
-    'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens',
+    'attention_deliveries', 'attention_events', 'attention_items', 'notifications', 'agent_channel_delivery_attempts', 'agent_channel_cursors', 'agent_channel_connections', 'agent_channel_tokens',
     'action_receipts', 'agent_cooperative_log', 'agent_actions', 'agent_channel_events',
   ]) await db.execute(sql`DELETE FROM ${sql.raw(table)} WHERE org_id = ${org}`);
   await db.execute(sql`DELETE FROM job_queue WHERE data->>'orgId' = ${org}`);
@@ -162,6 +162,8 @@ test('asked when its actions for today are used up: the asker is told that, not 
   assert.deepEqual(told.map((row) => row.user_id).sort(), [owner, admin].sort(), 'the owner and the admin, not the member');
   assert.equal(told[0]!.title, "Robin has reached today's limit");
   assert.equal(told[0]!.link, `/settings/agent-employees/${employeeId}/heartbeats`);
+  const entries = await db.execute(sql`SELECT user_id FROM attention_items WHERE org_id = ${org} AND source_id IN (${told[0]!.id}, ${told[1]!.id})`);
+  assert.deepEqual(entries.rows.map((row) => row.user_id).sort(), [owner, admin].sort(), 'their Inbox has it without being read first');
 
   await mention(await say('@robin and one more'));
   assert.deepEqual(await notes(), [LIMIT, LIMIT], 'every message gets its answer');

@@ -107,7 +107,7 @@ export async function teamPeople(orgId: string, managerId: string): Promise<Arra
 /** The Team card: the people with the most overdue tasks first. Only tasks `managerId` may see count. */
 export async function teamCard(orgId: string, managerId: string) {
   const days = await workloadDays(orgId);
-  const [people, workload] = [await teamPeople(orgId, managerId), await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId)], days })];
+  const [people, workload] = [await teamPeople(orgId, managerId), await workloadByPerson(orgId, { readable: [visibleTaskCondition(managerId, orgId)], days })];
   return {
     ...days,
     people: people.map(({ userId, name }) => {

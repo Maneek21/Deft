@@ -1,7 +1,7 @@
 import { prepareAgentChannelToken } from './agent-token-material.js';
 import { parsePgTimestampUtc } from './pg-timestamp-utc.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import bcrypt from 'bcryptjs';
+import { keyHashing } from './password-hashing.js';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, type DbTransaction } from './db.js';
 import { personalAgentBlockedSql, channelKeyUseDueSql, channelWorkerId, PERSONAL_PROGRAM_CAPABILITY, programPolls, readIdlePolls, STILL_RUNNING_MS } from './agent-personal-program.js';
@@ -61,7 +61,7 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
 export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.171.3';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
-export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172.22';
+export const DEFT_SCHEMA_HEAD = '0.3.0-preview.172.23';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
@@ -353,7 +353,7 @@ async function matchesChannelKey(
   const digest = createHash('sha256').update(row.token_hash).update('\0').update(bearer).digest();
   const recent = verifiedKeys.get(row.token_id);
   if (recent && recent.until > performance.now() && timingSafeEqual(recent.digest, digest)) return 'remembered';
-  if (!await bcrypt.compare(bearer, row.token_hash)) {
+  if (!await keyHashing.compare(bearer, row.token_hash)) {
     refused?.set(row.token_id, row.token_hash);
     return false;
   }
@@ -469,7 +469,7 @@ export async function resolveAgentChannelBearer(
   for (const row of ended) {
     if (refused.get(row.token_id) === row.token_hash) continue;
     // eslint-disable-next-line no-await-in-loop
-    if (await bcrypt.compare(bearer, row.token_hash)) throw agentRemovedError();
+    if (await keyHashing.compare(bearer, row.token_hash)) throw agentRemovedError();
   }
 
   throw new McpAuthError(401, 'unauthorized', 'Invalid channel bearer token');

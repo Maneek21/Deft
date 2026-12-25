@@ -2,6 +2,7 @@
 // entry the API itself would choose. Fails unless that entry, chosen without
 // forcing it, is the prebuilt bundle, and one import through runImportWorker
 // on that entry produces the expected document.
+// The worker for heavy sheet work is checked the same way, with one CSV file.
 //
 //   cd /app/apps/api && node --import tsx src/scripts/import-worker-smoke.ts
 //
@@ -13,11 +14,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeImportWorkerEntry, resolveImportWorkerEntry, runImportWorker } from '../lib/document-import-worker-runner.js';
-import { verifyImportWorkerBundle } from '../lib/import-worker-bundle.js';
+import { SHEET_WORKER_SPEC, verifyImportWorkerBundle } from '../lib/import-worker-bundle.js';
+import { runSheetWorker } from '../lib/sheet-worker-runner.js';
 import { importWorkerSamples } from './import-worker-samples.js';
 
 const ms = (cpu: NodeJS.CpuUsage) => (cpu.user + cpu.system) / 1000;
 const BUNDLE_DIR_URL = new URL('../../dist/import-worker/', import.meta.url);
+const SHEET_BUNDLE_DIR_URL = new URL('../../dist/sheet-worker/', import.meta.url);
 const REPO_ROOT_URL = new URL('../../../../', import.meta.url);
 
 /**
@@ -71,3 +74,10 @@ try {
 } finally {
   await rm(dir, { recursive: true, force: true });
 }
+
+const sheetCheck = await verifyImportWorkerBundle(SHEET_BUNDLE_DIR_URL, REPO_ROOT_URL, SHEET_WORKER_SPEC);
+assert.equal(sheetCheck.ok, true, 'the image must hold the prebuilt sheet worker');
+const sheetT0 = performance.now();
+const sheet = await runSheetWorker<'create'>({ kind: 'create', file: { type: 'csv', csv: 'Name,Cost\r\nPear,3\r\n', hasHeader: true, importFormulas: false } });
+assert.equal(sheet.text, 'Name Cost Pear 3');
+console.log(`[import-worker-smoke] read a CSV file in the sheet worker: wall_ms=${(performance.now() - sheetT0).toFixed(0)}`);

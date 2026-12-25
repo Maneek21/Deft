@@ -287,3 +287,27 @@ test('another provider receives the whole instructions, the time included', asyn
     provider = 'anthropic';
   }
 });
+
+test('every further call of an answer starts with the whole call before it, and marks its own end', async () => {
+  await ask('Which tasks are open?', [
+    { tools: ['search_tasks', 'search_messages'], input: { query: 'open' } }, { tools: ['list_projects'] }, { tools: ['search_documents'], input: { query: 'open' } }, { text: 'Nothing is open.' },
+  ], 'dm');
+  assert.equal(sent.length, 4);
+  const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item) => key === 'cache_control' ? undefined
+    : key === 'content' && typeof item === 'string' ? [{ type: 'text', text: item }] : item)) as Sent;
+  sent.forEach((request, i) => {
+    assert.ok(request.messages.at(-1).content.at(-1).cache_control, 'the end is marked');
+    assert.equal(JSON.stringify(request).split('"cache_control"').length - 1, 3);
+    if (i === 0) return;
+    const previous = plain(sent[i - 1]), current = plain(request);
+    assert.deepEqual([current.tools, current.system, current.messages.slice(0, previous.messages.length)], [previous.tools, previous.system, previous.messages]);
+  });
+  // What the answer costs in input, as characters / 4 at the uncached price: five-minute writes 1.25, reads 0.05 (Claude Sonnet 5.5).
+  const size = (value: unknown) => JSON.stringify(value).length / 4;
+  const fixed = size(sent[0]!.tools) + size(sent[0]!.system[0]);
+  const conversation = sent.map((request) => size(request.messages) + size(request.system[1]));
+  const before = conversation.reduce((sum, tokens) => sum + tokens, 0);
+  const now = conversation.reduce((sum, tokens, i) => sum + 1.25 * (tokens - (conversation[i - 1] ?? 0)) + 0.05 * (conversation[i - 1] ?? 0), 0);
+  console.log(`fixed part ${Math.round(fixed)} tokens; conversation over ${sent.length} calls ${Math.round(before)} -> ${Math.round(now)}`);
+  assert.ok(now < before);
+});

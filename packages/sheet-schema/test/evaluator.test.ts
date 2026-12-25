@@ -154,6 +154,32 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     assert.deepEqual(denseRes.values[cellKey(dense.rows[0]!, dc)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
   });
 
+  it('says when a calculation stopped at a limit, and not when a formula itself gives #LIMIT!', () => {
+    const cut = evaluateSheet(makeSmallSheet(), { deadlineMs: Date.now() - 1 });
+    assert.equal(cut.incomplete, 'time');
+    assert.equal(evaluateSheet(makeSmallSheet(), { maxSteps: 2 }).incomplete, 'steps');
+    assert.ok(!('incomplete' in evaluateSheet(makeSmallSheet())), 'a finished calculation has no mark');
+
+    // The range is too large for one formula; everything else is calculated.
+    const own = createEmptySnapshot(5_000, 12);
+    const big = cellKey(own.rows[0]!, own.cols[0]!);
+    const next = cellKey(own.rows[1]!, own.cols[0]!);
+    own.cells[big] = `=SUM(#{${own.rows[0]!}:${own.cols[1]!}}:#{${own.rows[4999]!}:${own.cols[11]!}})`;
+    own.cells[next] = '=1+2';
+    const res = evaluateSheet(own, { maxDurationMs: 60_000 });
+    assert.deepEqual(res.values[big], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+    assert.equal(res.values[next]?.d, '3');
+    assert.equal(res.incomplete, undefined);
+
+    // A change to one cell leaves the cells that were not reached as they are; a full calculation clears the mark.
+    const snap = makeSmallSheet();
+    const ev = new SheetEvaluator(snap);
+    assert.equal(ev.evaluateAll({ deadlineMs: Date.now() - 1 }).incomplete, 'time');
+    ev.applyCellChanges({ [cellKey(snap.rows[5]!, snap.cols[3]!)]: 1 });
+    assert.equal(ev.toSheetComputed().incomplete, 'time');
+    assert.equal(ev.evaluateAll().incomplete, undefined);
+  });
+
   it('evaluates a 5,000-row formula chain without overflowing the JS call stack', () => {
     const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, 1);
     const col = snap.cols[0]!;
@@ -207,5 +233,39 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     });
     assert.ok(updated.has(cellKey(snap.rows[3]!, colId)));
     assert.equal(ev.getComputed(cellKey(snap.rows[3]!, colId)).d, '$60.00');
+  });
+
+  it('says that incremental values match a full evaluation only while the step limit cannot be reached', () => {
+    const snap = createEmptySnapshot(30, 4);
+    const at = (r: number, c: number) => cellKey(snap.rows[r % 30]!, snap.cols[c % 4]!);
+    for (let r = 0; r < 30; r += 1) snap.cells[at(r, 0)] = r;
+    const ev = new SheetEvaluator(snap);
+    assert.equal(ev.matchesFullEvaluation(), false);
+    ev.evaluateAll();
+    assert.equal(ev.matchesFullEvaluation(), true);
+    const limited = (maxSteps: number) => Object.values(evaluateSheet(snap, { maxSteps }).values).some((v) => v.d === '#LIMIT!');
+    let seed = 7;
+    const pick = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    for (let i = 0; i < 150; i += 1) {
+      const range = `#{${at(pick(30), pick(4))}}:#{${at(pick(30), pick(4))}}`;
+      const key = at(pick(30), pick(4));
+      const value = [`=SUM(${range})`, `=IF(#{${at(pick(30), 0)}}>9, MAX(${range}), COUNT(${range}))`, `=#{${at(pick(30), pick(4))}}+1`, pick(20), null][pick(5)]!;
+      if (value === null) delete snap.cells[key];
+      else snap.cells[key] = value;
+      ev.applyCellChanges({ [key]: value });
+      // The fewest steps a full evaluation gets by with.
+      let [low, high] = [0, SHEET_LIMITS.maxEvalSteps];
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (limited(middle)) low = middle + 1;
+        else high = middle;
+      }
+      assert.equal(ev.matchesFullEvaluation(low - 1), false, `step ${i}`);
+    }
+    ev.applyCellChanges({ [at(0, 0)]: 5 }, { maxSteps: 1 });
+    ev.applyCellChanges({ [at(29, 0)]: `=#{${at(0, 0)}}+1` }, { maxSteps: 1 });
+    assert.equal(ev.matchesFullEvaluation(), false);
+    ev.evaluateAll();
+    assert.equal(ev.matchesFullEvaluation(), true);
   });
 });

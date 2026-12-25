@@ -11,6 +11,7 @@ const org = { id: 'org', timezone: 'UTC' };
 type Notice = { id: string; org_id: string; user_id: string; type: string; title: string; body: string };
 const saved: Notice[] = [];
 const events: [string, string, string, Notice][] = [];
+const inbox: [string, number, unknown][] = [];
 let enabled = true;
 let wikiCounts: number[];
 
@@ -57,6 +58,10 @@ function fake(name: string, namedExports: Record<string, unknown>) {
 }
 fake('lib/db', { db });
 fake('socket', { emitToUser: (...event: typeof events[number]) => events.push(event) });
+// The Inbox entry is made before the live notice, so the badge read it sets off counts it.
+fake('lib/attention', {
+  syncNotificationToAttention: async (notice: Notice, options: unknown) => { inbox.push([notice.id, events.length, options]); },
+});
 fake('lib/llm', { llm: () => ({ text: 'Check in with Sam.' }) });
 fake('lib/org-ai-config', { getOrgAIConfig: () => ({}) });
 fake('lib/space-visibility', { readableSpaceSql() {} });
@@ -84,7 +89,7 @@ for (const [name, run] of [
   }],
 ] as const) {
   test(`${name} identifies its saved notice for the intended manager and respects opt-out`, async () => {
-    saved.length = events.length = 0;
+    saved.length = events.length = inbox.length = 0;
     enabled = false;
     await run();
     assert.equal(saved.length, 0);
@@ -94,6 +99,7 @@ for (const [name, run] of [
     await run();
     assert.equal(saved.length, 1);
     assert.equal(events.length, 1);
+    assert.deepEqual(inbox, [[saved[0]!.id, 0, { deliver: false }]]);
     const [orgId, userId, event, payload] = events[0]!;
     const { id, user_id, type, title, body } = saved[0]!;
     assert.deepEqual([orgId, userId, event], [org.id, manager.userId, 'notification:new']);

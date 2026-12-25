@@ -5,7 +5,7 @@ import { messages, orgMembers, orgs, projects, users, wikiCitations, wikiOpsLog,
 import { isKnowledgePageTooLong, KNOWLEDGE_PAGE_TOO_LONG_ERROR } from '@deft/shared';
 import { emitKnowledgeChange } from '../../../knowledge-events.js';
 import { retrieveContext, type ContextResult } from '../../../retrieve-context.js';
-import { visibleProjectSql } from '../../../project-visibility.js';
+import { visibleListedProjectSql } from '../../../project-visibility.js';
 import { visibleWikiPageCondition } from '../../../wiki-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../../../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from '../../types.js';
@@ -225,7 +225,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleListedProjectSql(ctx.user_id, ctx.org_id)))
     .orderBy(desc(projects.updated_at))
     .limit(25);
 

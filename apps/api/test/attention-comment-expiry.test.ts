@@ -81,11 +81,11 @@ test('approval expiry clears only hidden comments for newly expired comment acti
   stub('agent-document-comment-dispatch', { dispatchMentionedAgentsOnDocumentComment: mock.fn(), extractDocumentCommentAnchorMetadata: mock.fn() });
   stub('document-suggestions', { DOCUMENT_EDIT_ACTION: 'edit_document' });
   stub('document-draft-params', { isDraftTextAction: () => false, scrubDocumentDraftItems: mock.fn(), settledDocumentDraftParamsSql: mock.fn() });
-  stub('sheets', { readCurrentSheet: mock.fn() });
+  stub('sheets', { readCurrentSheetAxes: mock.fn() });
   stub('sheet-agent-tools', { resolveSheetCommentA1Target: mock.fn() });
   stub('sheets-flag', { sheetsEnabled: mock.fn() });
   stub('document-access', { documentRoleFor: mock.fn(), roleAtLeast: mock.fn() });
-  stub('agent-document-write-tools', { liveDocumentState: mock.fn() });
+  stub('agent-document-write-tools', { liveBlockIds: mock.fn() });
   stub('notification-policy', { createNotificationIfAllowed: mock.fn() });
   stub('notification-types', { asStoredNotificationType: mock.fn() });
   stub('people-visibility', { peopleViewer: mock.fn(), visiblePersonIds: mock.fn() });

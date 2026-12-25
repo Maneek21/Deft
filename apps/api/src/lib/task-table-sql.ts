@@ -70,7 +70,7 @@ export function shownTaskConditions(user: { id: string; org_id: string }): SQL[]
     eq(tasks.org_id, user.org_id),
     eq(tasks.is_deleted, false),
     eq(tasks.is_template, false),
-    visibleTaskCondition(user.id),
+    visibleTaskCondition(user.id, user.org_id),
   ];
 }
 

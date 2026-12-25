@@ -33,20 +33,12 @@ const publicApp = new Hono();
 publicApp.route('/api/agent-webhooks', publicAgentWebhookRoutes);
 
 before(async () => {
-  const existingOrg = await db.query.orgs.findFirst();
-  testOrgId = existingOrg?.id ?? crypto.randomUUID();
-  if (!existingOrg) await db.insert(orgs).values({ id: testOrgId, name: 'b33', slug: 'b33' });
-
-  const existingUser = await db.query.users.findFirst();
-  testUserId = existingUser?.id ?? crypto.randomUUID();
-  if (!existingUser) await db.insert(users).values({ id: testUserId, email: `b33-${Date.now()}@t.local`, name: 'b33' });
-
-  const mem = await db.query.orgMembers.findFirst({
-    where: (m, { and, eq }) => and(eq(m.user_id, testUserId), eq(m.org_id, testOrgId)),
-  });
-  if (!mem) {
-    await db.insert(orgMembers).values({ id: crypto.randomUUID(), org_id: testOrgId, user_id: testUserId, role: 'admin' });
-  }
+  // Its own workspace and admin: the first ones in the database may be another test's.
+  testOrgId = crypto.randomUUID();
+  await db.insert(orgs).values({ id: testOrgId, name: 'b33', slug: `b33-${testOrgId}` });
+  testUserId = crypto.randomUUID();
+  await db.insert(users).values({ id: testUserId, email: `b33-${testUserId}@t.local`, name: 'b33' });
+  await db.insert(orgMembers).values({ id: crypto.randomUUID(), org_id: testOrgId, user_id: testUserId, role: 'admin' });
 
   testEmployeeId = crypto.randomUUID();
   // The agent's own member-level account, as a real agent has (an agent
