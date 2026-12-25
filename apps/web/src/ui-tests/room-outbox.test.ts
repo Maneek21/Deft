@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { savedForSends } from '../lib/pending-sends';
 import { api } from '../lib/api';
+import { chatDraftKey, keepOnlyChatDraftsFor } from '../lib/chat-drafts';
 import { postMessage, roomOutbox, SavedThenDeletedError, watchPage } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
@@ -196,6 +197,38 @@ test('a kept message never fails because the page goes; a failure before that, a
   assert.equal(await outcome('Hello', 'told'), 'Failed to fetch', 'the page stayed after all');
   assert.deepEqual(asked, [true, false, true, false, true], 'only for a kept one, and measured in bytes');
   assert.equal(reloads, 0);
+});
+
+test('a page the browser kept is loaded anew only while a kept message is on its way', (t) => {
+  const stored = new Map<string, string>();
+  const storage = {
+    get length() { return stored.size; }, key: (at: number) => [...stored.keys()][at] ?? null, getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => { stored.set(key, value); }, removeItem: (key: string) => { stored.delete(key); },
+  };
+  Object.assign(globalThis, { window: { sessionStorage: storage, localStorage: storage } });
+  t.after(() => { delete (globalThis as { window?: unknown }).window; });
+  const me = { orgId: 'o1', userId: 'me' };
+  keepOnlyChatDraftsFor(me);
+  let reloads = 0;
+  const page = Object.assign(new EventTarget(), { location: { reload: () => { reloads += 1; } } });
+  watchPage(page as unknown as Window);
+  const back = (persisted: boolean) => {
+    page.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+    return reloads;
+  };
+  const a = room('a');
+  const keep = { draftKey: chatDraftKey(me, 'a'), path: '/api/messages/a', post: {}, doc: { type: 'doc' }, kept: () => {} };
+  a.begin(message('p1'), 'not kept', nothing, [], 1);
+  assert.equal(back(true), 0);
+  a.begin(message('p2'), 'saved', nothing, [], 2, keep);
+  assert.equal(back(false), 0);
+  assert.equal(back(true), 1);
+  a.accept('p2', message('saved'));
+  assert.equal(back(true), 1);
+  a.begin(message('p3'), 'refused', nothing, [], 3, keep);
+  assert.equal(back(true), 2);
+  a.fail('p3', 'key-3');
+  assert.equal(back(true), 2, 'it is in the box');
 });
 
 test('a message that was saved and then deleted is told apart from any other refusal', async (t) => {
