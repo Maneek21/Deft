@@ -5,7 +5,7 @@ import { eq, and, isNotNull, isNull, gte, lte, inArray, sql } from 'drizzle-orm'
 import { db } from '../lib/db.js';
 import { users, icsSubscriptions, meetingBriefs, tasks, events, projects, orgMembers } from '@deft/db/schema';
 import { icsPublishTokens } from '@deft/db/ics-publish-tokens';
-import { assertCalendarText, generateICS, humanizeIcsError, newPublishToken, parseICS, extractICSCalendarName } from '../lib/ics.js';
+import { assertCalendarText, generateICS, humanizeIcsError, newPublishToken, parseICS, readICSFeed, extractICSCalendarName, type ParsedFeed } from '../lib/ics.js';
 import { syncOne } from '../workers/handlers/ics-sync.js';
 import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
@@ -309,11 +309,12 @@ icsRoutes.post('/subscriptions', guarded('POST /subscriptions', async (c) => {
 
   const url = calendarFeedFetchUrl(parsed.data.ics_url);
 
-  // Read before it is kept: only a calendar is.
-  let text: string;
+  // Read to its end before it is kept: only a calendar is.
+  let feed: ParsedFeed;
   try {
-    text = await fetchCalendarFeedText(url);
+    const text = await fetchCalendarFeedText(url);
     assertCalendarText(text);
+    feed = readICSFeed(text);
   } catch (err) {
     if (err instanceof WorkspaceLimitError) return limitResponse(c, err);
     logRouteFailure();
@@ -341,7 +342,7 @@ icsRoutes.post('/subscriptions', guarded('POST /subscriptions', async (c) => {
       user_id: created.user_id,
       ics_url: created.ics_url,
       label: created.label,
-    }, text);
+    }, feed);
   } catch (err) {
     logRouteFailure();
     await db

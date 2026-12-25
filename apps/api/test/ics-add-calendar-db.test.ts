@@ -111,3 +111,11 @@ test('a calendar with HTML in its first event is added, seen in Preview and kept
     assert.equal((await c.query('SELECT title FROM events WHERE org_id=$1 AND external_id=$2', [org, `${body.id}:one`])).rows[0].title, 'Planning again');
   }
 });
+
+test('a calendar with a rule that cannot be read is not kept', async () => {
+  const before = await saved();
+  answer = CALENDAR.replace('SUMMARY:Planning', 'RRULE:FREQ=NOPE');
+  const { status, body } = await post('/subscriptions');
+  assert.deepEqual([status, body], [400, { error: 'Feed could not be read as a calendar.', code: 'ICS_FEED_UNREADABLE' }]);
+  assert.deepEqual(await saved(), before);
+});
