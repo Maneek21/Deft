@@ -823,3 +823,70 @@ test('what the previous version does with a notice of a room leaves its entry as
   assert.deepEqual(await entry(ben), kept);
   assert.ok(one);
 });
+
+/** Runs what is queued as the worker claims it, browser alerts without their delay; every job must be done at its first try. */
+async function work() {
+  const { _pollQueueBatchForTest } = await import('../src/workers/index.js');
+  for (;;) {
+    await q("UPDATE job_queue SET run_at=now() WHERE name='attention-delivery' AND status='pending'");
+    const { rows: [due] } = await q("SELECT count(*)::int AS n FROM job_queue WHERE (org_id=$1 OR name='attention-delivery') AND queue='scheduled-jobs' AND status='pending' AND run_at<=now()", [org]);
+    if (due.n === 0) break;
+    await _pollQueueBatchForTest('scheduled-jobs');
+  }
+  const { rows } = await q("SELECT name, status, attempts, error FROM job_queue WHERE (org_id=$1 OR name='attention-delivery') AND queue='scheduled-jobs' AND (status<>'completed' OR attempts<>1) AND run_at<=now()", [org]);
+  assert.deepEqual(rows, []);
+}
+const live = (user: string) => heard('attention:new', user).map((item) => [item.source_id, item.event_count]);
+
+test('the worker shows each message of a room live and sends its browser alert', { skip }, async () => {
+  const ids: string[] = [];
+  for (const words of ['one', 'two', 'three']) { ids.push(await post(ada, words)); await work(); }
+  for (const user of [ben, cara]) assert.deepEqual(live(user), ids.map((id, at) => [id, at + 1]));
+  assert.deepEqual(pushes.map((push) => push.body), ['one', 'two', 'three']);
+});
+
+test('several messages waiting for the worker at once: the last one is shown live, and each has its browser alert', { skip }, async () => {
+  const ids: string[] = [];
+  for (const words of ['one', 'two', 'three', 'four']) ids.push(await post(ada, words));
+  for (const id of ids) await runAlerts(id);
+  const { rows: [waiting] } = await q("SELECT count(*)::int AS n FROM job_queue WHERE org_id=$1 AND name='notification-attention-sync' AND status='pending'", [org]);
+  assert.equal(waiting.n, 4);
+  // The alert jobs find each message told already.
+  await work();
+  for (const user of [ben, cara]) assert.deepEqual(live(user), [[ids[3], 4]]);
+  assert.deepEqual(pushes.map((push) => push.body).sort(), ['four', 'one', 'three', 'two']);
+});
+
+test('room messages and ordinary notices of one workspace in one batch: each is shown and alerted', { skip }, async () => {
+  const { createNotificationsIfAllowed } = await import('../src/lib/notification-policy.js');
+  const { _pollQueueBatchForTest } = await import('../src/workers/index.js');
+  const noticeOf = (user_id: string, title: string) => createNotificationsIfAllowed([{ org_id: org, user_id, type: 'system', title, link: '/inbox' }], { channel: 'system' });
+  const one = await post(ada, 'one');
+  await runAlerts(one);
+  await noticeOf(ben, 'first notice');
+  const two = await post(cara, 'two');
+  await runAlerts(two);
+  await noticeOf(ben, 'second notice');
+  const handled: Array<[boolean, number]> = [];
+  await _pollQueueBatchForTest('scheduled-jobs', { resolveHandler: async (_queue: string, name: string) => {
+    const handler = (await (await import('../src/workers/index.js'))._getScheduledJobHandlerForTest(name))!;
+    return async (job: any) => { if (name === 'notification-attention-sync') handled.push([Boolean(job.data.roomMessage), job.data.notificationIds.length]); return handler(job); };
+  } } as never);
+  assert.deepEqual(handled.sort(), [[false, 2], [true, 2], [true, 2]], 'the ordinary notices stay one group');
+  await work();
+  const own = heard('attention:new', ben);
+  assert.deepEqual(own.filter((item) => item.source_type === 'message').map((item) => item.source_id), [two]);
+  assert.deepEqual(own.filter((item) => item.source_type !== 'message').map((item) => item.title).sort(), ['first notice', 'second notice']);
+  assert.deepEqual(pushes.filter((push) => /yard/.test(push.title)).map((push) => push.body).sort(), ['one', 'two']);
+});
+
+test('the worker finishes the follow-up of a message everybody has read, and the room counts as told', { skip }, async () => {
+  const one = await post(ada, 'one', direct);
+  await read(ben, undefined, direct);
+  await work();
+  const { rows: [told] } = await q('SELECT status, attempts, data FROM job_queue WHERE org_id=$1 AND dedupe_key=$2', [org, `room-notices:${one}`]);
+  assert.deepEqual([told.status, told.attempts, told.data.notificationIds], ['completed', 1, []]);
+  await runAlerts(one, true);
+  assert.equal(heard('notification:new', ben).length, 1);
+  assert.deepEqual([await entries(ben, direct), pushes], [[], []]);
+});
