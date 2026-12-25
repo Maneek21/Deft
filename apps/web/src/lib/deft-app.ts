@@ -242,11 +242,7 @@ export function enableAppPush(app: DeftApp, account: string, applicationServerKe
 export function removeAppDevice(app: DeftApp, account: string, id: string): Promise<boolean> {
   const session = readStoredAccessToken();
   return inTurn(async () => {
-    // A renewal that was still under way may have made a new row in the place of the one on the screen.
-    const own = readOwnDevice();
-    for (const row of own?.account === account && own.id !== id ? [id, own.hash] : [id]) {
-      if (!isSameWebSession(session, readStoredAccessToken()) || !await removeRow(row)) return false;
-    }
+    if (!isSameWebSession(session, readStoredAccessToken()) || !await removeRow(id)) return false;
     writeOwnDevice(null);
     await pushDisable(app).catch(() => undefined);
     // One more, if the answer of a renewal never came.
