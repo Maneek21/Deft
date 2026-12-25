@@ -807,14 +807,14 @@ for (const when of ['while the app makes it', 'while it is on its way to the ser
   await f.run(() => held[0]!());
   stop!();
   assert.deepEqual(f.server.rows, []);
-  assert.equal(app.subscription, null, 'nothing can be read here any more');
+  assert.equal(app.endpoint(), undefined, 'nothing can be read here any more');
   assert.equal(f.page.stored('deft-app-push'), null);
   assert.equal(f.page.stored('deft-app-push-remove'), null);
   await f.open();
   assert.deepEqual(f.server.rows, []);
   assert.ok(f.button('Enable'));
   await f.click('Enable');
-  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()], 'its person can turn it on again');
+  assert.deepEqual(f.server.rows.map((row: Row) => row.endpoint), [app.endpoint()], 'its person can turn it on again');
 });
 
 for (const removed of [true, false]) for (const session of ['the same session', 'a new sign-in']) test(`a renewal whose answer never came, then ${removed ? 'a removal on another device' : 'nothing'} (${session}): the phone is ${removed ? 'off' : 'on'}`, async (t) => {
