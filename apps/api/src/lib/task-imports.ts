@@ -22,6 +22,7 @@ import { resolveAttentionBySources, syncNotificationsToAttention } from './atten
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
+import { labelNamedSql } from './guest-names.js';
 import { NativeCreateError, nativeCreateRequestHash, nativeCreateWithExecutor } from './native-create.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
@@ -291,7 +292,7 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
     }
   }
 
-  const orgLabels = await reader.select({ id: labels.id, name: labels.name }).from(labels).where(eq(labels.org_id, actor.orgId)).orderBy(labels.created_at, labels.id);
+  const orgLabels = await reader.select({ id: labels.id, name: labels.name }).from(labels).where(and(eq(labels.org_id, actor.orgId), labelNamedSql(await peopleViewer(actor.orgId, actor.userId, reader)))).orderBy(labels.created_at, labels.id);
   const labelIds = new Map<string, string>();
   for (const label of orgLabels) if (!labelIds.has(sameName(label.name))) labelIds.set(sameName(label.name), label.id);
   // Everyone who can add tasks can also make labels (POST /api/tasks/labels), so none is ever dropped.

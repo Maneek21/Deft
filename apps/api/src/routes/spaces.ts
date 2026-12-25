@@ -1,4 +1,3 @@
-import { personalAgentRowSql } from '../lib/personal-agent-rule.js';
 import { personalWorkAllowedSql } from '../lib/agent-personal-work.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono, type Context } from 'hono';
@@ -8,12 +7,13 @@ import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, emitToRoomReaders, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
+import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
-import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
+import { takeSeatInTx } from '../lib/space-seats.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork, lockAffectedAgentsInTx } from '../lib/agent-stopped-work.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
@@ -24,7 +24,7 @@ import { ensureWorkspaceDrive, hasWorkspaceDrive } from '../lib/drives.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { jsonBody } from '../lib/request-body.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
-import { markChatMentionsSeen } from '../lib/chat-mention-seen.js';
+import { roomRead } from '../lib/room-notices.js';
 import { refreshDeliveryLines } from '../lib/agent-delivery-line.js';
 
 export const spaceRoutes = new Hono();
@@ -64,16 +64,7 @@ async function removeSpaceMember(orgId: string, spaceId: string, userId: string,
     if (allowed && !(await allowed(tx))) return null;
     // The agents before the room, which the delete locks: a schedule's work takes them in this order (lib/agent-schedules.ts).
     await lockAffectedAgentsInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId });
-    const removed = await tx.delete(spaceMembers)
-      .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, userId)))
-      .returning();
-    // Their own Claude and Codex sit only where they do, and leave with them.
-    const ownAgents = removed.length ? (await tx.delete(spaceMembers).where(and(
-      eq(spaceMembers.space_id, spaceId),
-      inArray(spaceMembers.user_id, tx.select({ id: agentEmployees.user_id }).from(agentEmployees)
-        .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.created_by, userId), personalAgentRowSql))),
-    )).returning({ id: spaceMembers.user_id })).map((seat) => seat.id) : [];
-    await cancelPendingScheduledMessagesForSpace(tx, { orgId, spaceId, userId });
+    const { removed, ownAgents } = await takeSeatInTx(tx, { orgId, spaceId, userId });
     // Removing the seat changes visibility immediately. Lock agents and their
     // requests before the room and document hooks take proposal locks.
     const stoppedWork = removed.length ? await closeStoppedAgentWorkInTx(tx, { orgId, askerId: userId, removedFromSpaceId: spaceId }) : null;
@@ -249,12 +240,9 @@ spaceRoutes.post('/', async (c) => {
       return space;
     });
 
-    // The org room receives the new space's id only; clients read names,
+    // Who can open the new space receives its id only; clients read names,
     // types and members through the membership-checked GET /api/spaces.
-    const io = getIO();
-    if (io) {
-      io.to(`org:${user.org_id}`).emit('space:created', { id: space!.id });
-    }
+    emitToRoomReaders(user.org_id, space!.id, 'space:created', { id: space!.id });
 
     return c.json(space, 201);
   } catch (err) {
@@ -761,15 +749,23 @@ spaceRoutes.post('/:id/members', async (c) => {
     }
 
     const member = await db.transaction(async (tx) => {
-      // The person who adds may leave at this moment. Their removal takes the
-      // same lock, and takes their own Claude or Codex with them, so read
-      // their seat again under it.
-      await lockRoomAccessChange(tx, user.org_id, user.id);
+      // The person who adds may leave at this moment, and the one they add may
+      // become a guest or leave. All of it takes the same lock, so read the
+      // adder's seat (their own Claude or Codex goes with it) and the other's
+      // membership again under it.
+      for (const id of [...new Set([user.id, targetMember.id])].sort()) await lockRoomAccessChange(tx, user.org_id, id);
       if (!(await requireSpaceMembership(spaceId, user.id, user.org_id, tx))) return null;
-      const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).returning();
-      if (targetMember.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
-      return added!;
+      const [target] = await tx.select({ role: orgMembers.role }).from(orgMembers)
+        .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user_id), eq(orgMembers.is_active, true),
+          personVisibleSql(await peopleViewer(user.org_id, user.id, tx), orgMembers.user_id))).limit(1);
+      if (!target) return undefined;
+      const [added] = await tx.insert(spaceMembers).values({ space_id: spaceId, user_id }).onConflictDoNothing().returning();
+      if (!added) return 'there' as const;
+      if (target.role === 'guest') await keepAddedGuest(tx, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId: user_id });
+      return added;
     });
+    if (member === 'there') return c.json({ error: 'User is already a member', code: 'CONFLICT' }, 409);
+    if (member === undefined) return c.json({ error: 'Member not found or inactive', code: 'MEMBER_NOT_FOUND' }, 404);
     if (!member) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
     // W2-LIFE-003: the added person's open screens show the room at once.
@@ -857,8 +853,8 @@ spaceRoutes.post('/:id/read', async (c) => {
         // Someone added to the room since the update is a member only now, so it is tried once more.
         if ((await moveTo(through)).length === 0) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
       }
-      // A mention read here is seen in the Inbox too (168 M1); never fails the read.
-      await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
+      // A mention read here is seen in the Inbox too (168 M1), and the room's entry closes; never fails the read.
+      await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
       return c.json({ success: true });
     }
 
@@ -884,7 +880,7 @@ spaceRoutes.post('/:id/read', async (c) => {
       .where(ownRow)
       .returning({ id: spaceMembers.id });
     if (moved.length === 0) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
-    await markChatMentionsSeen({ orgId: user.org_id, userId: user.id, spaceId });
+    await roomRead({ orgId: user.org_id, userId: user.id, spaceId });
 
     return c.json({ success: true });
   } catch (err) {
@@ -923,6 +919,39 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
   }
 });
 
+/**
+ * Who may take `userId` out of the space: its creator; an owner a guest from
+ * the general room when its creator is gone (lib/general-guests.ts).
+ */
+async function mayRemoveMember(space: typeof spaces.$inferSelect, user: { id: string; org_id: string }, userId: string): Promise<boolean> {
+  return space.created_by === user.id || (space.is_default && !space.is_archived && space.type === 'public'
+    && await ownerMayRemoveGuest(db, { orgId: user.org_id, actorId: user.id, roomId: space.id, userId }));
+}
+
+// GET /api/spaces/:id/members/:userId/still-named — for whoever may remove
+// this member, before they do: the tasks a guest goes on seeing. Empty for
+// anyone but a guest.
+spaceRoutes.get('/:id/members/:userId/still-named', async (c) => {
+  try {
+    const user = c.get('user');
+    const userId = c.req.param('userId');
+    const [space] = await db.select().from(spaces)
+      .where(and(eq(spaces.id, c.req.param('id')), eq(spaces.org_id, user.org_id))).limit(1);
+    if (!space) return c.json(NOT_A_MEMBER, 403);
+    if (!await mayRemoveMember(space, user, userId)) {
+      return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
+    }
+    const [member] = await db.select({ id: spaceMembers.id }).from(spaceMembers)
+      .where(and(eq(spaceMembers.space_id, space.id), eq(spaceMembers.user_id, userId))).limit(1);
+    if (!member) return c.json({ error: 'User is not a member of this space', code: 'NOT_FOUND' }, 404);
+    const guest = (await peopleViewer(user.org_id, userId)).guest;
+    return c.json(guest ? await stillNamedFor({ orgId: user.org_id, askerId: user.id, guestId: userId }) : NOTHING_NAMED);
+  } catch {
+    console.error('Failed to read what still names a guest');
+    return c.json({ error: 'Failed to check the tasks', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // DELETE /api/spaces/:id/members/:userId — remove member from space
 spaceRoutes.delete('/:id/members/:userId', async (c) => {
   try {
@@ -938,14 +967,12 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
 
     if (!space) return c.json(NOT_A_MEMBER, 403);
 
-    // Only creator can remove members; an owner a guest from the general room
-    // when its creator is gone (lib/general-guests.ts). Anyone else is answered
-    // without a lock; the owner is asked about again under it.
+    // Anyone who may not is answered without a lock; the owner is asked about
+    // again under it.
     const isCreator = space.created_by === user.id;
     const ownerMay = (reader: Pick<typeof db, 'select'>) =>
       ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
-    const mayTry = isCreator || (space.is_default && !space.is_archived && space.type === 'public' && await ownerMay(db));
-    const deleted = mayTry ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
+    const deleted = await mayRemoveMember(space, user, userId) ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
     if (!deleted) {
       return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }
@@ -994,7 +1021,8 @@ spaceRoutes.delete('/:id', async (c) => {
     // the room's row lock, which every approval claim takes (shared) before
     // its claiming statement, so no claim commits on a pre-archive snapshot;
     // the pending actions that lose their room close in the same transaction.
-    const { closedActions, documentLoss } = await db.transaction(async (tx) => {
+    const { closedActions, documentLoss, open } = await db.transaction(async (tx) => {
+      const [before] = await tx.select({ is_archived: spaces.is_archived }).from(spaces).where(eq(spaces.id, spaceId)).for('no key update');
       await tx.update(spaces)
         .set({ is_archived: true })
         .where(eq(spaces.id, spaceId));
@@ -1002,7 +1030,7 @@ spaceRoutes.delete('/:id', async (c) => {
       // Drives and documents (rule C3). An archived chat keeps granting its
       // members (rule C7), so this re-checks rather than takes anything away.
       const change = { orgId: user.org_id, spaceId };
-      return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) } };
+      return { closedActions, documentLoss: { change, result: await applyAccessLossInTx(tx, change) }, open: before?.is_archived === false };
     });
     await finishLostRoomCancellations(user.org_id, closedActions);
     await finishAccessLoss(documentLoss.change, documentLoss.result);
@@ -1013,11 +1041,8 @@ spaceRoutes.delete('/:id', async (c) => {
       reason: 'space_archived',
     });
 
-    // Notify connected clients
-    try {
-      const io = getIO();
-      if (io) io.to(`org:${user.org_id}`).emit('space:deleted', { id: spaceId });
-    } catch {}
+    // Who could open it until now. Archived once more, there is nobody to tell.
+    if (open) emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
 
     return c.json({ success: true });
   } catch (err) {

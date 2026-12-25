@@ -33,6 +33,7 @@ import { pushAgentFor } from './push-endpoint.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { assertNotPaused } from './paused-start.js';
 import { isDoNotDisturb } from './do-not-disturb.js';
+import { isRoomEntry, parseRoomAlertId, roomAlertId, stillUnseen } from './room-notice-ids.js';
 
 type AttentionItem = typeof attentionItems.$inferSelect;
 export const PUSH_MAX_ATTEMPTS = 4;
@@ -174,6 +175,16 @@ export const webPushPolicy = {
   failureStatus: (attempt: number) => attempt >= PUSH_MAX_ATTEMPTS ? 'failed' as const : 'queued' as const,
 };
 
+type RoomMessageOf = Partial<Pick<AttentionItem, 'dedupe_key' | 'source_id'>>;
+
+/**
+ * Alerts with one tag take each other's place on the device, without a sound:
+ * one per item, but one per message of a room, whose messages share an entry.
+ */
+function alertTag(item: Pick<AttentionItem, 'id'> & RoomMessageOf): string {
+  return isRoomEntry(item) ? `deft-attention-${item.id}-${item.source_id}` : `deft-attention-${item.id}`;
+}
+
 /**
  * Generic push payload: the item's title and a fixed body, never the source's
  * content. A push leaves Deft through the browser vendor's push service and
@@ -181,13 +192,13 @@ export const webPushPolicy = {
  * whenever a message preview cannot be shown safely (see
  * `attentionPushPayload`).
  */
-export function safeAttentionPushPayload(item: Pick<AttentionItem, 'title' | 'link' | 'lane' | 'id'>) {
+export function safeAttentionPushPayload(item: Pick<AttentionItem, 'title' | 'link' | 'lane' | 'id'> & RoomMessageOf) {
   return JSON.stringify({
     title: item.title.slice(0, 120),
     body: 'Open Deft to review.',
     url: item.link ?? `/inbox?lane=${item.lane}`,
     attention_id: item.id,
-    tag: `deft-attention-${item.id}`,
+    tag: alertTag(item),
   });
 }
 
@@ -232,7 +243,7 @@ export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
  * or, with `withText: false`, the same title over a fixed body.
  */
 export function messagePushPayload(
-  item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
+  item: Pick<AttentionItem, 'link' | 'lane' | 'id'> & RoomMessageOf,
   preview: { senderName: string; spaceName: string | null; content: string; text?: string },
   { withText = true }: { withText?: boolean } = {},
 ): string | null {
@@ -246,7 +257,7 @@ export function messagePushPayload(
     body,
     url: item.link ?? `/inbox?lane=${item.lane}`,
     attention_id: item.id,
-    tag: `deft-attention-${item.id}`,
+    tag: alertTag(item),
   });
   return Buffer.byteLength(payload, 'utf8') <= PUSH_PAYLOAD_MAX_BYTES ? payload : null;
 }
@@ -291,7 +302,9 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       .from(attentionItems)
       .innerJoin(messages, and(
         sourceType === 'message'
-          ? eq(messages.id, attentionItems.source_id)
+          // An alert of a room's message is about that message, also once the entry shows a later one of the room.
+          ? isRoomEntry(item) ? sql`${messages.id} = ${item.source_id} AND ${messages.space_id} = ${attentionItems.metadata}->>'space_id'`
+            : eq(messages.id, attentionItems.source_id)
           : sql`${messages.id} = ${nativeMentionMessageIdSql(item, sql`${attentionItems.source_id}`)}`,
         eq(messages.org_id, attentionItems.org_id),
       ))
@@ -387,11 +400,13 @@ export async function shownInApp(item: Pick<AttentionItem, 'org_id' | 'user_id' 
   const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata as Record<string, unknown> : {};
   const notificationId = item.source_type === 'native_mention' ? item.source_id : metadata.legacy_notification_id;
   if (typeof notificationId !== 'string' || !notificationId) return false;
+  const alert = parseRoomAlertId(notificationId);
   const [shown] = await db.select({ id: notifications.id }).from(notifications).where(and(
-    eq(notifications.id, notificationId),
+    eq(notifications.id, alert?.noticeId ?? notificationId),
     eq(notifications.org_id, item.org_id),
     eq(notifications.user_id, item.user_id),
-    sql`(${notifications.metadata}->>'shown_in_app_at') IS NOT NULL`,
+    alert ? sql`(${notifications.metadata}->'shown_messages'->>${alert.messageId}) IS NOT NULL`
+      : sql`(${notifications.metadata}->>'shown_in_app_at') IS NOT NULL`,
   )).limit(1);
   return Boolean(shown);
 }
@@ -488,7 +503,8 @@ export async function scheduleAttentionDelivery(item: AttentionItem) {
   return delivery;
 }
 
-export async function scheduleAttentionDeliveries(items: AttentionItem[]) {
+/** With `roomMessageId`, the alerts of that message of a room, whose id each delivery carries: one per person, whatever is on the entry since. */
+export async function scheduleAttentionDeliveries(items: AttentionItem[], { roomMessageId }: { roomMessageId?: string } = {}) {
   if (!webPushConfigured()) return [];
   const candidates = items.filter((item) => item.state === 'open_unseen' && item.priority !== 'low');
   if (candidates.length === 0) return [];
@@ -531,6 +547,7 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[]) {
       : 0;
     const delay = Math.max(baseDelay(item), quietDelay);
     return [{
+      ...(roomMessageId ? { id: roomAlertId(String(item.metadata.legacy_notification_id), roomMessageId) } : {}),
       org_id: item.org_id,
       attention_item_id: item.id,
       user_id: item.user_id,
@@ -558,6 +575,17 @@ export async function scheduleAttentionDeliveries(items: AttentionItem[]) {
   return deliveries;
 }
 
+/** A room's entry as it was for one of its messages, with that message's own title and link; null once the message is gone. */
+async function roomMessageItem(item: AttentionItem, messageId: string): Promise<AttentionItem | null> {
+  const { storedRoomNoticeText } = await import('./room-notice-text.js');
+  const spaceId = item.metadata.space_id;
+  const text = typeof spaceId === 'string' ? await storedRoomNoticeText({ orgId: item.org_id, spaceId, messageId }) : null;
+  return text && {
+    ...item, source_id: messageId, title: text.title, body: text.body, link: text.link,
+    metadata: { ...item.metadata, ...text.metadata, legacy_notification_id: roomAlertId(parseRoomAlertId(String(item.metadata.legacy_notification_id))?.noticeId ?? String(item.metadata.legacy_notification_id), messageId) },
+  };
+}
+
 export async function sendAttentionDelivery(deliveryId: string, options: { attempt?: number; job?: JobData } = {}) {
   assertNotPaused('web push');
   if (!webPushConfigured()) throw new Error('Web Push is not configured');
@@ -576,12 +604,20 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     .limit(1);
   if (!row) return { skipped: true, reason: 'missing' };
   if (row.delivery.status !== 'queued') return { skipped: true, reason: row.delivery.status };
-  if (row.item.version !== row.delivery.delivery_version || row.item.state !== 'open_unseen') {
+  // A room's message: the entry may show a later one by now, which has an alert of its own.
+  const roomMessage = isRoomEntry(row.item) ? parseRoomAlertId(row.delivery.id) : null;
+  if (roomMessage ? !stillUnseen(row.item, row.delivery.delivery_version)
+    : row.item.version !== row.delivery.delivery_version || row.item.state !== 'open_unseen') {
     await db.update(attentionDeliveries).set({ status: 'superseded', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'superseded' };
   }
   const { attentionItemStillVisible, filterVisibleAttentionItems } = await import('./attention.js');
-  if ((await filterVisibleAttentionItems(row.item.user_id, [row.item])).length === 0) {
+  // Whether the person may still see it: for a room's message, the entry as it is now and the message itself.
+  const stillVisible = async () => roomMessage
+    ? await attentionItemStillVisible({ ...row.item, version: undefined }) && await roomMessageItem(row.item, roomMessage.messageId) !== null
+    : attentionItemStillVisible(row.item);
+  if (roomMessage) row.item = await roomMessageItem(row.item, roomMessage.messageId) ?? row.item;
+  if (roomMessage ? !await stillVisible() : (await filterVisibleAttentionItems(row.item.user_id, [row.item])).length === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'source_access_revoked' };
   }
@@ -630,9 +666,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       eq(attentionDeliveries.status, 'sent'),
       gte(attentionDeliveries.sent_at, oneHourAgo),
     ));
-  // A second alert for the same item within the hour is dropped unless critical; the hourly cap spares skipsHourlyCap.
+  // A second alert for the same item within the hour is dropped unless critical (a room's messages share an item, and each alerts); the hourly cap spares skipsHourlyCap.
   const overCap = !skipsHourlyCap(row.item) && Number(recentDeliveryCount?.sentCount ?? 0) >= PUSH_HOURLY_CAP;
-  if ((sameItem || overCap) && row.item.priority !== 'critical') {
+  if (((sameItem && !isRoomEntry(row.item)) || overCap) && row.item.priority !== 'critical') {
     await db.update(attentionDeliveries).set({ status: 'rate_limited', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'rate_limited' };
   }
@@ -660,7 +696,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       // resolves to an internal address is never contacted.
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
-      if (!(await attentionItemStillVisible(row.item))) { suppressedReason = 'source_access_revoked'; break; }
+      if (!(await stillVisible())) { suppressedReason = 'source_access_revoked'; break; }
       // Read on the computer while this device's address was being checked: nothing more leaves.
       if (await readInChat(row.item)) { suppressedReason = 'read_in_chat'; break; }
       // Built for each device right before it leaves; the text setting is read with the message itself.

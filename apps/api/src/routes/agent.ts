@@ -1,3 +1,4 @@
+import { roomMessageDeleted } from '../lib/room-notices.js';
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { emitCurrentMessageToSpaceViewers } from '../lib/agent-message-run-details.js';
 import { actionRequesterIdSql, actionReviewerSql } from '../lib/agent-action-requester.js';
@@ -2240,11 +2241,13 @@ agentRoutes.post('/actions/:id/undo', async (c) => {
 
         case 'post_message': {
           const [deleted] = await tx.update(messages).set({ is_deleted: true })
-            .where(and(eq(messages.id, targetId), eq(messages.org_id, user.org_id)))
+            .where(and(eq(messages.id, targetId), eq(messages.org_id, user.org_id), eq(messages.is_deleted, false)))
             .returning({ space_id: messages.space_id });
           await logUndo('message', { is_deleted: true });
           return () => {
-            if (deleted) getIO()?.to(`space:${deleted.space_id}`).emit('message:deleted', { id: targetId, space_id: deleted.space_id });
+            if (!deleted) return;
+            getIO()?.to(`space:${deleted.space_id}`).emit('message:deleted', { id: targetId, space_id: deleted.space_id });
+            void roomMessageDeleted({ orgId: user.org_id, spaceId: deleted.space_id, messageId: targetId! });
           };
         }
       }
