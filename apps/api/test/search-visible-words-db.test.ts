@@ -11,6 +11,7 @@ import { slackPayloadToMarkdown } from '@deft/shared';
 
 const { closeDb } = await import('../src/lib/db.js');
 const { searchMessagesPage } = await import('../src/routes/search.js');
+const { humanSearch } = await import('../src/lib/mcp-tools/human.js');
 const { executeToolCall } = await import('../src/lib/agent-context.js');
 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -30,6 +31,7 @@ const MESSAGES: Record<string, string> = {
   file: '[[file:f_1:oven plan.pdf:application/pdf:120:/api/files/f_1]] <p>Have a look</p>',
   typed: 'The value of snake_case is 5 < 6 and path C:\\oven',
   markdown: 'Read **the whole** story [on our page](https://bakery.example/long-story) now',
+  path: slackPayloadToMarkdown({ text: 'See docs\\web-3.4' })!,
   hook: slackPayloadToMarkdown({ text: 'Build web-3 took 4.2 min_max!' })!,
   plain: 'blank page',
   minutes: '< 5 minutes left',
@@ -52,7 +54,7 @@ before(async () => {
   for (const [name, content] of Object.entries(MESSAGES)) {
     const id = randomUUID();
     ids.set(id, name);
-    await c.query('INSERT INTO messages(id,org_id,space_id,user_id,content,metadata) VALUES($1,$2,$3,$4,$5,$6)', [id, org, room, me, content, name === 'hook' ? HOOK : {}]);
+    await c.query('INSERT INTO messages(id,org_id,space_id,user_id,content,metadata) VALUES($1,$2,$3,$4,$5,$6)', [id, org, room, me, content, name === 'hook' || name === 'path' ? HOOK : {}]);
   }
 });
 
@@ -113,7 +115,7 @@ test('quotes and a backslash are found, and no words find nothing', async () => 
   assert.deepEqual(await found('"'), ['signs']);
   assert.deepEqual(await found("'"), ['signs']);
   // As written in Markdown too, where it stands before a sign.
-  assert.deepEqual(await found('\\'), ['hook', 'typed']);
+  assert.deepEqual(await found('\\'), ['hook', 'path', 'typed']);
   for (const blank of ['', '  ', '\u00a0']) assert.deepEqual(await found(blank), [], JSON.stringify(blank));
 });
 
@@ -122,4 +124,16 @@ test('an older mention is read as its name, and the language of a block of code 
   assert.deepEqual(await found('old_id'), []);
   assert.deepEqual(await found('haskell'), []);
   assert.deepEqual(await found('main = bake'), ['fence']);
+});
+
+test('the search tool of connected assistants follows the same rule', async () => {
+  const names = async (query: string) => {
+    const answer = await humanSearch({ query, limit: 20 }, { org_id: org, user_id: me, role: 'member', scopes: ['read:messages'] } as never);
+    return (JSON.parse(answer.content[0]!.text) as Array<{ id: string }>).map((row) => ids.get(row.id.replace('message:', ''))!).sort();
+  };
+  for (const words of ['blank', 'order flour', '%', '_', 'href', 'snake_c_se', 'web-3', '4.2', 'docs\\web-3.4', '< 5 minutes', '@riya']) {
+    assert.deepEqual(await names(words), await found(words), words);
+  }
+  assert.deepEqual(await names('docs\\web-3.4'), ['path']);
+  assert.deepEqual(await names('4.2'), ['hook']);
 });
