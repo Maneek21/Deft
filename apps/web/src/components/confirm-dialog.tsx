@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, type RefObject } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
 import { AppDialog } from './overlay-primitives';
 
 interface ConfirmDialogProps {
@@ -12,6 +12,10 @@ interface ConfirmDialogProps {
   onConfirm: () => void;
   onCancel: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** What to know before answering, under the message. */
+  children?: ReactNode;
+  /** The answer waits: `children` is still being read. */
+  waiting?: boolean;
 }
 
 export default function ConfirmDialog({
@@ -23,6 +27,8 @@ export default function ConfirmDialog({
   onConfirm,
   onCancel,
   returnFocusRef,
+  children,
+  waiting = false,
 }: ConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -48,7 +54,8 @@ export default function ConfirmDialog({
           </button>
           <button
             type="button"
-            onClick={onConfirm}
+            onClick={() => { if (!waiting) onConfirm(); }}
+            aria-disabled={waiting || undefined}
             className={`deft-btn ${danger ? 'deft-btn-danger' : 'deft-btn-primary'}`}
           >
             {confirmLabel}
@@ -57,6 +64,7 @@ export default function ConfirmDialog({
       }
     >
       <span className="sr-only">Confirmation required.</span>
+      {children}
     </AppDialog>
   );
 }

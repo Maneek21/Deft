@@ -248,7 +248,10 @@ test('170: Forward writes "#" or a lock for a channel, and a direct message by t
 });
 
 test('170: only who made the channel or the group message is offered to remove someone, and it asks first', async (t) => {
-  const members = { 'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] } };
+  const members = {
+    'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] },
+    'GET /api/members': { body: [{ id: 'u-rahul', name: 'Rahul Mehta', kind: 'human', role: 'member' }] },
+  };
   const gone = 'DELETE /api/spaces/s1/members/u-rahul';
   const f = await open(t, 'Members', { ...members, [gone]: { body: { success: true } } });
   const dialogs = () => [...f.window.document.querySelectorAll('[role="dialog"]')] as any[];
@@ -264,6 +267,7 @@ test('170: only who made the channel or the group message is offered to remove s
   await f.until(() => dialogs().length === 2, 'it asks again');
   press('Remove');
   await f.until(() => f.asked.includes(gone), 'and removes');
+  assert.equal(f.asked.some((at) => at.endsWith('/still-named')), false, 'a member sees the tasks anyway');
 
   const group = await open(t, 'Members', members, { __type: 'group_dm' });
   await group.until(() => group.button('Remove Rahul Mehta'), 'the people in a group message');
@@ -273,6 +277,47 @@ test('170: only who made the channel or the group message is offered to remove s
   const other = await open(t, 'Members', members, { __creator: false });
   await other.until(() => /Rahul Mehta/.test(other.text()), 'the members');
   assert.equal(other.buttons().some((button) => /^Remove /.test(button.getAttribute('aria-label') ?? '')), false);
+});
+
+test('removing a guest shows first which tasks still name them; what could not be read does not stop it', async (t) => {
+  const members = {
+    'GET /api/spaces/s1/members': { body: [{ id: 'u-priya', name: 'Priya Shah', kind: 'human' }, { id: 'u-rahul', name: 'Rahul Mehta', kind: 'human' }] },
+    'GET /api/members': { body: [{ id: 'u-rahul', name: 'Rahul Mehta', kind: 'human', role: 'guest' }] },
+  };
+  const still = 'GET /api/spaces/s1/members/u-rahul/still-named', gone = 'DELETE /api/spaces/s1/members/u-rahul';
+  const nothing = { tasks: [], task_count: 0, projects: [], project_count: 0, hidden: false };
+  const ask = async (answer: Answer) => {
+    const f = await open(t, 'Members', { ...members, [still]: answer, [gone]: { body: { success: true } } });
+    const last = () => [...f.window.document.querySelectorAll('[role="dialog"]')].at(-1) as any;
+    await f.until(() => f.button('Remove Rahul Mehta') && f.asked.includes('GET /api/members'), 'the members');
+    await f.wait();
+    f.button('Remove Rahul Mehta').click();
+    await f.until(() => /will no longer be a member/.test(last().textContent), 'it asks');
+    const remove = () => [...last().querySelectorAll('button')].find((button: any) => button.textContent === 'Remove') as any;
+    return { ...f, last, remove };
+  };
+
+  const f = await ask({ body: { ...nothing, task_count: 52, hidden: true, project_count: 1, projects: [{ id: 'p1', name: 'Launch' }],
+    tasks: [{ id: 't 1', ref: 'LAU-3', title: 'Check the proofs', named_as: ['assigned', 'created'] }, { id: 't2', ref: 'LAU-4', title: 'Book the hall', named_as: ['viewer'] }] } });
+  await f.until(() => /because they are named on them/.test(f.last().textContent), 'the tasks');
+  assert.match(f.last().textContent, /Rahul Mehta will still see these tasks, because they are named on them:/);
+  const rows = (label: string) => [...f.last().querySelectorAll(`ul[aria-label="${label}"] li`)].map((row: any) => row.textContent);
+  assert.deepEqual(rows('Tasks that name Rahul Mehta'), ['LAU-3 Check the proofs (assigned, created)', 'LAU-4 Book the hall (viewer)', 'and 50 more']);
+  assert.deepEqual(rows('Projects Rahul Mehta leads'), ['Launch']);
+  assert.match(f.last().textContent, /There may be other tasks you can't open\./);
+  assert.deepEqual([...f.last().querySelectorAll('a')].map((link: any) => [link.getAttribute('href'), link.target]), [['/tasks?task=t%201', '_blank'], ['/tasks?task=t2', '_blank'], ['/tasks?project=p1', '_blank']]);
+  assert.equal(f.asked.includes(gone), false);
+  f.remove().click();
+  await f.until(() => f.asked.includes(gone), 'and removes');
+
+  const plain = await ask({ body: nothing });
+  await plain.until(() => plain.remove().getAttribute('aria-disabled') !== 'true', 'nothing names them');
+  assert.doesNotMatch(plain.last().textContent, /still see|other tasks/);
+
+  const failed = await ask({ status: 500, body: {} });
+  await failed.until(() => /Could not check which tasks still name Rahul Mehta/.test(failed.last().textContent), 'it says so');
+  failed.remove().click();
+  await failed.until(() => failed.asked.includes(gone), 'and removes all the same');
 });
 
 test('a message that was not forwarded says so, keeps the choice and can be sent again; only an accepted one closes the dialog', async (t) => {

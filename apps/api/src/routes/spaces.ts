@@ -12,6 +12,7 @@ import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../s
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { keepAddedGuest, ownerMayRemoveGuest } from '../lib/general-guests.js';
+import { NOTHING_NAMED, stillNamedFor } from '../lib/guest-still-named.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -923,6 +924,39 @@ spaceRoutes.delete('/:id/members/me', async (c) => {
   }
 });
 
+/**
+ * Who may take `userId` out of the space: its creator; an owner a guest from
+ * the general room when its creator is gone (lib/general-guests.ts).
+ */
+async function mayRemoveMember(space: typeof spaces.$inferSelect, user: { id: string; org_id: string }, userId: string): Promise<boolean> {
+  return space.created_by === user.id || (space.is_default && !space.is_archived && space.type === 'public'
+    && await ownerMayRemoveGuest(db, { orgId: user.org_id, actorId: user.id, roomId: space.id, userId }));
+}
+
+// GET /api/spaces/:id/members/:userId/still-named — for whoever may remove
+// this member, before they do: the tasks a guest goes on seeing. Empty for
+// anyone but a guest.
+spaceRoutes.get('/:id/members/:userId/still-named', async (c) => {
+  try {
+    const user = c.get('user');
+    const userId = c.req.param('userId');
+    const [space] = await db.select().from(spaces)
+      .where(and(eq(spaces.id, c.req.param('id')), eq(spaces.org_id, user.org_id))).limit(1);
+    if (!space) return c.json(NOT_A_MEMBER, 403);
+    if (!await mayRemoveMember(space, user, userId)) {
+      return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
+    }
+    const [member] = await db.select({ id: spaceMembers.id }).from(spaceMembers)
+      .where(and(eq(spaceMembers.space_id, space.id), eq(spaceMembers.user_id, userId))).limit(1);
+    if (!member) return c.json({ error: 'User is not a member of this space', code: 'NOT_FOUND' }, 404);
+    const guest = (await peopleViewer(user.org_id, userId)).guest;
+    return c.json(guest ? await stillNamedFor({ orgId: user.org_id, askerId: user.id, guestId: userId }) : NOTHING_NAMED);
+  } catch {
+    console.error('Failed to read what still names a guest');
+    return c.json({ error: 'Failed to check the tasks', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
 // DELETE /api/spaces/:id/members/:userId — remove member from space
 spaceRoutes.delete('/:id/members/:userId', async (c) => {
   try {
@@ -938,14 +972,12 @@ spaceRoutes.delete('/:id/members/:userId', async (c) => {
 
     if (!space) return c.json(NOT_A_MEMBER, 403);
 
-    // Only creator can remove members; an owner a guest from the general room
-    // when its creator is gone (lib/general-guests.ts). Anyone else is answered
-    // without a lock; the owner is asked about again under it.
+    // Anyone who may not is answered without a lock; the owner is asked about
+    // again under it.
     const isCreator = space.created_by === user.id;
     const ownerMay = (reader: Pick<typeof db, 'select'>) =>
       ownerMayRemoveGuest(reader, { orgId: user.org_id, actorId: user.id, roomId: spaceId, userId });
-    const mayTry = isCreator || (space.is_default && !space.is_archived && space.type === 'public' && await ownerMay(db));
-    const deleted = mayTry ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
+    const deleted = await mayRemoveMember(space, user, userId) ? await removeSpaceMember(user.org_id, spaceId, userId, isCreator ? undefined : ownerMay) : null;
     if (!deleted) {
       return (await canSeeSpaceForCreatorRoute(space, user)) ? c.json({ error: 'Forbidden', code: 'FORBIDDEN' }, 403) : c.json(NOT_A_MEMBER, 403);
     }
