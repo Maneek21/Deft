@@ -45,6 +45,11 @@ test('what the server refuses to sort by is never offered, and is left out of an
     assert.ok(moduleSortLabels(field(type)), type);
     assert.equal(usableModuleSort({ ...collection('contacts'), fields: [field(type)] }, sort), sort, type);
   }
+  // A field that a newer version of the app no longer has.
+  const gone = { field: 'old_field', direction: 'asc' as const };
+  assert.equal(usableModuleSort(collection('contacts'), gone), undefined);
+  assert.equal(usableModuleSort(null, gone), gone, 'not known yet');
+  assert.ok(usableModuleSort(collection('contacts'), { field: 'created_at', direction: 'asc' }));
   const own = { field: 'updated_at', direction: 'desc' as const };
   assert.equal(usableModuleSort(collection('contacts'), own), own);
   assert.equal(usableModuleSort(null, undefined), undefined);

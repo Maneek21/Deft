@@ -43,18 +43,25 @@ export const launch = () => chromium.launch({ headless: true, ...(process.env.DE
 export type Sent = { method: string; path: string; body: any };
 export type Reply = { status?: number; body: unknown } | null;
 
-/** Opens `at` signed in as Ada. `answer` gives the API's replies; null is an empty 404, except for who is signed in. */
-export async function openPage(browser: any, script: string, at: string, answer: (sent: Sent) => Reply | Promise<Reply>, params: Record<string, string> = {}) {
+/**
+ * Opens `at` signed in as Ada. `answer` gives the API's replies; null is an empty 404, except for who is signed in.
+ * `refused`: the browser refuses storage, so nobody is signed in.
+ */
+export async function openPage(browser: any, script: string, at: string, answer: (sent: Sent) => Reply | Promise<Reply>, params: Record<string, string> = {}, { refused = false } = {}) {
   const tab = await browser.newPage();
   tab.setDefaultTimeout(6000);
   const sent: Sent[] = [];
   let loads = 0;
   const token = `h.${Buffer.from(JSON.stringify({ id: 'ada', org_id: 'org', sid: 's' })).toString('base64url')}.s`;
-  await tab.addInitScript(({ token, params }: { token: string; params: Record<string, string> }) => {
+  await tab.addInitScript(({ token, params, refused }: { token: string; params: Record<string, string>; refused: boolean }) => {
+    (window as any).__params = params;
+    for (const name of refused ? ['localStorage', 'sessionStorage'] : []) {
+      Object.defineProperty(window, name, { configurable: true, get() { throw new DOMException('Access is denied for this document.', 'SecurityError'); } });
+    }
+    if (refused) return;
     localStorage.setItem('deft-access-token', token);
     localStorage.setItem('deft-refresh-token', token);
-    (window as any).__params = params;
-  }, { token, params });
+  }, { token, params, refused });
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());

@@ -65,10 +65,9 @@ export default function WelcomePage() {
     setSavingProfile(true);
     setError(null);
     const saved = await api.patch('/api/auth/me', { name, timezone: timezone || browserZone() }).catch(() => null);
-    // Refused as it stands: nothing was saved, so it can be put right here.
-    if (saved?.status === 400) {
+    if (!saved?.ok) {
       setSavingProfile(false);
-      setError('Your name and time zone were not saved. Check them and try again.');
+      setError(`Your name and time zone were not saved. ${saved?.status === 400 ? 'Check them and try again' : 'Try again'}, or continue without saving.`);
       return;
     }
     await api.patch('/api/auth/onboarding', { profile_set: true }).catch(() => {});
@@ -185,6 +184,11 @@ export default function WelcomePage() {
             {error && <AuthAlert role="alert">{error}</AuthAlert>}
 
             <StepActions skip={skip}>
+              {error && (
+                <button onClick={advance} disabled={savingProfile} className="deft-btn deft-btn-secondary ml-auto">
+                  Continue without saving
+                </button>
+              )}
               <button onClick={saveProfile} disabled={savingProfile} aria-busy={savingProfile}
                 className="deft-btn deft-btn-primary ml-auto">
                 {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}

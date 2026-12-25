@@ -36,9 +36,11 @@ export function readTwoStepPending(data: unknown): TwoStepPending | null {
 
 /** The enrol-only token lives for this tab only and is never a session. */
 export function storeEnrolToken(token: string, reason?: TwoStepPending['reason']): void {
-  sessionStorage.setItem(ENROL_TOKEN_KEY, token);
-  if (reason) sessionStorage.setItem(ENROL_REASON_KEY, reason);
-  else sessionStorage.removeItem(ENROL_REASON_KEY);
+  try {
+    sessionStorage.setItem(ENROL_TOKEN_KEY, token);
+    if (reason) sessionStorage.setItem(ENROL_REASON_KEY, reason);
+    else sessionStorage.removeItem(ENROL_REASON_KEY);
+  } catch { /* storage is refused: the setup page says to sign in */ }
 }
 export function takeEnrolToken(): string | null {
   try {
@@ -50,7 +52,11 @@ export function takeEnrolToken(): string | null {
 }
 /** Why the stored enrol-only token was issued, if it was a recovery code. */
 export function takeEnrolReason(): TwoStepPending['reason'] {
-  return sessionStorage.getItem(ENROL_REASON_KEY) === 'recovery_code' ? 'recovery_code' : undefined;
+  try {
+    return sessionStorage.getItem(ENROL_REASON_KEY) === 'recovery_code' ? 'recovery_code' : undefined;
+  } catch {
+    return undefined;
+  }
 }
 /** Where a signed-out workspace page sends this tab: back to setup while it
  * holds an enrol-only token (a sign-in would throw that away), else sign-in. */

@@ -71,7 +71,7 @@ const signIn = (tab: any) => tab.getByRole('heading', { name: 'Sign in to your w
 const create = (tab: any) => tab.getByRole('heading', { name: 'Create your workspace' });
 
 test('a copy with no account starts with making the workspace', async (t) => {
-  const { tab, errors } = await open(t, { body: '{"hasWorkspace":false}' });
+  const { tab, errors } = await open(t, { body: '{"hasWorkspace":false,"open_signup":true}' });
   await create(tab).waitFor();
   assert.equal(await signIn(tab).count(), 0);
   const link = tab.getByRole('link', { name: 'Create workspace' });
@@ -80,8 +80,8 @@ test('a copy with no account starts with making the workspace', async (t) => {
   assert.deepEqual(errors, []);
 });
 
-test('any other answer keeps sign-in', async (t) => {
-  for (const answer of [{ body: '{"hasWorkspace":true}' }, { status: 500, body: '{"hasWorkspace":false}' }, { body: '{}' }, { body: 'null' }, { body: 'not json' }, 'none'] as const) {
+test('any other answer keeps sign-in, also of a copy that is set up from its own link', async (t) => {
+  for (const answer of [{ body: '{"hasWorkspace":false}' }, { body: '{"hasWorkspace":true,"open_signup":true}' }, { body: '{"hasWorkspace":true}' }, { status: 500, body: '{"hasWorkspace":false,"open_signup":true}' }, { body: '{}' }, { body: 'null' }, { body: 'not json' }, 'none'] as const) {
     const { tab, asked, errors } = await open(t, answer);
     await signIn(tab).waitFor();
     await tab.waitForTimeout(150);
@@ -96,13 +96,13 @@ test('an answer after something is typed, or after the wait, changes nothing', a
   let answer!: (value: { body: string }) => void;
   const typed = await open(t, new Promise((resolve) => { answer = resolve; }));
   await typed.tab.getByLabel('Email address').fill('ada@example.test');
-  answer({ body: '{"hasWorkspace":false}' });
+  answer({ body: '{"hasWorkspace":false,"open_signup":true}' });
   await typed.tab.waitForTimeout(150);
   assert.equal(await signIn(typed.tab).count(), 1);
   let late!: (value: { body: string }) => void;
   const waited = await open(t, new Promise((resolve) => { late = resolve; }));
   await waited.tab.waitForTimeout(3100);
-  late({ body: '{"hasWorkspace":false}' });
+  late({ body: '{"hasWorkspace":false,"open_signup":true}' });
   await waited.tab.waitForTimeout(150);
   assert.equal(await signIn(waited.tab).count(), 1);
 });

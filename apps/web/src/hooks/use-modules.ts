@@ -15,6 +15,7 @@ import {
   sessionSWRPath,
 } from '@/lib/session-cache';
 import { moduleSessionRequestPath } from '@/lib/module-session-cache';
+import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
   normalizeBundledModulesResponse,
@@ -367,6 +368,7 @@ type ModuleInfiniteCacheRevalidator = Readonly<{
 const moduleInfiniteCacheRevalidators = new Set<ModuleInfiniteCacheRevalidator>();
 /** Lists of records that were on the page and are still in the cache, by their key. */
 const closedModuleLists = new Map<string, ModuleInfiniteCacheRevalidator>();
+onSessionEnd(() => closedModuleLists.clear());
 
 export function registerModuleInfiniteCacheRevalidator(
   sessionCacheScope: string | null,
@@ -380,7 +382,10 @@ export function registerModuleInfiniteCacheRevalidator(
   if (entry.listKey) closedModuleLists.delete(entry.listKey);
   return () => {
     moduleInfiniteCacheRevalidators.delete(entry);
-    if (entry.listKey) closedModuleLists.set(entry.listKey, entry);
+    // Not one that closes with its session, nor one that is still on the page somewhere else.
+    if (!entry.listKey || getActiveSessionCacheScope() !== sessionCacheScope) return;
+    if ([...moduleInfiniteCacheRevalidators].some((other) => other.listKey === entry.listKey)) return;
+    closedModuleLists.set(entry.listKey, entry);
   };
 }
 

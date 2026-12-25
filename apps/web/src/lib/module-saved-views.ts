@@ -284,10 +284,12 @@ export function moduleSortLabels(field: ModuleField): Record<'asc' | 'desc', str
   }
 }
 
-/** An order in an address that the server would refuse is left out, so that the list still opens. */
+/** An order that the server would refuse, or by a field the app no longer has, is left out: the list still opens. */
 export function usableModuleSort(collection: ModuleCollection | null, sort: ModuleQuerySort | undefined): ModuleQuerySort | undefined {
-  const field = collection?.fields.find((candidate) => candidate.key === sort?.field);
-  return field && refusesSort(field) ? undefined : sort;
+  // Before the app is read nothing is known about its fields.
+  if (!collection || !sort || sort.field === 'created_at' || sort.field === 'updated_at') return sort;
+  const field = collection.fields.find((candidate) => candidate.key === sort.field);
+  return field && !refusesSort(field) ? sort : undefined;
 }
 
 export function moduleSavedViewSortToRecordSort(

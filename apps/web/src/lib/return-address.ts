@@ -5,7 +5,8 @@ const ADDRESS_KEY = 'deft-redirect-after-login';
 /** The id of the person the address belongs to, a space and that address; it says nothing about another address. */
 const OWNER_KEY = 'deft-redirect-after-login-of';
 
-const AUTH_PAGE_PATHS = new Set([
+/** The sign-in pages and what is no page of the app. What lies below them counts too. */
+const REFUSED_PATHS = [
   '/login',
   '/two-step-setup',
   '/signup',
@@ -13,7 +14,13 @@ const AUTH_PAGE_PATHS = new Set([
   '/reset-password',
   '/confirm-email',
   '/stop-emails',
-]);
+  '/invite',
+  '/api',
+  '/app-experience-bootstrap',
+  '/app-experience-bootstrap.js',
+];
+const MAX_ADDRESS_LENGTH = 4096;
+const CONTROL_CHARACTER = /\p{Cc}/u;
 
 /** The path with every layer of encoding off. Throws when it is not encoded properly to begin with. */
 function decodedPath(path: string): string {
@@ -27,17 +34,18 @@ function decodedPath(path: string): string {
   return current;
 }
 
-/** The address when it is a page of this Deft (path, query and hash) that is not a sign-in page, else null. */
+/** The address when it is a page of this Deft (path, query and hash) that can be opened after signing in, else null. */
 export function safePostLoginDestination(value: unknown): string | null {
   if (typeof value !== 'string' || !value.startsWith('/')) return null;
+  if (value.length > MAX_ADDRESS_LENGTH || CONTROL_CHARACTER.test(value)) return null;
   try {
     const base = new URL('https://deft.local');
     const destination = new URL(value, base);
     if (destination.origin !== base.origin) return null;
     // Looked at after the dots are resolved: "/.//host" is "//host".
     const path = decodedPath(destination.pathname);
-    if (/^\/[/\\\s]/.test(path)) return null;
-    if (AUTH_PAGE_PATHS.has((path.replace(/\/+$/, '') || '/').toLowerCase())) return null;
+    if (/^\/[/\\\s]/.test(path) || CONTROL_CHARACTER.test(path)) return null;
+    if (REFUSED_PATHS.some((refused) => `${path.toLowerCase()}/`.startsWith(`${refused}/`))) return null;
     return `${destination.pathname}${destination.search}${destination.hash}`;
   } catch {
     return null;
@@ -57,8 +65,8 @@ export function startPage(): void {
   settled = false;
 }
 
-/** `owner`: whose address it is, or null when it is anyone's. */
-function storeReturnAddress(address: string, owner: string | null): void {
+/** Keeps the address to open after signing in. `owner`: whose it is, or null when it is anyone's. */
+export function keepReturnAddress(address: string, owner: string | null = null): void {
   try {
     sessionStorage.setItem(ADDRESS_KEY, address);
     if (owner) sessionStorage.setItem(OWNER_KEY, `${owner} ${address}`);
@@ -78,7 +86,7 @@ function currentAddress(): string | null {
 export function rememberReturnAddress(owner: string | null): void {
   settled = true;
   const address = currentAddress();
-  if (address) storeReturnAddress(address, owner);
+  if (address) keepReturnAddress(address, owner);
   else forgetReturnAddress();
 }
 
@@ -92,7 +100,7 @@ export function rememberLinkAddress(refused: string | null = null): void {
   const entry = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
   if (entry?.type === 'back_forward') return;
   const address = currentAddress();
-  if (address) storeReturnAddress(address, refused);
+  if (address) keepReturnAddress(address, refused);
 }
 
 export function forgetReturnAddress(): void {

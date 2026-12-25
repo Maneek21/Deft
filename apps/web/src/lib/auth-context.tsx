@@ -19,7 +19,7 @@ import { readSignInResponse } from './sign-in-response';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { parseMailSettings, type MailSettings } from './mail-settings';
 import { oauthMarkerQuery, returnsToOAuthAuthorize } from './oauth-popup-marker';
-import { forgetReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
+import { forgetReturnAddress, keepReturnAddress, sessionSeen, takeReturnAddress } from './return-address';
 
 export { safePostLoginDestination } from './return-address';
 
@@ -572,7 +572,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (pending) {
         setLoading(false);
         storeEnrolToken(pending.token);
-        sessionStorage.setItem('deft-redirect-after-login', '/setup-ai');
+        keepReturnAddress('/setup-ai');
         router.push('/two-step-setup');
         return;
       }

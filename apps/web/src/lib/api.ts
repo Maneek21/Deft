@@ -429,7 +429,7 @@ class ApiClient {
       if (hasStoredSessionChanged(requestSessionAnchor)) return response;
       // Another request already refreshed this session: use its token before
       // asking for one more.
-      const currentAccessToken = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : this.accessToken;
+      const currentAccessToken = typeof window !== 'undefined' ? readStoredAccessToken() : this.accessToken;
       if (currentAccessToken && currentAccessToken !== requestAccessToken) {
         headers.set('Authorization', `Bearer ${currentAccessToken}`);
         response = await this.fetchWithRetry(`${API_URL}${path}`, { ...options, headers }, requestTimeoutMs, once);
