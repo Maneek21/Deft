@@ -51,18 +51,24 @@ before(async () => {
 });
 
 after(async () => {
-  if (fx) {
-    const orgs = [fx.orgId, fx.otherOrgId];
-    const { rows } = await fx.client.query('SELECT storage_key FROM files WHERE org_id = ANY($1::text[])', [orgs]);
-    for (const row of rows) await localFileStore.delete(row.storage_key as string).catch(() => undefined);
-    for (const table of ['drive_file_versions', 'drive_files', 'attachment_derivatives', 'files', 'web_sessions']) {
-      await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
+  try {
+    if (fx) {
+      const orgs = [fx.orgId, fx.otherOrgId];
+      const { rows } = await fx.client.query('SELECT storage_key FROM files WHERE org_id = ANY($1::text[])', [orgs]);
+      for (const row of rows) await localFileStore.delete(row.storage_key as string).catch(() => undefined);
+      for (const table of ['drive_file_versions', 'drive_files', 'attachment_derivatives', 'files', 'web_sessions', 'audit_log']) {
+        await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
+      }
+      // The next test file plans over these tables as they are now, not as they were with thousands of rows.
+      await fx.client.query('VACUUM (ANALYZE) files, drive_files, drive_file_versions, audit_log');
     }
-    // The next test file plans over these tables as they are now, not as they were with thousands of rows.
-    await fx.client.query('VACUUM (ANALYZE) files, drive_files, drive_file_versions, audit_log');
-    await fx.teardown();
+  } finally {
+    try {
+      await fx?.teardown();
+    } finally {
+      await closeDb();
+    }
   }
-  await closeDb();
 });
 
 async function call(userId: string, method: string, path: string, body: unknown, status: number): Promise<any> {
