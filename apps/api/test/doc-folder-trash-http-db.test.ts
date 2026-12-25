@@ -58,6 +58,8 @@ after(async () => {
     for (const table of ['drive_file_versions', 'drive_files', 'attachment_derivatives', 'files', 'web_sessions']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
     }
+    // The next test file plans over these tables as they are now, not as they were with thousands of rows.
+    await fx.client.query('VACUUM (ANALYZE) files, drive_files, drive_file_versions, audit_log');
     await fx.teardown();
   }
   await closeDb();
