@@ -58,10 +58,14 @@ export function parseICS(text: string, now = new Date()): ParsedEvent[] {
   return readICSFeed(text, now).events;
 }
 
-/** Throws for a text that is not a calendar: a web page, or anything without a calendar's first line. */
+/** A calendar begins with its first line, after at most a byte order mark and blank lines. */
+const beginsAsCalendar = (text: string): boolean => /^\uFEFF?\s*BEGIN:VCALENDAR[^\S\r\n]*(?:[\r\n]|$)/i.test(text);
+
+/** Throws for a text that is not a calendar: a web page, or anything else that does not begin as one. */
 export function assertCalendarText(text: string): void {
+  if (beginsAsCalendar(text)) return;
   if (/<!doctype html|<html[\s>]/i.test(text.slice(0, 500))) throw new Error('The URL returned a web page, not an ICS feed');
-  if (!/^\uFEFF?[^\S\r\n]*BEGIN:VCALENDAR[^\S\r\n]*$/im.test(text)) throw new Error('Not a calendar');
+  throw new Error('Not a calendar');
 }
 
 export function readICSFeed(text: string, now = new Date()): ParsedFeed {
@@ -119,7 +123,7 @@ export function readICSFeed(text: string, now = new Date()): ParsedFeed {
 }
 
 /** The file begins with its first line and ends with its last, so nothing is missing at either end. */
-const isWholeFile = (text: string): boolean => /^\uFEFF?\s*BEGIN:VCALENDAR[^\S\r\n]*[\r\n]/i.test(text) && /[\r\n]END:VCALENDAR[\s\0]*$/i.test(text);
+const isWholeFile = (text: string): boolean => beginsAsCalendar(text) && /[\r\n]END:VCALENDAR[\s\0]*$/i.test(text);
 
 /** Every date of a series carries its id, and an index entry holds under 2,700 bytes: a longer id is kept as its hash. */
 const shortUid = (uid: string): string => Buffer.byteLength(uid) > 2_000 ? createHash('sha256').update(uid).digest('hex') : uid;

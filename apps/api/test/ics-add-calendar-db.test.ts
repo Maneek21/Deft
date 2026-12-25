@@ -53,6 +53,7 @@ test('what is not a calendar is not kept, and the reason is said', async () => {
   for (const [given, sentence] of [
     ['<!doctype html><html><body>Example</body></html>', 'The URL returned a web page, not a calendar feed. Use the secret/public ICS URL.'],
     [`<div>${'x'.repeat(600)}</div><html></html>`, 'This address does not lead to a calendar. Use the secret/public ICS URL.'],
+    [`Welcome to the team calendar\r\n${CALENDAR}`, 'This address does not lead to a calendar. Use the secret/public ICS URL.'],
     ['{"ok":true}', 'This address does not lead to a calendar. Use the secret/public ICS URL.'],
     ['', 'This address does not lead to a calendar. Use the secret/public ICS URL.'],
     [new actual.PublicFetchError('http_status', 404), 'Feed URL was not found.'],
@@ -95,4 +96,26 @@ test('a kept calendar that turns into a web page says so, and keeps its events',
   const [row] = (await saved()).filter((one) => one.id === body.id);
   assert.match(row.last_error, /web page/);
   assert.equal((await c.query(`SELECT 1 FROM events WHERE org_id=$1 AND external_id=$2`, [org, `${body.id}:one`])).rowCount, 1);
+});
+
+test('a calendar with HTML in its first event is added, seen in Preview and kept in step', async () => {
+  const html = CALENDAR.replace('SUMMARY:Planning', 'X-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE HTML><html><body>Planning</body></html>\r\nSUMMARY:Planning');
+  for (const given of [html, `\uFEFF\r\n\r\n${html}`]) {
+    answer = given;
+    assert.equal((await post('/preview')).body.event_count, 1);
+    const { status, body } = await post('/subscriptions');
+    assert.deepEqual([status, body.last_event_count, body.last_error], [201, 1, null]);
+    answer = given.replace('SUMMARY:Planning', 'SUMMARY:Planning again');
+    const synced = await app.request(`/subscriptions/${body.id}/sync`, { method: 'POST' });
+    assert.equal(synced.status, 200);
+    assert.equal((await c.query('SELECT title FROM events WHERE org_id=$1 AND external_id=$2', [org, `${body.id}:one`])).rows[0].title, 'Planning again');
+  }
+});
+
+test('a calendar with a rule that cannot be read is not kept', async () => {
+  const before = await saved();
+  answer = CALENDAR.replace('SUMMARY:Planning', 'RRULE:FREQ=NOPE');
+  const { status, body } = await post('/subscriptions');
+  assert.deepEqual([status, body], [400, { error: 'Feed could not be read as a calendar.', code: 'ICS_FEED_UNREADABLE' }]);
+  assert.deepEqual(await saved(), before);
 });

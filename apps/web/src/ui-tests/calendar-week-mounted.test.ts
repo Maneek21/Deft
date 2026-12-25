@@ -84,7 +84,7 @@ const note = (key, value) => { window.__seen = [...(window.__seen ?? []), key + 
 const { view, bucket, width } = window.__mount;
 const views = {
   edit: () => createElement(CreateEventModal, { editEvent: bucket, onClose() {} }),
-  month: () => createElement(MonthView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null, onSelectDay() {}, onDrillDown() {} }),
+  month: () => createElement(MonthView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null, onSelectDay: (key) => note('day', key), onDrillDown: (key) => note('open', key) }),
   week: () => createElement(WeekView, { anchor, buckets: new Map([['2026-12-16', bucket]]), selectedDay: null,
     onSelectDay: (key) => note('day', key), onShowDayList: (key) => note('list', key), onEventClick: (e) => note('event', e.id) }),
   day: () => createElement(DayView, { anchor, bucket, onEventClick: (e) => note('event', e.id), onShowDayList: (key) => note('list', key) }),
@@ -219,6 +219,26 @@ test('month: a narrow day gives its titles the width; a wide one keeps the time 
     assert.deepEqual(errors, []);
     await context.close();
   }
+});
+
+test('month: a double press opens its day once, and the next press counts for itself', async () => {
+  const { context, tab, errors } = await mount('month', MONTH, 1280);
+  const press = async (target: any) => {
+    const box = await target.boundingBox();
+    await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (const clickCount of [1, 2]) { await tab.mouse.down({ clickCount }); await tab.mouse.up({ clickCount }); }
+  };
+  const cell = (day: number) => tab.locator('.cursor-pointer:not([data-outside])').filter({ hasText: new RegExp(`^${day}(?!\\d)`) });
+  await press(cell(22));
+  assert.deepEqual(await seen(tab), ['day:2026-12-22', 'open:2026-12-22']);
+  // A third press right after goes to what is there by then.
+  await tab.mouse.down({ clickCount: 3 });
+  await tab.mouse.up({ clickCount: 3 });
+  assert.deepEqual(await seen(tab), ['day:2026-12-22', 'open:2026-12-22', 'day:2026-12-22']);
+  await press(cell(23));
+  assert.deepEqual((await seen(tab)).slice(3), ['day:2026-12-23', 'open:2026-12-23']);
+  assert.deepEqual(errors, []);
+  await context.close();
 });
 
 test('a wide box keeps the whole time range', async () => {

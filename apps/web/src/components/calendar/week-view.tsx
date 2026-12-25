@@ -3,7 +3,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import Link from 'next/link';
 import { layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
-import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
+import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, startOnDay, useColumnWidth, useTouchFloor } from './time-columns';
 import { CalEvent, DayBucket, buildWeekDates, calNoteHref, toDateKey, HOURS, ITEM_TINTS, formatHourLabel, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, isAboveHours, type ItemTint } from '@/lib/calendar';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
@@ -245,7 +245,7 @@ export function WeekView({
               })}
 
               {more.map((box) => {
-                const label = moreEventsLabel(box.indices.length, formatEventTime(col.timed[box.indices[0]!]!.event.metadata.start));
+                const label = moreEventsLabel(box.indices.length, startOnDay(col.timed[box.indices[0]!]!.event, col.key));
                 return (
                   <button key={`more-${box.indices.join('-')}`} type="button" data-testid="week-event-more"
                     aria-label={label} title={label}

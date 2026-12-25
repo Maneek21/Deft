@@ -41,7 +41,11 @@ export function MonthView({
         event.stopPropagation();
       } else pressedDay.current = null;
     };
-    const doublePress = () => { if (pressedDay.current) onDrillDown(pressedDay.current); };
+    const doublePress = () => {
+      const day = pressedDay.current;
+      pressedDay.current = null;
+      if (day) onDrillDown(day);
+    };
     window.addEventListener('click', press, true);
     window.addEventListener('dblclick', doublePress, true);
     return () => {
