@@ -23,7 +23,7 @@ import { canonicalDeftyEmployeeCondition, DEFTY_EMAIL, isCanonicalDeftyEmployee 
 import { visibleDocumentCondition, visibleDriveCondition } from './document-access-sql.js';
 import { documentTextHiddenFrom, noteToWikiParamsWithoutTitle } from './document-draft-params.js';
 import { EXTERNAL_DECISION_ACTION } from './external-decisions.js';
-import { actionContentVisibleSql } from './module-action-visibility.js';
+import { withContentVisible } from './action-content.js';
 import { hasHumanMcpBulkProvenance } from './module-record-bulk-create.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { toPlainText } from './plain-text.js';
@@ -353,7 +353,7 @@ const idList = (ids: readonly string[]) => sql.join(ids.map((id) => sql`${id}`),
 export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly string[]): Promise<Map<string, ApprovalReviewFacts>> {
   const ids = unique(actionIds);
   if (ids.length === 0) return new Map();
-  const rows = await db.select({
+  const rows = await withContentVisible(viewer, await db.select({
     ...requesterActionColumns,
     action: agentActions.action,
     result: agentActions.result,
@@ -367,11 +367,10 @@ export async function approvalReviewFacts(viewer: Viewer, actionIds: readonly st
     employee: { slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa },
     employee_user_id: agentEmployees.user_id,
     employee_state: approvalEmployeeStateSql(viewer.org_id),
-    content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
   })
     .from(agentActions)
     .leftJoin(agentEmployees, and(eq(agentEmployees.id, agentActions.agent_employee_id), eq(agentEmployees.org_id, agentActions.org_id)))
-    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id)));
+    .where(and(inArray(agentActions.id, ids), eq(agentActions.org_id, viewer.org_id))));
 
   // Facts can also be requested directly, outside a reviewer-filtered list.
   // Check only the pending cards that would disclose employee diagnostics.

@@ -1125,7 +1125,8 @@ CI also runs `pnpm --filter @deft/db check:add-only-upgrades`. It checks SQL fil
 added since the release tag named by `origin/master` and refuses changes to
 released SQL. New files may add tables, optional columns and non-unique indexes;
 drops, renames, type changes, narrowing constraints and data rewrites fail.
-Procedural or otherwise unclassified SQL fails closed. This structural check
+Procedural or otherwise unclassified SQL fails closed, unless the checksum of the
+file is on the list of reviewed files in the script. This structural check
 does not replace testing the previous application release on the new schema.
 
 #### Dumps taken before schema `0.3.0-preview.148`

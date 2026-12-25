@@ -5,12 +5,12 @@ import { visibleDocumentIdSql } from './document-access-sql.js';
 import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { sinceWikiReadersChangedSql, visibleWikiPageCondition } from './wiki-visibility.js';
 import { actionAskerAuthoritySql, currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql, type SourcePurpose } from './agent-channel-authority.js';
-import { currentRoleReviewableActionSql } from './agent-action-review-gate.js';
+import { currentRoleReviewableActionSql, reviewsActionSql } from './agent-action-review-gate.js';
 import { currentEmployeeOwnerSql } from './agent-owner-rule.js';
 import { postingOnlyColumnSql } from './agent-posting-only.js';
-import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
+import { actionRequesterIdSql, actionReviewerSql, withActionRequesterSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
 import { readableSpaceSql } from './space-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
@@ -185,10 +185,9 @@ export function visibleAgentActionSourceSql(options?: {
  * D-003 (release 162): a reader sees that an action happened (its type,
  * actor, time and status: owners and admins for governance, others because
  * they read the room it was asked in), but not its content when they cannot
- * read where it came from or what it touches. This is the one rule,
- * evaluated per row in the statement that lists the actions; every reader of
- * action rows selects it as `content_visible` and passes each row through
- * `redactActionContent`.
+ * read where it came from or what it touches. This is the one rule. Every
+ * reader of action rows asks it of the rows it read (`withContentVisible`,
+ * action-content.ts) and passes each row through `redactActionContent`.
  *
  * The same for every role: the row rule (`visibleModuleActionSql`) asks where
  * an action came from, never what it touches, and a guest reads rooms whose
@@ -203,7 +202,11 @@ export function visibleAgentActionSourceSql(options?: {
  *    room; a Defty action's conversation, message, source message and plan
  *    rooms, `sourceMessageRoomSql` history rule; a Defty action that names no
  *    room fails closed, its content may come from private notes or wiki), and
- *    every target it names by id is readable (`actionTargetsReadableSql`).
+ *    every target it names by id is readable (`actionTargetsReadableSql`), and
+ *    the action is from the time of the present readers of each Knowledge page
+ *    it names (`actionSinceWikiReadersSql`), or it waits for this person's
+ *    decision (`reviewsActionSql`, the check of the approve and reject
+ *    routes), for which they read it in full.
  *    An employee action's source is already required by its row rule.
  */
 export function actionContentVisibleSql(
@@ -211,22 +214,69 @@ export function actionContentVisibleSql(
   options?: { userId?: string | SQL; orgId?: string | SQL },
 ): SQL<boolean> {
   if (!options?.userId) return sql<boolean>`true`;
-  const userId = options.userId;
+  const { reviewer, readable, sinceReaders } = actionContentParts(role, options.userId, options.orgId);
+  // Who asked is read once, for both checks of the reviewer: each costs a backend memory to plan.
+  return sql<boolean>`COALESCE(${withActionRequesterSql((requester) => sql`(${reviewer(requester)}
+    OR (${readable} AND (${sinceReaders}
+      OR (${agentActions.approval_status} = 'pending' AND ${reviewsActionSql(options.userId!, undefined, requester)}))))`)}, false)`;
+}
+
+/**
+ * `actionContentVisibleSql` without the check of the approve and reject
+ * routes, which takes a backend as much memory to plan as the rest: 'told',
+ * or 'decides' for a pending action told only to a person who decides it, or
+ * null.
+ */
+export function actionContentStateSql(role: string | undefined, userId: string, orgId: string): SQL<'told' | 'decides' | null> {
+  const { reviewer, readable, sinceReaders } = actionContentParts(role, userId, orgId);
+  return sql<'told' | 'decides' | null>`${withActionRequesterSql((requester) => sql`(CASE
+    WHEN ${reviewer(requester)} THEN 'told'
+    WHEN ${readable} THEN CASE WHEN ${sinceReaders} THEN 'told' WHEN ${agentActions.approval_status} = 'pending' THEN 'decides' END
+  END)`)}`;
+}
+
+/** The parts of the rule above: its first two points, the rooms and the targets, and the time of the pages. */
+function actionContentParts(role: string | undefined, userId: string | SQL, orgId: string | SQL | undefined) {
   const specialApproval = role === 'owner' || role === 'admin'
     ? inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS]) : sql`false`;
   const isCapture = sql`COALESCE(${agentActions.source} = 'defty_capture', false)`;
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
-  return sql<boolean>`COALESCE((
-    ${requesterOrReviewerSql(options)}
-    OR ${specialApproval}
-    OR ((CASE
+  return {
+    reviewer: (requester: BoundRequester) => sql`(${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR ${specialApproval})`,
+    readable: sql`((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
         ELSE true
-      END) AND ${actionTargetsReadableSql(userId)})
-  ), false)`;
+      END) AND ${actionTargetsReadableSql(userId)})`,
+    sinceReaders: actionSinceWikiReadersSql(orgId ?? sql`${agentActions.org_id}`),
+  };
+}
+
+/** The value of a key in each JSON field of an action. The key is a constant of this file, written as an SQL literal. */
+function namedInAction(key: string): SQL[] {
+  const k = sql.raw(`'${key}'`);
+  return [agentActions.params, agentActions.result, agentActions.before_state, agentActions.after_state].map((field) => sql`${field}->>${k}`);
+}
+
+/** The Knowledge page a `wiki_write` was proposed for (wiki-proposal-target.ts). */
+function frozenWikiTarget(key: 'page_id' | 'slug'): SQL {
+  return sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+}
+
+/**
+ * An action repeats titles and texts of the Knowledge pages it names, so its
+ * content starts where the history of each of them starts
+ * (wiki-visibility.ts). An action that names no page never reads the starts.
+ * `writtenAt`: when its words were written; a step of a plan has the words of the plan.
+ */
+export function actionSinceWikiReadersSql(orgId: string | SQL, writtenAt: SQLWrapper = sql`LEAST(${agentActions.created_at},
+  (SELECT worded.created_at FROM agent_plans worded WHERE worded.id = ${agentActions.plan_id} AND worded.org_id = ${agentActions.org_id}))`): SQL {
+  const pageIds = [...['page_id', 'wiki_page_id', 'knowledge_id', 'decision_id'].flatMap(namedInAction), frozenWikiTarget('page_id'), sql`${agentActions.params}->'_approval_guard'->>'page_id'`];
+  const slugs = [...namedInAction('slug'), frozenWikiTarget('slug')];
+  return sql`(CASE WHEN COALESCE(${sql.join([...pageIds, ...slugs], sql`, `)}) IS NULL THEN true
+    ELSE ${sinceWikiReadersChangedSql(orgId, writtenAt, pageIds, slugs)} END)`;
 }
 
 /**
@@ -254,13 +304,8 @@ export function actionContentVisibleSql(
  * Any other reference that resolves to nothing in the workspace adds nothing.
  */
 function actionTargetsReadableSql(userId: string | SQL): SQL {
-  // Keys are constants of this function, written as SQL literals.
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') => {
-    const k = sql.raw(`'${key}'`);
-    return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
-    ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
-  };
-  const frozenWiki = (key: 'page_id' | 'slug') => sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') =>
+    sql.join(namedInAction(key), sql`, `);
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
   // normalizeSpaceTargetName in SQL.
   const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
@@ -288,8 +333,8 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
             AND action_named_map.source_id = action_target_note.id))
     AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
       WHERE ${wikiPages.org_id} = ${agentActions.org_id}
-        AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
-          OR ${wikiPages.slug} IN (${ids('slug')}, ${frozenWiki('slug')}))
+        AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWikiTarget('page_id')})
+          OR ${wikiPages.slug} IN (${ids('slug')}, ${frozenWikiTarget('slug')}))
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}

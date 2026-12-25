@@ -26,7 +26,7 @@ import {
 import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
-import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
+import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
@@ -114,7 +114,7 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
     /\b(?:task|todo|ticket)\b.{0,40}\b(?:needs? to|should|for)\b/i.test(plain);
   if (!positive) return false;
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|track|tracking)\s+(?:\S+\s+){0,6}?(?:task|todo|ticket)s?\b/i.test(straightApostrophes(plain));
 }
 
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
@@ -126,11 +126,11 @@ export function hasExplicitRegisteredWriteIntent(content: string): boolean {
     /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain);
   if (!asksForChange || !namesWorkspaceObject) return false;
 
-  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(plain)) {
+  if (/\b(?:do\s+not|don't|dont|never)\s+(?:create|queue|post|send|write|save|record|update|edit|change|mark|move|close|assign)(?:\s+or\s+(?:create|queue|post|send|write|update))?\s+(?:any\s+)?(?:tasks?|actions?|changes?|messages?|posts?|pages?|notes?|documents?|files?|reports?|spreadsheets?|reminders?)\b/i.test(straightApostrophes(plain))) {
     return false;
   }
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|add|make|write|save|record|capture|post|send|update|edit|change|set|mark|move|close|reopen|assign|link|remove)\b/i.test(straightApostrophes(plain));
 }
 
 export function shouldCompileRuntimeWikiSuggestion(
@@ -879,7 +879,7 @@ function hasExplicitStatusUpdateIntent(content: string): boolean {
     /\b(?:[A-Z]{2,12}-\d+|[0-9a-f]{8}-[0-9a-f-]{27})\b.{0,80}\b(?:done|complete|completed|in progress|in review|todo|to do|backlog|cancelled|canceled)\b/i.test(plain);
   if (!positive) return false;
 
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(straightApostrophes(plain));
 }
 
 export function extractStatusUpdateAction(content: string, sourceMessageId: string) {
@@ -926,7 +926,7 @@ function parseSmallCount(value: string | undefined | null): number | undefined {
 
 function hasNegatedStatusUpdateIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
-  return /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(plain);
+  return /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:mark|move|set|change|update|transition|close|reopen)\b/i.test(straightApostrophes(plain));
 }
 
 const SMALL_COUNT = String.raw`(one|two|three|four|five|\d+)`;
@@ -1210,7 +1210,7 @@ function hasExplicitPostMessageIntent(content: string): boolean {
     /\b(?:post|send|put|share)\b.{0,50}\b(?:message|update|note|announcement)\b/i.test(plain) ||
     /\b(?:post|send|put|share)\b.{0,50}\b(?:in|to)\s+#?[A-Za-z0-9][A-Za-z0-9 &+_-]{1,80}\b/i.test(plain);
   if (!positive) return false;
-  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:post|send|put|share)\b/i.test(plain);
+  return !/\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:post|send|put|share)\b/i.test(straightApostrophes(plain));
 }
 
 function hasLiteralPostMessagePayload(content: string): boolean {
@@ -1489,7 +1489,7 @@ export function isDiscussionTaskCommand(content: string): boolean {
   // words "create tasks" and queued a fallback action anyway. Only suppress
   // the command when the negation owns the first task-creation phrase; still
   // allow prompts like "create one task, but don't create duplicates".
-  const negatedCreationMatch = /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|turn|turning|convert|converting|draft|drafting)\s+(?:\S+\s+){0,6}?(?:tasks?|todos?|tickets?)\b/i.exec(plain);
+  const negatedCreationMatch = /\b(?:do\s+not|don't|dont|never|without|avoid|no\s+need\s+to)\s+(?:\S+\s+){0,6}?(?:create|creating|make|making|add|adding|open|opening|turn|turning|convert|converting|draft|drafting)\s+(?:\S+\s+){0,6}?(?:tasks?|todos?|tickets?)\b/i.exec(straightApostrophes(plain));
   if (negatedCreationMatch && negatedCreationMatch.index <= positiveMatch.index) return false;
 
   return /\b(?:discussion|thread|chat|conversation|above|this)\b/i.test(plain);
