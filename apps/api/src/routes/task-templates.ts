@@ -24,7 +24,8 @@ import { emitOrgTaskEvent } from '../socket.js';
 import { ProjectDeletedError } from '../lib/deleted-project.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
-import { peopleViewer } from '../lib/people-visibility.js';
+import { labelNamedSql } from '../lib/guest-names.js';
+import { peopleViewer, type PeopleViewer } from '../lib/people-visibility.js';
 import { reserveTaskNumberRange } from '../lib/task-numbering.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskAddRefusal } from '../lib/resolve-project-target.js';
@@ -85,22 +86,23 @@ const labelKey = (name: string) => name.trim().toLowerCase();
 
 /**
  * The workspace's label ids for the names in `wanted`, whatever their case. A
- * missing label is made unless `mayCreate` is false; then it is left out.
+ * missing label is made, but not by a guest: for them it is left out, and so is
+ * one they are not told of (lib/guest-names.ts).
  */
-async function labelIdsByName(tx: CoreDatabaseTransaction, orgId: string, wanted: ReadonlyMap<string, string>, mayCreate: boolean) {
+async function labelIdsByName(tx: CoreDatabaseTransaction, orgId: string, wanted: ReadonlyMap<string, string>, viewer: PeopleViewer) {
   const ids = new Map<string, string>();
   if (wanted.size === 0) return ids;
   // Two applies at once make a missing label once.
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`template-labels:${orgId}`}, 0))`);
   const found = await tx.select({ id: labels.id, name: labels.name }).from(labels)
-    .where(and(eq(labels.org_id, orgId), inArray(sql`lower(trim(${labels.name}))`, [...wanted.keys()])))
+    .where(and(eq(labels.org_id, orgId), inArray(sql`lower(trim(${labels.name}))`, [...wanted.keys()]), labelNamedSql(viewer)))
     .orderBy(asc(labels.created_at), asc(labels.id));
   for (const label of found) {
     const key = labelKey(label.name);
     if (!ids.has(key)) ids.set(key, label.id);
   }
   const missing = [...wanted].filter(([key]) => !ids.has(key));
-  if (mayCreate && missing.length) {
+  if (!viewer.guest && missing.length) {
     const made = await tx.insert(labels).values(missing.map(([, name]) => ({ org_id: orgId, name, color: NEW_LABEL_COLOR }))).returning();
     made.forEach((label) => ids.set(label.name.toLowerCase(), label.id));
   }
@@ -149,7 +151,8 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
     const start = parsed.data.start_date
       ?? calendarDayInZone(await resolveViewerTimezone({ userId: user.id, orgId: user.org_id }));
     // A guest does not add labels to the workspace.
-    const mayCreateLabels = !(await peopleViewer(user.org_id, user.id)).guest;
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const mayCreateLabels = !viewer.guest;
     const wantedLabels = new Map(templateTasks.flatMap((task) => [task, ...(task.subtasks ?? [])])
       .flatMap((task) => task.labels ?? []).map((name) => [labelKey(name), name.trim()]));
 
@@ -187,7 +190,7 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
           count: countTemplateTasks(templateTasks),
           executor: tx,
         });
-        const labelIds = await labelIdsByName(tx, user.org_id, wantedLabels, mayCreateLabels);
+        const labelIds = await labelIdsByName(tx, user.org_id, wantedLabels, viewer);
 
         const rows: Array<typeof tasks.$inferInsert & { id: string }> = [];
         const attached: Array<{ task_id: string; label_id: string }> = [];
