@@ -1,5 +1,6 @@
 import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
+import { withoutUnreadablePreps } from '../lib/meeting-prep-access.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, inArray } from 'drizzle-orm';
@@ -197,7 +198,7 @@ inboxRoutes.get('/', async (c) => {
         .where(unreadNotificationWhere);
     const unreadNotificationCount = Number(notificationCountRow?.count ?? 0);
 
-    const notifItems: InboxItem[] = notifRows.map(withoutUnverifiableReplyText).map((n) => ({
+    const notifItems: InboxItem[] = (await withoutUnreadablePreps(notifRows)).map(withoutUnverifiableReplyText).map((n) => ({
       id: `notif:${n.id}`,
       kind: NOTIF_KIND_MAP[n.type] ?? 'system',
       title: n.title,
