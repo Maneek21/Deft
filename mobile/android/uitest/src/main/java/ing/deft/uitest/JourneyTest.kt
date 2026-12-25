@@ -681,13 +681,17 @@ class JourneyTest {
         .filter { "SandboxedProcessService" in it && APP in it }
         .firstNotNullOfOrNull { Regex("""\bapp=ProcessRecord\{\S+ (\d+):""").find(it)?.groupValues?.get(1) }
 
+    private val ended = mutableSetOf<String>()
+
+    /** The phone may still name a process that was just ended: that one is not the next page's. */
     private fun endPageProcess() {
         val process = try {
-            waitFor("the page's process") { pageProcess() }
+            waitFor("the page's process") { pageProcess()?.takeIf { it !in ended } }
         } catch (error: AssertionError) {
             throw AssertionError("${error.message?.take(60)}: ${shell("dumpsys activity services").lines().filter { "Sandboxed" in it }.joinToString("|") { it.trim() }.take(1500)}")
         }
         shell("kill -9 $process")
+        ended += process
         waitFor("its end") { (pageProcess() != process).takeIf { it } }
     }
 

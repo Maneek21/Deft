@@ -66,8 +66,9 @@ final class JourneyTests: XCTestCase {
 
     func test04aTurnOnNotifications() {
         app.activate()
-        find(app.webViews.buttons["Test bad key"]).tap()
-        waitForPage("BAD_PARAMS") { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
+        let refused: ([String: Any]) -> Bool = { ($0["error"] as? [String: Any])?["code"] as? String == "BAD_PARAMS" }
+        tap(app.webViews.buttons["Test bad key"]) { refused(self.page()) }
+        waitForPage("BAD_PARAMS", refused)
         openCard()
         XCTAssertEqual(devices(), 0, "off at first")
         picture("04b-card-before")
@@ -92,7 +93,7 @@ final class JourneyTests: XCTestCase {
     func test04bOffAndOnAgainInTheCard() {
         app.activate()
         let first = subscription(page())
-        reachOnPage(app.webViews.buttons["Remove device"]).tap()
+        tap(reachOnPage(app.webViews.buttons["Remove device"])) { self.subscription(self.page()) == nil }
         waitForPage("no subscription") { $0["push"] is [String: Any] && self.subscription($0) == nil }
         wait("Deft to forget this phone") { self.devices() == 0 ? true : nil }
         pressEnable(up: true)
@@ -118,7 +119,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertLessThanOrEqual(send.maxY, top, "send button \(send) is above the keyboard \(keyboard.frame)")
         // The page is made smaller, not pushed up: its top stays where it was.
         XCTAssertEqual((page()["visible"] as? [String: Any])?["top"] as? Int, 0)
-        sendButton.tap()
+        tap(sendButton) { (self.messageBox.value as? String)?.contains("Fresh bread") != true }
         wait("an empty message box") { (self.messageBox.value as? String)?.contains("Fresh bread") == true ? nil : true }
         find(text(app.webViews.firstMatch, "Fresh bread at noon"))
         picture("07-message-sent")
@@ -166,7 +167,7 @@ final class JourneyTests: XCTestCase {
             XCUIDevice.shared.press(.home)
         }
         waitForPage("the inbox instead") { self.path($0).hasPrefix("/inbox") }
-        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20)) // The page can be there before the app has slid in.
     }
 
     /// What it says instead, and that it is quiet, is in the unit tests.
@@ -184,8 +185,8 @@ final class JourneyTests: XCTestCase {
         app.activate()
         openPage("/dashboard")
         findOnPage("Nothing due today.") // Whoever leaves while it loads comes back to a page that asks to try again.
-        find(app.webViews.buttons["Test other site"], 30).tap()
         let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        tap(app.webViews.buttons["Test other site"]) { browser.state == .runningForeground }
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue), app: \(app.state.rawValue), page: \(page())")
         find(text(browser, "Another site"), 60)
         Thread.sleep(forTimeInterval: 3)
@@ -193,7 +194,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
         // From a frame it takes the person's own tap.
-        find(app.webViews.links["Test frame link"], 30).tap()
+        tap(app.webViews.links["Test frame link"]) { browser.state == .runningForeground }
         XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 60), "browser: \(browser.state.rawValue)")
         app.activate()
         XCTAssertTrue(path(page()).hasPrefix("/dashboard"))
@@ -214,7 +215,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         openPage("/dashboard")
         findOnPage("Nothing due today.")
-        find(app.webViews.buttons["Test file"], 30).tap()
+        tap(app.webViews.buttons["Test file"]) { self.page()["files"] as? Int == 1 }
         waitForPage("the button's click") { $0["files"] as? Int == 1 }
         find(text(app, "2 loaves of rye"), 30)
         find(text(app, "Shopping list"))
@@ -228,7 +229,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         openPage("/dashboard")
         findOnPage("Nothing due today.")
-        find(app.webViews.buttons["Test print"], 30).tap()
+        tap(app.webViews.buttons["Test print"]) { self.page()["printed"] as? [String] == ["beforeprint"] }
         waitForPage("beforeprint") { $0["printed"] as? [String] == ["beforeprint"] }
         find(text(app, "Printer"), 30)
         Thread.sleep(forTimeInterval: 3) // The small pages are drawn.
@@ -241,7 +242,7 @@ final class JourneyTests: XCTestCase {
         app.activate()
         openPage("/dashboard")
         let before = (page()["printed"] as? [String])?.count ?? 0
-        find(app.webViews.buttons["Test print item"], 30).tap()
+        tap(app.webViews.buttons["Test print item"]) { (self.page()["printed"] as? [String])?.count == before + 1 }
         waitForPage("beforeprint") { ($0["printed"] as? [String])?.count == before + 1 }
         find(text(app, "Printer"), 30)
         Thread.sleep(forTimeInterval: 3)
@@ -301,9 +302,11 @@ final class JourneyTests: XCTestCase {
         find(notification("Shown before signing out"), 40)
         Thread.sleep(forTimeInterval: 8) // While it pops up it lies over the page's own buttons.
         app.activate()
-        find(app.webViews.buttons["Open navigation"], 30).tap()
-        find(text(app.webViews.firstMatch, "More options")).tap() // To iOS it is a pop-up button, not a button.
-        find(text(app.webViews.firstMatch, "Log out")).tap()
+        let more = text(app.webViews.firstMatch, "More options") // To iOS it is a pop-up button, not a button.
+        let logOut = text(app.webViews.firstMatch, "Log out")
+        tap(app.webViews.buttons["Open navigation"]) { more.exists }
+        tap(more) { logOut.exists }
+        tap(logOut) { self.path(self.page()).hasPrefix("/login") }
         waitForPage("sign-in page, no subscription") {
             self.path($0).hasPrefix("/login") && $0["push"] is [String: Any] && self.subscription($0) == nil
         }
@@ -359,14 +362,21 @@ final class JourneyTests: XCTestCase {
 
     func test19ANewAddressClearsAll() {
         // The way a person finds it: hold the app's icon.
-        app.activate() // From the app, the home button leads to the page of icons where it is.
-        XCUIDevice.shared.press(.home)
         let icon = phone.icons["Deft"].firstMatch, item = phone.buttons["Change address"]
         for _ in 1...3 where !item.exists {
-            for _ in 1...3 where !icon.isHittable { phone.swipeLeft() } // It is on another page of icons.
-            find(icon).press(forDuration: 1)
-            // Held a little too long on a slow machine, the icons can be moved instead of a menu opening.
-            if !item.waitForExistence(timeout: 5) { XCUIDevice.shared.press(.home) }
+            // Held a little too long on a slow machine, the icons can be moved instead of a menu opening. The home button
+            // ends that, and pressed again it leads to the first page of icons. Deft's is on one of the next.
+            for _ in 1...2 {
+                XCUIDevice.shared.press(.home)
+                Thread.sleep(forTimeInterval: 2)
+            }
+            for _ in 1...3 where !icon.isHittable {
+                phone.swipeLeft()
+                Thread.sleep(forTimeInterval: 2)
+            }
+            guard icon.isHittable else { continue }
+            icon.press(forDuration: 1)
+            _ = item.waitForExistence(timeout: 5)
         }
         find(item).tap()
         find(app.staticTexts["Change workspace address?"])
@@ -452,7 +462,10 @@ final class JourneyTests: XCTestCase {
 
     private func pressEnable(up: Bool = false) {
         askedBefore = registrations()
-        reachOnPage(app.webViews.buttons["Enable"], up: up).tap()
+        let ask = phone.buttons["Allow"], refused = text(app.webViews.firstMatch, "Could not reach the notification service")
+        tap(reachOnPage(app.webViews.buttons["Enable"], up: up)) {
+            self.registrations() > self.askedBefore || ask.exists || refused.exists || self.subscription(self.page()) != nil
+        }
     }
 
     /// How often a phone has asked the relay for an endpoint.
@@ -478,8 +491,8 @@ final class JourneyTests: XCTestCase {
         openPage("/settings/profile")
         findOnPage("Work identity")
         let tab = NSPredicate(format: "label == 'Availability & notifications'")
-        find(app.webViews.descendants(matching: .any).matching(tab).firstMatch).tap()
         let heading = text(app.webViews.firstMatch, "Phone notifications")
+        tap(app.webViews.descendants(matching: .any).matching(tab).firstMatch) { heading.exists }
         reachOnPage(heading)
         for _ in 1...3 where heading.frame.minY > app.frame.height * 0.4 { scroll(up: false) }
     }
@@ -605,6 +618,22 @@ final class JourneyTests: XCTestCase {
     private func find(_ element: XCUIElement, _ seconds: TimeInterval = 15, line: UInt = #line) -> XCUIElement {
         if !element.waitForExistence(timeout: seconds) { XCTFail("not on the screen: \(element); page: \(page()); app: \(app.debugDescription.prefix(6000))", line: line) }
         return element
+    }
+
+    /// Taps something on the page and sees whether that did something. The simulator loses a tap into a web view now and
+    /// then, so after a while it is tapped again; the log of the run says so.
+    private func tap(_ element: XCUIElement, line: UInt = #line, until done: () -> Bool) {
+        find(element, 30, line: line).tap()
+        for attempt in 1...3 {
+            for _ in 1...30 {
+                if done() { return }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            // What was tapped is gone, or another app is in front: it did do something, and the step checks what.
+            guard attempt < 3, app.state == .runningForeground, element.exists, element.isHittable else { return }
+            print("Nothing came of the tap on \(element)")
+            element.tap()
+        }
     }
 
     private func connect(_ address: String) {
