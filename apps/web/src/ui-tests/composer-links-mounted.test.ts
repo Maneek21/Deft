@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { linkAddress } from '../lib/editor/link-address';
 import { mountComposer } from './composer-mount';
 
 // Links and marks in the message box.
@@ -67,11 +68,20 @@ test('an address that cannot be a link stays in the window, which says so', asyn
   assert.equal(await html(), '<p></p>');
 });
 
+test('only web, mail and local addresses are links', () => {
+  for (const [typed, href] of [
+    ['example.com', 'https://example.com'], ['example.com:8080/a', 'https://example.com:8080/a'], ['HTTP://example.com', 'HTTP://example.com'],
+    ['/tasks?task=B2B-1', '/tasks?task=B2B-1'], ['mailto:ines@example.com', 'mailto:ines@example.com'],
+  ]) assert.equal(linkAddress(typed!), href, typed);
+  for (const typed of ['//evil.test', '/\\evil.test', '\\\\evil.test', 'https:\\\\evil.test', 'data:text/html,x', 'vbscript:x', 'javascript:alert(1)', 'javascript%3aalert(1)',
+    'java\u0001script:alert(1)', 'https://example.com/\u0000a', 'https://example.com/\u007fa', '\u0001/a', 'https://', '#top']) assert.equal(linkAddress(typed), null, JSON.stringify(typed));
+});
+
 for (const [typed, expected] of [
   ['See https://example.com/a', [['https://example.com/a', 'https://example.com/a']]],
   ['See https://example.com/a now', [['https://example.com/a', 'https://example.com/a']]],
   ['Is it https://example.com/a?', [['https://example.com/a', 'https://example.com/a']]],
-  ['See example.com.', [['http://example.com', 'example.com']]],
+  ['See example.com.', [['https://example.com', 'example.com']]],
   ['That is all.', []],
 ] as const) {
   test(`"${typed}" is sent with ${expected.length ? 'its address as a link' : 'no link'}`, async (t) => {
@@ -83,6 +93,32 @@ for (const [typed, expected] of [
     assert.equal(message!.html.replace(/<[^>]+>/g, ''), typed);
   });
 }
+
+test('an address before a new line of the same paragraph is a link, and one after it too', async (t) => {
+  const { keys, sent } = await composer.open(t);
+  for (const line of ['See https://example.com/a', 'and example.com.', '', 'https://example.com/b?']) {
+    if (line !== 'See https://example.com/a') await keys.press('Shift+Enter');
+    await keys.type(line);
+  }
+  await keys.press('Enter');
+  const [message] = await sent();
+  assert.deepEqual(links(message!.html), [['https://example.com/a', 'https://example.com/a'], ['https://example.com', 'example.com'], ['https://example.com/b', 'https://example.com/b']]);
+  assert.equal(message!.html.replace(/<br[^>]*>/g, '|').replace(/<[^>]+>/g, ''), 'See https://example.com/a|and example.com.||https://example.com/b?');
+});
+
+test('Enter that accepts a word of an input method leaves the link window open', async (t) => {
+  const { page } = await composer.open(t);
+  await page.getByTitle(/^Link/).filter({ visible: true }).click();
+  const field = page.getByLabel('Address');
+  await field.fill('example.com');
+  for (const init of [{ keyCode: 13, isComposing: true }, { keyCode: 229 }]) {
+    await field.evaluate((element, detail) => element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...detail })), init);
+  }
+  await page.waitForTimeout(50);
+  assert.equal(await field.inputValue(), 'example.com');
+  await field.press('Enter');
+  await field.waitFor({ state: 'hidden' });
+});
 
 test('every line gets its link, code gets none, and a scheduled message is sent the same way', async (t) => {
   const { page, keys, sent } = await composer.open(t);

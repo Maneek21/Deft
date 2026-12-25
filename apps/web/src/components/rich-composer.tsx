@@ -368,6 +368,8 @@ export function RichComposer({
       }),
       Link.configure({
         openOnClick: false,
+        // As the link window writes it.
+        defaultProtocol: 'https',
         HTMLAttributes: { class: 'deft-link' },
       }),
       MentionNode,
@@ -1356,7 +1358,7 @@ export function RichComposer({
                       top: schedulePos.top,
                       right: schedulePos.right,
                       // On a phone sideways there is less room above the box than it needs: it scrolls.
-                      maxHeight: schedulePos.top - 8,
+                      maxHeight: Math.max(0, schedulePos.top - 8),
                       transform: 'translateY(-100%)',
                       // Its translate comes before the grow, so the top of its own box is the edge at the button (motion 170).
                       '--motion-origin': 'top right',
@@ -1481,7 +1483,7 @@ export function RichComposer({
             placeholder="https://..."
             className="deft-input"
             aria-invalid={linkProblem || undefined}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); applyLink(); } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); applyLink(); } }}
           />
           {linkProblem && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>This address can’t be a link.</p>}
         </AppDialog>

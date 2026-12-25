@@ -11,8 +11,15 @@ function withLastLinks({ doc, plugins }: EditorState): EditorState {
   const ends: number[] = [];
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
-    const closing = /[.,;:!?]*$/.exec(node.textBetween(0, node.content.size, undefined, ' '))![0].length;
-    if (!node.type.spec.code) ends.push(pos + 1 + node.content.size - closing);
+    if (node.type.spec.code) return false;
+    let start = 0;
+    const lineEnds = (end: number) => {
+      const closing = /[.,;:!?]*$/.exec(node.textBetween(start, end, undefined, ' '))![0].length;
+      ends.push(pos + 1 + end - closing);
+      start = end;
+    };
+    node.forEach((child, offset) => { if (child.type.name === 'hardBreak') lineEnds(offset); });
+    lineEnds(node.content.size);
     return false;
   });
   for (const end of ends) {
