@@ -342,7 +342,7 @@ test('one audience (M-R1): a public room\'s readers include workspace members wh
 });
 
 test('edit_document in a public room: refused with the shared code on a document a guest can\'t open, no action row; edits as before on one every reader can open', { skip }, async () => {
-  const { member, guest } = fx.people;
+  const { member, member2, guest } = fx.people;
   await setTrust('standard');
   await setMode(member, 'suggest');
   const room = await insertChat([member, guest], 'public');
@@ -378,10 +378,11 @@ test('edit_document in a public room: refused with the shared code on a document
   assert.ok(!text(providerCalls).includes(token('heldbody')), 'no document text reached the model');
 
   // On a document every reader of the room can open, the M5-M7 rules are unchanged: the asker's words make it direct.
+  // The room has no guest: in a document a guest can open, Defty only suggests (defty-guest-document-edits-db).
   const open = await workspaceDocument(token('eo'), `Edit open ${token('t')}`, token('openbody'));
-  await fx.share(open.id, { user: guest }, 'view');
+  const membersRoom = await insertChat([member, member2], 'public');
   const appliedCall = editCall(`toolu_m629_edit_open_${run}`, open.id, open.b, `Beta ${token('tidied')}`);
-  const applied = await askDefty({ asker: member, spaceId: room, content: '@Defty tidy the plan, just do it', calls: [appliedCall] });
+  const applied = await askDefty({ asker: member, spaceId: membersRoom, content: '@Defty tidy the plan, just do it', calls: [appliedCall] });
   const landed = applied.results.get(appliedCall.id);
   assert.ok(landed && !landed.isError, text(landed));
   const [action, ...more] = await editActions(open.id);
@@ -436,14 +437,14 @@ test('#642 merge: a refused lookup and a refused edit in one batch: the reply is
 // in the text, and the structured Undo reference in the metadata (M9).
 for (const order of ['direct edit first', 'refused edit first'] as const) {
   test(`review C1: a direct edit and a refused edit in one batch (${order}): the edit lands, and the fixed refusal is followed by its receipt and Undo reference`, { skip }, async () => {
-    const { member, guest } = fx.people;
+    const { member, member2 } = fx.people;
     await setTrust('standard');
     await setMode(member, 'suggest');
-    const room = await insertChat([member, guest], 'public');
+    // No guest can open the first document; the other reader can't open the second.
+    const room = await insertChat([member, member2], 'private');
     const tag = order === 'direct edit first' ? 'c1d' : 'c1r';
     const open = await workspaceDocument(token(`${tag}o`), `C1 open ${token(`${tag}ot`)}`, token(`${tag}obody`));
-    await fx.share(open.id, { user: guest }, 'view');
-    const hidden = await workspaceDocument(token(`${tag}h`), `C1 held ${token(`${tag}ht`)}`, token(`${tag}hbody`));
+    const hidden = await twoBlocks(await memberMyDrive(), token(`${tag}h`), `C1 held ${token(`${tag}ht`)}`, token(`${tag}hbody`));
     const landed = `Beta ${token(`${tag}tidied`)}`;
     const direct = editCall(`toolu_m629_${tag}_direct_${run}`, open.id, open.b, landed);
     const refused = editCall(`toolu_m629_${tag}_refused_${run}`, hidden.id, hidden.b, 'Beta, tidied');

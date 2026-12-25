@@ -38,6 +38,7 @@ import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, 
 import { driveFilesWhereQuery, favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { chatFolderTreeQueries, linkedFolderQuery } from '../src/lib/chat-folder-links.js';
+import { guestCanOpenDocumentQuery } from '../src/lib/document-edit-landing.js';
 import { documentAccessFolderLinksQuery, newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
@@ -130,6 +131,8 @@ test('the document access check plans within budget', async (t) => {
       ['documentRoleFor (point lookup)', query(documentRoleQuery(member, fx.orgId, document!.id))],
       // Who in a chat can't open a document (the posting prompt).
       ['spaceMembersWhoCannotOpen', query(spaceMembersWhoCannotOpenQuery(fx.orgId, fx.spaces.team, document!.id))],
+      // Whether a guest can open a document, before Defty edits it and again inside the write.
+      ['guestCanOpenDocument', guestCanOpenDocumentQuery(fx.orgId, document!.id).toSQL()],
       // Whom a share newly reaches on each page it writes, before it is written (F9; consult S-F3): a chat's
       // members over a tree of 50 pages, and a person.
       ['newly reached by a chat share, per page', query(newlyReachedQuery(fx.orgId, fx.people.owner, 'space', fx.spaces.team,
