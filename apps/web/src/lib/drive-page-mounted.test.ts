@@ -619,6 +619,11 @@ test('Drive page (e): the row menu by keyboard copies the document link', async 
 
 test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and removes it, and a starred row shows a star', async () => {
   const browser = await launch();
+  // The star is on the screen before the answer has come.
+  const answered = async (events: string[], line: string) => {
+    for (let n = 0; n < 250 && !events.includes(line); n += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(events.includes(line), `${line}: the star was posted`);
+  };
   try {
     const stars = new Set<string>();
     const { tab, events } = await open(browser, { ...still('view'), stars });
@@ -629,7 +634,7 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await tab.getByRole('menuitem', { name: 'Add to Favourites' }).click();
     await row.locator('[data-starred]').waitFor();
     assert.deepEqual([...stars], ['doc1']);
-    assert.ok(events.includes('200 /api/documents/doc1/favorite'), 'the star was posted');
+    await answered(events, '200 /api/documents/doc1/favorite');
     assert.match(await row.innerText(), /Favourite/, 'the star is named for a screen reader');
     await tab.getByRole('button', { name: 'Actions for Launch spec' }).click();
     await tab.getByRole('menuitem', { name: 'Remove from Favourites' }).click();
@@ -649,7 +654,7 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await withFiles.tab.getByRole('menuitem', { name: 'Add to Favourites' }).click();
     await fileRow.locator('[data-starred]').waitFor();
     assert.deepEqual([...fileStars], ['file-1']);
-    assert.ok(withFiles.events.includes('200 /api/drive-files/file-1/favorite'));
+    await answered(withFiles.events, '200 /api/drive-files/file-1/favorite');
     await withFiles.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
     await withFiles.tab.getByRole('menuitem', { name: 'Remove from Favourites' }).click();
     await withFiles.tab.waitForFunction(() => document.querySelectorAll('[data-starred]').length === 0);

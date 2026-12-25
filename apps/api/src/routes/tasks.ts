@@ -22,6 +22,7 @@ import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
+import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
@@ -31,7 +32,7 @@ import { personListRefusal } from '../lib/team-workload.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { allowedNextStatuses, isValidTransition } from '../lib/task-status-machine.js';
 import { getProjectResolvedConfig } from '../lib/project-resolved-config.js';
-import { detectBlocksCycle } from '../lib/task-dependency.js';
+import { addTaskLink, detectBlocksCycle } from '../lib/task-dependency.js';
 import {
   dispatchAgentEmployeeTask,
   extractMentionedAgentUserIds,
@@ -516,7 +517,8 @@ taskRoutes.get('/by-key', async (c) => {
 taskRoutes.get('/labels', async (c) => {
   try {
     const user = c.get('user');
-    const result = await db.select().from(labels).where(eq(labels.org_id, user.org_id)).orderBy(labels.name);
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const result = await db.select().from(labels).where(and(eq(labels.org_id, user.org_id), labelNamedSql(viewer))).orderBy(labels.name);
     return c.json(result);
   } catch (err) {
     console.error('Failed to fetch labels:');
@@ -1728,13 +1730,14 @@ taskRoutes.post('/:id/labels', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Verify label belongs to same org
+    // Verify label belongs to same org, and to a guest's own tasks (lib/guest-names.ts)
     const [label] = await db.select()
       .from(labels)
       .where(
         and(
           eq(labels.id, parsed.data.label_id),
           eq(labels.org_id, user.org_id),
+          labelToAddSql(await peopleViewer(user.org_id, user.id)),
         )
       )
       .limit(1);
@@ -1743,16 +1746,14 @@ taskRoutes.post('/:id/labels', async (c) => {
       return c.json({ error: 'Label not found', code: 'NOT_FOUND' }, 404);
     }
 
-    await db.insert(taskLabels).values({
+    const [added] = await db.insert(taskLabels).values({
       task_id: taskId,
       label_id: parsed.data.label_id,
-    });
+    }).onConflictDoNothing().returning();
+    if (!added) return c.json({ error: 'Label already attached', code: 'CONFLICT' }, 409);
 
     return c.json({ success: true }, 201);
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      return c.json({ error: 'Label already attached', code: 'CONFLICT' }, 409);
-    }
+  } catch (err) {
     console.error('Failed to add label to task:');
     return c.json({ error: 'Failed to add label', code: 'INTERNAL_ERROR' }, 500);
   }
@@ -1787,48 +1788,6 @@ taskRoutes.delete('/:id/labels/:labelId', async (c) => {
   } catch (err) {
     console.error('Failed to remove label from task:');
     return c.json({ error: 'Failed to remove label', code: 'INTERNAL_ERROR' }, 500);
-  }
-});
-
-// GET /api/tasks/labels — list all labels for current org
-// Note: mounted under /api/tasks, so this is /api/tasks/labels
-taskRoutes.get('/labels', async (c) => {
-  try {
-    const user = c.get('user');
-
-    const result = await db.select()
-      .from(labels)
-      .where(eq(labels.org_id, user.org_id))
-      .orderBy(labels.name);
-
-    return c.json(result);
-  } catch (err) {
-    console.error('Failed to fetch labels:');
-    return c.json({ error: 'Failed to fetch labels', code: 'INTERNAL_ERROR' }, 500);
-  }
-});
-
-// POST /api/tasks/labels — create a new label
-taskRoutes.post('/labels', async (c) => {
-  try {
-    const user = c.get('user');
-    const body = await c.req.json();
-    const parsed = createLabelSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-    }
-
-    const [label] = await db.insert(labels).values({
-      org_id: user.org_id,
-      name: parsed.data.name,
-      color: parsed.data.color,
-    }).returning();
-
-    return c.json(label, 201);
-  } catch (err) {
-    console.error('Failed to create label:');
-    return c.json({ error: 'Failed to create label', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
@@ -2336,7 +2295,8 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.label_ids !== undefined) {
       nextLabelIds = [...new Set(parsed.data.label_ids)];
       const validLabels = nextLabelIds.length
-        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds)))
+        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds),
+          labelToAddSql(await peopleViewer(user.org_id, user.id))))
         : [];
       if (validLabels.length !== nextLabelIds.length) {
         return c.json({ error: 'One or more labels are invalid', code: 'INVALID_LABEL' }, 400);
@@ -3036,17 +2996,15 @@ taskRoutes.post('/:id/dependencies', async (c) => {
       }
     }
 
-    const [rel] = await db.insert(taskRelationships).values({
+    const rel = await addTaskLink({
       source_task_id,
       target_task_id,
       type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
-    }).returning();
+    });
+    if (!rel) return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
 
     return c.json(rel, 201);
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      return c.json({ error: 'Dependency already exists', code: 'CONFLICT' }, 409);
-    }
+  } catch (err) {
     console.error('Failed to create dependency:');
     return c.json({ error: 'Failed to create dependency', code: 'INTERNAL_ERROR' }, 500);
   }
