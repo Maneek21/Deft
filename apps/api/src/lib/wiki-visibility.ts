@@ -32,11 +32,17 @@ function readThroughRoom() {
  * the message it cites. One that cites neither added no room's text, but for
  * two kinds that did not record it (saves of humanWikiUpsert up to 171.4 and
  * cascade updates): there the room is not known, and `outside` gets NULL.
+ *
+ * Up to 170 an update could also give a page its room (origin_space_id), or
+ * change it. What the page held before came from elsewhere, so such a page is
+ * never without other text. The update says so in its fields. One that did
+ * not record its room cites the message the page names as its origin, and the
+ * page was not made from that message.
  */
 function wikiPageHasNoTextFromSql(orgId: SQLWrapper, pageId: SQLWrapper, outside: (room: SQL) => SQL): SQL {
   const room = sql`COALESCE(added.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
     WHERE cited.id = added.details->>'source_message_id' AND cited.org_id = added.org_id))`;
-  return sql`NOT EXISTS (
+  return sql`(NOT EXISTS (
     SELECT 1 FROM wiki_ops_log added
     WHERE added.org_id = ${orgId} AND added.page_id = ${pageId}
       AND CASE
@@ -47,7 +53,14 @@ function wikiPageHasNoTextFromSql(orgId: SQLWrapper, pageId: SQLWrapper, outside
         ELSE added.operation <> 'update' OR added.details->>'source_message_id' IS NOT NULL
       END
       AND ${outside(room)}
-  )`;
+  ) AND NOT EXISTS (
+    SELECT 1 FROM wiki_ops_log gave JOIN wiki_pages given ON given.id = gave.page_id
+    WHERE gave.org_id = ${orgId} AND gave.page_id = ${pageId} AND gave.operation IN ('update', 'human_mcp_upsert_update')
+      AND ((gave.details->'changed_fields' ? 'origin_space_id' AND NOT gave.details->'changed_fields' ?| ARRAY['scope', 'space_id'])
+        OR (gave.details->>'source_message_id' = given.origin_message_id AND NOT gave.details ? 'source_space_id' AND NOT EXISTS (
+          SELECT 1 FROM wiki_ops_log made WHERE made.org_id = gave.org_id AND made.page_id = gave.page_id
+            AND made.operation IN ('create', 'human_mcp_upsert_create') AND made.details->>'source_message_id' = given.origin_message_id)))
+  ))`;
 }
 
 /** True when `userId` is in every room the page has text from. */

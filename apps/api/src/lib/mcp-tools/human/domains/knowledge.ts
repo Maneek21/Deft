@@ -554,6 +554,10 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         .limit(1);
       sourceMessage = row ?? null;
       if (!spaceId && scope === 'space') spaceId = sourceMessage?.space_id ?? null;
+      // A company page is read through one room, so its text names one.
+      if (scope === 'org' && spaceId && sourceMessage && sourceMessage.space_id !== spaceId) {
+        return errorResult('wiki_upsert: source_message_id is of another room than space_id; for a company page give one of them');
+      }
     }
 
     const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
@@ -707,7 +711,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         operation: 'human_mcp_upsert_create',
         page_id: page.id,
         performed_by: ctx.user_id,
-        details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
+        details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
       });
     }
 
