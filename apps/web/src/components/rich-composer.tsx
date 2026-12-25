@@ -87,7 +87,7 @@ import { isComposerLinkShortcut, shortcutHint, useIsMac } from '@/lib/editor/sho
 import { TaskAutocomplete } from './task-autocomplete';
 import { MentionAutocomplete } from './mention-autocomplete';
 import {
-  mentionQueryAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
+  mentionLookupAtCursor, mentionSelectionContent, suggestionTextBefore, taskQueryAtCursor, taskSelectionContent, type MentionSelection,
 } from '@/lib/mention-suggestions';
 import { nativeMentionsAvailable } from '@/lib/native-mentions';
 import type { MentionReachContext } from '@/lib/mention-reach';
@@ -461,7 +461,7 @@ export function RichComposer({
       // of text that should be replaced when a suggestion is accepted,
       // so handleMentionSelect works even after the editor loses focus
       // on click.
-      const atMatch = nativeMentionsAvailable() ? null : mentionQueryAtCursor(suggestionTextBefore(editor.state.doc, from));
+      const atMatch = nativeMentionsAvailable() ? null : mentionLookupAtCursor(suggestionTextBefore(editor.state.doc, from));
       if (atMatch) {
         setMentionsOpen(true);
         setMentionQuery(atMatch.query);

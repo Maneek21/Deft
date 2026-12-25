@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after, before, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+
+// The @ list of the message box with names of several words and with mention groups, mounted in Chromium with the network
+// replaced: with native references on, and the older list with them off. Made-up names only.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+let browser: import('playwright').Browser;
+let css: string, bundle: string;
+
+before(async () => {
+  css = await appStyles(['src/components/rich-composer.tsx', 'src/components/editor/native-mention-popup.tsx', 'src/components/mention-autocomplete.tsx']);
+  const result = await build({
+    stdin: { loader: 'tsx', resolveDir: web, contents: `
+      import { createRoot } from 'react-dom/client';
+      import { RichComposer } from '@/components/rich-composer';
+      import { AuthContext } from '@/lib/auth-context';
+      import { ChatContext } from '@/lib/chat-context';
+      import { api } from '@/lib/api';
+      import { nativeMentionsAvailable } from '@/lib/native-mentions';
+
+      localStorage.setItem('deft-access-token', 'x.' + btoa(JSON.stringify({ id: 'me', org_id: 'o', sid: 's' })) + '.x');
+      const people = [['jo', 'Jo'], ['berg', 'Jonah Berg'], ['lind', 'Jonah Lind'], ['mara', 'Mara Launcher']];
+      const row = (kind, id, label, group) => ({ ref: { resource_type: kind, resource_id: id }, state: 'available', label, group });
+      const everything = [...people.map(([id, name]) => row('person', id, name, 'People')),
+        row('task', 't1', 'LAU-1 · Launch checklist', 'Tasks'), row('task', 't2', 'LAU-2 · Recall customers', 'Tasks'),
+        row('document', 'd1', 'Launch blog', 'Documents')];
+      api.getAccessToken = () => localStorage.getItem('deft-access-token');
+      window.asked = [];
+      api.get = async (url) => {
+        if (url.endsWith('/capabilities')) return Response.json({ enabled: window.native });
+        if (url === '/api/groups') return window.groups ? Response.json(window.groups) : new Response('{}', { status: 500 });
+        if (url === '/api/members') return Response.json(people.map(([id, name]) => ({ id, name, kind: 'human' })));
+        if (url.startsWith('/api/native-mentions/search?')) {
+          const words = new URL(url, 'http://words.test').searchParams.get('q').toLowerCase();
+          window.asked.push(words);
+          await new Promise(resolve => setTimeout(resolve, window.wait ?? 0));
+          return Response.json({ items: everything.filter(item => item.label.toLowerCase().includes(words)) });
+        }
+        return Response.json([]);
+      };
+      api.post = async () => Response.json({ items: everything });
+      const orgMembers = people.map(([id, name]) => ({ id, name, kind: 'human' }));
+      nativeMentionsAvailable();
+      window.addEventListener('deft-native-mention-capability', () => { window.ready = true; });
+      createRoot(document.getElementById('root')).render(
+        <AuthContext.Provider value={{user: {id: 'me', role: 'member'}}}>
+          <ChatContext.Provider value={{orgMembers, orgMembersLoaded: true}}>
+            <div style={{paddingTop: 420}}>
+              <RichComposer spaceId="room" placeholder="Message #general" draftKey={null}
+                pendingFiles={[]} onSend={async (_, text) => { window.sent = text; }} />
+            </div>
+          </ChatContext.Provider>
+        </AuthContext.Provider>);` },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    banner: { js: 'var process = { env: {} };' }, define: { 'process.env.NODE_ENV': '"test"' },
+    alias: { '@': path.join(web, 'src'), 'lucide-react': require.resolve('lucide-react') },
+  });
+  bundle = result.outputFiles[0].text;
+  browser = await chromium.launch({ executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE });
+});
+after(async () => { await browser?.close(); });
+
+const GROUPS = [{ id: 'g1', name: 'Launch crew', handle: 'launch-crew', member_count: 3 }, { id: 'g2', name: 'Editors', handle: 'launch', member_count: 2 }];
+
+async function open(t: TestContext, { native = true, groups = GROUPS as object[] | null, wait = 0 } = {}) {
+  const page = await browser.newPage({ viewport: { width: 820, height: 640 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) }));
+  await page.goto('http://words.test/chat');
+  await page.evaluate(data => { Object.assign(window, data); }, { native, groups, wait });
+  await page.addScriptTag({ content: bundle });
+  await page.waitForFunction(() => (window as any).ready);
+  const editor = page.locator('.deft-composer-editor');
+  await editor.click();
+  const list = native ? page.getByRole('listbox') : page.locator('[data-dock-popup]').filter({ has: page.locator('.deft-menu-item') });
+  const rows = list.locator('.deft-menu-item');
+  /** Waits for the names of the list, in order; none means that it is closed. */
+  const shows = async (...names: string[]) => {
+    for (let left = 100; ; left -= 1) {
+      const open = await list.count() > 0;
+      const now = open ? await rows.evaluateAll(all => all.map(one => one.textContent)) : [];
+      const settled = names.length ? now.length === names.length && names.every((name, i) => now[i]!.includes(name)) : !open;
+      if (settled) return;
+      assert.ok(left, `expected ${JSON.stringify(names)}, the list is ${open ? JSON.stringify(now) : 'closed'}`);
+      await page.waitForTimeout(30);
+    }
+  };
+  const chosen = () => list.locator('.deft-option-chosen').innerText();
+  const text = () => editor.innerText().then(value => value.replace(/\u00a0/g, ' ').trimEnd());
+  const sent = () => page.evaluate(() => (window as any).sent as string | undefined);
+  const type = (value: string) => page.keyboard.type(value, { delay: 5 });
+  return { page, shows, chosen, text, sent, type, press: (key: string) => page.keyboard.press(key) };
+}
+
+for (const native of [true, false]) {
+  const which = native ? 'the @ list' : 'the older @ list';
+
+  test(`${which} goes on after a space and picks the person whose name was typed`, async t => {
+    const at = await open(t, { native });
+    await at.type('@Jonah');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.type(' ');
+    await at.shows('Jonah Berg', 'Jonah Lind');
+    await at.type('L');
+    await at.shows('Jonah Lind');
+    await at.press('Enter');
+    await at.shows();
+    assert.match(await at.text(), /Jonah Lind/);
+    assert.equal(await at.sent(), undefined);
+  });
+
+  test(`${which} ends when nothing fits, comes back with a corrected letter, and Enter then sends`, async t => {
+    const at = await open(t, { native });
+    await at.type('@Jonah x');
+    await at.shows();
+    await at.press('Backspace');
+    await at.type('B');
+    await at.shows('Jonah Berg');
+    await at.type(' is in');
+    await at.shows();
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === '@Jonah B is in');
+  });
+
+  test(`${which} puts an exact handle or name first, offers groups, and keeps @all last`, async t => {
+    const at = await open(t, { native });
+    await at.type('@launch');
+    if (native) await at.shows('@launch', '@launch-crew', 'Mara Launcher', 'Launch checklist', 'Launch blog');
+    else await at.shows('@launch', '@launch-crew', 'Mara Launcher');
+    assert.match(await at.chosen(), /^@launch\b(?!-)/);
+    await at.type('-c');
+    await at.shows('@launch-crew');
+    await at.press('Enter');
+    await at.shows();
+    assert.equal(await at.text(), '@launch-crew');
+    await at.type('ready?');
+    await at.press('Enter');
+    await at.page.waitForFunction(() => (window as any).sent === '@launch-crew ready?');
+
+    const jo = await open(t, { native });
+    await jo.type('@jo');
+    await jo.shows('Jo', 'Jonah Berg', 'Jonah Lind');
+    const all = await open(t, { native });
+    await all.type('@all');
+    if (native) await all.shows('Recall customers', '@all'); else await all.shows('@all');
+  });
+
+  test(`${which} rests after a handle or name that is written out: Enter sends it`, async t => {
+    for (const written of ['@launch', '@all', '@Jo']) {
+      const at = await open(t, { native });
+      await at.type(written);
+      await at.page.waitForTimeout(150);
+      await at.type(' ');
+      await at.shows();
+      await at.press('Enter');
+      await at.page.waitForFunction(words => (window as any).sent?.trim() === words, written);
+    }
+  });
+}
+
+test('a title of several words is found and put in', async t => {
+  const at = await open(t);
+  await at.type('see @launch b');
+  await at.shows('Launch blog');
+  await at.press('Enter');
+  await at.shows();
+  assert.match(await at.text(), /^see\s+Launch blog/);
+  assert.equal(await at.sent(), undefined);
+});
+
+test('words typed before the answers come do not keep the list, and Enter, open', async t => {
+  const at = await open(t, { wait: 120 });
+  await at.type('@all lunch is here');
+  await at.shows();
+  await at.press('Enter');
+  await at.page.waitForFunction(() => (window as any).sent === '@all lunch is here');
+  const asked = await at.page.evaluate(() => (window as any).asked as string[]);
+  assert.ok(asked.length < '@all lunch is here'.length, `the search stops once nothing fits: ${asked}`);
+});
+
+test('Escape closes the list for the words that follow too', async t => {
+  const at = await open(t);
+  await at.type('@Jonah');
+  await at.shows('Jonah Berg', 'Jonah Lind');
+  await at.press('Escape');
+  await at.type(' B');
+  await at.page.waitForTimeout(150);
+  await at.shows();
+});
+
+test('groups that could not be read leave the rest of the list', async t => {
+  const at = await open(t, { groups: null });
+  await at.type('@launch');
+  await at.shows('Mara Launcher', 'Launch checklist', 'Launch blog');
+});
+
+test('another answer starts at its first line again', async t => {
+  const at = await open(t);
+  await at.type('@jo');
+  await at.shows('Jo', 'Jonah Berg', 'Jonah Lind');
+  await at.press('ArrowDown');
+  await at.press('ArrowDown');
+  assert.equal(await at.chosen(), 'Jonah Lind');
+  await at.type('nah');
+  await at.shows('Jonah Berg', 'Jonah Lind');
+  assert.equal(await at.chosen(), 'Jonah Berg');
+});

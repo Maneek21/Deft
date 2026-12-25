@@ -22,6 +22,9 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
     // The chat composer sees Enter before the suggestion plugin does.
     useLayoutEffect(() => { onTakesKeys?.(!helpOnly); }, [helpOnly, onTakesKeys]);
     const [index, setIndex] = useState(0);
+    // Another answer starts at its first line again: never on the place where an earlier one was.
+    const [answer, setAnswer] = useState(items);
+    if (answer !== items) { setAnswer(items); setIndex(0); }
     const place = Math.min(index, Math.max(0, open.length - 1));
     const selected = open[place] ?? -1;
     const list = useRef<HTMLDivElement>(null);

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { nativeMentionRef, nativeMentionToken, type NativeMentionSource } from '@deft/shared';
-import { messages, taskComments, tasks, wikiPages, users, spaceMembers,
+import { messages, taskComments, tasks, wikiPages, users, orgMembers, spaceMembers,
   nativeReferenceStates, nativeMentionDeliveries, notifications, attentionItems, agentChannelEvents, taskWatchers, jobQueue, agentEmployees } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import { reconcileNativeMentions, handleNativeMentionReconciliation, publishNativeMentions,
-  nativeContentHash, deliverNativeMention, resolveNativeMentions, nativeMentionBacklinks, loadNativeSource } from '../src/lib/native-mentions.js';
+  nativeContentHash, deliverNativeMention, resolveNativeMentions, nativeMentionBacklinks, loadNativeSource, searchNativeMentions } from '../src/lib/native-mentions.js';
 import { enqueueNativeMentionPublication, enqueueSavedNativeMentionPublication, handleNativeMentionPublication } from '../src/lib/native-mentions.js';
 import { nativeMentionRoutes } from '../src/routes/native-mentions.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
@@ -42,6 +42,23 @@ after(async () => {
     });
   } finally { await closeDb(); }
 });
+test('a search lists whoever is called exactly so however many others match, and finds an agent by its handle', { skip: !enabled }, async () => {
+  const ids = Array.from({ length: 10 }, () => crypto.randomUUID());
+  await db.insert(users).values(ids.map((id, i) => ({ id, name: i === 9 ? 'Zo' : `Alonzo ${i}`, email: `${id}@example.test`, kind: 'human' as const })));
+  await db.insert(orgMembers).values(ids.map((id) => ({ org_id: fixture.orgId, user_id: id, role: 'member' as const })));
+  try {
+    const people = async (query: string) => (await searchNativeMentions(actor(), query))
+      .filter((item) => item.ref.resource_type === 'person').map((item) => item.ref.resource_id);
+    const zo = await people('zo');
+    assert.equal(zo.length, 8);
+    assert.ok(zo.includes(ids[9]!));
+    assert.deepEqual(await people('rita-' + fixture.employeeId), [fixture.agentId]);
+  } finally {
+    await db.delete(orgMembers).where(inArray(orgMembers.user_id, ids));
+    await db.delete(users).where(inArray(users.id, ids));
+  }
+});
+
 const token = (kind: 'person' | 'task' | 'wiki_page', id: string) => nativeMentionToken(nativeMentionRef(kind, id));
 const actor = () => ({ orgId: fixture.orgId, userId: fixture.ownerId });
 const appFor = (userId: string) => {

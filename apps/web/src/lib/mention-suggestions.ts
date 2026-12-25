@@ -32,7 +32,7 @@ export function normalizedMemberAliases(member: MentionIdentity): string[] {
 /** Suggest setup after three letters. Only an agent with this exact name, slug or alias owns the handle. */
 export function findUnboundAiHandle(query: string, members: readonly MentionIdentity[], results: readonly NativeProjection[] = []): AiHandle | null {
   const prefix = normalizeHandleToken(query);
-  if (prefix.length < 3) return null;
+  if (prefix.length < 3 || /\s/.test(query.trimStart())) return null;
   const handle = AI_HANDLES.find(name => name.startsWith(prefix));
   if (!handle) return null;
   // Native search has current display names. The member list also knows slugs and aliases.
@@ -67,12 +67,45 @@ export function mentionQueryAtCursor(text: string) {
   return match ? { query: match[2], length: match[1].length } : null;
 }
 
-export function matchingMentionGroups(groups: MentionGroup[], query: string): MentionGroup[] {
+/**
+ * The words after the last @, a space between them and one after the last included: "@Jonah B" looks for "Jonah B". Whether
+ * the @ list is open for them is up to what still fits (`fitsMentionQuery`).
+ */
+export function mentionLookupAtCursor(text: string) {
+  const match = text.match(/(?:^|[\s(>])(@+([\w-]+(?: [\w-]+)* ?))$/);
+  return mentionQueryAtCursor(text) ?? (match ? { query: match[2]!, length: match[1]!.length } : null);
+}
+
+/** One word is found anywhere in a name. More words, or a word and a space, are found where a word of the name begins. */
+export function fitsMentionQuery(name: string, query: string): boolean {
   const value = query.toLowerCase();
+  return /\s/.test(value) ? ` ${name.toLowerCase()}`.includes(` ${value}`) : name.toLowerCase().includes(value);
+}
+
+const isMentionName = (query: string) => {
+  const value = query.toLowerCase();
+  return (name: string) => name.toLowerCase() === value;
+};
+
+/** A whole name or handle and a space: it is written out, so the @ list rests until another letter comes. */
+export function isWrittenOut(query: string, names: Iterable<string>): boolean {
+  return query.endsWith(' ') && [...names].some(isMentionName(query.slice(0, -1)));
+}
+
+/** The sections of the @ list, with what is called exactly as typed first: in its section, and its section above the others. */
+export function exactMentionFirst<T>(sections: T[][], query: string, namesOf: (item: T) => string[]): T[][] {
+  const split = sections.map((items) => {
+    const exact = query ? items.filter((item) => namesOf(item).some(isMentionName(query))) : [];
+    return { exact: exact.length > 0, items: [...exact, ...items.filter((item) => !exact.includes(item))] };
+  });
+  return [...split.filter((section) => section.exact), ...split.filter((section) => !section.exact)].map((section) => section.items);
+}
+
+export function matchingMentionGroups(groups: MentionGroup[], query: string): MentionGroup[] {
   return groups.filter((group) => typeof group?.id === 'string' && !!group.id
     && typeof group.name === 'string' && typeof group.handle === 'string'
     && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(group.handle)
-    && (group.handle.includes(value) || group.name.toLowerCase().includes(value)));
+    && (fitsMentionQuery(group.handle, query) || fitsMentionQuery(group.name, query)));
 }
 
 export function supportsChatBroadcasts(spaceType: string): boolean {

@@ -746,15 +746,16 @@ export async function searchNativeMentions(ctx: NativeMentionContext, query: str
   const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   // A guest finds only the people who share a space with them (lib/people-visibility.ts).
   const viewer = await peopleViewer(ctx.orgId, ctx.userId);
+  // Whoever is called exactly this is among the ones that are answered, however many others match.
   const people = rows<{ id: string }>(await db.execute(sql`SELECT id FROM (
-    SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY u.name, u.id) AS ordinal
+    SELECT u.id, u.kind, u.name, row_number() OVER (PARTITION BY u.kind ORDER BY lower(u.name) <> lower(${query}), u.name, u.id) AS ordinal
     FROM users u JOIN org_members om ON om.user_id = u.id
     WHERE om.org_id = ${ctx.orgId} AND om.is_active = true
       AND ${personVisibleSql(viewer, sql`u.id`)}
       AND ${personVisibleToAudienceSql(ctx.audience, sql`u.id`)}
       AND ((u.kind = 'human' AND u.name ILIKE ${pattern}) OR (u.kind = 'agent' AND EXISTS (SELECT 1 FROM agent_employees ae
         WHERE ae.org_id = om.org_id AND ae.user_id = u.id AND ae.is_active = true
-          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern}))))
+          AND (ae.is_deleted = false OR ${canonicalDeftySql}) AND (u.name ILIKE ${pattern} OR ae.name ILIKE ${pattern} OR ae.slug ILIKE ${pattern}))))
     ) candidates WHERE ordinal <= 8 ORDER BY kind, name LIMIT 16`));
   const tasks = rows<{ id: string }>(await db.execute(sql`SELECT t.id FROM tasks t
     JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id

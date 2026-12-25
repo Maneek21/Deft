@@ -1,15 +1,15 @@
 'use client';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, ReactRenderer, type NodeViewProps } from '@tiptap/react';
-import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/suggestion';
+import Suggestion, { exitSuggestion, findSuggestionMatch, type SuggestionProps, type Trigger } from '@tiptap/suggestion';
 import { PluginKey } from '@tiptap/pm/state';
 import tippy, { type Instance } from 'tippy.js';
 import { NativeMentionKindSchema, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken } from '@deft/shared/native-mentions';
 import { ResourceOpaqueIdSchema } from '@deft/shared/resources';
-import { nativeMentionsAvailable, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
+import { nativeMentionsAvailable, readMentionGroups, searchNativeReferences, type NativeProjection } from '@/lib/native-mentions';
 import { NativeReferenceChip } from '@/components/native-reference-chip';
 import { NativeMentionPopup, type NativeMentionPopupRef, type NativeMentionPopupProps } from '@/components/editor/native-mention-popup';
-import { broadcastMentionOptions } from '@/lib/mention-suggestions';
+import { broadcastMentionOptions, exactMentionFirst, fitsMentionQuery, isWrittenOut, matchingMentionGroups, type MentionGroup } from '@/lib/mention-suggestions';
 import { endOnWholeRow } from './whole-rows';
 import type { EditorSurface } from './commands';
 
@@ -18,6 +18,31 @@ function View({ node }: NodeViewProps) {
     <NativeReferenceChip kind={node.attrs.kind} id={node.attrs.id} />
   </NodeViewWrapper>;
 }
+/** The most of one kind that a search answers with (searchNativeMentions); with as many there may be more. */
+const SEARCH_LIMIT = 8;
+
+/** An @ with one word right before the cursor, or with several: whether the list is open for those is `allow`'s to say. */
+function matchWords(config: Trigger) {
+  const single = findSuggestionMatch(config);
+  if (single) return single;
+  const { $position } = config;
+  const words = $position.nodeBefore?.isText && $position.nodeBefore.text?.match(/(?:^|[ \n])(@([^\s@]+(?: [^\s@]+)* ?))$/);
+  if (!words || words[2]!.length > 80) return null;
+  return { range: { from: $position.pos - words[1]!.length, to: $position.pos }, query: words[2]!, text: words[1]! };
+}
+
+/** The list in its order: people, agents, groups, then the rest, and what is called exactly as typed first. */
+function inOrder(found: NativeProjection[], groups: MentionGroup[], query: string): NativeProjection[] {
+  const section = (...names: Array<NativeProjection['group']>) => found.filter(item => names.includes(item.group));
+  const known = ['People', 'Agents', 'Tasks', 'Wikis', 'Documents'] as const;
+  const listed = groups.map((group): NativeProjection => ({
+    ref: nativeMentionRef('person', group.id), state: 'available', group: 'Groups', handle: group.handle, label: '@' + group.handle, description: group.name,
+  }));
+  const sections = [section('People'), section('Agents'), listed, section('Tasks'), section('Wikis'), section('Documents')];
+  return [...exactMentionFirst(sections, query, item => (item.handle ? [item.handle, item.description ?? ''] : [item.label ?? ''])).flat(),
+    ...found.filter(item => !known.some(name => name === item.group))];
+}
+
 /**
  * `broadcasts: false` (a direct message or group DM, M2): the chat list offers no @here or @all.
  * `onPersonTagged`: told each person the list inserts, for the note on who won't be told (M2).
@@ -52,29 +77,71 @@ export const NativeMention = Node.create<{
     const onMenuStateChange = this.options.onMenuStateChange;
     const pluginKey = new PluginKey('nativeMentionSuggestion');
     let searchError: string | undefined;
+    // While words follow one @: what the list was last asked for, the shortest words nothing fitted (nothing fits more of
+    // them either), the names it showed, and the groups, read once.
+    let asked: string | null = null, nothingFits: string | null = null, groupsRead: Promise<MentionGroup[] | null> | null = null;
+    const names = new Set<string>();
+    // Everything found for some words, when that is all there is: whether more words fit is then known without asking.
+    let found: { words: string; labels: string[] } | null = null;
+    const forget = () => { asked = null; nothingFits = null; groupsRead = null; found = null; names.clear(); };
+    const goesOn = (query: string) => {
+      const words = query.toLowerCase();
+      return asked !== null && (words.startsWith(asked) || asked.startsWith(words))
+        && !(nothingFits !== null && words.startsWith(nothingFits)) && !isWrittenOut(words, names)
+        && !(found && words.startsWith(found.words) && !found.labels.some(label => fitsMentionQuery(label, words)));
+    };
+    const lookUp = async (query: string): Promise<NativeProjection[]> => {
+      const chat = this.options.surface === 'chat';
+      const broadcasts = (words: string) => (chat ? broadcastMentionOptions(words, { directMessage: this.options.broadcasts === false }) : []);
+      for (const name of broadcasts('')) names.add(name);
+      const reading = chat ? (groupsRead ??= readMentionGroups()) : null;
+      const [answer, groups] = await Promise.all([searchNativeReferences(query, this.options.spaceId?.()), reading]);
+      if (reading && !groups && groupsRead === reading) groupsRead = null;
+      const fitting = /\s/.test(query) ? answer.filter(item => fitsMentionQuery(item.label ?? '', query)) : answer;
+      const items = inOrder(fitting, matchingMentionGroups(groups ?? [], query), query);
+      const whole = answer.every(item => answer.filter(other => other.group === item.group).length < SEARCH_LIMIT);
+      if (whole && asked !== null) found = { words: query.toLowerCase(), labels: items.flatMap(item => [item.label ?? '', item.handle ?? '', item.description ?? '']) };
+      for (const item of items) if (['People', 'Agents', 'Groups'].includes(item.group ?? '')) names.add((item.handle ?? item.label ?? '').toLowerCase());
+      for (const broadcast of broadcasts(query)) {
+        items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
+      }
+      return items;
+    };
     return [Suggestion<NativeProjection, NativeProjection>({
       editor: this.editor, pluginKey, char: '@',
       allowedPrefixes: [' ', '\n'], allowSpaces: false,
-      allow: ({ state }) => nativeMentionsAvailable() && this.editor.isEditable
+      findSuggestionMatch: config => {
+        const match = matchWords(config);
+        if (!match) forget();
+        return match;
+      },
+      allow: ({ state, range }) => nativeMentionsAvailable() && this.editor.isEditable
         && !this.editor.isActive('code') && !this.editor.isActive('codeBlock')
-        && !this.editor.isActive('blockquote') && state.selection.empty,
+        && !this.editor.isActive('blockquote') && state.selection.empty
+        && (words => !/\s/.test(words) || goesOn(words))(state.doc.textBetween(range.from + 1, range.to)),
       items: async ({ query, signal }) => {
         searchError = undefined;
+        const words = asked = query.toLowerCase();
+        let items: NativeProjection[] = [];
         try {
-          const items = await searchNativeReferences(query, this.options.spaceId?.());
-          if (this.options.surface === 'chat') {
-            for (const broadcast of broadcastMentionOptions(query, { directMessage: this.options.broadcasts === false })) {
-              items.push({ ref: nativeMentionRef('person', broadcast), state: 'available', label: '@' + broadcast, group: 'Channel', broadcast });
-            }
-          }
-          return items;
+          items = await lookUp(query);
         } catch (error) {
           if (!signal.aborted) searchError = error instanceof Error ? error.message : 'Could not load references';
-          return [];
         }
+        // After a space the list ends with the last thing that fits, also when more was typed meanwhile: Enter is the editor's again.
+        if (/\s/.test(words) && items.length === 0 && asked?.startsWith(words)) {
+          if (nothingFits === null || !words.startsWith(nothingFits)) nothingFits = words;
+          if (!this.editor.isDestroyed) this.editor.view.dispatch(this.editor.state.tr);
+        }
+        return items;
       },
       command: ({ editor, range, props }) => {
-        if (props.broadcast) { editor.chain().focus().insertContentAt(range, '@' + props.broadcast + ' ').run(); return; }
+        const written = props.broadcast ?? props.handle;
+        if (written) {
+          nothingFits = written + ' ';
+          editor.chain().focus().insertContentAt(range, '@' + written + ' ').run();
+          return;
+        }
         editor.chain().focus().insertContentAt(range, [
           { type: 'nativeMention', attrs: { kind: props.ref.resource_type, id: props.ref.resource_id } }, { type: 'text', text: ' ' },
         ]).run();
@@ -113,7 +180,7 @@ export const NativeMention = Node.create<{
             if (props.clientRect) popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
           },
           onKeyDown: ({ event }) => {
-            if (event.key === 'Escape') { event.stopPropagation(); exitSuggestion(this.editor.view, pluginKey); return true; }
+            if (event.key === 'Escape') { event.stopPropagation(); forget(); exitSuggestion(this.editor.view, pluginKey); return true; }
             return renderer?.ref?.onKeyDown(event) ?? event.key === 'Enter';
           },
           onExit: () => { onMenuStateChange?.(false); sizeObserver?.disconnect(); rowObserver?.disconnect(); popup[0]?.destroy(); renderer?.destroy(); },

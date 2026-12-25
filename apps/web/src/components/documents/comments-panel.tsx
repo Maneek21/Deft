@@ -35,7 +35,7 @@ import {
   commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
   sheetCommentOrphanLabel, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
-import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
+import { mentionLookupAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
 import { MentionAutocomplete } from '@/components/mention-autocomplete';
 import { CommentBody } from './comment-body';
@@ -121,7 +121,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     const caretAt = event.target.selectionStart;
     setDraft((current) => editCommentDraft(current, value, caretAt));
     const end = event.target.selectionStart;
-    const typed = mentionQueryAtCursor(value.slice(0, end));
+    const typed = mentionLookupAtCursor(value.slice(0, end));
     setMention(typed ? { query: typed.query, from: end - typed.length, to: end } : null);
   };
   const pick = (selection: MentionSelection) => {
