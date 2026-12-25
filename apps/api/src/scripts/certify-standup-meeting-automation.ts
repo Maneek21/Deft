@@ -118,8 +118,8 @@ async function main() {
   }).returning({ id: events.id });
   assert(meeting);
 
-  const firstPrep = await generateMeetingPrep(meeting.id, now);
-  const secondPrep = await generateMeetingPrep(meeting.id, now);
+  const firstPrep = await generateMeetingPrep(meeting.id);
+  const secondPrep = await generateMeetingPrep(meeting.id);
   assert.equal(firstPrep.alreadyExisted, false, 'First meeting-prep run must execute');
   assert.equal(secondPrep.alreadyExisted, true, 'Second meeting-prep run must deduplicate');
   assert(firstPrep.brief, 'Meeting brief must be persisted');

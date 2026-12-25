@@ -21,6 +21,17 @@ export function taskKeyMatch(key: string, opts: { exact?: boolean } = {}): SQL {
       OR upper(${projects.prefix}) || ${tasks.number}::text = ${wanted})`;
 }
 
+/**
+ * The prefix and number of a key, in any case, for a look-up by the columns
+ * themselves. Null for a key that no task can have: a zero-padded number, or
+ * one that the number column does not hold.
+ */
+export function taskKeyParts(key: string): { prefix: string; number: number } | null {
+  const [, prefix, digits] = /^([A-Z0-9]+)-([1-9]\d{0,9})$/.exec(key.trim().toUpperCase()) ?? [];
+  const number = Number(digits);
+  return prefix && number <= 2_147_483_647 ? { prefix, number } : null;
+}
+
 // A key written in text (a note, a message): a prefix of capital letters and
 // digits holding at least one letter (R9G, 9RC), a dash and the number, as a
 // whole word: not inside a longer run of letters and digits (preR9G-1,

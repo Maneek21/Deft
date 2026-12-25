@@ -249,6 +249,22 @@ test('chat-knowledge-batch captures a settled durable launch decision', async ()
   assert.equal((intents[0]?.metadata as Record<string, unknown>).episode_capture, true);
 });
 
+for (const [name, directive] of [['straight', "Please don't save this, we are still talking."], ['curly', 'Please don’t save this, we are still talking.']] as const) {
+  test(`chat-knowledge-batch leaves out a discussion that ends with "don't save this" (${name} apostrophe)`, async () => {
+    const spaceId = await createSpace(`batch-opted-out-${name}`);
+    const messageIds = [
+      await seedMessage(spaceId, 'For the Moon Gold launch, the buyer copy is ready but QA still needs label signoff.', 0),
+      await seedMessage(spaceId, 'Decision: Moon Gold trial shipments only go out after cold-chain QA confirms labels, and Maya owns buyer confirmation.', 45, USER_ID, {
+        confidence: 0.96,
+        decision: 'Moon Gold trial shipments only go out after cold-chain QA confirms labels, and Maya owns buyer confirmation',
+      }),
+      await seedMessage(spaceId, directive, 90, USER_TWO_ID),
+    ];
+    await runBatch(spaceId);
+    assert.equal((await intentsForMessages(messageIds)).length, 0);
+  });
+}
+
 test('chat-knowledge-batch does not turn blocker discussion into passive wiki or task work', async () => {
   const spaceId = await createSpace('batch-blocker');
   const messageIds = [

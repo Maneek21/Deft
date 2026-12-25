@@ -14,6 +14,9 @@
 //  3. The workspace trust level is Conservative: suggest. A level that is
 //     neither Standard nor Autonomous counts as Conservative.
 //  4. The drive requires suggestions (`agent_suggest_only`): suggest.
+//  4a. A guest can open the document (owner, 25 Dec): suggest. Defty's own
+//     edits only: for an agent employee's and a person's own call the caller
+//     passes false. Neither the request nor the asker's words get past it.
 //  5. The request (owner, 25 Nov; controller ruling on M5, 27 Nov). The
 //     model's `mode` argument (`requestOverride`) can only lower a landing:
 //     - the model asks 'suggest': a suggestion (`request_suggest`), even when
@@ -55,13 +58,14 @@
 // written, so a member being deactivated can't save after they've left.
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { orgMembers, users } from '@deft/db/schema';
 import { AGENT_EDIT_MODES, documentUserSettings, type AgentEditMode, type DriveKind } from '@deft/db/documents';
 import { getCollabServer } from '../collab/server.js';
 import type { TrustLevel } from './agent-approval.js';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
-import { roleAtLeast, type DocRole } from './document-access.js';
+import { roleAtLeast, visibleDocumentIdSql, type DocRole } from './document-access.js';
 
 export { AGENT_EDIT_MODES, type AgentEditMode };
 
@@ -70,7 +74,7 @@ export const DEFAULT_AGENT_EDIT_MODE: AgentEditMode = 'suggest_when_open';
 
 export type EditLanding =
   | { landing: 'direct'; reason: 'request_direct' | 'mode_direct' | 'nobody_else_open' }
-  | { landing: 'suggest'; reason: 'conservative_trust' | 'drive_suggest_only' | 'request_suggest' | 'mode_suggest' | 'others_open' }
+  | { landing: 'suggest'; reason: 'conservative_trust' | 'drive_suggest_only' | 'guest_can_open' | 'request_suggest' | 'mode_suggest' | 'others_open' }
   | { landing: 'refuse'; reason: 'unprompted' | 'asker_cannot_edit' };
 
 export type EditLandingInput = {
@@ -94,6 +98,8 @@ export type EditLandingInput = {
   askerMessageText: string | null;
   /** Another active human has the document open (otherHumansOpen). */
   otherHumansOpen: boolean;
+  /** Defty's own edit, and a guest can open the document (guestCanOpenDocument): anything but false suggests. */
+  guestCanOpen: boolean;
 };
 
 /** The words in the asker's own message that put an edit straight in (owner, 25 Nov), unless the model lowers it. */
@@ -311,6 +317,7 @@ export function decideEditLanding(i: EditLandingInput): EditLanding {
   if (!roleAtLeast(i.askerRole, 'edit')) return { landing: 'refuse', reason: 'asker_cannot_edit' };
   if (i.trustLevel !== 'standard' && i.trustLevel !== 'autonomous') return { landing: 'suggest', reason: 'conservative_trust' };
   if (i.drive.agentSuggestOnly !== false) return { landing: 'suggest', reason: 'drive_suggest_only' };
+  if (i.guestCanOpen !== false) return { landing: 'suggest', reason: 'guest_can_open' };
   // Consult O-F7: any request other than exactly 'direct' lowers, before the asker's phrase is read.
   if (i.requestOverride !== null && i.requestOverride !== undefined && i.requestOverride !== 'direct') return { landing: 'suggest', reason: 'request_suggest' };
   // Consult O-F1: the asker's own words asking for a suggestion or a review lower it too.
@@ -386,4 +393,23 @@ export async function otherHumansAmong(orgId: string, askerId: string, userIds: 
 /** True when another active human has `documentId` open over live editing in this process (the header). */
 export async function otherHumansOpen(i: { orgId: string; documentId: string; askerId: string }, reader: Reader = db): Promise<boolean> {
   return otherHumansAmong(i.orgId, i.askerId, getCollabServer().connectedUserIds(i.documentId), reader);
+}
+
+const landingGuest = alias(orgMembers, 'landing_guest');
+
+/** The statement guestCanOpenDocument runs. Exported for its planning test. */
+export function guestCanOpenDocumentQuery(orgId: string, documentId: string, reader: Reader = db) {
+  return reader.select({ id: landingGuest.id }).from(landingGuest).where(and(
+    eq(landingGuest.org_id, orgId), eq(landingGuest.role, 'guest'), eq(landingGuest.is_active, true),
+    visibleDocumentIdSql(sql`${landingGuest.user_id}`, orgId, sql`${documentId}`),
+  )).limit(1);
+}
+
+/**
+ * True when an active guest of `orgId`, the asker included, can open
+ * `documentId` now (rule 4a): the one access check, asked for the
+ * workspace's guests in one statement.
+ */
+export async function guestCanOpenDocument(orgId: string, documentId: string, reader: Reader = db): Promise<boolean> {
+  return (await guestCanOpenDocumentQuery(orgId, documentId, reader)).length > 0;
 }

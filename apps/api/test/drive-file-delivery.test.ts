@@ -1,9 +1,10 @@
 // A drive file download's slot (lib/drive-file-store.ts, deliverWithRelease)
 // is freed exactly once however the download ends: every byte read, the
 // client cancelling or going away, the reader stalling, or the deadline.
+// One person has at most half of the places (takeDriveDownloadSlot).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deliverWithRelease } from '../src/lib/drive-file-store.js';
+import { deliverWithRelease, takeDriveDownloadSlot } from '../src/lib/drive-file-store.js';
 
 function source(chunks: number): ReadableStream<Uint8Array> {
   let sent = 0;
@@ -73,4 +74,74 @@ test('a source that fails releases once', async () => {
   const failing = new ReadableStream<Uint8Array>({ pull(controller) { controller.error(new Error('disk')); } });
   await assert.rejects(new Response(deliverWithRelease(failing, slot.release)).arrayBuffer());
   assert.equal(slot.count, 1);
+});
+
+/** Takes places for `person` until one is refused, gives them all back, and answers how many there were. */
+function placesFor(person: string): number {
+  const taken: Array<() => void> = [];
+  for (let slot = takeDriveDownloadSlot(person); slot && taken.length < 100; slot = takeDriveDownloadSlot(person)) taken.push(slot);
+  for (const release of taken) release();
+  return taken.length;
+}
+
+/** Runs `body` with a way to take places, and gives back all it took, also when it fails. */
+async function withPlaces(body: (take: typeof takeDriveDownloadSlot) => unknown): Promise<void> {
+  const taken: Array<() => void> = [];
+  try {
+    await body((person) => {
+      const release = takeDriveDownloadSlot(person);
+      if (release) taken.push(release);
+      return release;
+    });
+  } finally {
+    for (const release of taken) release();
+  }
+}
+
+test('one person has half of the places, and all people together have all of them', async () => {
+  await withPlaces((take) => {
+    const ana = Array.from({ length: 8 }, () => take('ana'));
+    assert.ok(ana.every(Boolean));
+    assert.equal(take('ana'), null);
+    const ben = Array.from({ length: 8 }, () => take('ben'));
+    assert.ok(ben.every(Boolean), 'the other half is there for somebody else');
+    assert.equal(take('cleo'), null, 'no more places in all');
+    // Given back twice: one place, not two.
+    ana[0]!();
+    ana[0]!();
+    assert.ok(take('ana'));
+    assert.equal(take('ana'), null);
+    assert.equal(take('cleo'), null);
+  });
+  for (const person of ['ana', 'ben', 'cleo']) assert.equal(placesFor(person), 8);
+});
+
+test('a person has the place back however the download ends', async () => {
+  const abort = new AbortController();
+  const failing = new ReadableStream<Uint8Array>({ pull(controller) { controller.error(new Error('disk')); } });
+  const ends: Record<string, (release: () => void) => Promise<unknown>> = {
+    'read to the end': (release) => new Response(deliverWithRelease(source(3), release)).arrayBuffer(),
+    cancelled: (release) => deliverWithRelease(source(3), release).cancel(),
+    stalled: async (release) => { deliverWithRelease(source(3), release, { stallMs: 20 }); await wait(60); },
+    'past its deadline': async (release) => { deliverWithRelease(source(3), release, { maxMs: 20 }); await wait(60); },
+    'the request went away': async (release) => { deliverWithRelease(source(3), release, { signal: abort.signal }); abort.abort(); },
+    failed: (release) => assert.rejects(new Response(deliverWithRelease(failing, release)).arrayBuffer()),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    await withPlaces(async (take) => {
+      for (let other = 0; other < 7; other += 1) assert.ok(take('ana'), name);
+      const release = take('ana');
+      assert.ok(release, name);
+      assert.equal(take('ana'), null, name);
+      await end(release);
+      // The download itself gave its place back, and only that one.
+      const next = take('ana');
+      assert.ok(next, name);
+      assert.equal(take('ana'), null, name);
+      release();
+      assert.equal(take('ana'), null, name);
+      next();
+    });
+    assert.equal(placesFor('ana'), 8, name);
+  }
 });
