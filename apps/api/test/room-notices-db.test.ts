@@ -896,7 +896,7 @@ const until = (ms: number) => new Date(Date.now() + ms).toISOString();
 const act = async (user: string, action: string, body: unknown = {}) => call(user, 'POST', `/api/attention/${(await entry(user)).id}/${action}`, body);
 
 test('"Own this" and "Later" come back once the messages after them are read', { skip }, async () => {
-  await tell(ada, 'one');
+  const one = await tell(ada, 'one');
   await act(ben, 'acknowledge');
   const later = until(3_600_000);
   await act(cara, 'snooze', { until: later });
@@ -915,19 +915,21 @@ test('"Own this" and "Later" come back once the messages after them are read', {
   emitted.length = 0;
   for (const user of [ben, cara]) await read(user);
   const after = [await entry(ben), await entry(cara)];
-  assert.deepEqual(after.map((row) => [row.source_id, row.state, row.resolved_at, row.metadata.room_chosen]), [[three, 'acknowledged', null, undefined], [three, 'snoozed', null, undefined]]);
+  assert.deepEqual(after.map((row) => [row.source_id, row.state, row.resolved_at, row.metadata.room_chosen]), [[one, 'acknowledged', null, undefined], [one, 'snoozed', null, undefined]]);
+  const words = (row: any) => [row.event_count, row.title, row.body, row.link, row.metadata.message_id];
+  assert.deepEqual(after.map(words), before.map(words), 'the message they chose, not the newest');
   assert.deepEqual(after.map((row) => [row.acknowledged_at, row.snoozed_until]), before.map((row) => [row.acknowledged_at, row.snoozed_until]));
   assert.ok(after.every((row) => row.seen_at !== null));
   assert.equal(before[1].snoozed_until !== null, true);
   for (const [user, state] of [[ben, 'acknowledged'], [cara, 'snoozed']] as const) {
-    assert.deepEqual(heard('attention:updated', user).map((item) => item.state), [state]);
-    assert.equal((await notice(user))[0].is_read, true);
+    assert.deepEqual(heard('attention:updated', user).map((item) => [item.state, item.body]), [[state, 'one']]);
+    assert.deepEqual([(await notice(user))[0].is_read, (await notice(user))[0].body], [true, 'one']);
   }
   // And again, after one more message; only what is unread is counted.
   const four = await tell(ada, 'four');
   for (const user of [ben, cara]) assert.deepEqual(await shows(user), shape(1)(four));
   for (const user of [ben, cara]) await read(user);
-  assert.deepEqual([(await entry(ben)).state, (await entry(cara)).state], ['acknowledged', 'snoozed']);
+  assert.deepEqual([await shows(ben), await shows(cara)], [[one, 1, 'acknowledged'], [one, 1, 'snoozed']]);
 });
 
 test('"Later" whose time has passed closes when the room is read', { skip }, async () => {
@@ -943,7 +945,7 @@ test('"Own this" or "Later" pressed again takes the place of the one before, and
   await tell(ada, 'one');
   await act(ben, 'acknowledge');
   await act(cara, 'snooze', { until: until(3_600_000) });
-  await tell(ada, 'two');
+  const two = await tell(ada, 'two');
   await act(ben, 'snooze', { until: until(7_200_000) });
   await act(cara, 'acknowledge');
   assert.deepEqual([(await entry(ben)).metadata.room_chosen, (await entry(cara)).metadata.room_chosen], [undefined, undefined]);
@@ -951,6 +953,7 @@ test('"Own this" or "Later" pressed again takes the place of the one before, and
   for (const user of [ben, cara]) await read(user);
   const [mine, hers] = [await entry(ben), await entry(cara)];
   assert.deepEqual([mine.state, hers.state, hers.snoozed_until], ['snoozed', 'acknowledged', null]);
+  assert.deepEqual([mine, hers].map((row) => [row.source_id, row.event_count, row.body]), [[two, 2, 'two'], [two, 2, 'two']], 'with the number it had');
   assert.ok(mine.snoozed_until.getTime() > hers.updated_at.getTime() + 5_000_000);
 
   await tell(ada, 'four');
@@ -975,6 +978,16 @@ test('the messages after "Own this" deleted: what was owned shows again', { skip
   assert.deepEqual(heard('attention:updated', ben).map((item) => [item.state, item.body]), [['acknowledged', 'one']]);
   await call(ada, 'DELETE', `/api/messages/${one}`);
   assert.equal((await entry(ben)).state, 'resolved');
+});
+
+test('the message of "Own this" deleted while a later one shows: the entry closes when the room is read', { skip }, async () => {
+  const one = await tell(ada, 'one');
+  await act(ben, 'acknowledge');
+  const two = await tell(ada, 'two');
+  await call(ada, 'DELETE', `/api/messages/${one}`);
+  assert.deepEqual(await shows(ben), shape(1)(two));
+  await read(ben);
+  assert.deepEqual([(await entry(ben)).source_id, (await entry(ben)).state], [two, 'resolved']);
 });
 
 test('a late message from before the entry was cleared brings none of the cleared ones back', { skip }, async () => {

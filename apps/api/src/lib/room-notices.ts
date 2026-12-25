@@ -17,8 +17,8 @@ import { scheduleAttentionDeliveries } from './web-push.js';
  * chat) for its plain messages: one attention item, one notice, one event
  * row, however many messages come. It shows the newest message and how many
  * more they have not read, and closes when they read the room; one they had
- * put "Own this" or "Later" on goes back to that instead. Mentions, keyword
- * alerts and threads keep entries of their own.
+ * put "Own this" or "Later" on goes back to that message instead. Mentions,
+ * keyword alerts and threads keep entries of their own.
  *
  * Every change of an entry holds the person's row in users first, then the
  * entry, then its notice.
@@ -38,8 +38,8 @@ const COUNTED = 100;
 
 type Item = typeof attentionItems.$inferSelect;
 type Entry = Pick<Item, 'id' | 'org_id' | 'user_id' | 'state' | 'version' | 'event_count' | 'source_id' | 'metadata' | 'seen_at' | 'resolution'> & { chosen: Chosen | null };
-/** "Own this" or "Later", with the message the entry showed then. Times as the database writes them, in UTC. */
-type Chosen = { state: 'acknowledged' | 'snoozed'; at: string | null; until: string | null; message_id: string };
+/** "Own this" or "Later", with the message and the number the entry showed then. Times as the database writes them, in UTC. */
+type Chosen = { state: 'acknowledged' | 'snoozed'; at: string | null; until: string | null; message_id: string; count: number };
 type Notice = typeof notifications.$inferInsert & { id: string };
 
 const OPEN: readonly AttentionState[] = ['open_unseen', 'open_seen', 'acknowledged', 'snoozed'];
@@ -66,7 +66,7 @@ async function lockPeople(tx: CoreDatabaseTransaction, userIds: readonly string[
 /** The people's entries for the room, locked as they are now. */
 async function lockEntries(tx: CoreDatabaseTransaction, orgId: string, spaceId: string, userIds: readonly string[]): Promise<Map<string, Entry>> {
   const { rows } = await tx.execute(sql`SELECT id, org_id, user_id, state, version, event_count, source_id, metadata, seen_at, resolution,
-      CASE WHEN state IN ('acknowledged', 'snoozed') THEN jsonb_build_object('state', state, 'at', acknowledged_at, 'until', snoozed_until, 'message_id', source_id)
+      CASE WHEN state IN ('acknowledged', 'snoozed') THEN jsonb_build_object('state', state, 'at', acknowledged_at, 'until', snoozed_until, 'message_id', source_id, 'count', event_count)
         WHEN state IN ('open_unseen', 'open_seen') THEN metadata->'room_chosen' END AS chosen
     FROM attention_items
     WHERE org_id = ${orgId} AND user_id = ANY(${list(userIds)}) AND dedupe_key = ${roomEntryKey(spaceId)} ORDER BY id FOR NO KEY UPDATE`);
@@ -331,9 +331,10 @@ async function withStaleEntry(orgId: string, spaceId: string, userIds: readonly 
 
 /**
  * Brings the room entries of `userIds` in line with what they have read and
- * what is still there. The message shown is read: the entry closes, or goes
- * back to the "Own this" or "Later" it had. It is deleted: the newest one
- * still unread takes its place, else the one that was chosen, or it closes.
+ * what is still there. The message shown is read: the entry closes, or shows
+ * again the one they had put "Own this" or "Later" on, as it was then. It is
+ * deleted: the newest one still unread takes its place, else the one that was
+ * chosen, or it closes. One chosen and deleted since does not come back.
  * Otherwise only the number follows: counted anew up to COUNTED, or always
  * with `recount`; else one less for the message `gone`, if it was counted.
  * Nobody is alerted.
@@ -352,6 +353,13 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
 
     const close: Entry[] = [];
     const back: Entry[] = [];
+    const showing = new Map<string, Change[]>();
+    const show = (messageId: string, change: Change) => showing.set(messageId, [...showing.get(messageId) ?? [], change]);
+    const goBack = (entry: Entry) => {
+      const chosen = chosenOf(entry);
+      if (chosen) show(chosen.message_id, { entry, count: chosen.count, metadata: entry.metadata });
+      else close.push(entry);
+    };
     const again: Entry[] = [];
     const oneLess: Entry[] = [];
     for (const entry of entries) {
@@ -359,7 +367,7 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
       if (!now) continue;
       // The number of "Own this" and "Later" stays as they read; only a deleted message is taken from it.
       const follows = CLOSES_WHEN_READ.includes(entry.state as AttentionState);
-      if (!now.is_deleted && now.read && follows) (chosenOf(entry) ? back : close).push(entry);
+      if (!now.is_deleted && now.read && follows) goBack(entry);
       else if ((now.is_deleted || follows) && (recount || entry.event_count <= COUNTED)) again.push(entry);
       else oneLess.push(entry);
     }
@@ -370,18 +378,16 @@ async function settleRoomEntries(orgId: string, spaceId: string, userIds: readon
     const lost = gone ? await whoCounted(tx, orgId, spaceId, gone, oneLess.map(span)) : new Set<string>();
 
     const same: Change[] = [];
-    const showing = new Map<string, Change[]>();
     for (const entry of [...again, ...oneLess]) {
       const anew = counted.get(entry.user_id);
       const less = (replaced(entry) ? 1 : 0) + (lost.has(entry.user_id) ? 1 : 0);
       const count = Math.max(1, anew ? anew.count + (replaced(entry) ? 0 : 1) : entry.event_count - less);
       const change = { entry, count, metadata: anew ? withCountedEarly(entry.metadata, anew.early) : entry.metadata };
       const unread = newest.get(entry.user_id);
-      const instead = unread ?? chosenOf(entry)?.message_id;
       if (!replaced(entry)) {
         if (entry.event_count !== count) same.push(change);
-      } else if (instead) showing.set(instead, [...showing.get(instead) ?? [], change]);
-      else close.push(entry);
+      } else if (unread) show(unread, change);
+      else goBack(entry);
     }
     const written = await changeEntries(tx, same);
     for (const [messageId, changes] of showing) {
