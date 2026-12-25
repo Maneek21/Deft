@@ -1,5 +1,8 @@
 # Contacts CRM operator and demo guide
 
+> **Old guide, kept for history.** Install **Contacts** in one click from
+> **Settings → Apps**. The upload described here is refused since preview.155.
+
 This guide is the short path for an operator or reviewer of the sideloaded
 Contacts CRM candidate. The CRM is a declarative Module (`com.deft.contacts`)
 rendered by Deft's generic Module surfaces. Deft owns identity, tenant scope,

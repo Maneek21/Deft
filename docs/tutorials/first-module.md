@@ -1,6 +1,6 @@
 # Build your first app
 
-For Deft v0.3.0-preview.170.
+For Deft v0.3.0-preview.171.4.
 
 ## Before you start
 
@@ -32,7 +32,7 @@ Back in **Settings → Apps**, choose **Edit** on the Vendor tracker card. The e
 
 A view shows only the fields it lists, so also add `"account_number"` to the `fields` list of the **Add a vendor** form view (key `form`) and of the **Vendor** detail view (key `detail`).
 
-Choose **Check**. Deft checks the file the way it will when you save and explains any problem in plain words, naming where it is. Then choose **Save**. You don't need to change the version: Deft raises it for you.
+Choose **Check**. Deft checks the file itself and explains any problem in plain words, naming where it is. Then choose **Save**: Deft also compares it with the records you already have. You don't need to change the version: Deft raises it for you.
 
 **Check:** the message says the app is now version 1.0.1 and every record was kept. Choose **New vendor** and open **More details** (the form shows its first eight fields, then the rest there): **Account number** is there, and a saved vendor shows it.
 
@@ -46,10 +46,10 @@ In **Settings → Apps**, choose **Upload an app** and pick the file; any `.json
 
 To update an app you wrote, change the file, raise its version (for example to `0.1.1`), and choose **Upload new version** on its card. Keep the id and slug the same; they can't change.
 
-Add this line at the top of your file and editors such as VS Code check it as you type:
+Add this as the first entry inside the outer braces of your file, and editors such as VS Code check it as you type:
 
-```json
-{ "$schema": "https://deft.ing/schemas/deft.module.v1.schema.json" }
+```jsonc
+"$schema": "https://deft.ing/schemas/deft.module.v1.schema.json",
 ```
 
 ## 5. Defty, agents and MCP
@@ -67,7 +67,7 @@ A personal MCP connection acts as you, so it doesn't use this setting. It needs 
 On a self-hosted install you can use the steps above, or scaffold and check app files from the command line. You need Node.js 22.13 or newer and pnpm 11.10.0:
 
 ```bash
-git clone --branch v0.3.0-preview.170 --depth 1 https://github.com/Maneek21/Deft.git deft-module-source
+git clone --branch v0.3.0-preview.171.4 --depth 1 https://github.com/Maneek21/Deft.git deft-module-source
 cd deft-module-source
 pnpm install --frozen-lockfile
 pnpm module:init ../my-first-app

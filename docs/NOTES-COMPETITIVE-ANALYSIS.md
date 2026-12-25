@@ -1,5 +1,8 @@
 # Notes — Competitive Analysis & Improvement Plan
 
+> **Old document, kept for history.** It describes ideas and gaps from April 2026, not what
+> Deft does or costs today. See [What you can use today](product-status.md).
+
 ## Current State
 
 Deft's Notes is a minimalist personal note-taker: TipTap editor with emoji icons, pinning, search, auto-save. 6 formatting options (bold, italic, strike, code, lists, quotes). No folders, no sharing, no media, no templates, no AI.
