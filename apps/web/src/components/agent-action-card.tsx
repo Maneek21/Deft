@@ -1107,6 +1107,7 @@ export function AgentActionCard({
           <p>{isAppRunAction ? presentation.sourceLabel : `Proposed by ${agent}`}{action.requested_by_name && action.proposer !== 'user' ? `, asked by ${action.requested_by_name}` : ''}</p>
           {namesDeftTasks(action) && typeof action.params.requested_by_agent === 'string' && <p>Requested by agent {action.params.requested_by_agent}</p>}
           {taskIds.map(({ key, id }) => <p key={id}>{key.startsWith('parent_') ? 'Parent task' : key.startsWith('target_') ? 'Other task' : 'Task'} ID: {id}</p>)}
+          {content.codes.map(({ label, id }) => <p key={`${label}:${id}`}>{label}: {id}</p>)}
           {captureLabel && <p>{captureLabel}</p>}
           {captureReason && <p>Why: {captureReason}</p>}
           {sourceQuote && <p>“{sourceQuote}”</p>}
