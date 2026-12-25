@@ -83,7 +83,9 @@ notificationRoutes.patch('/:id/read', async (c) => {
 
     const [updated] = await db.update(notifications)
       .set({ is_read: true })
+      // Asked again: a newer message may have taken the notice since it was read above.
       .where(and(eq(notifications.id, notificationId), eq(notifications.user_id, user.id), eq(notifications.org_id, user.org_id),
+        alert ? sql`${notifications.metadata}->>'message_id' = ${alert.messageId}` : undefined,
         nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)))
       .returning();
 
