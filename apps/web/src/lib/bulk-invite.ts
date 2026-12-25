@@ -54,6 +54,7 @@ export type BulkInviteSeatEvaluation = {
 export type BulkInviteRowStatus =
   | 'invited'
   | 'already_member'
+  | 'already_invited'
   | 'seat_limit'
   | 'seat_frozen'
   | 'validation_error'
@@ -302,6 +303,9 @@ export function classifyInviteError(
       buySeatsUrl: null,
     };
   }
+  if (code === 'ALREADY_INVITED') {
+    return { status: 'already_invited', code, message: serverError ?? 'Already invited, and not here yet.', buySeatsUrl: null };
+  }
   if (code === 'SEAT_LIMIT_REACHED') {
     return {
       status: 'seat_limit',
@@ -483,7 +487,8 @@ export async function runBulkInvite(
           ...classified,
           inviteUrl: null,
           expiresAt: null,
-          pendingInviteId: null,
+          // Only an answer that the address is invited names one, and only to who may send it again.
+          pendingInviteId: typeof response.body?.invite_id === 'string' ? response.body.invite_id : null,
         });
         if (role !== 'guest' && (classified.status === 'seat_limit' || classified.status === 'seat_frozen')) {
           seatStop = {
@@ -514,6 +519,12 @@ export async function runBulkInvite(
   return results;
 }
 
+/** The open invitation to an address, if any: whoever has one is no member yet, whatever the plan calls them. */
+export function openInviteTo(email: string, invites: readonly PendingInviteRef[]): PendingInviteRef | undefined {
+  const key = email.trim().toLowerCase();
+  return invites.find((invite) => invite.status === 'pending' && invite.email.trim().toLowerCase() === key);
+}
+
 export function reconcileUncertainInvites(
   results: BulkInviteRowResult[],
   invites: PendingInviteRef[],
@@ -537,6 +548,10 @@ export function reconcileUncertainInvites(
         pendingInviteId: match.id,
         expiresAt: row.expiresAt ?? match.expires_at,
       };
+    }
+
+    if (row.status === 'already_member') {
+      return { ...row, status: 'already_invited', code: 'ALREADY_INVITED', message: 'Already invited, and not here yet.', pendingInviteId: match.id };
     }
 
     if (row.status === 'uncertain') {

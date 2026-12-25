@@ -49,6 +49,7 @@ import { emitWebSessionRevocations } from '../lib/web-sessions.js';
 import { buySeatsUrlFor, getSeatStatus, reserveSeat, withSeatRetry, type SeatReservation } from '../lib/seat-limit.js';
 import { buildInviteUrl as buildSecretInviteUrl, buildRecoveryUrl as buildSecretRecoveryUrl } from '../lib/secret-links.js';
 import { inviteMailStates, sendInviteMail } from '../lib/invite-mail.js';
+import { newestOpenInvite } from '../lib/open-invites.js';
 import { roleMustHaveSecondStep } from '../lib/two-step-policy.js';
 import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
@@ -1660,7 +1661,15 @@ memberRoutes.post('/invite', async (c) => {
       const locked = byEmail ? await lockMembership(tx, { orgId: currentUser.org_id, targetUserId: byEmail.id }) : null;
       // An agent or system account is never invited: it never takes a password.
       if (locked?.account && !canSignIn(locked.account.kind)) return { notAPerson: true as const };
-      if (locked?.membership?.is_active) return { alreadyMember: true as const };
+      if (locked?.membership?.is_active) {
+        const open = locked.account && await newestOpenInvite(tx, currentUser.org_id, locked.account);
+        if (!open || locked.membership.role === 'owner') return { alreadyMember: true as const };
+        // Its id only for who may send it again: the same rule as POST /invites/:id/reissue.
+        const notTheirs = await authorizeMembershipOperation(tx, {
+          orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked, targetUserId: locked.account!.id, resultingRole: locked.membership.role,
+        });
+        return { alreadyInvited: { role: locked.membership.role, inviteId: notTheirs ? null : open.id } };
+      }
       const refusal = await authorizeMembershipOperation(tx, {
         orgId: currentUser.org_id, actor: { userId: currentUser.id }, locked: { protected: locked?.protected ?? false }, targetUserId: byEmail?.id ?? null, resultingRole: role,
       });
@@ -1743,6 +1752,12 @@ memberRoutes.post('/invite', async (c) => {
     }
     if ('alreadyMember' in added) {
       return c.json({ error: 'User is already a member', code: 'ALREADY_MEMBER' }, 409);
+    }
+    if ('alreadyInvited' in added && added.alreadyInvited) {
+      const { role: invitedAs, inviteId } = added.alreadyInvited;
+      return c.json({
+        error: `Already invited as ${invitedAs === 'admin' ? 'an admin' : `a ${invitedAs}`}, and not here yet.`, code: 'ALREADY_INVITED', invite_id: inviteId,
+      }, 409);
     }
     if ('ambiguousEmail' in added) {
       return c.json({ error: 'Two accounts have this email, with different capital letters. Type it exactly as one of them does.', code: 'EMAIL_AMBIGUOUS' }, 409);

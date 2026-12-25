@@ -469,3 +469,16 @@ test('each row says whether its invitation was emailed, and says nothing where n
   assert.deepEqual(results.map((row) => [row.status, row.emailed]), [['invited', true], ['invited', false], ['invited', undefined]]);
   assert.equal('emailed' in results[2]!, false, 'a self-hosted row is what it always was');
 });
+
+test('an address that is invited already is not called a member, and can get a new link', async () => {
+  const plan = parseBulkInviteInput('waiting@northstar.example, asked@northstar.example, here@northstar.example', ['waiting@northstar.example', 'here@northstar.example']);
+  const sent = await runBulkInvite(plan, 'member', async () => ({
+    ok: false, status: 409, body: { error: 'Already invited as a member, and not here yet.', code: 'ALREADY_INVITED', invite_id: 'invite-asked' },
+  }));
+  const rows = reconcileUncertainInvites(sent, [{ id: 'invite-waiting', email: 'Waiting@northstar.example', expires_at: null, status: 'pending' }]);
+  assert.deepEqual(rows.map((row) => [row.email, row.status, row.pendingInviteId]), [
+    ['waiting@northstar.example', 'already_invited', 'invite-waiting'],
+    ['asked@northstar.example', 'already_invited', 'invite-asked'],
+    ['here@northstar.example', 'already_member', null],
+  ]);
+});

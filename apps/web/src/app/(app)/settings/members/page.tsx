@@ -393,6 +393,9 @@ function inviteEmailNote(email: string, emailed?: boolean): string | undefined {
 /** Why an action was refused, beside the button that was pressed: `at` is the person or the invite it was for. */
 type Refusal = { at: string; reason: string; seatsHref?: string | null };
 
+/** The invite form, as the place of a refusal. */
+const INVITE_FORM = 'invite-form';
+
 function RefusalNote({ refusal, at }: { refusal: Refusal | null; at: string }) {
   if (refusal?.at !== at) return null;
   return (
@@ -445,6 +448,8 @@ export default function MembersPage() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState('');
   const [inviteSeatsHref, setInviteSeatsHref] = useState<string | null>(null);
+  /** The open invitation of the address that was just typed, for who may send it again. */
+  const [openInvite, setOpenInvite] = useState<Pick<InviteRow, 'id' | 'email'> | null>(null);
   const [shareLink, setShareLink] = useState<ShareLink | null>(null);
   const [copied, setCopied] = useState(false);
   const [roleDropdown, setRoleDropdown] = useState<string | null>(null);
@@ -503,6 +508,7 @@ export default function MembersPage() {
   const showInviteError = (message: string, seatsHref: string | null = null) => {
     setInviteError(message);
     setInviteSeatsHref(seatsHref);
+    setOpenInvite(null);
   };
 
   // Only the latest directory request writes, the bulk check's too: an older answer that lands late (the one
@@ -731,6 +737,7 @@ export default function MembersPage() {
           ? INVITE_VALIDATION_GUIDANCE
           : data.error || 'Failed to create invite';
         showInviteError(message, buySeatsHrefForRefusal(data));
+        if (data.code === 'ALREADY_INVITED' && data.invite_id) setOpenInvite({ id: data.invite_id, email: inviteEmail });
         return;
       }
       const { emailed } = emailedFrom(data);
@@ -869,7 +876,8 @@ export default function MembersPage() {
     setRecoveringId(null);
   };
 
-  const handleReissueInvite = async (invite: InviteRow) => {
+  /** `at`: where a refusal is said, when not beside the invitation in the list. */
+  const handleReissueInvite = async (invite: Pick<InviteRow, 'id' | 'email'>, at = invite.id) => {
     setWorkingInviteId(invite.id);
     setShareLink(null);
     setRefusal(null);
@@ -885,9 +893,15 @@ export default function MembersPage() {
         note: inviteEmailNote(invite.email, emailed),
         inviteId: invite.id,
       });
+      if (at === INVITE_FORM) {
+        setInviteEmail('');
+        setInviteRole('member');
+        setShowInvite(false);
+        showInviteError('');
+      }
       await fetchDirectory().catch(() => {});
     } else {
-      setRefusal({ at: invite.id, reason: answer.reason });
+      setRefusal({ at, reason: answer.reason });
     }
     setWorkingInviteId(null);
   };
@@ -994,6 +1008,7 @@ export default function MembersPage() {
         {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel
             existingActiveEmails={existingActiveEmails}
+            pendingInvites={pendingInvites}
             seatStatus={seatStatus}
             onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={fetchDirectory}
@@ -1021,13 +1036,24 @@ export default function MembersPage() {
               <div role="alert" className="mb-3 rounded-[10px] bg-[var(--danger-subtle)] px-3 py-2 text-[12px] text-[var(--on-surface)]">
                 {inviteError}
                 <BuySeatsLink href={inviteSeatsHref} />
+                {openInvite && (
+                  <button
+                    type="button"
+                    disabled={workingInviteId === openInvite.id}
+                    onClick={() => handleReissueInvite(openInvite, INVITE_FORM)}
+                    className="deft-btn deft-btn-secondary deft-btn-sm mt-2 flex"
+                  >
+                    <RefreshCw size={12} /> Send the invitation again
+                  </button>
+                )}
+                <RefusalNote refusal={refusal} at={INVITE_FORM} />
               </div>
             )}
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_130px_auto]">
               <input
                 type="email"
                 value={inviteEmail}
-                onChange={e => setInviteEmail(e.target.value)}
+                onChange={e => { setInviteEmail(e.target.value); if (openInvite) showInviteError(''); }}
                 placeholder="name@company.com"
                 className="deft-input min-w-0"
                 required

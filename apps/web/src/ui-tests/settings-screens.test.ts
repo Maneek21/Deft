@@ -1655,3 +1655,38 @@ test('a tag of several words is found by its words, and says when it is added al
     await page.until('nothing', () => page.text().includes('No tags found'));
   }
 });
+
+const MEMBERS_PAGE = 'app/(app)/settings/members/page.tsx';
+test('inviting an address again says it is invited, and sends the invitation again', async () => {
+  let refused = true;
+  const page = await show(MEMBERS_PAGE, {
+    api: (method, at) => {
+      if (at === '/api/members/directory') return { body: { members: [], invites: [], summary: {} } };
+      if (at === '/api/members/seats') return { body: { hosted: false } };
+      if (at === '/api/members/invite') return { status: 409, body: { error: 'Already invited as a guest, and not here yet.', code: 'ALREADY_INVITED', invite_id: 'i1' } };
+      if (at === '/api/members/invites/i1/reissue') {
+        return refused ? { status: 500, body: { error: 'Failed to reissue invite' } } : { body: { invite_url: 'http://127.0.0.1/invite#token=new', expires_at: null } };
+      }
+      return method === 'GET' ? { body: {} } : undefined;
+    },
+  });
+  await page.click(/Invite teammate/);
+  const field: any = await page.until('the form', () => page.document.querySelector('input[type="email"]'));
+  enter(page, field, 'robin@example.test');
+  await page.click('Generate');
+  await page.until('the answer', () => page.text().includes('Already invited as a guest, and not here yet.'));
+  await page.click('Send the invitation again');
+  await page.until('the reason', () => page.text().includes('Failed to reissue invite'));
+  refused = false;
+  await page.click('Send the invitation again');
+  await page.until('the new link', () => page.all('input').some((input) => input.value === 'http://127.0.0.1/invite#token=new'));
+  assert.ok(page.text().includes('robin@example.test'));
+  assert.equal(page.document.querySelector('input[type="email"]'), null, 'the form is done');
+
+  await page.click(/Invite teammate/);
+  enter(page, await page.until('the form again', () => page.document.querySelector('input[type="email"]')), 'robin@example.test');
+  await page.click('Generate');
+  await page.until('the button', () => page.button('Send the invitation again'));
+  enter(page, page.document.querySelector('input[type="email"]'), 'ruben@example.test');
+  await page.until('nothing is offered for another address', () => !page.button('Send the invitation again'));
+});

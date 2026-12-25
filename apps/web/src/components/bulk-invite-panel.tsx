@@ -18,6 +18,7 @@ import {
   didPreflightChange,
   emailedFrom,
   evaluateBulkInviteSeats,
+  openInviteTo,
   parseBulkInviteInput,
   reconcileUncertainInvites,
   runBulkInvite,
@@ -40,6 +41,8 @@ function rowTone(status: BulkInviteRowResult['status']): { label: string; color:
       return { label: 'Invited', color: 'var(--success)', bg: 'var(--status-done-bg)' };
     case 'already_member':
       return { label: 'Already a member', color: 'var(--foreground-secondary)', bg: 'var(--surface)' };
+    case 'already_invited':
+      return { label: 'Already invited', color: 'var(--warning)', bg: 'var(--status-review-bg)' };
     case 'seat_limit':
       return { label: 'Out of seats', color: 'var(--error)', bg: 'var(--danger-subtle)' };
     case 'seat_frozen':
@@ -84,6 +87,8 @@ export type BulkInvitePreflight = {
 
 type BulkInvitePanelProps = {
   existingActiveEmails: string[];
+  /** The open invitations of the workspace: whoever has one is no member yet. */
+  pendingInvites?: readonly PendingInviteRef[];
   seatStatus: BulkInviteSeatStatus | null;
   onRefreshPreflight: () => Promise<BulkInvitePreflight | null>;
   onRefreshDirectory: () => Promise<PendingInviteRef[]>;
@@ -97,6 +102,7 @@ type BulkInvitePanelProps = {
 
 export function BulkInvitePanel({
   existingActiveEmails,
+  pendingInvites = [],
   seatStatus,
   onRefreshPreflight,
   onRefreshDirectory,
@@ -504,7 +510,7 @@ export function BulkInvitePanel({
                           className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
                           style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}
                         >
-                          Already a member · 0 seats
+                          {openInviteTo(r.email, pendingInvites) ? 'Already invited' : 'Already a member'} · 0 seats
                         </span>
                       ) : (
                         <span
@@ -685,7 +691,7 @@ export function BulkInvitePanel({
                     </p>
                   )}
 
-                  {row.status === 'created_link_recoverable' && row.pendingInviteId && (
+                  {(row.status === 'created_link_recoverable' || row.status === 'already_invited') && row.pendingInviteId && (
                     <div className="mt-2">
                       <button
                         type="button"

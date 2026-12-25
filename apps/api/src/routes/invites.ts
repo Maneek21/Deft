@@ -13,6 +13,7 @@ import { WebCredentialsChangedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
 import { isProtectedMembership, linkMakerStillCounts } from '../lib/membership-guard.js';
 import { canSignIn } from '../lib/account-sign-in.js';
+import { closeOpenInvites } from '../lib/open-invites.js';
 import { sendInstallPing } from '../lib/telemetry/install-ping.js';
 import { startNewAccountLook } from '../lib/user-appearance.js';
 import { workspaceLogoResponse } from '../lib/workspace-identity.js';
@@ -246,6 +247,7 @@ inviteRoutes.post('/accept', async (c) => {
     await tx.update(invites)
       .set({ accepted_by: payload.user_id, accepted_at: new Date() })
       .where(and(eq(invites.id, invite.id), eq(invites.org_id, payload.org_id)));
+    await closeOpenInvites(tx, payload.org_id, user);
     return { user };
   });
 
