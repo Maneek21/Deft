@@ -138,6 +138,9 @@ function sortValue(task: Task, field: SortField): string | number {
   }
 }
 
+/** The most pressing first, in the order of the server's table. */
+const DUE_BUCKETS = ['Overdue', 'Today', 'Next 7 days', 'Later', 'No due date'];
+
 function dueBucket(value: string | null): string {
   // A due date is a calendar date, counted from the viewer's local today (lib/due-date.ts).
   const days = dueDayOffset(value);
@@ -237,7 +240,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
   const sorted = [...tasks].sort((a, b) => {
       const groupField = viewConfig.groupBy?.field;
       if (groupField) {
-        const groupComparison = taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
+        const groupComparison = groupField === 'due_date' ? DUE_BUCKETS.indexOf(dueBucket(a.due_date)) - DUE_BUCKETS.indexOf(dueBucket(b.due_date))
+          : taskGroup(a, groupField).localeCompare(taskGroup(b, groupField));
         if (groupComparison) return viewConfig.groupBy?.direction === 'desc' ? -groupComparison : groupComparison;
       }
       for (const clause of configuredSorts.length ? configuredSorts : [primarySort]) {
