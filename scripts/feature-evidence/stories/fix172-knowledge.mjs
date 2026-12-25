@@ -94,6 +94,64 @@ export async function run({ open, photo, video, step, check, seen, api, expect, 
     await photo(page, 'Cancel with typed words');
   }
 
+  // However the page is left: the side menu, the browser's Back, another tab of Knowledge, Escape.
+  for (const screen of [{}, { theme: 'dark' }]) {
+    const page = await open('member', screen);
+    await page.goto('/dashboard');
+    await page.locator('a[href="/knowledge"]').filter({ visible: true }).first().click();
+    const node = page.locator('[data-graph-node="hall-contacts"]');
+    await node.waitFor();
+    await node.click();
+    const beside = page.locator('aside[data-map-panel]');
+    await beside.getByRole('button', { name: 'Edit', exact: true }).click();
+    const text = beside.getByRole('textbox', { name: 'Content' });
+    await text.click();
+    await page.keyboard.type('Ask for Mira. ');
+    const words = await text.inputValue();
+    await until(() => page.url().includes('slug=hall-contacts'), 'the address', 4_000);
+    const address = page.url();
+    const asked = page.getByRole('dialog', { name: 'Discard what you wrote?' });
+    const ways = {
+      'A link in the side menu': () => page.locator('a[href="/dashboard"]').filter({ visible: true }).first().click(),
+      'The browser\'s Back': async () => { void page.goBack({ timeout: 2_000 }).catch(() => {}); },
+      'Another tab of Knowledge': () => page.getByRole('tab', { name: 'Pages' }).click(),
+      'Escape': () => page.keyboard.press('Escape'),
+    };
+    for (const [way, go] of Object.entries(ways)) {
+      await go();
+      await check(`${way} asks first`, () => asked.waitFor(shortly));
+      if (way.startsWith('A link')) await photo(page, 'A link in the side menu with typed words beside the map');
+      await asked.getByRole('button', { name: 'Keep writing' }).click();
+      await asked.waitFor({ state: 'detached' });
+      await check(`${way}: page, address and words are as before`, async () => {
+        if (page.url() !== address || await text.inputValue() !== words) throw new Error(page.url());
+      });
+    }
+    await photo(page, 'The words are still there');
+    await ways['The browser\'s Back']();
+    await asked.getByRole('button', { name: 'Discard' }).click();
+    await check('After Discard, Back closes the page and the map stays', async () => {
+      await beside.waitFor({ state: 'detached', ...shortly });
+      await until(() => !page.url().includes('slug='), 'the address', 4_000);
+      await node.waitFor(shortly);
+    });
+  }
+
+  // Back to Knowledge is the list the page was opened from; the browser's next Back is what stood before it.
+  const steps = await open('member');
+  await steps.goto('/knowledge?view=stats');
+  await seen(steps, 'Total Pages');
+  await steps.getByRole('tab', { name: 'Pages' }).click();
+  await steps.locator('[data-wiki-row]').filter({ hasText: 'Hall contacts' }).getByRole('button').first().click();
+  await steps.getByRole('heading', { name: 'Hall contacts', level: 1 }).waitFor();
+  await until(() => steps.url().includes('slug='), 'the address', 4_000);
+  await steps.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await steps.locator('[data-wiki-row]').first().waitFor();
+  await until(() => !steps.url().includes('slug='), 'the address', 4_000);
+  await photo(steps, 'The list after Back to Knowledge');
+  await steps.goBack();
+  await check('The next Back shows what stood before the list', () => seen(steps, 'Total Pages'));
+
   // An emptied entry of a channel.
   for (const screen of [{}, { phone: true }]) {
     const page = await open('member', screen);
