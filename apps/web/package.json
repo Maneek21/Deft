@@ -11,7 +11,8 @@
     "start": "next start",
     "lint": "node --test scripts/eslint-compat.test.mjs && eslint . --quiet",
     "lint:report": "eslint .",
-    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
+    "typecheck:fast": "node ../../node_modules/tsc-rs/bin/tsc-rs.js --noEmit --tsBuildInfoFile tsconfig.fast.tsbuildinfo"
   },
   "dependencies": {
     "@deft/doc-schema": "workspace:*",
