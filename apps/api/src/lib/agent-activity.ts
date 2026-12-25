@@ -12,6 +12,8 @@ import { summarizeAgentChannelLifecycle } from './agent-channel-lifecycle.js';
 import { channelEventTextAudienceSql } from './agent-channel.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
+import { readableDocumentTitles, readableTaskNames } from './item-names.js';
+import { toPlainText } from './plain-text.js';
 import { readableSpaceSql } from './space-membership.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { withContentVisible } from './action-content.js';
@@ -23,6 +25,8 @@ export type AgentActivityItem = {
   kind: 'delivery' | 'action' | 'tool_call' | 'session' | 'record';
   label: string;
   status: 'queued' | 'running' | 'approval_pending' | 'completed' | 'failed' | 'cancelled';
+  /** The task or document an action was on, by name, when this reader can open it now. */
+  subject?: string;
   detail: string | null;
   occurred_at: Date;
   target_url: string | null;
@@ -95,6 +99,31 @@ function actionStatus(row: typeof agentActions.$inferSelect): AgentActivityItem[
   if (row.executed_at) return 'completed';
   if (row.approval_status === 'pending') return 'approval_pending';
   return 'running';
+}
+
+const record = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+/** The task or document each action was on, by name: what it made or changed, else what it asks to change. */
+async function actionSubjects(
+  reader: { id: string; org_id: string }, actions: ReadonlyArray<Pick<typeof agentActions.$inferSelect, 'id' | 'action' | 'params' | 'result'>>,
+): Promise<Map<string, string>> {
+  const on = actions.map((action) => {
+    const sources = [record(action.result), record(record(action.result).result), record(action.params)];
+    const first = (...keys: string[]) => sources.flatMap((source) => keys.map((key) => source[key]))
+      .find((value): value is string => typeof value === 'string' && value.length > 0) ?? null;
+    if (action.action === 'create_task' || action.action === 'task_create') {
+      const task = first('task_id', 'id');
+      return { id: action.id, task, document: null, asked: task ? null : toPlainText(first('title')) };
+    }
+    return { id: action.id, task: first('task_id', 'resolved_task_id'), document: first('document_id'), asked: null };
+  });
+  const [taskNames, documentTitles] = await Promise.all([
+    readableTaskNames(reader, on.map((item) => item.task)), readableDocumentTitles(reader, on.map((item) => item.document))]);
+  return new Map(on.flatMap(({ id, task, document, asked }) => {
+    const name = taskNames.get(task ?? '') ?? documentTitles.get(document ?? '') ?? asked;
+    return name ? [[id, name] as const] : [];
+  }));
 }
 
 export type ActivityReader = { orgId: string; employeeId: string; viewer: { id: string; role?: string } };
@@ -272,6 +301,9 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
     )).orderBy(desc(agentCooperativeLog.created_at)).limit(perSource),
   ]);
 
+  // An action's own content rule first, then the task or document itself.
+  const subjects = await actionSubjects({ id: params.viewer.id, org_id: params.orgId }, actions.filter((action) => action.content_visible !== false));
+
   const canSeeAll = params.viewer.role === 'owner' || params.viewer.role === 'admin';
   let textTurns = new Set<string>();
   // Channel event text (W2-FIX-006): the event's source audience for every
@@ -347,6 +379,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       id: `action:${action.id}`,
       kind: 'action',
       label: action.action.replaceAll('_', ' '),
+      ...(subjects.has(action.id) ? { subject: subjects.get(action.id)! } : {}),
       status: actionStatus(action),
       detail: action.source ? `Source: ${action.source}` : null,
       occurred_at: action.executed_at ?? action.updated_at,

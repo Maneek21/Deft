@@ -140,6 +140,7 @@ type DeveloperPayload = {
       id: string;
       kind: 'delivery' | 'action' | 'tool_call' | 'session' | 'record';
       label: string;
+      subject?: string;
       status: 'queued' | 'running' | 'approval_pending' | 'completed' | 'failed' | 'cancelled';
       detail?: string | null;
       occurred_at: string;
@@ -1044,7 +1045,7 @@ export default function DeveloperPage() {
             empty="No employee activity recorded yet."
             rows={data.diagnostics.activity.map((row) => ({
               id: row.id,
-              main: `${row.status.replaceAll('_', ' ')} · ${row.label}`,
+              main: `${row.status.replaceAll('_', ' ')} · ${row.label}${row.subject ? `: ${row.subject}` : ''}`,
               sub: `${new Date(row.occurred_at).toLocaleString()}${row.error_code ? ` · ${row.error_code}` : ''}${row.detail ? ` · ${row.detail}` : ''}${row.error ? ` · ${row.error}` : ''}${row.details_hidden ? ` · ${HIDDEN_DETAILS_TEXT}` : ''}`,
             }))}
           />
