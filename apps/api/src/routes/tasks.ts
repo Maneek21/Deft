@@ -2448,8 +2448,9 @@ taskRoutes.patch('/:id', async (c) => {
       updatedTask = await db.transaction(async (tx) => {
         // The account before the task, as someone's removal holds them (membership-guard.ts).
         await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for('key share');
+        const column: typeof existingTask.status = updateData.status ?? existingTask.status;
         const placed = afterTaskId === undefined ? undefined : await lockTaskPlaceAfter(tx, {
-          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: updateData.status ?? existingTask.status, afterId: afterTaskId, userId: user.id,
+          orgId: user.org_id, projectId: existingTask.project_id, taskId, status: column, afterId: afterTaskId, userId: user.id,
         });
         // The column is not the one the person saw.
         if (placed === null) return null;
@@ -2464,6 +2465,8 @@ taskRoutes.patch('/:id', async (c) => {
         if (expectedUpdatedAt && lockedTask.updated_at.getTime() !== expectedUpdatedAt.getTime()) {
           return null;
         }
+        // Moved to another column meanwhile, or a subtask, which has no place on the board.
+        if (placed && ((updateData.status ?? lockedTask.status) !== column || (updateData.parent_task_id ?? lockedTask.parent_task_id))) return null;
         if (statusRequestedChange) {
           if (updateData.status === lockedTask.status) {
             delete updateData.status;
