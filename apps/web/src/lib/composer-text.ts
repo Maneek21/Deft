@@ -48,7 +48,7 @@ export function addAtStart(editor: Editor, doc: JSONContent, at = 0): number {
   return (blank ? 0 : at) + content.size;
 }
 
-const NOT_SENT = 'Failed to send message';
+export const NOT_SENT = 'Failed to send message';
 
 /** A message's place among those sent to one room (or thread), also from a box that was closed since. */
 export type Place = {

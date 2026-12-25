@@ -9,13 +9,15 @@
 import type { JSONContent } from '@tiptap/core';
 
 const PREFIX = 'deft-chat-draft:v1:';
+/** Before a draft's key: a message sent from that box, until it is answered (lib/kept-sends.ts). It goes when the draft would. */
+export const KEPT_SEND_PREFIX = 'deft-chat-send:v1:';
 export const CHAT_DRAFT_MAX_BYTES = 32 * 1024;
 export const CHAT_DRAFT_MAX_COUNT = 50;
 export const CHAT_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 type Stored = { v: 1; savedAt: number; doc: JSONContent };
 
-function tabStorage(): Storage | null {
+export function tabStorage(): Storage | null {
   try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; }
 }
 
@@ -26,9 +28,13 @@ function parse(raw: string | null): Stored | null {
   } catch { return null; }
 }
 
+export const keysFrom = (store: Storage, start: string) => (
+  Array.from({ length: store.length }, (_, i) => store.key(i)).filter((k): k is string => !!k?.startsWith(start))
+);
+
 /** Kept drafts' keys, oldest first. */
 function draftKeys(store: Storage): string[] {
-  const keys = Array.from({ length: store.length }, (_, i) => store.key(i)).filter((k): k is string => !!k?.startsWith(PREFIX));
+  const keys = keysFrom(store, PREFIX);
   return keys.sort((a, b) => (parse(store.getItem(a))?.savedAt ?? 0) - (parse(store.getItem(b))?.savedAt ?? 0));
 }
 
@@ -77,7 +83,18 @@ function setLastOwner(value: string | null): void {
 
 function removeDrafts(gone: (key: string) => boolean): void {
   const store = tabStorage();
-  try { if (store) draftKeys(store).filter(gone).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
+  try {
+    if (!store) return;
+    draftKeys(store).filter(gone).forEach((k) => store.removeItem(k));
+    keysFrom(store, KEPT_SEND_PREFIX).filter((k) => gone(k.slice(KEPT_SEND_PREFIX.length))).forEach((k) => store.removeItem(k));
+  } catch { /* nothing kept */ }
+}
+
+/** Whether the box with this key may keep something in this tab now. */
+export function mayKeep(key: string): boolean {
+  const whose = owner ?? ended;
+  // Read again: another tab may have signed out, or someone else in, before this one hears of it.
+  return Boolean(whose && key.startsWith(whose) && (unshared || lastOwner() === whose));
 }
 
 /** Whether this draft waits for its person: their session ended by itself, and nobody has signed in since. */
@@ -89,11 +106,7 @@ export function draftWaitsForItsPerson(key: string | null): boolean {
 export function writeChatDraft(key: string | null, doc: JSONContent | null, maxBytes = CHAT_DRAFT_MAX_BYTES): boolean {
   const store = tabStorage();
   if (!key || !store) return false;
-  if (doc) {
-    const whose = owner ?? ended;
-    // Read again: another tab may have signed out, or someone else in, before this one hears of it.
-    if (!whose || !key.startsWith(whose) || (!unshared && lastOwner() !== whose)) return false;
-  }
+  if (doc && !mayKeep(key)) return false;
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
     if (!raw || new TextEncoder().encode(raw).byteLength > maxBytes) {
