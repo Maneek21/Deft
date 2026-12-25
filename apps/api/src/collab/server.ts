@@ -84,6 +84,14 @@
 // or any other field never reaches other people (rule C4: the people rule
 // can't be applied to a broadcast, so each viewer names people by id).
 //
+// Text typed into a block that somebody else replaces (a new kind, a move)
+// goes to the block that took its place (collab/replaced-blocks.ts): looked
+// for last in beforeHandleMessage, moved in afterHandleMessage under the same
+// writer lock, as a change of its own (KEEP_ORIGIN) that counts in the size
+// and is credited to whoever typed it. When it would pass docMaxBytes or the
+// memory budget, or fails, only the person's own change is applied. A page sends changes again
+// that a dead connection lost (apps/web/src/lib/collab-own-changes.ts).
+//
 // Access changes (closeForAccessChange, subscribed to onDocumentAccessChanged)
 // read the role again for every connection the change can touch: the
 // documents it names, or every loaded document of the workspace; only the
@@ -180,8 +188,8 @@ import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { authenticateCollab, canWrite, CollabRefusal, documentIdOf, type CollabContext } from './auth.js';
 import { relayedAwarenessState } from './awareness.js';
-import { resolveMentionCredits, trackTransactionMentions, type TrackedMentionCredits } from './mention-credits.js';
-import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type LiveBlockCredit, type TrackedBlockCredits } from './block-credits.js';
+import { carryMention, resolveMentionCredits, trackTransactionMentions, type TrackedMentionCredits } from './mention-credits.js';
+import { creditBlock, liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, topLevelOf, trackTransactionBlocks, type LiveBlockCredit, type TrackedBlockCredits } from './block-credits.js';
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, GROWTH_ROOM, HEAP_FACTOR,
   liveEditingEnabled,
@@ -192,8 +200,9 @@ import {
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
+import { ReplacedBlocks, type Frame } from './replaced-blocks.js';
 import { deriveDue, markDerived, trackLiveChange, type DeriveSchedule } from './derive-schedule.js';
-import { boundFor, chargeFor, onlyTakesAway, SizeAccount, type DecodedUpdate } from './size-account.js';
+import { boundFor, chargeFor, ID_WRITEBACK_BYTES, onlyTakesAway, SizeAccount, type DecodedUpdate } from './size-account.js';
 import { changeFits, derivedOf, type PreparedSheetWrite } from './prepared-sheet-change.js';
 import { hasTaken, holdsOrdinaryStructs, sheetCellsAfter } from './sheet-update-check.js';
 
@@ -286,6 +295,9 @@ const IDLE_WAIT_MS = 2_000;
 /** The fence reads a role at most this many times for one frame before failing closed. */
 const FENCE_ATTEMPTS = 5;
 
+/** The origin of changes that keep text typed into a replaced block: stored like any change, credited by keepReplacedText. */
+const KEEP_ORIGIN = { source: 'local', context: { deft: 'keep-text' } } as const;
+
 /** Context Hocuspocus carries for a connection: the socket's key, then the CollabContext from onAuthenticate. */
 type HookContext = { socketKey: string } & Partial<CollabContext>;
 
@@ -320,6 +332,9 @@ type Admission = {
   measured: { bytes: number; covered: number } | null;
   /** What Yjs held back before the frame applied: a frame it only holds back still changes the state to store. */
   heldBack: readonly [Uint8Array | null, Uint8Array | null];
+  decoded: DecodedUpdate;
+  /** For a document: what the frame is about to delete, for collab/replaced-blocks.ts. */
+  replacing?: Frame;
   /** For a spreadsheet that may go on being checked from its frames alone: the frame, and DocSlot.sheetCells once the document has taken it. */
   sheet: { cells: number; decoded: DecodedUpdate } | null;
 };
@@ -364,6 +379,8 @@ type DocSlot = DeriveSchedule & {
    * ran, or when it failed and they were put back.
    */
   creditsInFlight: TrackedBlockCredits[];
+  /** Text typed into blocks that somebody else replaces; null for a spreadsheet, or when that is turned off. */
+  replaced: ReplacedBlocks | null;
   /** Who put in each person's tag since the document was loaded (collab/mention-credits.ts). */
   mentionCredits: TrackedMentionCredits;
   lastEdit: { userId: string; at: Date } | null;
@@ -489,6 +506,14 @@ export function syncUpdateOf(frame: Uint8Array): Uint8Array | null {
   }
 }
 
+/** Whether a frame is a sync reply (syncUpdateOf), which carries all its page has and not one change. */
+function isSyncReply(frame: Uint8Array): boolean {
+  const reader = frameReader(frame);
+  reader.skip(reader.readVarUint());
+  reader.readVarUint();
+  return reader.readVarUint() === 1;
+}
+
 function isOwnOrigin(origin: unknown): boolean {
   return origin === SYSTEM_ORIGIN || origin === WRITER_ORIGIN;
 }
@@ -610,7 +635,7 @@ function createCollabServer(): CollabServer {
    */
   const heapFactorFor = (kind: DocumentKind) => (kind === 'spreadsheet' ? SHEET_HEAP_FACTOR : HEAP_FACTOR);
   const slotMemory = (slot: DocSlot) =>
-    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * heapFactorFor(slot.kind)) : slot.estimateBytes) + slot.scratchBytes;
+    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * heapFactorFor(slot.kind)) : slot.estimateBytes) + slot.scratchBytes + (slot.replaced?.bytes ?? 0);
   const memoryEstimate = () => {
     let total = coldReservedBytes;
     for (const slot of docs.values()) total += slotMemory(slot);
@@ -687,7 +712,7 @@ function createCollabServer(): CollabServer {
       documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes, scratchBytes: 0, size: new SizeAccount(0), sheetCells: null, revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
-      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
+      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, mentionCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
   }
@@ -975,7 +1000,7 @@ function createCollabServer(): CollabServer {
     const noRoomToGrow = () => overBudget(() => charge * heapFactorFor(slot.kind)) && !onlyTakesAway(update, document, decoded);
     if (slot.kind !== 'spreadsheet' && account.fitsFast(charge)) {
       if (noRoomToGrow()) return dropFrame(entry, connection, 'busy');
-      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, sheet: null });
+      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, decoded, sheet: null });
       return true;
     }
     let after: { bytes: number; exact: boolean; bound: number };
@@ -996,12 +1021,12 @@ function createCollabServer(): CollabServer {
       }
       if (cells !== null) {
         if (noRoomToGrow()) return dropFrame(entry, connection, 'busy');
-        admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, sheet: { cells, decoded } });
+        admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, decoded, sheet: { cells, decoded } });
         return true;
       }
     } else if (noRoomToCopy()) {
       if ((!fitsUncopied() && decoded.structs.length > 0) || noRoomToGrow()) return dropFrame(entry, connection, 'busy');
-      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, sheet: null });
+      admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack, decoded, sheet: null });
       return true;
     }
     // Made and dropped before anything else runs, so there is never more than one copy here.
@@ -1043,8 +1068,46 @@ function createCollabServer(): CollabServer {
     const seq = account.admit(charge);
     // The measurement covers this frame and everything applied before it; its
     // bound (exact, or boundFor) re-bases the estimate once the frame has been applied.
-    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack, sheet });
+    admissions.set(connection, { slot, account, seq, measured: { bytes: after.bound, covered: account.covered(seq) }, heldBack, decoded, sheet });
     return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Text typed into replaced blocks (collab/replaced-blocks.ts)
+
+  /** Copies what an admitted frame is about to delete. Never refuses the frame. */
+  function beforeReplacing(entry: SocketEntry, connection: Connection, frame: Uint8Array): void {
+    const admitted = admissions.get(connection);
+    if (!admitted?.slot.replaced) return;
+    try {
+      admitted.replacing = admitted.slot.replaced.before(admitted.decoded, { user: entry.ctx!.userId, whole: isSyncReply(frame) });
+    } catch {
+      console.error('[collab] looking for replaced blocks failed; the change is applied without it');
+    }
+  }
+
+  /**
+   * After an admitted frame has applied, still under the writer lock: moves
+   * text into the blocks that took the place of those it was typed in. The
+   * person's own change stays whatever happens here.
+   */
+  function keepReplacedText(slot: DocSlot, document: Y.Doc, frame: Frame): void {
+    if (!slot.replaced) return;
+    try {
+      collabTestSeams.beforeKeepText?.();
+      const done = slot.replaced.after(frame, KEEP_ORIGIN, (bytes) => !overBudget(() => bytes * heapFactorFor(slot.kind)) && (slot.size.fitsFast(bytes)
+        || (!overBudget(() => copyBytes(slot, bytes)) && normalizedCopyBytes(document, slot.kind).bytes + bytes <= COLLAB_LIMITS.docMaxBytes)));
+      if (!done) return;
+      const fragment = document.getXmlFragment(DOCUMENT_FRAGMENT);
+      for (const { element, user } of done.texts) {
+        const block = topLevelOf(element as Y.AbstractType<unknown>, fragment);
+        if (block && user) creditBlock(slot.blockCredits, block, user);
+      }
+      for (const { from, to, user } of done.mentions) carryMention(slot.mentionCredits, from, to, user);
+      if (done.error) throw new Error('not everything was moved');
+    } catch {
+      console.error('[collab] keeping text typed into a replaced block failed; the change itself is applied');
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -1055,7 +1118,12 @@ function createCollabServer(): CollabServer {
    * a change is charged when it is admitted (checkSize, a write's
    * reservation), because Yjs fires no event for structs it holds back.
    */
-  function trackUpdate(slot: DocSlot, origin: unknown, transaction: Y.Transaction): void {
+  function trackUpdate(slot: DocSlot, origin: unknown, transaction: Y.Transaction, update: Uint8Array): void {
+    if (origin === KEEP_ORIGIN) {
+      let deleted = 0;
+      Y.iterateDeletedStructs(transaction, transaction.deleteSet, () => { deleted += 1; });
+      slot.size.settle(slot.size.admit(chargeFor(update, null) + deleted * ID_WRITEBACK_BYTES));
+    }
     // A checked frame sets it again once it has applied (afterHandleMessage).
     slot.sheetCells = null;
     // Server-made changes (block ids, the size warning, writes) are stored by whoever made them.
@@ -1429,6 +1497,7 @@ function createCollabServer(): CollabServer {
         }
         // Last: a frame that passes this counts as received before the expiry.
         if (expired(entry)) return void dropFrame(entry, connection, 'unauthenticated');
+        if (update && !connection.readOnly) beforeReplacing(entry, connection, payload.update);
       } catch {
         // Never leave the frame applicable after a failure here (afterHandleMessage
         // releases the lock and gives back any admission: the connection is read-only).
@@ -1460,6 +1529,7 @@ function createCollabServer(): CollabServer {
           admitted.slot.changeCounter += 1;
           admitted.slot.stateDirty = true;
         }
+        if (applied && admitted.slot.loaded && admitted.replacing) keepReplacedText(admitted.slot, payload.document, admitted.replacing);
       }
       frameLocks.get(connection)?.();
       frameLocks.delete(connection);
@@ -1506,7 +1576,7 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), sheetCells: null, changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], mentionCredits: new Map(), lastEdit: null,
+        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], replaced: null, mentionCredits: new Map(), lastEdit: null,
         retryAttempt: 0, pendingMentionAt: undefined,
       });
       let finish!: () => void;
@@ -1538,8 +1608,11 @@ function createCollabServer(): CollabServer {
           kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
+          // DEFT_KEEP_REPLACED_TEXT=false turns this off without a new version.
+          replaced: row.kind === 'spreadsheet' || process.env.DEFT_KEEP_REPLACED_TEXT === 'false' ? null
+            : new ReplacedBlocks(document, document.getXmlFragment(DOCUMENT_FRAGMENT), (client) => document.awareness.states.has(client)),
         });
-        document.on('update', (_update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction));
+        document.on('update', (update: Uint8Array, origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => trackUpdate(slot, origin, transaction, update));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
         if (row.kind !== 'spreadsheet') document.on('afterTransaction', (transaction: Y.Transaction) => stripFileImageSourcesAfter(document, transaction));
       } catch {
@@ -1595,6 +1668,7 @@ function createCollabServer(): CollabServer {
       const documentId = documentIdOf(payload.documentName);
       const slot = documentId ? docs.get(documentId) : undefined;
       if (!slot) return;
+      slot.replaced = null;
       // Someone reserved it while it unloaded: it loads again for them, and counts what it did.
       slot.estimateBytes = slotMemory(slot);
       slot.loaded = false;
@@ -2474,6 +2548,8 @@ export const collabTestSeams: {
   afterAuthenticate: ((documentId: string) => Promise<void>) | null;
   derivedEveryMs: number;
   afterSizeCheck: (() => void) | null;
+  /** Runs before text typed into replaced blocks is moved; an error here must leave the person's change applied. */
+  beforeKeepText: (() => void) | null;
   liveDocumentWaitMs: number;
   beforeWriteCommit: ((documentId: string) => Promise<void>) | null;
   /**
@@ -2488,6 +2564,7 @@ export const collabTestSeams: {
   afterAuthenticate: null,
   derivedEveryMs: 60_000,
   afterSizeCheck: null,
+  beforeKeepText: null,
   liveDocumentWaitMs: 5_000,
   beforeWriteCommit: null,
   afterWriteFlush: null,

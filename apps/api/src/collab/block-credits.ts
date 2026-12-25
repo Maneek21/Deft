@@ -28,7 +28,7 @@ export type TrackedBlockCredits = Map<Y.XmlElement, TrackedBlockCredit>;
 const createdIn = (transaction: Y.Transaction, item: Y.Item) => item.id.clock >= (transaction.beforeState.get(item.id.client) ?? 0);
 
 /** The top-level element (a child of `fragment`) that holds `type`, or null. */
-function topLevelOf(type: Y.AbstractType<unknown>, fragment: Y.XmlFragment): Y.XmlElement | null {
+export function topLevelOf(type: Y.AbstractType<unknown>, fragment: Y.XmlFragment): Y.XmlElement | null {
   let current: Y.AbstractType<unknown> = type;
   for (;;) {
     const item = current._item;
@@ -61,14 +61,17 @@ export function changedTopLevelBlocks(transaction: Y.Transaction, fragment: Y.Xm
 
 /** Credits `userId` with every top-level block `transaction` changed, in `credits`. */
 export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction: Y.Transaction, fragment: Y.XmlFragment, userId: string, at = Date.now()): void {
-  for (const block of changedTopLevelBlocks(transaction, fragment)) {
-    const credit = credits.get(block);
-    if (credit) {
-      credit.last = userId;
-      credit.at = at;
-    } else {
-      credits.set(block, { first: userId, last: userId, at });
-    }
+  for (const block of changedTopLevelBlocks(transaction, fragment)) creditBlock(credits, block, userId, at);
+}
+
+/** Credits `userId` with a change to the top-level block `block`, in `credits`. */
+export function creditBlock(credits: TrackedBlockCredits, block: Y.XmlElement, userId: string, at = Date.now()): void {
+  const credit = credits.get(block);
+  if (credit) {
+    credit.last = userId;
+    credit.at = at;
+  } else {
+    credits.set(block, { first: userId, last: userId, at });
   }
 }
 

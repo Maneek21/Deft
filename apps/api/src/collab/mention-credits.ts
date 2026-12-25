@@ -67,6 +67,18 @@ export function trackTransactionMentions(credits: TrackedMentionCredits, transac
   }
 }
 
+/**
+ * The tag `to` was made from `from`, which is gone (null when it never was in the document): it keeps the author of the
+ * person's tag, or belongs to `userId` when none is tracked.
+ */
+export function carryMention(credits: TrackedMentionCredits, from: Y.XmlElement | null, to: Y.XmlElement, userId: string | null): void {
+  const personId = taggedPerson(to);
+  if (personId === null) return;
+  const credit = credits.get(personId);
+  if (credit && ((from !== null && credit.elements.has(from)) || [...credit.elements].some(isLive))) credit.elements.add(to);
+  else if (userId !== null) credits.set(personId, { by: userId, elements: new Set([to]) });
+}
+
 /** Who put in the tag of each person tracked and still tagged, by the person's id; drops the others from `credits`. */
 export function resolveMentionCredits(credits: TrackedMentionCredits): Record<string, string> {
   for (const [personId, credit] of credits) {

@@ -8,6 +8,7 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 import { BLOCK_ID_TYPES } from '@deft/doc-schema/block-id-types';
+import { followOwnChanges, type OwnChanges } from '@/lib/collab-own-changes';
 import { createDocumentExtensions, refreshCarets } from '@/lib/editor/document-extensions';
 // The conversions the API saves with. By path: the package's index also holds the server's own code.
 import { applyJsonToYDoc, jsonToYDoc, yDocToJson } from '../../../../packages/doc-schema/src/convert';
@@ -45,7 +46,18 @@ export type Person = {
   ends(): { anchor: number; head: number };
   /** Stops getting (and sending) changes until `back`. */
   away(): Person;
-  back(): Person;
+  /**
+   * `merged`: what was missed and what waited go over as one change each way. `queued`: what waited is sent change by
+   * change, as the page's queue does. `synced` and `reopened`: nothing waited, as after a connection that died unnoticed;
+   * with `repairing` the page sends its own changes again (lib/collab-own-changes.ts), then both sides compare what they have.
+   */
+  back(how?: 'merged' | 'queued' | 'synced' | 'reopened'): Person;
+};
+
+/** What the API's server does around a person's update (apps/api/src/collab/server.ts), for a test to run it here. */
+export type Repairing = {
+  /** Applies the update of `user` with `apply`; `whole` when it is a sync reply. */
+  receive(update: Uint8Array, user: string, apply: () => void, whole: boolean): void;
 };
 
 export type SharedDocument = {
@@ -154,33 +166,66 @@ export function openAlone(name: string, clientId: number, start: number[], send:
 }
 
 /** Opens `content` in one editor for each name; a person's mark is the first letter of their name. */
-export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Ben']): SharedDocument {
+export function openShared(
+  content: JSONContent[], names: string[] = ['Ana', 'Ben'], options: { repairing?: (server: Y.Doc) => Repairing; clientIds?: number[] } = {},
+): SharedDocument {
   const server = jsonToYDoc(withIds({ type: 'doc', content }));
-  const rooms: Array<{ ydoc: Y.Doc; awareness: Presence; away: boolean; missed: Uint8Array[]; unsent: Uint8Array[] }> = [];
+  const rooms: Array<{ ydoc: Y.Doc; awareness: Presence; away: boolean; missed: Uint8Array[]; unsent: Uint8Array[]; late: Uint8Array[]; own: OwnChanges | null }> = [];
 
-  server.on('update', (update: Uint8Array, origin: unknown) => {
+  const repairing = options.repairing?.(server) ?? null;
+  /** With `repairing`: what the server changed while it handled one update. It goes out as one, to everybody. */
+  let outgoing: Uint8Array[] | null = null;
+  const broadcast = (update: Uint8Array, origin: unknown) => {
     for (const room of rooms) {
       if (origin === room.ydoc) continue;
       if (room.away) room.missed.push(update);
       else Y.applyUpdate(room.ydoc, update, server);
     }
+  };
+  server.on('update', (update: Uint8Array, origin: unknown) => {
+    if (outgoing) outgoing.push(update);
+    else broadcast(update, origin);
   });
+  /** Gives a person what came back while their own change was still being made. */
+  const catchUp = (room: typeof rooms[number]) => {
+    for (const update of room.late.splice(0)) Y.applyUpdate(room.ydoc, update, server);
+  };
+  const receive = (update: Uint8Array, ydoc: Y.Doc, whole = false) => {
+    const room = rooms.find((one) => one.ydoc === ydoc)!;
+    if (!repairing) {
+      Y.applyUpdate(server, update, ydoc);
+      return;
+    }
+    const sent: Uint8Array[] = outgoing = [];
+    try {
+      repairing.receive(update, String(rooms.indexOf(room)), () => { Y.applyUpdate(server, update, ydoc); }, whole);
+    } finally {
+      outgoing = null;
+    }
+    if (sent.length === 0) return;
+    const all = Y.mergeUpdates(sent);
+    broadcast(all, ydoc);
+    // To the sender too, as the server does, but not in the middle of their keystroke.
+    room.late.push(all);
+  };
 
   const people = names.map((name, index): Person => {
     const ydoc = new Y.Doc();
     // The same ids every run, so two people typing at the same moment always end up in the same order.
-    ydoc.clientID = index + 1;
+    ydoc.clientID = options.clientIds?.[index] ?? index + 1;
     Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(server));
     const awareness = new Presence(ydoc, () => rooms.map((one) => one.awareness));
-    const room = { ydoc, awareness, away: false, missed: [] as Uint8Array[], unsent: [] as Uint8Array[] };
+    const room = { ydoc, awareness, away: false, missed: [] as Uint8Array[], unsent: [] as Uint8Array[], late: [] as Uint8Array[], own: null as OwnChanges | null };
     rooms.push(room);
+    if (repairing) room.own = followOwnChanges(ydoc, (origin) => origin === server);
     ydoc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === server) return;
       if (room.away) room.unsent.push(update);
-      else Y.applyUpdate(server, update, ydoc);
+      else receive(update, ydoc);
     });
     // One page has one focus, and the editors here would pass it back and forth in the middle of a keystroke.
     const editor = openEditor(ydoc, awareness, name, false);
+    editor.on('transaction', () => { catchUp(room); });
     // Every person has their cursor in their own editor.
     editor.view.hasFocus = () => true;
 
@@ -250,18 +295,37 @@ export function openShared(content: JSONContent[], names: string[] = ['Ana', 'Be
       mention(userId) { editor.commands.insertContent({ type: 'nativeMention', attrs: { kind: 'person', id: userId } }); return person; },
       moveBlock: (id, index) => place(id, index, false),
       copyBlock: (id, index) => place(id, index, true),
-      undo() { editor.commands.undo(); return person; },
-      redo() { editor.commands.redo(); return person; },
+      undo() { editor.commands.undo(); catchUp(room); return person; },
+      redo() { editor.commands.redo(); catchUp(room); return person; },
       ends: () => ({ anchor: editor.state.selection.anchor, head: editor.state.selection.head }),
-      away() { room.away = true; return person; },
-      back() {
+      away() {
+        room.away = true;
+        return person;
+      },
+      back(how = 'merged') {
         room.away = false;
         const { missed, unsent } = room;
         room.missed = [];
         room.unsent = [];
+        if (how === 'synced' || how === 'reopened') {
+          if (room.own) {
+            for (const update of room.own.missing(Y.encodeStateVector(server))) receive(update, ydoc);
+            // The server's request comes before what the page misses.
+            receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
+          }
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(ydoc)), server);
+          if (!room.own) receive(Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(server)), ydoc, true);
+          catchUp(room);
+          return person;
+        }
+        const again = how === 'queued' ? room.own?.missing(Y.encodeStateVector(server)) ?? [] : [];
         // Coming back is one message each way, as the live connection sends it.
         if (missed.length > 0) Y.applyUpdate(ydoc, Y.mergeUpdates(missed), server);
-        if (unsent.length > 0) Y.applyUpdate(server, Y.mergeUpdates(unsent), ydoc);
+        if (how === 'queued') for (const update of unsent) receive(update, ydoc);
+        else if (unsent.length > 0) receive(Y.mergeUpdates(unsent), ydoc);
+        // The server's request for what it lacks is older than what came from the queue.
+        for (const update of again) receive(update, ydoc);
+        catchUp(room);
         return person;
       },
     };
