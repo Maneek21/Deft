@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { cellKey, createEmptySnapshot, evaluateSheet } from '@deft/sheet-schema';
+import { cellKey, createEmptySnapshot, evaluateSheet, type ColumnMeta } from '@deft/sheet-schema';
 import {
   buildSheetCommentDraftFromSelection,
   clampSelectionToView,
@@ -8,6 +8,7 @@ import {
   formatSelectionLabel,
   insertOrReplaceFormulaRef,
   moveSelection,
+  type ColumnFilterOp,
 } from './sheet-view-model';
 
 describe('sheet-view-model', () => {
@@ -116,5 +117,31 @@ describe('sheet-view-model', () => {
       assert.equal(contiguousReversed.draft.anchor.endRowId, snap.rows[2]);
       assert.equal(contiguousReversed.draft.label, 'A2:A3');
     }
+  });
+
+  /** The values of a column under a heading that a filter shows. */
+  const shown = (values: Array<string | number | null>, op: ColumnFilterOp, value: string, meta: Partial<ColumnMeta> = {}) => {
+    const snap = createEmptySnapshot(values.length + 1, 1);
+    const col = snap.cols[0]!;
+    snap.colMeta[col] = { ...snap.colMeta[col]!, ...meta };
+    values.forEach((v, r) => { if (v !== null) snap.cells[cellKey(snap.rows[r + 1]!, col)] = v; });
+    return computeVisibleRowIndices(snap, evaluateSheet(snap), [{ colId: col, op, value }], null).slice(1).map((r) => values[r - 1]);
+  };
+
+  it('leaves empty cells out of "less than" and "greater than"', () => {
+    const values = [-5, null, 3, ' ', 12, 'text'];
+    assert.deepEqual(shown(values, 'lt', '10'), [-5, 3]);
+    assert.deepEqual(shown(values, 'gt', '-1'), [3, 12]);
+  });
+
+  it('finds a number by its value, however the cell or the filter writes it', () => {
+    const money: Partial<ColumnMeta> = { type: 'number', format: { thousands: true, decimals: 0 } };
+    const values = [2400, 24, 12400, 2400.4];
+    assert.deepEqual(shown(values, 'equals', '2400', money), [2400]);
+    // What the cell shows still finds it.
+    assert.deepEqual(shown(values, 'equals', '2,400', money), [2400, 2400.4]);
+    assert.deepEqual(shown(values, 'gt', '2,400', money), [12400, 2400.4]);
+    assert.deepEqual(shown(['007', 'East', 7], 'equals', '7', { type: 'text' }), [7]);
+    assert.deepEqual(shown(['007', 'East'], 'equals', 'east'), ['East']);
   });
 });

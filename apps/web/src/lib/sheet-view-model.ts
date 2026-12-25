@@ -7,6 +7,7 @@ import {
   columnIndexToLetter,
   formatA1RangeLabel,
   formatA1Ref,
+  parseUserInputToRaw,
   SHEET_LIMITS,
   type ComputedCellValue,
   type SheetCommentAnchorInput,
@@ -144,7 +145,8 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
     return display.toLowerCase().includes(needle);
   }
   if (filter.op === 'equals') {
-    return display.toLowerCase() === needle;
+    // A number is found by its value however it is written, and by what the cell shows.
+    return display.toLowerCase() === needle || (val?.t === 'number' && val.v === parseUserInputToRaw(needle));
   }
   if (filter.op === 'in') {
     const allowed = new Set((filter.values ?? []).map((v) => v.toLowerCase()));
@@ -152,7 +154,9 @@ function matchesFilter(val: ComputedCellValue | undefined, filter: ColumnFilter)
     return allowed.has(display.toLowerCase()) || allowed.has(rawVal);
   }
   if (filter.op === 'gt' || filter.op === 'lt') {
-    const target = Number(filter.value);
+    if (isEmpty) return false;
+    const typed = parseUserInputToRaw(needle);
+    const target = typeof typed === 'number' ? typed : Number(needle);
     if (!Number.isFinite(target)) return false;
     const cellNum = val?.t === 'number' ? val.v : Number(display.replace(/,/g, ''));
     if (!Number.isFinite(cellNum)) return false;
