@@ -1,0 +1,151 @@
+name: Speed evidence
+# Photos, videos and numbers of two commits, side by side. See scripts/speed-evidence/README.md.
+# Starts for this branch's own pull request, which is never merged, or by hand. The two commits come from
+# scripts/speed-evidence/run.json, or from the form when started by hand. Made-up people and data only; no secrets.
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      before:
+        description: The commit before (40 characters; empty uses run.json)
+        required: false
+        type: string
+      after:
+        description: The commit after (40 characters; empty uses run.json)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Which two commits
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'claude/speed-evidence' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      before: ${{ steps.plan.outputs.before }}
+      after: ${{ steps.plan.outputs.after }}
+      zone: ${{ steps.plan.outputs.zone }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/speed-evidence
+      - id: plan
+        env:
+          BEFORE: ${{ inputs.before }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          set -euo pipefail
+          for side in before after; do
+            asked=${side^^}
+            commit=${!asked:-$(jq -er ".$side" scripts/speed-evidence/run.json)}
+            [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "$side is not a full commit id"; exit 1; }
+            echo "$side=$commit" | tee -a "$GITHUB_OUTPUT"
+          done
+          # Every job uses the zone where it is about ten in the morning now, so no part of the run crosses midnight.
+          echo "zone=$(bash scripts/speed-evidence/zone.sh)" | tee -a "$GITHUB_OUTPUT"
+
+  capture:
+    name: Capture ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [photos, numbers, videos]
+    services:
+      postgres:
+        image: mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TZ: ${{ needs.plan.outputs.zone }}
+      BEFORE: ${{ needs.plan.outputs.before }}
+      AFTER: ${{ needs.plan.outputs.after }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - if: matrix.part == 'videos'
+        run: command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Before, then after
+        run: |
+          status=0
+          bash scripts/speed-evidence/run-side.sh before "$BEFORE" "$PART" "$RUNNER_TEMP/pack" || status=1
+          bash scripts/speed-evidence/run-side.sh after "$AFTER" "$PART" "$RUNNER_TEMP/pack" || status=1
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: speed-evidence-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/pack
+          retention-days: 3
+          if-no-files-found: warn
+
+  compare:
+    name: Side by side
+    needs: [plan, capture]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BEFORE: ${{ needs.plan.outputs.before }}
+      AFTER: ${{ needs.plan.outputs.after }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: speed-evidence-part-*
+          path: ${{ runner.temp }}/pack
+          merge-multiple: true
+      - id: compare
+        name: Compare and write the index page
+        continue-on-error: true
+        run: node scripts/speed-evidence/compare.mjs --out "$RUNNER_TEMP/pack" --before "$BEFORE" --after "$AFTER"
+      - run: head -c 60000 "$RUNNER_TEMP/pack/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: speed-evidence
+          path: ${{ runner.temp }}/pack
+          retention-days: 14
+      - name: Fail when a check failed or anything differs
+        if: steps.compare.outcome != 'success'
+        run: exit 1
