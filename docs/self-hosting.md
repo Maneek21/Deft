@@ -625,8 +625,8 @@ the resulting record and operational logs when reconciling an uncertain result.
 
 Knowledge capture stores durable wiki records and source citations. Access
 depends on the workspace and, for restricted pages, ownership or room
-membership. Guests see company Knowledge only from their own rooms; the
-[limits](current-limitations.md#guests-chat-and-tasks) give the exact rule.
+membership. Guests see company Knowledge only from their own rooms. See the
+[limits](current-limitations.md#guests-chat-and-tasks) for details, also about older pages.
 Check the source before relying on an AI summary. Correct the durable knowledge record as well as the source
 when needed; do not assume editing a chat message rewrites every derived page or
 already-created task. Wiki editing and version history support human correction.
@@ -639,8 +639,9 @@ same conversation. It sorts direct messages itself. Shortly before a meeting it
 can still send recent messages from the attendees, direct messages included, to
 prepare the meeting brief. Defty can send prompts, tasks, knowledge, tool results
 and messages found in any chat the person asking can open, their direct messages
-included, when a request needs them. Catch up sends recent messages of the chat
-it is pressed in, direct messages too. Embedding and transcription features can
+included, when a request needs them. Catch up sends up to 100 unread
+messages of the chat it is pressed in, or the latest 50 if none are unread; direct
+messages too. Embedding and transcription features can
 send text or audio to their separately configured providers. The text of a voice clip
 can also go to the configured model to be summarized, in direct messages too. Personal MCP clients
 and external employee runtimes receive the records returned by their permitted
