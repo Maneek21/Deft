@@ -40,6 +40,10 @@ const MESSAGES: Record<string, string> = {
   more: '<- a > b',
   told: '<@old_id_7|Riya> has the keys',
   toldHtml: '<p>&lt;@old_id_8|Riya&gt; has the van</p>',
+  toldSigns: '<p>&lt;@old_id_9|Bread &amp; Butter&gt; is open</p>',
+  fences: '```\nrye\n```\n```erlang\nspelt\n```',
+  brackets: 'Pick [one [cake](https://bakery.example/list?tart[]=1&jam[a]=2) or [pie](/pies[1]) and [bun](/b "see [note]")',
+  bracketFile: '[[file:f_2:rolls [new.pdf:application/pdf:120:/api/files/f_2]] [[clip:clip_9]] baked',
   fence: 'Try this:\n```haskell\nmain = bake\n```',
 };
 const ids = new Map<string, string>();
@@ -90,6 +94,12 @@ test('the words people see are found, also across bold words, lines and signs', 
   for (const [words, names] of cases) assert.deepEqual(await found(words), names, words);
 });
 
+test('brackets in a link or in the name of a file change nothing', async () => {
+  assert.deepEqual(await found('[one cake or pie and bun'), ['brackets']);
+  assert.deepEqual(await found('rolls [new.pdf'), ['bracketFile']);
+  for (const hidden of ['tart', 'jam', 'pies', 'f_2', 'clip_9', 'see [note']) assert.deepEqual(await found(hidden), [], hidden);
+});
+
 test('% and _ stand for themselves', async () => {
   assert.deepEqual(await found('%'), ['code']);
   assert.deepEqual(await found('snake%case'), []);
@@ -124,6 +134,8 @@ test('an older mention is read as its name, and the language of a block of code 
   assert.deepEqual(await found('old_id'), []);
   assert.deepEqual(await found('haskell'), []);
   assert.deepEqual(await found('main = bake'), ['fence']);
+  assert.deepEqual(await found('@bread & butter is'), ['toldSigns']);
+  assert.deepEqual([await found('spelt'), await found('erlang')], [['fences'], []]);
 });
 
 test('the search tool of connected assistants follows the same rule', async () => {
