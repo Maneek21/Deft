@@ -360,6 +360,33 @@ test('a message on its way when the session ends by itself is kept for that pers
   }
 });
 
+test('a message on its way when the session ends by itself is gone after a sign-out in another tab', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Shuttle leaves at six');
+    await tab.evaluate(() => { (window as any).__hold = true; });
+    await tab.keyboard.press('Enter');
+    await tab.waitForFunction(() => typeof (window as any).__release === 'function');
+    await show(tab, 'channelB');
+    await tab.evaluate(() => {
+      (window as any).__sessionEnds();
+      localStorage.removeItem('deft-chat-drafts-of'); // what a sign-out in another tab leaves
+      (window as any).__release(false);
+    });
+    await tab.waitForTimeout(300);
+    assert.deepEqual(await drafts(tab), []);
+    // The same person signs in again, without a reload.
+    await tab.evaluate(() => (window as any).__confirm({ orgId: 'org-juniper', userId: 'user-riley' }));
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), '');
+    assert.equal(await tab.getByText('Could not send').count(), 0);
+  } finally {
+    await context.close();
+  }
+});
+
 test('nobody signed in keeps nothing, and no request ever carries draft text', async () => {
   const { context, tab, requests } = await openTab();
   try {

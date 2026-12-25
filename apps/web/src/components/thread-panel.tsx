@@ -23,7 +23,7 @@ import { useMessageKnowledge } from '@/hooks/use-message-knowledge';
 import { KnowledgeBadge, MessageEndDot } from './knowledge-dot';
 import { knowledgeActionsLabel, knowledgeHref, knowledgeOpenLabel } from '@/lib/knowledge-dot';
 import { knowledgeSaveLabel, knowledgeSaveRequest, knowledgeSavedNotice } from '@/lib/save-to-knowledge';
-import { MenuKeys, MessageMenuItem } from './message-tools';
+import { MenuKeys, MessageMenuItem, useTimesInView } from './message-tools';
 import { EditBox } from './message-edit-box';
 import ConfirmDialog from './confirm-dialog';
 import { ForwardDialog } from './forward-dialog';
@@ -402,12 +402,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     setCreateTask(null);
   }, [messageId]);
   useEffect(() => { if (!moreMenuId) setReminderMenuId(null); }, [moreMenuId]);
-  // The times open under Remind me, maybe past the menu's edge: bring the first one into view.
-  useEffect(() => {
-    if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-choices] button + button')?.scrollIntoView({ block: 'nearest' }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [reminderMenuId]);
+  useTimesInView(reminderMenuId, '[data-reminder-choices] button + button');
 
   const { decide, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   // Q06: read as the channel reads it (hooks/use-room-receipts.ts).

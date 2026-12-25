@@ -540,7 +540,7 @@ export function RichComposer({
     const back = lineRef.current.splice(lineRef.current.indexOf(message), message.alone ? 1 : Infinity);
     const docs = back.map((one) => one.doc);
     if (place.over && !draftWaitsForItsPerson(key)) { /* What a session left running puts nothing in the box of the next. */ }
-    else if (!mountedRef.current) giveBack(key, docs, why, place.at);
+    else if (!mountedRef.current) giveBack(key, docs, why, place);
     else {
       receive(joinTexts(docs), why, place.at);
       for (const id of back.flatMap((one) => one.untold)) personTaggedRef.current(id);
