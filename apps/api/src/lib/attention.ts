@@ -20,6 +20,7 @@ import {
 import { db } from './db.js';
 import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
+import { isRoomEntry } from './room-notice-ids.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import {
   EVERY_NOTICE, nativeDeliveryAccessSql, nativeNotificationAccessSqlLeaving, noticeShapeColumns, noticeShapeOf, type NoticeShape,
@@ -1198,9 +1199,9 @@ async function scheduleVisibleNotificationItems(items: Array<typeof attentionIte
  * Of `items`, just made for any number of people, the current rows their
  * owners may see: each row is checked for its own `user_id`, all in one
  * statement, which plans only the checks these rows need
- * (readAttentionWithSourceTypes). A row that changed since is left out.
+ * (readAttentionWithSourceTypes). A row that changed since the version named is left out.
  */
-export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attentionItems.$inferSelect>) {
+export async function filterVisibleAttentionItemsForDelivery(items: Array<{ id: string; org_id: string; user_id: string; version?: number }>) {
   if (items.length === 0) return [];
   const theseRows = lockedAttentionIdsSql(items.map((item) => item.id));
   const rows = await readAttentionWithSourceTypes(theseRows, async (tx, scope) => scope.types.length === 0 ? []
@@ -1208,7 +1209,7 @@ export async function filterVisibleAttentionItemsForDelivery(items: Array<typeof
   const visible = new Map(rows.map((row) => [row.id, row]));
   return items.flatMap((item) => {
     const row = visible.get(item.id);
-    return row && row.org_id === item.org_id && row.user_id === item.user_id && row.version === item.version ? [row] : [];
+    return row && row.org_id === item.org_id && row.user_id === item.user_id && (item.version === undefined || row.version === item.version) ? [row] : [];
   });
 }
 
@@ -1291,18 +1292,18 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   });
 }
 
-async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version: number }) {
+async function loadVisibleAttentionSnapshot(item: { id: string; org_id: string; user_id: string; version?: number }) {
   const thisVersion = and(
     eq(attentionItems.id, item.id), eq(attentionItems.org_id, item.org_id), eq(attentionItems.user_id, item.user_id),
-    eq(attentionItems.version, item.version),
+    item.version === undefined ? undefined : eq(attentionItems.version, item.version),
   );
   const [row] = await readAttentionWithSourceTypes(thisVersion, async (tx, scope) => scope.types.length === 0 ? []
     : tx.select().from(attentionItems).where(and(thisVersion, visibleAttentionCondition(item.user_id, scope))).limit(1));
   return row;
 }
 
-/** Whether this version is still readable, including immediately before a push. */
-export async function attentionItemStillVisible(item: { id: string; org_id: string; user_id: string; version: number; source_type: string }) {
+/** Whether this version (with none, the item as it is) is still readable, including immediately before a push. */
+export async function attentionItemStillVisible(item: { id: string; org_id: string; user_id: string; version: number | undefined; source_type: string }) {
   const row = await loadVisibleAttentionSnapshot(item);
   return Boolean(row);
 }
@@ -1650,6 +1651,8 @@ export async function transitionAttentionItem(params: {
       resolution: terminal ? params.resolution ?? null : null,
       // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
       body: terminal ? draftItemBodySql() : undefined,
+      // What a room entry goes back to once the room is read (room-notices.ts): this choice takes its place.
+      metadata: params.state === 'acknowledged' || params.state === 'snoozed' ? sql`${attentionItems.metadata} - 'room_chosen'` : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })
@@ -1663,9 +1666,17 @@ export async function transitionAttentionItem(params: {
         : sql`${attentionItems.source_event_id} IS DISTINCT FROM ${params.exceptSourceEventId}`,
     ))
     .returning();
+  // A closed room entry's notice counts as read, in the same commit: the next message makes it unread again (room-notices.ts).
+  const settle = async (executor: Pick<typeof db, 'update'>, viewerSourceTypes: AttentionSourceScope, lockedIds?: string[]) => {
+    const changed = await change(executor, viewerSourceTypes, lockedIds);
+    const noticeId = changed[0] && isRoomEntry(changed[0]) ? changed[0].metadata.legacy_notification_id : null;
+    if (terminal && typeof noticeId === 'string') await executor.update(notifications).set({ is_read: true })
+      .where(and(eq(notifications.id, noticeId), eq(notifications.org_id, params.orgId), eq(notifications.user_id, params.userId)));
+    return changed;
+  };
   const [item] = params.viewerId
-    ? await writeAttentionWithSourceTypes(itemWhere, (tx, sourceTypes, lockedIds) => change(tx, sourceTypes, lockedIds), [])
-    : await change(db, 'all');
+    ? await writeAttentionWithSourceTypes(itemWhere, (tx, sourceTypes, lockedIds) => settle(tx, sourceTypes, lockedIds), [])
+    : terminal ? await db.transaction((tx) => settle(tx, 'all')) : await change(db, 'all');
   if (!item) return null;
   await db.insert(attentionEvents).values({
     org_id: params.orgId,

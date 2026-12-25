@@ -6,9 +6,9 @@
 // its date (task-dates.ts), so its dates are never moved by a zone.
 import { and, gte, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { events } from '@deft/db/schema';
-import { isDateOnly, type SeriesRange } from './event-repeat.js';
+import { isDateOnly, seriesDatesDuring, type SeriesDay, type SeriesRange } from './event-repeat.js';
 import { instantOf, wallClock, zoneFormat } from './ics-series.js';
-import { dateOnlyEventSql, type SavedTimezone } from './task-dates.js';
+import { dateOnlyEventSql, dateOnlyLastsPastSql, lastsPastSql, type SavedTimezone } from './task-dates.js';
 
 const DAY = 86_400_000;
 const LOCAL_TIME = /^(\d{4}-\d{2}-\d{2})(?:[Tt ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?))?$/;
@@ -58,34 +58,57 @@ export function readEventTime(value: unknown, zone: string, side: 'start' | 'end
   return inYears(date, 'UTC') ? new Date(date) : null;
 }
 
+/** The day `from` is on, on the reader's clock: where an all-day event is looked for. */
+const dayOfTime = (from: CalendarTime, zone: string): Date =>
+  new Date(Math.floor((from.wall ?? wallClock(from.instant.getTime(), knownZone(zone))) / DAY) * DAY);
+
 /**
- * Events that start in a range. An all-day event is compared by its date where
- * the range is a local time; the same local time twice includes that date.
+ * The dates of all-day events in a range, from `from` up to, but not at, `to`: each day on the reader's clock that the
+ * range has a part of. The day of `from` is always one of them, also when the range is a single moment.
  */
-export function eventsStartingInSql(from: CalendarTime | null, until: CalendarTime | null): SQL {
-  const firstDay = from && (from.wall === null ? from.instant : new Date(Math.floor(from.wall / DAY) * DAY));
+function datesAsked(from: CalendarTime | null, until: CalendarTime | null, zone: string): { from: Date | null; to: Date | null } {
+  const first = from && dayOfTime(from, zone);
+  if (!until) return { from: first, to: null };
+  // The second before an exact end, plus one: at midnight the clock can be put forward or back.
+  const end = until.wall ?? wallClock(until.instant.getTime() - 1, knownZone(zone)) + 1000;
+  const to = first && until.instant >= from.instant ? Math.max(end, first.getTime() + 1) : end;
+  return { from: first, to: new Date(to) };
+}
+
+/** Events that start in a range. An all-day event is compared by its date, on the reader's clock. */
+export function eventsStartingInSql(from: CalendarTime | null, until: CalendarTime | null, zone: string): SQL {
+  const dates = datesAsked(from, until, zone);
   return or(
     and(sql`${dateOnlyEventSql} is true`,
-      firstDay ? gte(events.timestamp, firstDay) : undefined,
-      !until ? undefined
-        : until.wall === null ? lte(events.timestamp, until.instant)
-          : (until.wall === from?.wall ? lte : lt)(events.timestamp, new Date(until.wall))),
+      dates.from ? gte(events.timestamp, dates.from) : undefined,
+      dates.to ? lt(events.timestamp, dates.to) : undefined),
     and(sql`${dateOnlyEventSql} is not true`,
       from ? gte(events.timestamp, from.instant) : undefined,
       until ? lte(events.timestamp, until.instant) : undefined),
   )!;
 }
 
+/** Events that began before `from` and last past it. An all-day event is there on each of its days, on the reader's clock. */
+export function eventsLastingIntoSql(from: CalendarTime, zone: string): SQL {
+  const day = dayOfTime(from, zone);
+  return or(
+    and(sql`${dateOnlyEventSql} is true`, lte(events.timestamp, day),
+      or(gte(events.timestamp, day), dateOnlyLastsPastSql(day.toISOString().slice(0, 10)))),
+    and(sql`${dateOnlyEventSql} is not true`, lt(events.timestamp, from.instant), lastsPastSql(from.instant)),
+  )!;
+}
+
+/** The dates of a repeating event in a range, with those that began before it and last into it. */
+export function seriesDatesIn(event: Parameters<SeriesRange>[0], from: CalendarTime, until: CalendarTime, zone: string, limit: number): SeriesDay[] {
+  const range = seriesRange(from, until, zone)(event);
+  return seriesDatesDuring(event, range.from!, range.to!, limit);
+}
+
 /** The same range for the dates of a repeating event (lib/event-repeat.ts): all day by the date, else by the instant. */
-export function seriesRange(from: CalendarTime | null, until: CalendarTime | null): SeriesRange {
-  return (event) => {
-    const byDate = isDateOnly(event);
-    const start = from && (byDate && from.wall !== null ? Math.floor(from.wall / DAY) * DAY : from.instant.getTime());
-    const end = until && (byDate && until.wall !== null
-      ? until.wall + (until.wall === from?.wall ? 1 : 0)
-      : until.instant.getTime() + 1);
-    return { from: start === null ? null : new Date(start), to: end === null ? null : new Date(end) };
-  };
+export function seriesRange(from: CalendarTime | null, until: CalendarTime | null, zone: string): SeriesRange {
+  const dates = datesAsked(from, until, zone);
+  const times = { from: from && from.instant, to: until && new Date(until.instant.getTime() + 1) };
+  return (event) => isDateOnly(event) ? dates : times;
 }
 
 /** `2026-12-25T10:00:00+05:30` */

@@ -220,23 +220,27 @@ for (const item of cases) {
   test(`${item.name}: the same as when typed`, { skip: unavailable }, async () => {
     const typed = await ways.web!({ space: yard, content: item.content() });
     await settle();
-    item.check(heard(typed.id), await notices(typed.id));
+    // Read before the next post: a room keeps one notice of its plain messages, which names the newest.
+    const told = await notices(typed.id);
+    item.check(heard(typed.id), told);
     for (const tool of ['message_post', 'send_message']) {
       const posted = await ways[tool]!({ space: yard, content: item.content() });
       await settle();
       assert.deepEqual(heard(posted.id), heard(typed.id), `${tool}: live events`);
-      assert.deepEqual(await notices(posted.id), await notices(typed.id), `${tool}: notices`);
+      assert.deepEqual(await notices(posted.id), told, `${tool}: notices`);
     }
   });
 }
 
 test('a guest\'s @all from an app is plain text, as when typed', { skip: unavailable }, async () => {
   const typed = await ways.web!({ space: yard, content: '@all hello', user: gil, role: 'guest' });
+  await settle();
+  const before = await notices(typed.id);
   const posted = await ways.message_post!({ space: yard, content: '@all hello', user: gil, role: 'guest' });
   await settle();
   assert.deepEqual(heard(posted.id), heard(typed.id));
   const told = await notices(posted.id);
-  assert.deepEqual(told, await notices(typed.id));
+  assert.deepEqual(told, before);
   assert.ok(told.length > 0 && told.every((row) => row.type === 'message'));
 });
 
@@ -282,19 +286,23 @@ test('someone named by a typed mention gets the one notice of its publication', 
 test('send_message to a person: a new room reaches their page, and the next message uses it', { skip: unavailable }, async () => {
   const kim = await person('Kim Example');
   const page = await open(kim, 'kim');
+  // One at a time: the room's one notice names the message just told.
+  const toldOf = async (id: string) => assert.deepEqual((await notices(id)).map((row) => [row.name, row.title, row.metadata.is_direct_message]), [['Kim Example', 'Ana Example sent you a message', true]]);
   const first = answer(await humanSendMessage({ user_id: kim, content: 'Hello Kim', idempotency_key: randomUUID() }, ctx()));
   await settle();
+  await toldOf(first.id);
   // The signal names a room the page does not know, so it reads its rooms and numbers again.
   assert.deepEqual(page.events.filter(({ event }) => event === 'message:unread').map(({ data }) => data.space_id), [first.space_id]);
   assert.ok(!pages.find((other) => other.name === 'out')!.events.some(({ event, data }) => event === 'message:unread' && data.message_id === first.id));
   const second = answer(await humanSendMessage({ user_id: kim, content: 'Me again', idempotency_key: randomUUID() }, ctx()));
   await settle();
+  await toldOf(second.id);
   assert.equal(second.space_id, first.space_id);
   const typed = await ways.web!({ space: first.space_id, content: 'Typed' });
   await settle();
+  await toldOf(typed.id);
   for (const { id } of [first, second, typed]) {
     assert.deepEqual(heard(id).kim, ['message:unread mention=false', 'notification:new message']);
-    assert.deepEqual((await notices(id)).map((row) => [row.name, row.title, row.metadata.is_direct_message]), [['Kim Example', 'Ana Example sent you a message', true]]);
   }
 });
 
