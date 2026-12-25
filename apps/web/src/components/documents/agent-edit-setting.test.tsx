@@ -27,7 +27,7 @@ test('the setting is a radiogroup of three cards in the design\'s order, labels 
   assert.match(html, /<section[^>]*id="agent-edits"/);
   assert.match(html, /<h2[^>]*>Agent edits to shared documents<\/h2>/);
   assert.match(html, /When you ask Defty or another agent to change a document\./);
-  assert.match(html, /Saying “just do it” or “suggest it” in a request overrides this for that request\. Drives that require suggestions, and workspaces on Conservative trust, always suggest\. Defty also always suggests in documents and sheets that guests can open\./);
+  assert.match(html, /Saying “just do it” or “suggest it” in a request overrides this for that request\. Drives that require suggestions, and workspaces on Conservative trust, always suggest\. Defty and the workspace&#x27;s agents also always suggest in documents and sheets that guests can open\./);
   assert.match(html, /<div role="radiogroup" aria-label="Agent edits to shared documents"/);
   // The three labels and descriptions, in order.
   let at = 0;
