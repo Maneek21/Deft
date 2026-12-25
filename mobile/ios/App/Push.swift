@@ -131,15 +131,20 @@ final class Push {
         PushStore.clear()
         changed = false
         UIApplication.shared.unregisterForRemoteNotifications()
-        let center = UNUserNotificationCenter.current()
-        center.removeAllDeliveredNotifications()
-        center.removeAllPendingNotificationRequests()
-        // One the extension was just handing over to iOS comes after that.
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        removeStrayNotifications()
+        // One the extension was just handing over to iOS comes after that, as a rule within this time.
         let ended = generation
         Task {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if ended == generation, PushStore.load() == nil { center.removeAllDeliveredNotifications() }
+            if ended == generation { removeStrayNotifications() }
         }
+    }
+
+    /// Without a subscription, what iOS shows for Deft belongs to nobody here. Also each time the app comes to the front:
+    /// iOS does not say when the last one has been handed over. After a new token the person is still the same.
+    func removeStrayNotifications() {
+        if PushStore.load() == nil, !changed { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
     }
 
     // ---- Apple's token for this installation

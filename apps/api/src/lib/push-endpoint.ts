@@ -53,11 +53,15 @@ export function validatePushRelayEnvironment(source: NodeJS.ProcessEnv = process
 }
 
 /** The relay's own `/v1/push/{sealed}`, with nothing after it. */
+const hasRelayPath = (url: URL) => /^\/v1\/push\/[\w.-]+$/u.test(url.pathname) && url.href === url.origin + url.pathname;
+
 function isPushRelay(url: URL): boolean {
   const relay = pushRelayHost();
-  return relay !== null && url.hostname.toLowerCase().replace(/\.$/u, '') === relay
-    && /^\/v1\/push\/[\w.-]+$/u.test(url.pathname) && url.href === url.origin + url.pathname;
+  return relay !== null && url.hostname.toLowerCase().replace(/\.$/u, '') === relay && hasRelayPath(url);
 }
+
+/** Whether a saved endpoint is a Deft phone app's. By its path: a self-hosted server need not name the relay. */
+export const isPhoneEndpoint = (endpoint: string) => hasRelayPath(new URL(endpoint));
 
 /** Shape checks that need no network: returns the parsed URL or throws. */
 export function checkPushEndpointShape(endpoint: string): URL {

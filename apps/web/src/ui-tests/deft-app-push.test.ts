@@ -14,7 +14,8 @@ import { api } from '@/lib/api';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
 import { appPushAccount, endAppSession, keepAppPushCurrent } from '@/lib/deft-app';
 
-type Row = { id: string; user: string; endpoint: string; endpoint_hash: string; device_name: string };
+/** `expired`: Apple or Google ended its device token. */
+type Row = { id: string; user: string; endpoint: string; endpoint_hash: string; device_name: string; expired?: boolean };
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 /** `ana` is Ana in the first workspace, `ana/two` the same person in another. */
 const token = (who: string) => {
@@ -64,7 +65,9 @@ function pushServer() {
     }
     if (pathname === '/api/push/status') {
       if (state.status === 'fail') return reply(500, { code: 'INTERNAL' });
-      const answer = reply(200, { configured: state.configured, public_key: state.configured ? 'BServerKey' : null, devices: rows.filter((row) => row.user === user) });
+      const own = rows.filter((row) => row.user === user);
+      const answer = reply(200, { configured: state.configured, public_key: state.configured ? 'BServerKey' : null,
+        devices: own.filter((row) => !row.expired).map(({ endpoint: _, ...row }) => row), expired: own.filter((row) => row.expired).map((row) => row.endpoint_hash) });
       if (state.holdStatus) await new Promise<void>((resolve) => state.holdStatus!.push(resolve));
       return answer;
     }
@@ -76,8 +79,9 @@ function pushServer() {
       if (existing && existing.user !== user) return reply(409, { error: 'belongs to another account', code: 'SUBSCRIPTION_CONFLICT' });
       const row = existing ?? { id: `device-${++made}`, user, endpoint: sent.endpoint, endpoint_hash: sha(sent.endpoint), device_name: sent.device_name };
       if (!existing) rows.push(row);
-      for (const hash of (sent.replaces ?? []) as string[]) {
-        const at = rows.findIndex((one) => one.endpoint_hash === hash);
+      row.expired = false;
+      for (const endpoint of (sent.replaces ?? []) as string[]) {
+        const at = rows.findIndex((one) => one.endpoint === endpoint);
         if (at >= 0) rows.splice(at, 1);
       }
       if (state.subscribe === 'lost') throw new TypeError('the answer never came');
@@ -88,7 +92,8 @@ function pushServer() {
       if (state.delete === 'expired') return reply(401, { code: 'UNAUTHORIZED' });
       if (state.delete === 'offline') throw new TypeError('offline');
       if (state.delete === 'hang') return new Promise<Response>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
-      const at = rows.findIndex((row) => row.id === pathname.split('/').pop() && row.user === user);
+      const name = pathname.split('/').pop();
+      const at = rows.findIndex((row) => (row.id === name || row.endpoint_hash === name) && row.user === user);
       if (at < 0) return reply(404, { code: 'NOT_FOUND' });
       rows.splice(at, 1);
       return reply(200, { success: true });
@@ -308,12 +313,13 @@ test('sign-out makes the app forget its keys, then removes this device, then end
   const f = setup(t, app);
   await f.start('ana');
   await f.click('Enable');
+  const [{ endpoint_hash: hash }] = f.server.rows as [Row];
   const steps: string[] = f.server.requests;
   steps.length = 0;
   const answer = app.call;
   app.call = (method, params) => { steps.push(method); return answer(method, params); };
   await f.run(() => f.seen.auth.logout());
-  assert.deepEqual(steps.slice(0, 3), ['push.disable', 'DELETE /api/push/device-1', 'POST /api/auth/logout']);
+  assert.deepEqual(steps.slice(0, 3), ['push.disable', `DELETE /api/push/${hash}`, 'POST /api/auth/logout']);
   assert.equal(steps.filter((step) => step === 'push.disable').length, 1);
   assert.deepEqual(f.server.rows, []);
   assert.equal(app.subscription, null);
@@ -658,14 +664,16 @@ test('a Sign out counts at once: the page may close while a renewal is still on 
   const f = setup(t, app);
   await f.start('ana');
   await f.click('Enable');
+  const old = app.endpoint();
   app.tokenChanged();
   const held: Array<() => void> = f.server.state.holdSubscribe = [];
   await f.changed();
   assert.equal(held.length, 1);
+  const renewed = app.endpoint();
   let done!: Promise<void>;
   await f.run(() => { done = f.seen.auth.logout(); });
   assert.equal(f.page.stored('deft-app-push'), null, 'nothing would turn them on again');
-  assert.deepEqual(JSON.parse(f.page.stored('deft-app-push-remove')!).map((row: { id: string }) => row.id), ['device-1']);
+  assert.deepEqual(JSON.parse(f.page.stored('deft-app-push-remove')!), [renewed, old].map((endpoint) => ({ account: 'ana:org', endpoint, hash: sha(endpoint!) })));
   f.server.state.holdSubscribe = null;
   await f.run(() => held[0]!());
   await act(async () => { await done; });
@@ -715,23 +723,102 @@ test('a phone removed on another device stays off, also with a new token and a n
   assert.deepEqual(f.server.rows, []);
 });
 
-test('a row the server dropped because the device token had changed is made again', async (t) => {
+test('a phone removed on another device while its session here had ended stays off after the next sign-in', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  await f.start('ana');
+  await f.click('Enable');
+  await ENDINGS['another tab signed out']!(f);
+  f.server.rows.length = 0;
+  f.server.requests.length = 0;
+  await f.signIn('ana');
+  assert.equal(app.subscription, null);
+  assert.equal(f.server.requests.includes('POST /api/push/subscribe'), false);
+  assert.deepEqual(f.server.rows, []);
+  assert.ok(f.button('Enable'));
+});
+
+for (const knows of ['before the page starts', 'only after it']) test(`a device token that ended while Deft was closed, and the app hears of it ${knows}: this phone is registered again`, async (t) => {
   const app = fakeApp();
   const f = setup(t, app);
   await f.start('ana');
   await f.click('Enable');
   await f.close();
-  f.server.rows.length = 0;
-  const held: Array<() => void> = f.server.state.holdStatus = [];
-  let stop: (() => void) | undefined;
-  await f.run(() => { stop = keepAppPushCurrent('ana:org'); });
-  assert.equal(held.length, 1);
-  app.tokenChanged();
-  f.server.state.holdStatus = null;
-  await f.run(() => held[0]!());
+  const old = app.endpoint();
+  f.server.rows[0]!.expired = true;
+  if (knows === 'before the page starts') app.tokenChanged();
+  await f.open();
+  if (knows === 'only after it') {
+    assert.equal(app.endpoint(), old, 'an ended token is not a removal');
+    app.tokenChanged();
+    await f.changed();
+  }
+  assert.notEqual(app.endpoint(), old);
+  assert.deepEqual(f.server.rows.map((row) => [row.endpoint, row.expired]), [[app.endpoint(), false]], 'and the old row is gone');
+  assert.match(f.text(), /Enabled/);
+});
+
+test('Remove on this phone\'s row before the card knows that it is this phone\'s: notifications stay off', async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  f.server.preferences.set('ana', { push: { enabled: true } });
+  await f.start('ana');
+  await f.click('Enable');
+  await f.close();
+  const answer = app.call;
+  const held: Array<() => void> = [];
+  app.call = async (method, params) => { if (method === 'push.state') await new Promise<void>((resolve) => { held.push(resolve); }); return answer(method, params); };
+  await f.open();
+  assert.equal(f.button('Remove device'), undefined, 'the list waits for the app');
+  // The app fails: the list is there, and nothing says which row is this phone's.
+  app.call = async (method, params) => { if (method === 'push.state') throw { code: 'PUSH_UNAVAILABLE', message: 'native text' }; return answer(method, params); };
+  await f.close();
+  held.forEach((resolve) => resolve());
+  await f.open();
+  await f.click('Remove device');
+  assert.deepEqual(f.server.rows, []);
+  assert.equal(app.subscription, null, 'the app forgot its keys');
+  app.call = answer;
   await f.changed();
-  stop!();
-  assert.deepEqual(f.server.rows.map((row) => row.endpoint), [app.endpoint()]);
+  assert.deepEqual(f.server.rows, [], 'and does not come back');
+});
+
+for (const [first, then] of [[true, 'sign-out'], [true, 'a new start'], [false, 'sign-out'], [false, 'a new start'], [false, 'Remove']] as const) test(`${first ? 'an Enable' : 'a renewal'} the server saved and whose answer never came, then ${then}`, async (t) => {
+  const app = fakeApp();
+  const f = setup(t, app);
+  f.server.rows.push({ id: 'desktop', user: 'ana', endpoint: 'https://push.example.test/1', endpoint_hash: 'other', device_name: 'Google Chrome' });
+  f.server.preferences.set('ana', { push: { enabled: true } });
+  await f.start('ana');
+  if (!first) {
+    await f.click('Enable');
+    app.tokenChanged();
+  }
+  Object.assign(f.server.state, { subscribe: 'lost', status: 'fail' });
+  await (first ? f.click('Enable') : f.changed());
+  f.server.state.subscribe = 'ok';
+  const phones = () => f.server.rows.filter((row) => row.id !== 'desktop').map((row) => row.endpoint);
+  assert.ok(phones().includes(app.endpoint()!));
+  if (then === 'sign-out') {
+    await f.run(() => f.seen.auth.logout());
+    assert.deepEqual(phones(), []);
+    assert.equal(f.page.stored('deft-app-push-remove'), null);
+    return;
+  }
+  await f.changed();
+  assert.ok(phones().includes(app.endpoint()!), 'not removed while the app has it');
+  f.server.state.status = 'ok';
+  if (then === 'Remove') {
+    const { removeAppDevice } = await import('@/lib/deft-app');
+    await f.run(() => removeAppDevice(app, 'ana:org', 'device-1'));
+    assert.deepEqual(phones(), []);
+    assert.equal(app.subscription, null);
+    return;
+  }
+  await f.close();
+  await f.open();
+  assert.deepEqual(phones(), [app.endpoint()], 'one row, for what the app has');
+  assert.equal(f.page.stored('deft-app-push-remove'), null);
+  assert.match(f.text(), /Enabled/);
 });
 
 for (const next of ['ben', 'cy']) test(`a subscription whose answer never came is ${next === 'ben' ? 'known again at the next start' : 'dropped for the next person'}, also after somebody else was here`, async (t) => {

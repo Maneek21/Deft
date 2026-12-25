@@ -58,12 +58,18 @@ export const isPermissionRefusal = (error: unknown): boolean => (error as { code
 // person who turns notifications on here has the server replace them (`replaces`), or this phone would still be sent
 // what is not theirs.
 
-type OwnDevice = {
+type SavedRow = {
   /** `user id:workspace id`. */
   account: string;
-  id: string;
-  /** Of its endpoint, as the server keeps it. Only this phone and the account itself know it. */
+  /** Known to this phone only: naming it proves that the row is this phone's. */
+  endpoint: string;
+  /** Of the endpoint, as the server keeps it and names the row. */
   hash: string;
+  /** The server was asked to save it, and its answer has not come. */
+  unsure?: true;
+};
+type OwnDevice = SavedRow & {
+  id: string;
   /** Somebody else's session made the app forget this account's subscription. */
   off?: true;
 };
@@ -91,28 +97,34 @@ function write(key: string, value: unknown): void {
 const readOwnDevice = () => read<OwnDevice>(OWN_DEVICE_KEY);
 const writeOwnDevice = (device: OwnDevice | null) => write(OWN_DEVICE_KEY, device);
 
-function rowsToRemove(): OwnDevice[] {
-  const rows = read<OwnDevice[]>(ROWS_TO_REMOVE_KEY);
+function rowsToRemove(): SavedRow[] {
+  const rows = read<SavedRow[]>(ROWS_TO_REMOVE_KEY);
   return Array.isArray(rows) ? rows : [];
 }
 
-function forgetRow(id: string): void {
+function forgetRow(hash: string): void {
   const rows = rowsToRemove();
-  const left = rows.filter((row) => row.id !== id);
+  const left = rows.filter((row) => row.hash !== hash);
   if (left.length < rows.length) write(ROWS_TO_REMOVE_KEY, left.length ? left : null);
 }
 
 /** The oldest goes when there are too many. */
-function removeLater(device: OwnDevice): void {
-  write(ROWS_TO_REMOVE_KEY, [...rowsToRemove().filter((row) => row.id !== device.id), device].slice(-MAX_ROWS_TO_REMOVE));
+function removeLater({ account, endpoint, hash, unsure }: SavedRow): void {
+  write(ROWS_TO_REMOVE_KEY, [...rowsToRemove().filter((row) => row.hash !== hash), { account, endpoint, hash, unsure }].slice(-MAX_ROWS_TO_REMOVE));
 }
 
 /** This is the phone's device now. The row of the one before it, whoever's it was, is still to be removed. */
 function rememberDevice(device: OwnDevice): void {
   const before = readOwnDevice();
-  if (before && before.id !== device.id) removeLater(before);
-  forgetRow(device.id);
+  if (before && before.hash !== device.hash) removeLater(before);
+  forgetRow(device.hash);
   writeOwnDevice(device);
+}
+
+/** Whether this row of the card is this phone's, also while its subscription is being renewed. */
+export function isAppDevice(account: string, id: string): boolean {
+  const own = readOwnDevice();
+  return own?.account === account && own.id === id;
 }
 
 // One at a time, in order: a session's end or a sign-out still removing this device must not take the next person's
@@ -124,42 +136,49 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function removeRow(id: string): Promise<boolean> {
-  const response = await api.fetch(`/api/push/${encodeURIComponent(id)}`, { method: 'DELETE', requestTimeoutMs: REQUEST_MS });
+/** By its id or its hash. */
+async function removeRow(row: string): Promise<boolean> {
+  const response = await api.fetch(`/api/push/${encodeURIComponent(row)}`, { method: 'DELETE', requestTimeoutMs: REQUEST_MS });
   return response.ok || response.status === 404;
 }
 
 /** Removes the rows this account has left behind on this phone. What fails is tried again at the next start. */
-async function removeOldRows(account: string, session: string | null): Promise<void> {
+async function removeOldRows(app: DeftApp, account: string, session: string | null): Promise<void> {
   const signedIn = () => isSameWebSession(session, readStoredAccessToken());
   for (const row of rowsToRemove()) {
-    if (row.account !== account || !signedIn()) continue;
+    if (row.account !== account) continue;
+    // The app may still have the one whose answer never came: the next start makes it this phone's again, or drops it.
+    if (row.unsure && (await pushState(app)).subscription?.endpoint === row.endpoint) continue;
+    if (!signedIn()) return;
     // "Not found" counts only when it was this account that asked.
-    if (await removeRow(row.id).catch(() => false) && signedIn()) forgetRow(row.id);
+    if (await removeRow(row.hash).catch(() => false) && signedIn()) forgetRow(row.hash);
   }
 }
 
 /** What this phone had under other accounts and may still be on the server. */
-const othersHashes = (account: string): string[] =>
-  [...rowsToRemove(), readOwnDevice()].flatMap((row) => (row && row.account !== account ? [row.hash] : []));
+const othersEndpoints = (account: string): string[] =>
+  [...rowsToRemove(), readOwnDevice()].flatMap((row) => (row && row.account !== account ? [row.endpoint] : []));
 
 /** Saves the app's subscription for this account, and removes the row it replaces. */
 async function saveSubscription(app: DeftApp, account: string, session: string | null, subscription: AppSubscription): Promise<void> {
-  const hash = await pushEndpointHash(subscription.endpoint);
+  const { endpoint, keys } = subscription;
+  const hash = await pushEndpointHash(endpoint);
   if (!isSameWebSession(session, readStoredAccessToken())) {
     await pushDisable(app);
     throw new Error('You have been signed out');
   }
+  // First, because the server may save it and the answer never come: a sign-out then still knows what to remove.
+  removeLater({ account, endpoint, hash, unsure: true });
   const response = await api.fetch('/api/push/subscribe', {
     method: 'POST',
-    body: JSON.stringify({ endpoint: subscription.endpoint, keys: subscription.keys, device_name: appDeviceName(app), replaces: othersHashes(account) }),
+    body: JSON.stringify({ endpoint, keys, device_name: appDeviceName(app), replaces: othersEndpoints(account) }),
     requestTimeoutMs: REQUEST_MS,
   });
   const body = await response.json().catch(() => ({})) as { error?: string; device?: { id?: string } };
   if (!response.ok || !body.device?.id) throw new Error(body.error || 'Could not register this phone');
   // Also when its person has signed out meanwhile: the sign-out waits its turn and removes this row too.
-  rememberDevice({ account, id: body.device.id, hash });
-  await removeOldRows(account, session);
+  rememberDevice({ account, id: body.device.id, endpoint, hash });
+  await removeOldRows(app, account, session);
 }
 
 type AppPushStatus = { permission: NotificationPermission; deviceId: string | null };
@@ -173,7 +192,7 @@ export async function rememberedAppPush(app: DeftApp, account: string | null): P
 }
 
 /** Somebody signed out here, and the app did not hear of it then. */
-const signedOutOf = (hash: string) => rowsToRemove().some((row) => row.hash === hash);
+const signedOutOf = (hash: string) => rowsToRemove().some((row) => row.hash === hash && !row.unsure);
 
 /** The app's permission and this phone's own row among the person's devices. */
 export function appPushStatus(app: DeftApp, account: string | null, devices: PushDevice[]): Promise<AppPushStatus> {
@@ -181,9 +200,10 @@ export function appPushStatus(app: DeftApp, account: string | null, devices: Pus
     const state = await pushState(app);
     const permission = permissionOf(state);
     if (!state.subscription) return { permission, deviceId: null };
-    const hash = await pushEndpointHash(state.subscription.endpoint);
+    const { endpoint } = state.subscription;
+    const hash = await pushEndpointHash(endpoint);
     const own = devices.find((device) => device.endpoint_hash === hash);
-    if (own && account && !signedOutOf(hash)) rememberDevice({ account, id: own.id, hash });
+    if (own && account && !signedOutOf(hash)) rememberDevice({ account, id: own.id, endpoint, hash });
     return { permission, deviceId: own?.id ?? null };
   });
 }
@@ -196,7 +216,7 @@ export function enableAppPush(app: DeftApp, account: string, applicationServerKe
     if (existing) {
       const own = readOwnDevice();
       // Left by someone who signed in here before: its endpoint and keys are never used for this person.
-      if (own?.account !== account || own.hash !== await pushEndpointHash(existing.endpoint)) await pushDisable(app);
+      if (own?.account !== account || own.endpoint !== existing.endpoint) await pushDisable(app);
     }
     // Signed out meanwhile: the app has forgotten its keys already and is not asked for new ones.
     if (!isSameWebSession(session, readStoredAccessToken())) throw new Error('You have been signed out');
@@ -213,28 +233,32 @@ export function removeAppDevice(app: DeftApp, account: string, id: string): Prom
   return inTurn(async () => {
     // A renewal that was still under way may have made a new row in the place of the one on the screen.
     const own = readOwnDevice();
-    for (const row of own?.account === account && own.id !== id ? [id, own.id] : [id]) {
+    for (const row of own?.account === account && own.id !== id ? [id, own.hash] : [id]) {
       if (!isSameWebSession(session, readStoredAccessToken()) || !await removeRow(row)) return false;
     }
     writeOwnDevice(null);
     await pushDisable(app).catch(() => undefined);
+    // One more, if the answer of a renewal never came.
+    await removeOldRows(app, account, session).catch(() => undefined);
     return true;
   });
 }
 
-type ServerPush = { public_key?: unknown; devices?: PushDevice[] };
+/** `expired`: hashes of rows whose device token ended. The server keeps those until the phone replaces them. */
+type ServerPush = { public_key?: unknown; devices?: PushDevice[]; expired?: string[] };
 const serverPush = () => api.get('/api/push/status').then((response) => (response.ok ? response.json() : null)) as Promise<ServerPush | null>;
 
 /** If the app has a subscription, it is not known here whose: this account's if the server says so, else dropped. */
 async function claimOrDrop(app: DeftApp, account: string, signedIn: () => boolean): Promise<void> {
   const { subscription } = await pushState(app);
   if (!subscription) return;
-  const hash = await pushEndpointHash(subscription.endpoint);
+  const { endpoint } = subscription;
+  const hash = await pushEndpointHash(endpoint);
   if (signedOutOf(hash)) { await pushDisable(app); return; }
   const devices = (await serverPush())?.devices;
   if (!Array.isArray(devices) || !signedIn()) return;
   const own = devices.find((device) => device.endpoint_hash === hash);
-  if (own) rememberDevice({ account, id: own.id, hash });
+  if (own) rememberDevice({ account, id: own.id, endpoint, hash });
   else await pushDisable(app);
 }
 
@@ -250,7 +274,16 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
     return;
   }
   const state = await pushState(app);
-  if (state.permission !== 'granted') return;
+  if (state.permission !== 'granted' || !signedIn()) return;
+  const server = await serverPush();
+  if (!server || !Array.isArray(server.devices) || !signedIn()) return;
+  const expired = server.expired?.includes(own.hash);
+  if (!expired && !server.devices.some((device) => device.endpoint_hash === own.hash)) {
+    // Removed on another device: no later token or sign-in brings it back.
+    writeOwnDevice(null);
+    await pushDisable(app);
+    return;
+  }
   let { subscription } = state;
   if (subscription && own.off) {
     // Made while somebody else was signed in: its endpoint and keys are not used for this account.
@@ -258,18 +291,10 @@ async function bringUpToDate(app: DeftApp, account: string, session: string | nu
     subscription = null;
   }
   if (!subscription) {
-    if (!signedIn()) return;
-    const key = (await serverPush())?.public_key;
-    if (typeof key !== 'string' || !signedIn()) return;
-    ({ subscription } = await pushEnable(app, key));
-  } else if (await pushEndpointHash(subscription.endpoint) === own.hash) {
-    const devices = (await serverPush())?.devices;
-    if (!Array.isArray(devices) || devices.some((device) => device.id === own.id) || !signedIn()) return;
-    // The device token changed just now: the server dropped the row because of that, and the app says so in a moment.
-    if ((await pushState(app)).subscription?.endpoint !== subscription.endpoint) return;
-    // Removed on another device: a later token or sign-in does not bring it back.
-    writeOwnDevice(null);
-    await pushDisable(app);
+    if (typeof server.public_key !== 'string') return;
+    ({ subscription } = await pushEnable(app, server.public_key));
+  } else if (subscription.endpoint === own.endpoint) {
+    // Current. If its device token ended, the app hears that from the phone and tells (PUSH_CHANGED).
     return;
   }
   await saveSubscription(app, account, session, subscription);
@@ -285,7 +310,7 @@ export function refreshAppPush(app: DeftApp, account: string): Promise<void> {
     try {
       await bringUpToDate(app, account, session);
     } finally {
-      await removeOldRows(account, session);
+      await removeOldRows(app, account, session);
     }
   });
 }
@@ -317,8 +342,8 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
     fetch(`${API_URL}${path}`, { method, headers, body, keepalive: true, signal: AbortSignal.timeout(3_000) });
 
   let { accessToken, refreshToken } = session;
-  const removeWithOldSession = async (id: string): Promise<boolean> => {
-    const remove = () => send(`/api/push/${encodeURIComponent(id)}`, 'DELETE', { Authorization: `Bearer ${accessToken}` });
+  const removeWithOldSession = async (hash: string): Promise<boolean> => {
+    const remove = () => send(`/api/push/${encodeURIComponent(hash)}`, 'DELETE', { Authorization: `Bearer ${accessToken}` });
     let response = accessToken ? await remove() : null;
     if ((!response || response.status === 401) && refreshToken) {
       // An access token lasts minutes, so a phone picked up again often has an old one. Renewed once for all rows.
@@ -333,6 +358,8 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
   };
   /** Notifications stay off here whatever fails later. A row that is not removed below goes at its person's next sign-in. */
   const giveUp = () => {
+    // What was still being saved is not this phone's any more either.
+    for (const row of rowsToRemove()) if (row.unsure && row.account === session.account) removeLater({ ...row, unsure: undefined });
     const own = readOwnDevice();
     if (!own || own.account !== session.account) return;
     removeLater(own);
@@ -348,8 +375,8 @@ export async function forgetAppDevice(app: DeftApp, session: { account: string |
     giveUp();
     // This phone's last one first. Without the network the others would fail as well.
     for (const row of rowsToRemove().filter((one) => one.account === session.account).reverse()) {
-      if (!await removeWithOldSession(row.id).catch(() => false)) break;
-      forgetRow(row.id);
+      if (!await removeWithOldSession(row.hash).catch(() => false)) break;
+      forgetRow(row.hash);
     }
     await off;
     // Left by someone before, also when nobody was signed in here: it stays remembered for them.

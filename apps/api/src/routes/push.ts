@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { webPushSubscriptions } from '@deft/db/schema';
 import { db } from '../lib/db.js';
 import { env } from '../lib/env.js';
-import { protectPushSubscription } from '../lib/push-subscription.js';
+import { protectPushSubscription, pushEndpointHash } from '../lib/push-subscription.js';
 import { sendPushTest, webPushConfigured } from '../lib/web-push.js';
 import { PushEndpointRefusedError, PUSH_ENDPOINT_REFUSED, resolvePushEndpoint } from '../lib/push-endpoint.js';
 
@@ -17,14 +17,15 @@ const subscriptionSchema = z.object({
     auth: z.string().min(8).max(512),
   }),
   device_name: z.string().trim().min(1).max(120).optional(),
-  /** Endpoint hashes a phone had under accounts that were signed in on it before (mobile/CONTRACT.md). */
-  replaces: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(20).optional(),
+  /** Endpoints a phone had under accounts that were signed in on it before (mobile/CONTRACT.md). */
+  replaces: z.array(z.string().url().max(4096)).max(20).optional(),
 });
 
 pushRoutes.get('/status', async (c) => {
   const user = c.get('user') as { id: string; org_id: string };
-  const devices = await db
+  const rows = await db
     .select({
+      is_active: webPushSubscriptions.is_active,
       id: webPushSubscriptions.id,
       endpoint_hash: webPushSubscriptions.endpoint_hash,
       device_name: webPushSubscriptions.device_name,
@@ -36,14 +37,15 @@ pushRoutes.get('/status', async (c) => {
     .where(and(
       eq(webPushSubscriptions.org_id, user.org_id),
       eq(webPushSubscriptions.user_id, user.id),
-      eq(webPushSubscriptions.is_active, true),
     ));
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
     // Whether alerts here may show message text at all; each person can then turn it off.
     message_previews: env.PUSH_MESSAGE_PREVIEWS_ENABLED,
-    devices,
+    devices: rows.filter((row) => row.is_active).map(({ is_active: _, ...device }) => device),
+    // Endpoint hashes of phones whose device token ended. One that is in neither list was removed by its person.
+    expired: rows.filter((row) => !row.is_active).map((row) => row.endpoint_hash),
   });
 });
 
@@ -92,18 +94,21 @@ pushRoutes.post('/subscribe', async (c) => {
     ? await db.update(webPushSubscriptions).set(values).where(eq(webPushSubscriptions.id, existing.id)).returning()
     : await db.insert(webPushSubscriptions).values(values).returning();
   // In whatever workspace they are: a phone has one device token for everybody who uses it, so it would still be sent
-  // their notifications. An endpoint cannot be guessed, and only its account and the phone that made it get its hash.
-  const replaced = (parsed.data.replaces ?? []).filter((hash) => hash !== protectedSubscription.endpoint_hash);
+  // their notifications. The endpoint itself is the proof that it was this phone's: it cannot be guessed, and no answer
+  // of this server has it, also not for its own account (`/status` gives a hash, which is refused here).
+  const replaced = (parsed.data.replaces ?? []).filter((endpoint) => endpoint !== parsed.data.endpoint).map(pushEndpointHash);
   if (replaced.length > 0) await db.delete(webPushSubscriptions).where(inArray(webPushSubscriptions.endpoint_hash, replaced));
   return c.json({ device }, existing ? 200 : 201);
 });
 
+/** By its id, or by its endpoint's hash: a phone may never have had the answer with the id. */
 pushRoutes.delete('/:id', async (c) => {
   const user = c.get('user') as { id: string; org_id: string };
+  const id = c.req.param('id');
   const [removed] = await db
     .delete(webPushSubscriptions)
     .where(and(
-      eq(webPushSubscriptions.id, c.req.param('id')),
+      or(eq(webPushSubscriptions.id, id), eq(webPushSubscriptions.endpoint_hash, id)),
       eq(webPushSubscriptions.org_id, user.org_id),
       eq(webPushSubscriptions.user_id, user.id),
     ))

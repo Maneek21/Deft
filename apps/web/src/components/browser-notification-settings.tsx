@@ -5,7 +5,7 @@ import { BellRing, Check, Monitor, Send, Smartphone, Trash2 } from 'lucide-react
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
-import { appPushAccount, appPushErrorText, appPushStatus, deftApp, enableAppPush, isPermissionRefusal, onAppPushChanged, refreshAppPush, rememberedAppPush, removeAppDevice } from '@/lib/deft-app';
+import { appPushAccount, appPushErrorText, appPushStatus, deftApp, enableAppPush, isAppDevice, isPermissionRefusal, onAppPushChanged, refreshAppPush, rememberedAppPush, removeAppDevice } from '@/lib/deft-app';
 import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
 type PushPreferences = {
@@ -115,6 +115,10 @@ export function BrowserNotificationSettings() {
     const response = await api.get('/api/push/status');
     if (!response.ok) return;
     const body = await response.json();
+    // Before the list is shown: without it nobody could tell this phone's own row from the others.
+    const status = app
+      ? await (renewed ? rememberedAppPush(app, account) : appPushStatus(app, account, body.devices ?? [])).catch(() => null)
+      : null;
     if (load < loads.current.shown) return;
     loads.current.shown = load;
     setConfigured(Boolean(body.configured));
@@ -122,8 +126,6 @@ export function BrowserNotificationSettings() {
     setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     if (app) {
-      const status = await (renewed ? rememberedAppPush(app, account) : appPushStatus(app, account, body.devices ?? [])).catch(() => null);
-      if (load < loads.current.shown) return;
       if (status) setPermission(status.permission);
       setCurrentDeviceId(status?.deviceId ?? null);
       return;
@@ -255,7 +257,7 @@ export function BrowserNotificationSettings() {
 
   const removeDevice = async (id: string) => {
     setBusy(true);
-    if (app && account && id === currentDeviceId) {
+    if (app && account && (id === currentDeviceId || isAppDevice(account, id))) {
       if (await removeAppDevice(app, account, id).catch(() => false)) await loadStatus();
       setBusy(false);
       return;

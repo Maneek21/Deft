@@ -441,6 +441,37 @@ test('what the page marks by itself is given up when it leaves the screen, and m
   assert.deepEqual(ended.slice(2), ['given up', 'sent'], 'somebody pressed the last one');
 });
 
+test('what the page marks by itself is also given up when the person goes to the other list or to another page; a press is not', async (t) => {
+  const { page } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), unseen: 1 });
+  await row(page, 'n1').waitFor();
+  await page.waitForTimeout(150);
+  let answer!: () => void;
+  const held = new Promise<void>((done) => { answer = done; });
+  const ended: string[] = [];
+  const isMark = (r: any) => r.url().endsWith('/mark-all-seen');
+  page.on('requestfailed', (r: any) => { if (isMark(r)) ended.push(`given up ${r.postDataJSON().lane}`); });
+  page.on('requestfinished', (r: any) => { if (isMark(r)) ended.push(`sent ${r.postDataJSON().lane}`); });
+  await page.route('**/mark-all-seen', async (route: any) => { await held; await route.fallback().catch(() => undefined); });
+  const go = (href: string) => page.evaluate((to: string) => { history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); }, href);
+  for (const [to, wanted] of [['/inbox?lane=updates', []], ['/inbox', ['given up updates']], ['/reminders', ['given up updates', 'given up needs_you']]] as const) {
+    const asked = to === '/reminders' ? null : page.waitForRequest(isMark);
+    await go(to);
+    await asked;
+    await page.waitForTimeout(150);
+    assert.deepEqual(ended, wanted, to);
+  }
+
+  const asked = page.waitForRequest(isMark);
+  await go('/inbox');
+  await asked;
+  await button(page, 'Mark seen').click();
+  await go('/reminders');
+  await page.waitForTimeout(150);
+  answer();
+  await page.waitForTimeout(150);
+  assert.deepEqual(ended.slice(2), ['given up needs_you', 'sent needs_you'], 'somebody pressed the last one');
+});
+
 test('a page that marked its list as seen once marks what arrived out of sight when it is on the screen again, once', async (t) => {
   let refuse = false;
   const { page, server } = await open(t, { width: 390, height: 844, rows: listOf(1, { state: 'open_unseen' }), fails: (p) => refuse && p.endsWith('/mark-all-seen') });

@@ -65,7 +65,7 @@ for (const known of [true, false]) test(`in the phone app the shell looks after 
   const calls: string[] = [];
   await open(t, { before(window) {
     window.__deftTestNoOrg = !known;
-    window.localStorage.setItem('deft-app-push', JSON.stringify({ account: 'u-priya:', id: 'd1', hash: 'h' }));
+    window.localStorage.setItem('deft-app-push', JSON.stringify({ account: 'u-priya:', id: 'd1', endpoint: 'https://relay.example.test/v1/push/1', hash: 'h' }));
     window.deftApp = { version: 1, platform: 'ios', call: async (method: string) => { calls.push(method); return { permission: 'granted', subscription: null }; } };
   } });
   await settle();

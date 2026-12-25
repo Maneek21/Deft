@@ -126,6 +126,11 @@ export default function InboxPage() {
 
   // Behind another tab or app nobody sees the list: what arrives there stays unseen, or its alert would not be sent.
   const onScreen = useSyncExternalStore(watchVisibility, () => document.visibilityState === 'visible', () => false);
+  // The same behind another list or another page, and for the next person.
+  useEffect(() => () => {
+    autoSeen.current?.stop.abort();
+    autoSeen.current = null;
+  }, [lane, sessionCacheScope]);
   useEffect(() => {
     readsNow.current = reads;
     // Coming back is opening the page again. A request still waiting, say for a renewed session, would mark what

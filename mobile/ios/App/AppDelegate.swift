@@ -94,6 +94,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if options.shortcutItem?.type == SceneDelegate.changeAddress { root?.askToChangeAddress() }
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) { Push.shared.removeStrayNotifications() }
+
     func windowScene(_ scene: UIWindowScene, performActionFor item: UIApplicationShortcutItem) async -> Bool {
         guard item.type == SceneDelegate.changeAddress else { return false }
         root?.askToChangeAddress()

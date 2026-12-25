@@ -20,7 +20,7 @@ Refusals are `{ error, code }`.
 |---|---|
 | `400` | Malformed fields, an altered endpoint, or one sealed with a key this relay does not have |
 | `401`, `403` | The VAPID token is missing or unreadable; it does not allow this send |
-| `410` | Apple or Google says the device is gone. Deft then deletes the subscription |
+| `410` | Apple or Google says the device is gone. Deft then sends nothing more to it |
 | `413` | More than 2,800 bytes |
 | `429` | Too many requests here or at the provider, with `Retry-After` |
 | `502` | Apple or Google refused the relay itself: check its keys, the topic or the project |

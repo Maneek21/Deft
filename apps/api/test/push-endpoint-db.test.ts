@@ -36,8 +36,7 @@ before(async () => {
 
 after(async () => {
   if (!databaseUrl) return;
-  await client.query('DELETE FROM web_push_subscriptions WHERE org_id=$1', [orgId]);
-  await client.query('DELETE FROM org_members WHERE org_id=$1', [orgId]);
+  for (const table of ['web_push_subscriptions', 'attention_deliveries', 'attention_events', 'attention_items', 'org_members']) await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
   await client.query('DELETE FROM orgs WHERE id=$1', [orgId]);
   await client.query('DELETE FROM users WHERE id=$1', [userId]);
   await client.end();
@@ -115,13 +114,66 @@ test('a phone that somebody else used before: its new subscription takes the pla
   }
   const left = async () => (await client.query('SELECT endpoint_hash FROM web_push_subscriptions WHERE org_id=$1', [otherOrg])).rows.map((row) => row.endpoint_hash);
 
-  assert.equal((await subscribe(url('phone-now'), ['phone-before'])).status, 400, 'a hash, or nothing');
+  // The hashes are in the account's own list of devices, so somebody who once had that account may know them.
+  assert.equal((await subscribe(url('phone-now'), [hash('their-laptop')])).status, 400, 'a hash proves nothing');
+  assert.equal((await app.request(`/api/push/${hash('their-laptop')}`, { method: 'DELETE' })).status, 404);
   assert.equal((await left()).length, 2);
   // Its own is never one of them.
-  assert.equal((await subscribe(url('phone-now'), [hash('phone-before'), hash('phone-now')])).status, 201);
+  assert.equal((await subscribe(url('phone-now'), [url('phone-before'), url('phone-now')])).status, 201);
   assert.deepEqual(await left(), [hash('their-laptop')]);
   const { rows } = await client.query('SELECT user_id FROM web_push_subscriptions WHERE endpoint_hash=$1', [hash('phone-now')]);
   assert.deepEqual(rows, [{ user_id: userId }]);
+});
+
+test('a phone whose device token ended is kept as expired until it is replaced or removed; a browser is deleted', { skip: !databaseUrl }, async (t) => {
+  setHosted(t, false);
+  fakeDns(t, { 'push.example.test': '93.184.216.34' });
+  await client.query('DELETE FROM web_push_subscriptions WHERE org_id=$1', [orgId]);
+  const phone = 'https://push.example.test/v1/push/k1.sealed_Fields-1';
+  const browser = 'https://push.example.test/send/browser';
+  const hash = (endpoint: string) => createHash('sha256').update(endpoint).digest('hex');
+  for (const endpoint of [phone, browser]) assert.equal((await subscribe(endpoint)).status, 201);
+  const status = async () => {
+    const body = await (await app.request('/api/push/status')).json() as { devices: Array<Record<string, unknown>>; expired: string[] };
+    return [body.devices.map((device) => device.endpoint_hash).sort(), body.expired];
+  };
+  assert.deepEqual(await status(), [[phone, browser].map(hash).sort(), []]);
+
+  const reached: string[] = [];
+  let answer = 410;
+  t.mock.method(webpush, 'sendNotification', async (subscription: { endpoint: string }) => {
+    reached.push(subscription.endpoint);
+    if (answer === 410) throw Object.assign(new Error('Gone'), { statusCode: 410 });
+    return { statusCode: 201, body: '', headers: {} };
+  });
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  await client.query('UPDATE users SET notification_preferences=$2 WHERE id=$1', [userId, JSON.stringify({ push: { enabled: true, calendar: true } })]);
+  const deliver = async () => {
+    const [item, delivery] = [randomUUID(), randomUUID()];
+    await client.query(`INSERT INTO attention_items (id, org_id, user_id, dedupe_key, kind, lane, source_type, source_id, title, link)
+      VALUES ($1::text, $2, $3, $1::text, 'reminder', 'needs_you', 'calendar', $1::text, 'Oat order', '/calendar')`, [item, orgId, userId]);
+    await client.query("INSERT INTO attention_deliveries (id, org_id, attention_item_id, user_id, channel) VALUES ($1, $2, $3, $4, 'web_push')", [delivery, orgId, item, userId]);
+    await sendAttentionDelivery(delivery);
+  };
+  await deliver();
+  assert.deepEqual(reached.sort(), [browser, phone].sort());
+  assert.deepEqual(await status(), [[], [hash(phone)]]);
+  await deliver();
+  assert.equal(reached.length, 2, 'nothing more is sent to it');
+
+  // The same phone again.
+  answer = 201;
+  assert.equal((await subscribe(phone)).status, 200);
+  assert.deepEqual(await status(), [[hash(phone)], []]);
+  await deliver();
+  assert.equal(reached.length, 3);
+
+  // Removed by its person, by the hash as well: it is in neither list any more.
+  answer = 410;
+  await deliver();
+  assert.deepEqual(await status(), [[], [hash(phone)]]);
+  assert.equal((await app.request(`/api/push/${hash(phone)}`, { method: 'DELETE' })).status, 200);
+  assert.deepEqual(await status(), [[], []]);
 });
 
 test('hosted: only the known browser push services are accepted', { skip: !databaseUrl }, async (t) => {
