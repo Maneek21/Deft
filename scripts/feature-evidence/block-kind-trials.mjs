@@ -46,13 +46,26 @@ if (group === 'failing') {
   summary.bad = (await all(([from, count]) => window.quietTrials(from, count))).flat();
   isRight = summary.bad.length === 0;
 } else {
-  const done = (await all(([from, count, which]) => window.compare(from, count, which))).flat();
+  // Like compare(), and also which seeds lost more in a round that everybody began and worked the same way in.
+  const done = (await all(([from, count, which]) => Array.from({ length: count }, (_, i) => {
+    const [without, repaired] = [window.trial(from + i, which, false), window.trial(from + i, which, true)];
+    const total = (problems) => Object.values(problems).reduce((sum, one) => sum + one, 0);
+    let worse = Boolean(repaired.problems.broken);
+    let losesMore = false;
+    for (let round = 0; round < repaired.rounds.length && repaired.rounds[round].actions === without.rounds[round]?.actions; round += 1) {
+      const [a, b] = [without.rounds[round].problems, repaired.rounds[round].problems];
+      worse ||= total(b) > total(a);
+      losesMore ||= (b.lost ?? 0) > (a.lost ?? 0);
+    }
+    return { seed: from + i, without: without.problems, repaired: repaired.problems, worse, losesMore };
+  }))).flat();
   const seeds = (which, problem) => done.filter((one) => one[which][problem]).length;
   for (const problem of ['lost', 'doubled', 'twice', 'returned', 'order', 'place', 'format', 'apart', 'broken']) summary[problem] = `${seeds('without', problem)} > ${seeds('repaired', problem)}`;
   summary.letters = ['without', 'repaired'].map((which) => done.reduce((sum, one) => sum + (one[which].lost ?? 0), 0)).join(' > ');
   summary.worse = done.filter(({ worse }) => worse).map(({ seed, without, repaired }) => ({ seed, without, repaired }));
   summary.moreLost = done.filter(({ without, repaired }) => (repaired.lost ?? 0) > (without.lost ?? 0)).map(({ seed, without, repaired }) => ({ seed, without: without.lost ?? 0, repaired: repaired.lost }));
-  isRight = seeds('repaired', 'apart') + seeds('repaired', 'broken') === 0 && !summary.worse.some(({ without, repaired }) => (repaired.lost ?? 0) > (without.lost ?? 0));
+  summary.losesMore = done.filter(({ losesMore }) => losesMore).map(({ seed, without, repaired }) => ({ seed, without, repaired }));
+  isRight = seeds('repaired', 'apart') + seeds('repaired', 'broken') === 0 && summary.losesMore.length === 0;
 }
 await browser.close();
 console.log(JSON.stringify(summary, null, 1));
