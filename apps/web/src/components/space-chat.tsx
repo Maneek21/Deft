@@ -65,6 +65,7 @@ import { NoticeSlot } from './notification-toasts';
 import { NotificationLevels } from '@/lib/notification-levels';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
+import { BlockedFiles } from './blocked-files';
 import { Lightbox } from './lightbox';
 import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
@@ -2037,6 +2038,7 @@ export function SpaceChat({
           error={uploadError}
           onDismissError={() => setUploadError(null)}
         />
+        <BlockedFiles files={pendingFiles} />
 
         {/* Hidden file input */}
         <input ref={fileInputRef} type="file" className="hidden" multiple onChange={handleFileSelect} />

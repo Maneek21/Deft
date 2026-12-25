@@ -45,6 +45,7 @@ import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { MESSAGE_POST_TIMEOUT_MS, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
+import { BlockedFiles } from './blocked-files';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
 import { useToast } from './toast';
@@ -1233,6 +1234,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           onChange={handleFileSelect}
         />
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
+        <BlockedFiles files={pendingFiles} />
         {reactionError && <div role="alert" className="px-4 py-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>{reactionError}</div>}
         {quotedMessage && (
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>

@@ -359,3 +359,13 @@ test('forwarding a message with files says that they stay', async (t) => {
   await dialog.waitFor();
   assert.equal(await dialog.getByText('Only the words').count(), 0, 'nothing is said about a message without files');
 });
+
+test('a file nobody can open is named before it is sent', async (t) => {
+  const page = await open(t);
+  await page.evaluate(() => { (window as any).__answers = { '/api/upload': { status: 201, body: { id: 'f1', url: '/api/files/f1', name: 'flyer ü.html', type: 'text/html', size: 90, processing_status: 'blocked' } } }; });
+  await page.locator('input[type="file"]').first().setInputFiles({ name: 'flyer ü.html', mimeType: 'text/html', buffer: Buffer.from('<p>hi</p>') });
+  const said = page.getByRole('alert').filter({ hasText: 'Nobody will be able to open “flyer ü.html” here.' });
+  await said.waitFor();
+  await page.getByRole('button', { name: /^Remove/ }).first().click();
+  await said.waitFor({ state: 'detached' });
+});
