@@ -150,10 +150,11 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 // 1190 px is the page's panel on a 1440 px screen with the side menu open, 1030 px on a 1280 px screen.
-type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean };
-async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false }: Options = {}) {
-  const session = await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
-  t.after(() => session.close());
+type Options = { touch?: boolean; height?: number; at?: string; width?: number; folded?: string[]; projects?: unknown[]; failing?: string[]; tasks?: unknown[]; refused?: Record<string, unknown>; answers?: Record<string, unknown>; pages?: Record<string, unknown>; records?: Record<string, unknown>; unlisted?: unknown[]; projectsLater?: unknown[] | null; keeps?: boolean; offline?: boolean; user?: { role?: string }; held?: string; sharesReads?: boolean; beside?: any };
+async function open(t: any, { at = '/tasks?project=p1&view=board', width = 1190, height = 800, folded = [], projects = [PROJECT], failing = [], tasks = TASKS, refused = {}, answers = {}, unlisted = [], pages, records, projectsLater, touch = false, keeps = false, offline = false, user = {}, held, sharesReads = false, beside }: Options = {}) {
+  // Another tab of the same browser, `beside` a page of it.
+  const session = beside?.context() ?? await browser.newContext({ viewport: { width: Math.max(width, 390), height }, hasTouch: touch });
+  if (!beside) t.after(() => session.close());
   const page = await session.newPage();
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -3789,4 +3790,184 @@ test('a project archived while another page was open is not shown when Tasks ope
   await answer(page);
   await card(page, 'b1').waitFor();
   assert.deepEqual(errors, []);
+});
+
+const askedFrom = (page: any): Promise<string[]> => page.evaluate(() => [...new Set((window as any).__deftApiCalls.filter((c: any) => c.path.startsWith('/api/tasks/table')).map((c: any) => new URLSearchParams(c.path.split('?')[1]).get('date_from')))] as string[]);
+
+test('Escape in a date of the filter closes the menu and uses nothing of what was typed', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  await page.waitForFunction(() => (window as any).__deftApiCalls.some((c: any) => c.path.includes('date_from=2026-12-26')));
+  const keys = await dateKeys(page);
+  const from = page.getByLabel('From', { exact: true });
+  for (const typed of [keys('2027-11-15'), '2027-11-15']) {
+    await page.getByRole('button', { name: /^Due/ }).first().click();
+    await from.focus();
+    await page.keyboard.type(typed);
+    await page.keyboard.press('Escape');
+    await from.waitFor({ state: 'detached' });
+    await page.waitForTimeout(900);
+    assert.deepEqual(await askedFrom(page), ['2026-12-26'], typed);
+  }
+  assert.equal(new URLSearchParams(await page.evaluate(() => location.search)).get('dateFrom'), '2026-12-26');
+  assert.deepEqual(errors, []);
+});
+
+test('a date of the filter that is emptied with the keyboard is taken away, and half of one changes nothing', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  const from = page.getByLabel('From', { exact: true });
+  const inAddress = () => page.evaluate(() => new URLSearchParams(location.search).get('dateFrom'));
+  const empty = async (parts: number) => {
+    await page.getByRole('button', { name: /^Due/ }).first().click();
+    await from.focus();
+    for (let part = 0; part < parts; part += 1) { await page.keyboard.press('Backspace'); await page.keyboard.press('ArrowRight'); }
+  };
+  await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  await empty(1);
+  await page.waitForTimeout(900);
+  assert.equal(await inAddress(), '2026-12-26', 'half of a date');
+  await page.mouse.click(5, 5);
+  await from.waitFor({ state: 'detached' });
+  assert.equal(await inAddress(), '2026-12-26');
+  await empty(3);
+  assert.equal(await inAddress(), '2026-12-26', 'not before the pause');
+  await page.waitForFunction(() => !location.search.includes('dateFrom'));
+  assert.equal(await from.count(), 1, 'the menu stays open');
+  await goTo(page, '/tasks?project=p1&view=table&dateFrom=2026-12-27');
+  await page.keyboard.press('Escape');
+  await from.waitFor({ state: 'detached' });
+  await empty(3);
+  await page.mouse.click(5, 5);
+  await page.waitForFunction(() => !location.search.includes('dateFrom'));
+  assert.deepEqual(errors, []);
+});
+
+test('fast typing in the search of a filter keeps every letter', async (t) => {
+  const members = ['Priya Shah', 'Rahul Mehta', 'Rahel Stern'].map((name, at) => ({ id: `u${at}`, name, email: null, avatar_url: null, kind: 'human' }));
+  const { page, errors } = await open(t, { answers: { 'GET /api/members': members, 'GET /api/tasks/labels': [{ id: 'l1', name: 'Print', color: '#336699' }, { id: 'l2', name: 'Paper', color: '#993366' }] } });
+  for (const [menu, label, typed, left] of [['Assignee', 'Search members...', 'rahul mehta', 'Rahul Mehta'], ['Labels', 'Search labels...', 'paper', 'Paper']] as const) {
+    await page.getByRole('button', { name: menu, exact: true }).click();
+    const search = page.getByLabel(label);
+    await search.click();
+    await page.keyboard.type(typed);
+    assert.equal(await search.inputValue(), typed);
+    assert.ok(await search.evaluate((el: Element) => el === document.activeElement));
+    const choices = await page.getByRole('dialog', { name: menu }).getByRole('checkbox').allTextContents();
+    assert.deepEqual(choices.filter((name: string) => name !== 'My tasks').map((name: string) => name.endsWith(left)), [true]);
+    await page.keyboard.press('Escape');
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('the first click on a title does not edit it once the person went on to something else', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table' });
+  const title = page.getByRole('button', { name: 'Saddle stitch and trim', exact: true });
+  const field = page.getByLabel('Title for FEST-4');
+  for (const goOn of [
+    () => page.getByRole('button', { name: /^Priority/ }).first().click(),
+    () => page.getByLabel('Priority for Print run on Press 2').focus(),
+    () => page.keyboard.press('c'),
+  ]) {
+    await title.click();
+    await goOn();
+    await page.waitForTimeout(450);
+    assert.equal(await field.count(), 0);
+    await page.keyboard.press('Escape');
+  }
+  await title.click();
+  await field.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a saved view that hides the number or the title shows the table with both', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table', answers: { 'GET /api/tasks/saved-views': [{ id: 'v1', name: 'Lean', user_id: 'u-priya', is_shared: false,
+    config: { version: 1, view: 'table', filters: {}, projectId: 'p1', columns: ['number', 'title', 'labels'].map((id, position) => ({ id, visible: false, position })) } }] } });
+  await page.getByRole('columnheader', { name: 'Labels' }).waitFor();
+  await page.getByRole('button', { name: /^Views/ }).click();
+  await page.getByRole('button', { name: 'Lean', exact: true }).click();
+  await page.getByRole('columnheader', { name: 'Labels' }).waitFor({ state: 'detached' });
+  for (const name of ['ID', 'Title']) assert.equal(await page.getByRole('columnheader', { name, exact: true }).count(), 1, name);
+  await page.getByRole('button', { name: 'Saddle stitch and trim', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a project archived in one tab leaves the other tab too, and archiving the last one leaves an empty page', async (t) => {
+  const { page, errors } = await open(t, { projects: [PROJECT, BEACON], tasks: [...TASKS, HALL] });
+  const { page: other, errors: otherErrors } = await open(t, { projects: [PROJECT, BEACON], tasks: [...TASKS, HALL], beside: page });
+  await card(page, 't4').waitFor();
+  await card(other, 't4').waitFor();
+  for (const tab of [page, other]) await tab.evaluate((left: unknown) => { (window as any).__deftTestData.projects = [left]; }, BEACON);
+  await page.evaluate(() => (window as any).__deftProjectChange({ id: 'p1', action: 'archived' }));
+  for (const tab of [page, other]) {
+    await card(tab, 'b1').waitFor();
+    assert.equal(await tab.getByText(PROJECT.name).count(), 0);
+  }
+  for (const tab of [page, other]) await tab.evaluate(() => { (window as any).__deftTestData.projects = []; });
+  await other.evaluate(() => (window as any).__deftProjectChange({ id: 'p2', action: 'archived' }));
+  for (const tab of [page, other]) {
+    await tab.getByRole('button', { name: 'Import tasks from CSV' }).waitFor();
+    assert.equal(await tab.locator('[data-task-card]').count(), 0);
+    assert.equal(await tab.getByText(NOT_HERE).count(), 0);
+  }
+  assert.deepEqual([errors, otherErrors], [[], []]);
+});
+
+test('the places that come with one move leave a card alone that is moved at the same time', async (t) => {
+  const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+  const { page, errors } = await open(t, { keeps: true, tasks });
+  await card(page, 't4').waitFor();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__go = {};
+    w.__deftHold = Object.fromEntries(['t3', 't4'].map((id) => [`PATCH /api/tasks/${id}`, new Promise((resolve) => { w.__go[id] = resolve; })]));
+    // Each answer is made from what its own request sent.
+    const server = w.__deftApiOverride;
+    w.__deftApiOverride = async (method: string, bare: string, full: string) => {
+      const patch = w.__deftLastPatch;
+      const held = method === 'PATCH' ? w.__deftHold?.[`${method} ${bare}`] : undefined;
+      if (!held) return server(method, bare, full);
+      await held;
+      delete w.__deftHold[`${method} ${bare}`];
+      w.__deftLastPatch = patch;
+      return server(method, bare, full);
+    };
+  });
+  await dropOn(page, 't4', 't2');
+  await page.waitForTimeout(200);
+  await dropOn(page, 't3', 't4');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
+  await page.evaluate(() => (window as any).__go.t4());
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2'], 'its own answer is still on its way');
+  await page.evaluate(() => (window as any).__go.t3());
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
+  assert.deepEqual(errors, []);
+});
+
+test('the board of My Tasks shows the main person of a task, and a subtask moves to another column without a place', async (t) => {
+  const mine = { assignee_id: 'u-priya', sort_order: 0 };
+  const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, parent_task_id: 't9' }, { ...task(3, 'Print run on Press 2', 'in_progress'), ...mine }, { ...task(7, 'Spot-check colour', 'in_progress'), ...mine }];
+  const { page, errors } = await open(t, { at: '/tasks?view=my', tasks, keeps: true, answers: { 'GET /api/members': [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }] } });
+  await card(page, 't3').getByTitle('Priya Shah').first().waitFor();
+  await dropOn(page, 't4', 't7');
+  await page.waitForFunction(() => (window as any).__deftLastPatch);
+  const { expected_updated_at: _version, ...change } = await page.evaluate(() => (window as any).__deftLastPatch);
+  assert.deepEqual(change, { status: 'in_progress' });
+  assert.deepEqual(errors, []);
+});
+
+test('the export of the table of My Tasks has the order on the screen', async (t) => {
+  const { page } = await open(t, { at: '/tasks?view=my&layout=table', tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  await page.getByRole('button', { name: /^Views/ }).click();
+  await page.getByRole('button', { name: 'Group rows' }).click();
+  await page.getByRole('menuitemradio', { name: 'Status', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await answerExport(page);
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+  const { tz: _tz, ...asked } = await exportQuery(page);
+  assert.deepEqual(asked, { mine: 'true', group: 'project:asc', sort: 'status:asc:last,title:asc:last' });
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { middlePlace, placeTask } from '../src/task-place.js';
+import { middlePlace, nextPlace, placeTask } from '../src/task-place.js';
 
 const column = (...places: number[]) => places.map((sort_order, at) => ({ id: `t${at}`, sort_order }));
 /** The column after the task was put in, in its new order. */
@@ -30,4 +30,9 @@ test('the order holds also where places are very large', () => {
     assert.equal(after([place, place, place, place], 2), 't0 t1 new t2 t3', String(place));
     for (const { sort_order } of placeTask(column(place, place, place), 1).moved) assert.equal(Math.fround(sort_order), sort_order);
   }
+});
+
+test('a place that comes back from the database rounded still gets a larger next one', () => {
+  // 2 ** 32 + 512 is kept as 4294967808 and written "4.294968e+09".
+  for (const place of [4.294968e9, 3.0000005e9]) assert.ok(Math.fround(nextPlace(place)) > Math.fround(place), String(place));
 });

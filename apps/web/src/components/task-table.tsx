@@ -617,12 +617,16 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                       className="min-h-7 w-full truncate rounded-[var(--radius-sm)] px-1 text-left font-medium"
                       onClick={(event) => {
                         window.clearTimeout(titleClick.current);
-                        const edit = () => setEditingTitle({ taskId: task.id, value: task.title });
+                        const title = event.currentTarget;
+                        // Safari does not focus a button that is clicked, and then nothing says that it is left.
+                        title.focus();
+                        const edit = () => { if (title.isConnected) setEditingTitle({ taskId: task.id, value: task.title }); };
                         // The keyboard clicks once; the mouse may click again, which opens the task.
                         if (event.detail === 0) edit();
                         else if (event.detail === 1) titleClick.current = window.setTimeout(edit, DOUBLE_CLICK_MS);
                       }}
-                      onDoubleClick={() => onTaskClick(task)}
+                      onBlur={() => window.clearTimeout(titleClick.current)}
+                      onDoubleClick={() => { window.clearTimeout(titleClick.current); onTaskClick(task); }}
                       title="Edit title; double-click for task details"
                     >
                       <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{task.title}</span><SignOffMark mark={task.sign_off} iconOnly />{cellState(task.id, 'title')}</span>

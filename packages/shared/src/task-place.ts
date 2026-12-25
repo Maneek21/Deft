@@ -1,10 +1,11 @@
 /** A task in a column of the board, by its place. Tasks that share a place stand in the order of their numbers. */
 export type PlacedTask = { id: string; sort_order: number };
 
-/** The next place the database can tell from `place`: it keeps places in single precision. */
-function nextPlace(place: number): number {
-  const next = Math.fround(place + 1);
-  return next > place ? next : Math.fround(place + Math.abs(place) * 2 ** -22);
+/** The next place the database can tell from `place`: it keeps places in single precision, and writes large ones rounded. */
+export function nextPlace(place: number): number {
+  const kept = Math.fround(place);
+  const next = Math.fround(kept + 1);
+  return next > kept ? next : Math.fround(kept + Math.abs(kept) * 2 ** -22);
 }
 
 /** The middle of two places, or null where the database can keep none between them. */
@@ -26,7 +27,7 @@ export function placeTask(column: readonly PlacedTask[], at: number): { place: n
   const moved: PlacedTask[] = [];
   let last = place;
   for (const { id, sort_order } of column.slice(at)) {
-    if (sort_order > last) break;
+    if (Math.fround(sort_order) > last) break;
     last = nextPlace(last);
     moved.push({ id, sort_order: last });
   }

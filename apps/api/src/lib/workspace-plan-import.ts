@@ -24,6 +24,7 @@ import { db } from './db.js';
 import { localFileStore } from './file-store.js';
 import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
+import { newTaskPlaces } from './task-place.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { assertStillAssignable, resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { projectVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
@@ -757,11 +758,13 @@ export async function executeWorkspacePlanImport(params: {
         count: project.tasks.length,
         executor: tx as any,
       });
+      const places = await newTaskPlaces(tx, params.orgId, project.id, project.tasks.length);
       const taskRows = project.tasks.map((task, index) => ({
         id: task.id,
         org_id: params.orgId,
         project_id: project.id,
         number: range.firstNumber + index,
+        sort_order: places[index]!,
         title: task.title,
         description: task.description,
         status: 'backlog' as const,

@@ -16,14 +16,14 @@ import { readProjectList, type ListedProject as Project } from '@/lib/project-li
 import { getSocket } from '@/lib/socket';
 import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
-import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
+import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten, personBoard } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { TaskBoard } from '@/components/task-board';
 import { TaskTable } from '@/components/task-table';
 import { TaskDetail } from '@/components/task-detail';
 import { TaskFilters, type Filters } from '@/components/task-filters';
 import { TaskExportButton } from '@/components/task-export-button';
-import { taskTableParams } from '@/lib/task-table-query';
+import { sortInProjects, taskTableParams } from '@/lib/task-table-query';
 import { TaskQuickCreate, type TaskQuickCreateResult } from '@/components/task-quick-create';
 import { placeTask, type PlacedTask } from '@deft/shared/task-place';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
@@ -248,7 +248,7 @@ export default function TasksPage() {
     () => (isMyTasksView ? null : projectOfAddress(projects, searchParams) ?? null),
     [isMyTasksView, projects, searchParams],
   );
-  const board = personId ? `person:${personId}` : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
+  const board = personId ? personBoard(personId) : isMyTasksView ? MY_TASKS_BOARD : selectedProject?.id ?? null;
   const [storedList, setList] = useState<ShownList>(() => openBoard(sessionCacheScope, board, paged));
   let list = storedList;
   if (list.board !== board || list.scope !== sessionCacheScope) {
@@ -1038,10 +1038,10 @@ export default function TasksPage() {
   }, [tasks, filters, orgMembers, deftyUserId]);
 
   /** The list across projects names the assignee by id alone. */
-  const withAssignee = (task: Task): Task => {
+  const withAssignee = useCallback((task: Task): Task => {
     const member = task.assignee_name ? undefined : orgMembers.find((candidate) => candidate.id === task.assignee_id);
     return member ? { ...task, assignee_name: member.name, assignee_avatar: member.avatar_url } : task;
-  };
+  }, [orgMembers]);
 
   // Group tasks by project (for My Tasks view)
   const groupedByProject = useMemo(() => {
@@ -1055,18 +1055,22 @@ export default function TasksPage() {
           tasks: [],
         });
       }
-      map.get(task.project_id)!.tasks.push(task);
+      map.get(task.project_id)!.tasks.push(withAssignee(task));
     });
     return Array.from(map.values());
-  }, [filteredTasks, projects]);
+  }, [filteredTasks, projects, withAssignee]);
 
-  /** Gives tasks of the list other places; with `shown`, only those that still have the place it says. */
-  const givePlaces = (places: readonly PlacedTask[], shown?: readonly PlacedTask[]) => {
+  /**
+   * Gives tasks of the list other places; with `shown`, only those that still have the place it says. `answered`: the
+   * server says so, and a card that this person is moving stays on the screen where it was put until its own answer.
+   */
+  const givePlaces = (places: readonly PlacedTask[], { shown, answered = false }: { shown?: readonly PlacedTask[]; answered?: boolean } = {}) => {
     if (places.length === 0) return;
+    const moving = new Set(answered ? [...ownChanges.current].filter(([, own]) => own.adds.some((add) => add.sort_order !== undefined)).map(([id]) => id) : []);
     const to = new Map(places.map((task) => [task.id, task.sort_order]));
     const from = shown && new Map(shown.map((task) => [task.id, task.sort_order]));
     const give = (row: Task): Task => (to.has(row.id) && (!from || from.get(row.id) === row.sort_order) ? { ...row, sort_order: to.get(row.id)! } : row);
-    setTasks((prev) => prev.map(give));
+    setTasks((prev) => prev.map((row) => (moving.has(row.id) ? row : give(row))));
     for (const own of ownChanges.current.values()) own.row = give(own.row);
   };
 
@@ -1127,8 +1131,8 @@ export default function TasksPage() {
     show();
     if (placed) {
       const moved: PlacedTask[] = updated?.moved ?? [];
-      givePlaces(placesBefore, placed.moved);
-      givePlaces(moved);
+      givePlaces(placesBefore, { shown: placed.moved });
+      givePlaces(moved, { answered: true });
       for (const { id } of moved) marks.changed(id);
     }
     arrived();
@@ -1619,8 +1623,8 @@ export default function TasksPage() {
               personId,
               projectId: isMyTasksView ? filters.projectId : selectedProject?.id ?? null,
               filters,
-              // My Tasks is shown by project and has no sort of its own, and so is its file.
-              layout: isMyTasksView ? { sort: [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
+              // My Tasks is shown by project, and so is its file. In each, its table has an order; the other views have none.
+              layout: isMyTasksView ? { sort: view === 'table' ? sortInProjects(layoutConfig) : [], groupBy: { field: 'project', direction: 'asc' } } : layoutConfig,
             })} />
           )}
           tools={
@@ -1724,7 +1728,7 @@ export default function TasksPage() {
                     />
                   ) : (
                     <TaskTable
-                      tasks={group.tasks.map(withAssignee)}
+                      tasks={group.tasks}
                       projectPrefix={group.prefix}
                       onTaskClick={handleTaskClick}
                       onTaskPatch={handleTaskPatch}

@@ -22,6 +22,7 @@ import { resolveAttentionBySources, syncNotificationsToAttention } from './atten
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { ProjectDeletedError } from './deleted-project.js';
+import { labelNamedSql } from './guest-names.js';
 import { NativeCreateError, nativeCreateRequestHash, nativeCreateWithExecutor } from './native-create.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { createNotificationsIfAllowed } from './notification-policy.js';
@@ -35,7 +36,7 @@ import {
   withoutMentionTokens, withoutTrelloColour, type DateOrder, type TaskFile, type TaskFileField,
 } from './task-csv.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
-import { newTaskPlaceSql } from './task-place.js';
+import { newTaskPlaces } from './task-place.js';
 import { taskPrioritySchema, taskStatusSchema, type TaskPriority, type TaskStatus } from './task-priority.js';
 import { visibleTaskSql } from './task-visibility.js';
 
@@ -292,7 +293,7 @@ async function planTaskImport(reader: Reader, actor: Actor, file: TaskFile, opti
     }
   }
 
-  const orgLabels = await reader.select({ id: labels.id, name: labels.name }).from(labels).where(eq(labels.org_id, actor.orgId)).orderBy(labels.created_at, labels.id);
+  const orgLabels = await reader.select({ id: labels.id, name: labels.name }).from(labels).where(and(eq(labels.org_id, actor.orgId), labelNamedSql(await peopleViewer(actor.orgId, actor.userId, reader)))).orderBy(labels.created_at, labels.id);
   const labelIds = new Map<string, string>();
   for (const label of orgLabels) if (!labelIds.has(sameName(label.name))) labelIds.set(sameName(label.name), label.id);
   // Everyone who can add tasks can also make labels (POST /api/tasks/labels), so none is ever dropped.
@@ -390,14 +391,14 @@ async function writeTaskImport(tx: CoreDatabaseTransaction, actor: Actor, plan: 
   const made: ImportedTask[] = plan.planned.map((task, at) => ({
     id: ids[at]!, label_ids: [...new Set(task.labels.map((name) => labelIds.get(sameName(name))!))], assignee_ids: task.other_assignee_ids,
   }));
-  const [after] = await tx.select({ place: newTaskPlaceSql(actor.orgId, projectId) }).from(projects).where(and(eq(projects.id, projectId), eq(projects.org_id, actor.orgId)));
+  const places = await newTaskPlaces(tx, actor.orgId, projectId, plan.planned.length);
   await tx.insert(tasks).values(plan.planned.map((task, at) => ({
     id: ids[at]!, org_id: actor.orgId, project_id: projectId, number: firstNumber + at, title: task.title, description: task.description,
     status: task.status, priority: task.priority, assignee_id: task.assignee_id, created_by: actor.userId,
     start_date: task.start_date ? new Date(`${task.start_date}T00:00:00.000Z`) : null, due_date: task.due_date ? new Date(`${task.due_date}T00:00:00.000Z`) : null,
     estimation: task.estimation, parent_task_id: task.parent === null ? null : ids[task.parent]!,
     // After the tasks of the project, in the order of the file.
-    sort_order: after!.place + at, created_at: now, updated_at: now,
+    sort_order: places[at]!, created_at: now, updated_at: now,
   })));
   await tx.insert(taskActivity).values(ids.map((id) => ({ org_id: actor.orgId, task_id: id, user_id: actor.userId, action: 'created', created_at: now, updated_at: now })));
   const labelRows = made.flatMap((task) => task.label_ids.map((label_id) => ({ task_id: task.id, label_id })));

@@ -6,7 +6,7 @@ import { beginsWithYear, LAST_DATE, typedDate, typedWith, yearFirstDate } from '
 type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'onFocus' | 'onBlur' | 'onKeyDown' | 'onPointerDown' | 'max'> & {
   value: string;
   onCommit: (value: string | null) => void;
-  /** Also gives a whole date once no key was pressed for a moment, for a list that follows the typing. */
+  /** Also gives a whole date, or null for an emptied field, once no key was pressed for a moment: for a list that follows the typing. */
   live?: boolean;
   /** The typing ended without a date: half of one, or a day that does not exist. The field shows what was there. */
   onUnfinished?: () => void;
@@ -26,16 +26,20 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
   // Typed year first: the field is a text field until the typing ends.
   const [asText, setAsText] = useState(false);
   const read = (field: HTMLInputElement) => asText && field.value.trim() ? yearFirstDate(field.value) : typedDate(field);
+  /** A date that is given late goes to the field's owner as it is then. */
+  const commit = useRef(onCommit);
+  useEffect(() => { commit.current = onCommit; });
   /** With `live`: the whole date that waits for the next key, and what gives it. */
   const waiting = useRef<{ timer: number; give: () => void } | null>(null);
   const stopWaiting = () => {
     if (waiting.current) window.clearTimeout(waiting.current.timer);
     waiting.current = null;
   };
+  /** '' for an emptied field, null for one that holds no whole date. */
   const giveSoon = (date: string | null) => {
     stopWaiting();
-    if (!date || date === value) return;
-    const give = () => { waiting.current = null; onCommit(date); };
+    if (date === null || date === value) return;
+    const give = () => { waiting.current = null; commit.current(date || null); };
     waiting.current = { timer: window.setTimeout(give, TYPED_MS), give };
   };
   // The menu around the field can close before the field is left.
@@ -72,8 +76,9 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
       onKeyDown={(event) => {
         const field = event.currentTarget;
         if (event.key === 'Enter') finish(field);
-        else if (event.key === 'Escape' && !live && (draft !== null || field.validity.badInput)) {
-          event.stopPropagation();
+        else if (event.key === 'Escape' && (draft !== null || field.validity.badInput)) {
+          // The menu around a live field closes with the same key.
+          if (!live) event.stopPropagation();
           end(field, null);
         } else if (!asText && !event.altKey && !event.ctrlKey && !event.metaKey && beginsWithYear(typed.current, event.key)) {
           event.preventDefault();
@@ -82,11 +87,16 @@ export function DateField({ value, onCommit, live = false, onUnfinished, ...rest
         } else if (/^(\d|Backspace|Delete|ArrowUp|ArrowDown)$/.test(event.key)) typing.current = !event.altKey;
         typed.current = typedWith(typed.current, event.key);
       }}
+      // The browser says nothing when the last part of a half-emptied date goes.
+      onKeyUp={(event) => {
+        const field = event.currentTarget;
+        if (live && typing.current && !field.value && !field.validity.badInput && !waiting.current) giveSoon('');
+      }}
       onChange={(event) => {
         const field = event.currentTarget;
         if (asText) {
           setDraft(field.value);
-          if (live) giveSoon(field.value.trim().length === 10 ? yearFirstDate(field.value) : null);
+          if (live) giveSoon(!field.value.trim() ? '' : field.value.trim().length === 10 ? yearFirstDate(field.value) : null);
           return;
         }
         if (!typing.current) { end(field, typedDate(field)); return; }

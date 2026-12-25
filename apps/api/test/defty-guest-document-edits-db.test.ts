@@ -1,13 +1,14 @@
 /**
- * Defty's own edits in documents and spreadsheets a guest can open are
- * suggestions, whatever the trust level, the asker's setting or their words
- * (lib/document-edit-landing.ts, rule 4a: `guest_can_open`).
+ * The edits of Defty and of agent employees in documents and spreadsheets a
+ * guest can open are suggestions, whatever the trust level, the asker's
+ * setting or their words (lib/document-edit-landing.ts, rule 4a:
+ * `guest_can_open`).
  *
  * - "Can open" is the one access check (visibleDocumentIdSql) for any active
  *   guest of the workspace, the asker included.
  * - It is asked before the write and again inside it; the one inside counts.
  * - A check that fails leaves nothing written.
- * - An agent employee's edits and a person's own AI app land as before.
+ * - A person's own AI app edits as their own setting says.
  *
  * The model is a stub (agent-llm's createAgentMessage); the reply worker,
  * the runner, the tools and the approvals run for real against a disposable DB:
@@ -435,41 +436,137 @@ test('the asker accepts the suggestion: written once; until then the guest reads
   }
 });
 
-test('an agent employee and a person\'s own AI app edit such a document as before', { skip }, async () => {
-  const { member, guest, agentUser } = fx.people;
-  await setTrust('standard');
-  await setMode(member, 'direct');
-  await fx.client.query(`UPDATE agent_employees SET trust_level = 'standard', daily_action_count = 0 WHERE id = $1`, [employeeId]);
+// ---------------------------------------------------------------------------
+// Agent employees, over their own connection
+
+const EDIT_TOOL = { document: 'document_edit', spreadsheet: 'sheet_write_cells' } as const;
+
+/** The trust of the workspace and of the employee. */
+async function setTrusts(level: 'conservative' | 'standard' | 'autonomous'): Promise<void> {
+  await setTrust(level);
+  await fx.client.query('UPDATE agent_employees SET trust_level = $1, daily_action_count = 0 WHERE id = $2', [level, employeeId]);
+}
+
+/** The employee edits `item`, asked by the member in a message with these words. */
+async function askEmployee(item: Item, i: { content?: string; body?: string; trust?: string } = {}): Promise<Answer> {
+  const messageId = randomUUID();
+  await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [messageId, fx.orgId, fx.spaces.team, fx.people.member, i.content ?? 'Tighten the second part, just do it']);
+  const workItemId = randomUUID();
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, $4, $5, 'mention', 'chat_mention', $6::jsonb, 'auto', 'pending')`,
+  [workItemId, fx.orgId, fx.people.member, employeeId, messageId, JSON.stringify({ message_id: messageId, space_id: fx.spaces.team })]);
+  return answer(ALL_TOOLS[EDIT_TOOL[item.kind]]!({ ...editInput(item, i.body ?? 'Beta new'), work_item_id: workItemId, caller_employee_slug: employeeSlug }, {
+    org_id: fx.orgId, employee_id: employeeId, employee_slug: employeeSlug, trust_level: i.trust ?? 'standard', token_id: `guest-edits-employee-${run}`,
+    scopes: ['read:modules', 'read:workspace', 'write:workspace'],
+  } as any) as any);
+}
+
+/** A document or spreadsheet in a drive the employee edits, opened to `rooms`. */
+async function employeeItem(kind: Item['kind'], rooms: string[] = []): Promise<Item> {
+  const driveId = await memberDrive(rooms);
+  await fx.addDriveMember(driveId, { user: fx.people.agentUser }, 'edit');
+  return insertItem(kind, { driveId });
+}
+
+test('an agent employee suggests too, at Standard and Autonomous, with either setting, also when the asker says "just do it"', { skip }, async () => {
+  const { member, guest } = fx.people;
   const room = await insertRoom([member, guest]);
   for (const kind of ['document', 'spreadsheet'] as const) {
-    const driveId = await memberDrive([room]);
-    await fx.addDriveMember(driveId, { user: agentUser }, 'edit');
-    const tool = kind === 'document' ? 'document_edit' : 'sheet_write_cells';
+    for (const trust of ['standard', 'autonomous'] as const) {
+      for (const mode of ['direct', 'suggest_when_open'] as const) {
+        for (const content of ['Please tighten the second part', 'Tighten the second part, just do it']) {
+          await setTrusts(trust);
+          await setMode(member, mode);
+          const item = await employeeItem(kind, [room]);
+          const suggestion = await assertSuggested(item, await askEmployee(item, { content, trust }), `${kind} / ${trust} / ${mode} / ${content}`);
+          assert.deepEqual([suggestion.asker_user_id, suggestion.agent_user_id], [member, fx.people.agentUser]);
+        }
+      }
+    }
+    // Conservative is a suggestion everywhere, and still says so.
+    await setTrusts('conservative');
+    const reply = await askEmployee(await employeeItem(kind, [room]), { trust: 'conservative' });
+    assert.deepEqual([reply.content.landing, reply.content.reason], ['suggest', 'conservative_trust'], reply.text);
+  }
+});
 
-    const own = await insertItem(kind, { driveId });
-    const byPerson = await answer(HUMAN_TOOLS[tool]!({ ...editInput(own, 'Beta by the person'), idempotency_key: randomUUID() }, personCtx()) as any);
+test('for an agent employee every way a guest can open it counts, and with no such guest it edits as before', { skip }, async () => {
+  const { member, guest, agentUser } = fx.people;
+  const who = { agentEmployeeId: employeeId, agentUserId: agentUser };
+  await setTrusts('standard');
+  await setMode(member, 'direct');
+  const room = await insertRoom([member, guest]);
+  for (const kind of ['document', 'spreadsheet'] as const) {
+    const ways: Array<[string, () => Promise<Item>]> = [
+      ['a room\'s drive', () => employeeItem(kind, [room])],
+      ['the drive itself', async () => {
+        const driveId = await memberDrive();
+        await fx.addDriveMember(driveId, { user: agentUser }, 'edit');
+        await fx.addDriveMember(driveId, { user: guest }, 'view');
+        return insertItem(kind, { driveId });
+      }],
+      ['a room\'s folder', async () => {
+        const driveId = await memberDrive();
+        await fx.addDriveMember(driveId, { user: agentUser }, 'edit');
+        const folderId = await fx.insertFolder({ driveId });
+        // A room is linked to one folder at most.
+        await fx.linkFolder(folderId, await insertRoom([member, guest]), 'view');
+        return insertItem(kind, { driveId, folderId });
+      }],
+      ['a share with the person', async () => {
+        const item = await employeeItem(kind);
+        await fx.share(item.id, { user: guest }, 'view');
+        return item;
+      }],
+      ['a share with a room', async () => {
+        const item = await employeeItem(kind);
+        await fx.share(item.id, { space: room }, 'view');
+        return item;
+      }],
+    ];
+    for (const [way, make] of ways) {
+      assert.deepEqual(await landingsOf(await make(), who), [['suggest', 'guest_can_open'], ['suggest', 'guest_can_open']], `${kind}: ${way}`);
+    }
+    const item = await employeeItem(kind, [await insertRoom([member])]);
+    const reply = await askEmployee(item);
+    assert.deepEqual([reply.content.landing, reply.content.reason], ['direct', 'request_direct'], reply.text);
+    assert.ok(reply.content.undo?.action_id);
+    assert.equal(await bodyOf(item), 'Beta new');
+  }
+});
+
+test('an agent employee: a guest given access after the edit was decided and before it is written', { skip }, async (t) => {
+  const { member, guest } = fx.people;
+  await setTrusts('standard');
+  await setMode(member, 'direct');
+  t.after(() => writeTools._setBeforeDirectEditWriteHookForTest(null));
+  for (const kind of ['document', 'spreadsheet'] as const) {
+    const item = await employeeItem(kind);
+    let decidedDirect = false;
+    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+      if (documentId !== item.id) return;
+      decidedDirect = true;
+      await fx.share(item.id, { user: guest }, 'view');
+    });
+    const reply = await askEmployee(item);
+    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    assert.equal(decidedDirect, true, `${kind}: it was decided direct first`);
+    await assertSuggested(item, reply, kind);
+  }
+});
+
+test('a person\'s own AI app edits such a document as their setting says', { skip }, async () => {
+  const { member, guest } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const room = await insertRoom([member, guest]);
+  for (const kind of ['document', 'spreadsheet'] as const) {
+    const own = await insertItem(kind, { driveId: await memberDrive([room]) });
+    const byPerson = await answer(HUMAN_TOOLS[EDIT_TOOL[kind]]!({ ...editInput(own, 'Beta by the person'), idempotency_key: randomUUID() }, personCtx()) as any);
     assert.deepEqual([byPerson.content.landing, byPerson.content.reason], ['direct', 'mode_direct'], byPerson.text);
     assert.equal(await bodyOf(own), 'Beta by the person');
-
-    const asked = await insertItem(kind, { driveId });
-    const messageId = randomUUID();
-    await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
-      [messageId, fx.orgId, fx.spaces.team, member, 'Please tighten the second part']);
-    const workItemId = randomUUID();
-    await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
-      VALUES ($1, $2, $3, $4, $5, 'mention', 'chat_mention', $6::jsonb, 'auto', 'pending')`,
-    [workItemId, fx.orgId, member, employeeId, messageId, JSON.stringify({ message_id: messageId, space_id: fx.spaces.team })]);
-    const byEmployee = await answer(ALL_TOOLS[tool]!({ ...editInput(asked, 'Beta by the employee'), work_item_id: workItemId, caller_employee_slug: employeeSlug }, {
-      org_id: fx.orgId, employee_id: employeeId, employee_slug: employeeSlug, trust_level: 'standard', token_id: `guest-edits-employee-${run}`,
-      scopes: ['read:modules', 'read:workspace', 'write:workspace'],
-    } as any) as any);
-    assert.deepEqual([byEmployee.content.landing, byEmployee.content.reason], ['direct', 'mode_direct'], byEmployee.text);
-    assert.equal(await bodyOf(asked), 'Beta by the employee');
-
-    // The caller says whose edit it is; one that says nothing is Defty's.
-    assert.deepEqual((await landingsOf(asked, { personOwnCall: true })).map(([landing]) => landing), ['direct', 'direct'], kind);
-    assert.deepEqual((await landingsOf(asked, { agentEmployeeId: employeeId, agentUserId: agentUser })).map(([landing]) => landing), ['direct', 'direct'], kind);
-    assert.deepEqual((await landingsOf(asked)).map(([landing]) => landing), ['suggest', 'suggest'], kind);
+    assert.deepEqual((await landingsOf(own, { personOwnCall: true })).map(([landing]) => landing), ['direct', 'direct'], kind);
   }
 });
 
