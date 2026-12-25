@@ -27,7 +27,8 @@ import { personalAccountRefusal } from '../lib/agent-management.js';
 import { closeStoppedAgentWorkInTx, finishStoppedAgentWork } from '../lib/agent-stopped-work.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
-import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
+import { teamNamedSql } from '../lib/guest-names.js';
+import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -132,11 +133,12 @@ async function requireOrgManager(user: AuthUser) {
   return requireOrgAdminOrOwner(user.org_id, user.id);
 }
 
-async function getTeamForOrg(orgId: string, teamId: string): Promise<TeamRow | null> {
+/** The team, unless the viewer may not be told of it (lib/guest-names.ts). `canSeeTeam` comes on top. */
+async function getTeamFor(viewer: PeopleViewer, teamId: string): Promise<TeamRow | null> {
   const [team] = await db
     .select()
     .from(teams)
-    .where(and(eq(teams.org_id, orgId), eq(teams.id, teamId)))
+    .where(and(eq(teams.org_id, viewer.orgId), eq(teams.id, teamId), teamNamedSql(viewer)))
     .limit(1);
   return team ?? null;
 }
@@ -170,7 +172,7 @@ function withVisibleTeamPeople<T extends { lead_user_id: string | null; created_
 }
 
 async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
-  const team = await getTeamForOrg(user.org_id, teamId);
+  const team = await getTeamFor(await peopleViewer(user.org_id, user.id), teamId);
   if (!team || !(await canSeeTeam(user, team))) {
     return { response: c.json({ error: 'Team not found', code: 'NOT_FOUND' }, 404) };
   }
@@ -646,7 +648,7 @@ teamRoutes.get('/', async (c) => {
   const admin = isAdminOrOwner(user);
   const viewer = await peopleViewer(user.org_id, user.id);
 
-  const conditions = [eq(teams.org_id, user.org_id)];
+  const conditions = [eq(teams.org_id, user.org_id), teamNamedSql(viewer)];
   if (!includeArchived) conditions.push(eq(teams.is_archived, false));
 
   const rows = await db

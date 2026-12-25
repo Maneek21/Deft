@@ -453,7 +453,7 @@ test('a guest who may not make labels is told which were left out', async () => 
 
 test('a team that links a workspace template does not name it to a guest', async () => {
   const team = randomUUID();
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'ttl team', $3, 'org', $4)`, [team, org, `ttl-${run}`, owner]);
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by, default_space_id) VALUES ($1, $2, 'ttl team', $3, 'org', $4, $5)`, [team, org, `ttl-${run}`, owner, room]);
   await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'task_template', $3, $4), (gen_random_uuid()::text, $1, $2, 'task_template', 'template_bundled_launch-campaign', 'Campaign')`,
     [org, team, oldShape, `Linked ${run}`]);
   for (const [who, sees] of [[member, true], [guest, false]] as const) {

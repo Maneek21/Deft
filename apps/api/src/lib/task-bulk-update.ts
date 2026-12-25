@@ -14,6 +14,8 @@ import { PROJECT_DELETED } from './deleted-project.js';
 import { startTaskRules, type TaskRuleChange } from './task-rules.js';
 import { taskPrioritySchema, taskStatusSchema } from './task-priority.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
+import { labelToAddSql } from './guest-names.js';
+import { peopleViewer } from './people-visibility.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from './resolve-assignee.js';
 import { isRecurrenceTerminalStatus, spawnNextRecurringTaskIfNeeded } from './task-recurrence-service.js';
@@ -141,7 +143,8 @@ export async function bulkUpdateTasks(input: BulkTaskUpdateInput, actor: BulkTas
   const requestedLabelIds = [...new Set([...addLabelIds, ...removeLabelIds])];
   if (requestedLabelIds.length) {
     const validLabels = await db.select({ id: labels.id }).from(labels)
-      .where(and(eq(labels.org_id, actor.orgId), inArray(labels.id, requestedLabelIds)));
+      .where(and(eq(labels.org_id, actor.orgId), inArray(labels.id, requestedLabelIds),
+        labelToAddSql(await peopleViewer(actor.orgId, actor.userId))));
     if (validLabels.length !== requestedLabelIds.length) {
       throw new BulkTaskUpdateError('One or more labels are invalid', 'INVALID_LABEL');
     }

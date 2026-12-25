@@ -28,6 +28,8 @@ import {
 } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
+import { labelNamedSql } from './guest-names.js';
+import { peopleViewer } from './people-visibility.js';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
@@ -2425,7 +2427,7 @@ export async function executeAction(
           const ids: string[] = [];
           for (const name of names) {
             const matches = await db.select({ id: labels.id, name: labels.name }).from(labels)
-              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`));
+              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`, labelNamedSql(await peopleViewer(orgId, userId))));
             if (matches.length !== 1) return { success: false, result: null, error: `Label must match exactly once: ${name}` };
             ids.push(matches[0]!.id);
           }
@@ -2944,6 +2946,7 @@ export async function executeAction(
       case 'add_label': {
         // Task 3.4 — attach a label to a task. Label is resolved by name in
         // this org; if it doesn't exist yet we create it with a default color.
+        // For a guest, one on none of their tasks counts as not there.
         const taskId = await resolveTaskIdentifier(params.task_identifier, orgId);
         if (!taskId) return { success: false, result: null, error: 'Task not found' };
 
@@ -2955,7 +2958,7 @@ export async function executeAction(
         let [label] = await db
           .select()
           .from(labels)
-          .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${labelName})`))
+          .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${labelName})`, labelNamedSql(await peopleViewer(orgId, userId))))
           .orderBy(labels.created_at, labels.id)
           .limit(1);
 

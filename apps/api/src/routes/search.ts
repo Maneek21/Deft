@@ -1,6 +1,6 @@
 import { isConversationMessageSql } from '../lib/thread-turns.js';
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, desc, inArray, or, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
@@ -21,6 +21,7 @@ import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
+import { namedTagIds } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
@@ -397,11 +398,19 @@ searchRoutes.get('/', async (c) => {
 
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
-    const tagsRead = read(() => db.select({
-      id: tags.id, name: tags.name, color: tags.color,
-    }).from(tags)
-      .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`)))
-      .limit(5));
+    const tagsRead = read(async () => {
+      const found = (among?: string[]) => db.select({
+        id: tags.id, name: tags.name, color: tags.color,
+      }).from(tags)
+        .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`),
+          among ? inArray(tags.id, among) : undefined))
+        .limit(5);
+      const rows = await found();
+      if (rows.length === 0) return rows;
+      // A guest finds only tags on something they can see.
+      const named = await namedTagIds(user, true);
+      return named ? found([...named]) : rows;
+    });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
     // clients that still read it.

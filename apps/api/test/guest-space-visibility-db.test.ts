@@ -106,8 +106,8 @@ before(async () => {
     await c.query(`INSERT INTO projects (id, org_id, name, prefix, created_at, updated_at) VALUES ($1, $2, 'Gvis Project', 'GVIS', $3, $3)`, [PROJECT, ORG, AT]);
     for (const sid of [S.pub, S.joined]) await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)`, [`ps-${sid}`, PROJECT, sid]);
     await c.query(
-      `INSERT INTO teams (id, org_id, name, handle, visibility, created_at, updated_at) VALUES ($1, $2, 'Gvis Team', 'gvis-team', 'org', $3, $3)`,
-      [TEAM, ORG, AT],
+      `INSERT INTO teams (id, org_id, name, handle, visibility, default_space_id, created_at, updated_at) VALUES ($1, $2, 'Gvis Team', 'gvis-team', 'org', $4, $3, $3)`,
+      [TEAM, ORG, AT, S.joined],
     );
     for (const sid of [S.pub, S.joined]) {
       await c.query(

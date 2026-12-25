@@ -6,6 +6,8 @@ import { db } from '../lib/db.js';
 import { tags, entityTags, tasks, messages, users, projects, clips, orgMembers, spaces, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import type { AuthUser } from '../middleware/auth.js';
+import { unusedTagSql } from '../lib/guest-names.js';
+import { peopleViewer } from '../lib/people-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
@@ -24,6 +26,8 @@ const createTagSchema = z.object({
 const applyTagSchema = z.object({
   entity_type: z.enum(['message', 'task', 'clip', 'daily_note', 'note', 'document']),
   entity_id: z.string().min(1),
+  // The tag's name, for a guest who makes a tag there already is (isTagToAdd).
+  name: z.string().optional(),
 });
 
 const removeTagSchema = z.object({
@@ -144,11 +148,12 @@ async function resolveVisibleTagEntities(
  * spaces or clips the workspace has, and no item is loaded into memory.
  * Documents are counted by their own tags: the notes move rewrote every
  * note tag to its document, and nothing tags a note any more (F15).
+ * `inTurn`: one query after another, for a caller that bounds its reads.
  */
-async function visibleTagCounts(user: AuthUser): Promise<Array<{ tag_id: string; count: number }>> {
+async function visibleTagCounts(user: AuthUser, inTurn = false): Promise<Array<{ tag_id: string; count: number }>> {
   const count = sql<number>`count(*)::int`;
   const tagged = (...types: TagEntityType[]) => and(eq(entityTags.org_id, user.org_id), inArray(entityTags.entity_type, types.map(asStoredEntityType)));
-  const grouped = await Promise.all([
+  const kinds = [
     db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(tasks, and(eq(tasks.id, entityTags.entity_id), eq(tasks.org_id, user.org_id)))
       .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
@@ -170,8 +175,33 @@ async function visibleTagCounts(user: AuthUser): Promise<Array<{ tag_id: string;
       .innerJoin(clips, eq(clips.id, entityTags.entity_id))
       .where(and(tagged('clip'), accessibleClipSql(user.org_id, user.id, 'read')))
       .groupBy(entityTags.tag_id),
-  ]);
-  return grouped.flat();
+  ];
+  if (!inTurn) return (await Promise.all(kinds)).flat();
+  const rows: Array<{ tag_id: string; count: number }> = [];
+  for (const kind of kinds) rows.push(...await kind);
+  return rows;
+}
+
+/**
+ * The tags a guest is told of: those on something they can see. Null for
+ * everyone else, who is told of every tag (lib/guest-names.ts).
+ */
+export async function namedTagIds(user: AuthUser, inTurn = false): Promise<ReadonlySet<string> | null> {
+  if (!(await peopleViewer(user.org_id, user.id)).guest) return null;
+  return new Set((await visibleTagCounts(user, inTurn)).map((row) => row.tag_id));
+}
+
+/**
+ * Whether the caller may put this tag on something. A guest may, when they are
+ * told of it, or it is on nothing yet (they just made it), or they give its
+ * name: names are unique, so making a tag gives them the one there is.
+ */
+async function isTagToAdd(user: AuthUser, tag: { id: string; name: string }, name: string | undefined): Promise<boolean> {
+  if (name === tag.name) return true;
+  const named = await namedTagIds(user);
+  if (named === null || named.has(tag.id)) return true;
+  const [unused] = await db.select({ id: tags.id }).from(tags).where(and(eq(tags.id, tag.id), unusedTagSql())).limit(1);
+  return Boolean(unused);
 }
 
 async function canSeeTagEntity(entityType: TagEntityType, entityId: string, user: AuthUser, access: 'member' | 'read' = 'member') {
@@ -200,6 +230,8 @@ tagRoutes.get('/', async (c) => {
     .where(eq(tags.org_id, user.org_id))
     .orderBy(tags.name);
 
+  const { guest } = await peopleViewer(user.org_id, user.id);
+
   // Counts follow the tagged-items list (GET /:id/entities): an item the
   // caller cannot see is not counted, so a count says nothing about hidden items.
   const counts = new Map<string, number>();
@@ -209,10 +241,11 @@ tagRoutes.get('/', async (c) => {
     }
   }
 
+  // A guest is told only of tags on something they can see (lib/guest-names.ts).
   const tagsWithCounts = result.map(t => ({
     ...t,
     count: counts.get(t.id) || 0,
-  }));
+  })).filter(t => !guest || t.count > 0);
 
   return c.json(tagsWithCounts);
 });
@@ -227,12 +260,17 @@ tagRoutes.post('/', async (c) => {
     return c.json({ error: 'Invalid tag name', code: 'VALIDATION_ERROR' }, 400);
   }
 
+  const { guest } = await peopleViewer(user.org_id, user.id);
+  // A guest gets the same answer whether or not there was such a tag.
+  const forGuest = (tag: typeof tags.$inferSelect) => ({ id: tag.id, org_id: tag.org_id, name: tag.name, color: parsed.data.color || null });
+
   // Check for existing
   const [existing] = await db.select().from(tags)
     .where(and(eq(tags.org_id, user.org_id), eq(tags.name, parsed.data.name)))
     .limit(1);
 
   if (existing) {
+    if (guest) return c.json(forGuest(existing), 201);
     return c.json(existing); // Return existing tag (idempotent)
   }
 
@@ -242,7 +280,7 @@ tagRoutes.post('/', async (c) => {
     color: parsed.data.color || null,
   }).returning();
 
-  return c.json(tag, 201);
+  return c.json(guest ? forGuest(tag!) : tag, 201);
 });
 
 // DELETE /:id — delete tag (owners and admins only)
@@ -283,7 +321,7 @@ tagRoutes.post('/:id/apply', async (c) => {
     .where(and(eq(tags.id, tagId), eq(tags.org_id, user.org_id)))
     .limit(1);
 
-  if (!tag) {
+  if (!tag || !await isTagToAdd(user, tag, parsed.data.name)) {
     return c.json({ error: 'Tag not found', code: 'NOT_FOUND' }, 404);
   }
 
@@ -437,6 +475,7 @@ tagRoutes.get('/entity/:type/:entityId', async (c) => {
 tagRoutes.get('/search', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q') || '';
+  const named = await namedTagIds(user);
 
   const results = await db.select({
     id: tags.id,
@@ -446,6 +485,7 @@ tagRoutes.get('/search', async (c) => {
     .where(and(
       eq(tags.org_id, user.org_id),
       ilike(tags.name, `%${q}%`),
+      named ? inArray(tags.id, [...named]) : undefined,
     ))
     .orderBy(tags.name)
     .limit(10);

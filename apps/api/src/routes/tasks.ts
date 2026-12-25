@@ -22,6 +22,7 @@ import { taskAddRefusal } from '../lib/resolve-project-target.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, listedTaskSql, liveProjectSql } from '../lib/my-tasks.js';
 import { taskKeyMatch, taskKeyParts } from '../lib/task-key.js';
+import { labelNamedSql, labelToAddSql } from '../lib/guest-names.js';
 import { noticeSenderName, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { conversationText } from '../lib/conversation-text.js';
 import { plainMentionIds } from '../lib/plain-mentions.js';
@@ -516,7 +517,8 @@ taskRoutes.get('/by-key', async (c) => {
 taskRoutes.get('/labels', async (c) => {
   try {
     const user = c.get('user');
-    const result = await db.select().from(labels).where(eq(labels.org_id, user.org_id)).orderBy(labels.name);
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const result = await db.select().from(labels).where(and(eq(labels.org_id, user.org_id), labelNamedSql(viewer))).orderBy(labels.name);
     return c.json(result);
   } catch (err) {
     console.error('Failed to fetch labels:');
@@ -1728,13 +1730,14 @@ taskRoutes.post('/:id/labels', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Verify label belongs to same org
+    // Verify label belongs to same org, and to a guest's own tasks (lib/guest-names.ts)
     const [label] = await db.select()
       .from(labels)
       .where(
         and(
           eq(labels.id, parsed.data.label_id),
           eq(labels.org_id, user.org_id),
+          labelToAddSql(await peopleViewer(user.org_id, user.id)),
         )
       )
       .limit(1);
@@ -2292,7 +2295,8 @@ taskRoutes.patch('/:id', async (c) => {
     if (parsed.data.label_ids !== undefined) {
       nextLabelIds = [...new Set(parsed.data.label_ids)];
       const validLabels = nextLabelIds.length
-        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds)))
+        ? await db.select({ id: labels.id }).from(labels).where(and(eq(labels.org_id, user.org_id), inArray(labels.id, nextLabelIds),
+          labelToAddSql(await peopleViewer(user.org_id, user.id))))
         : [];
       if (validLabels.length !== nextLabelIds.length) {
         return c.json({ error: 'One or more labels are invalid', code: 'INVALID_LABEL' }, 400);

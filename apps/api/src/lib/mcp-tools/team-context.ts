@@ -22,6 +22,7 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
+import { teamNamedSql } from '../guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
@@ -195,6 +196,7 @@ export async function listTeamSummaries(
   }
 
   const viewer = await personViewerFor(access);
+  if (viewer) conditions.push(teamNamedSql(viewer));
   const memberVisibilitySql = viewer ? personVisibleSql(viewer, sql`tm.user_id`) : sql`true`;
 
   const rows = await db
