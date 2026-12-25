@@ -974,6 +974,15 @@ export async function executeTaskUpdate(
 
     if (!row) return errorResult(ctx.room ? 'Task not found' : `task_update: task ${args.task_id} not found`);
 
+    // One event for the whole change, the comment included; a new text has its own.
+    const { id: changedId, project_id: changedProjectId } = row;
+    const announce = async () => {
+      const fields = activityEntries.map(({ field }) => (field === 'comment' ? 'comments' : field)).filter((field) => field !== 'description');
+      if (fields.length === 0) return;
+      const { emitOrgTaskEvent } = await import('../../socket.js');
+      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: changedId, project_id: changedProjectId, changed_fields: fields });
+    };
+
     const comment = typeof patch.comment === 'string' ? patch.comment.trim() : '';
     if (comment) {
       const commentId = opts?.commentId ?? crypto.randomUUID();
@@ -983,7 +992,10 @@ export async function executeTaskUpdate(
           and ${ctx.channel_event_id ? agentMayActOnEventSql(sql`${ctx.channel_event_id}`) : sql`true`}
         returning id`);
       const commentRow = inserted.rows[0];
-      if (!commentRow) return errorResult('task_update: source is no longer accessible');
+      if (!commentRow) {
+        await announce();
+        return errorResult('task_update: source is no longer accessible');
+      }
       createdCommentId = commentRow?.id ?? null;
       activityEntries.push({
         action: 'commented',
@@ -991,8 +1003,6 @@ export async function executeTaskUpdate(
         old_value: null,
         new_value: createdCommentId,
       });
-      const { emitOrgTaskEvent } = await import('../../socket.js');
-      emitOrgTaskEvent(ctx.org_id, 'task:updated', { id: row.id, project_id: row.project_id, changed_fields: ['comments'] });
     }
 
     if (activityEntries.length > 0) {
@@ -1010,6 +1020,7 @@ export async function executeTaskUpdate(
         })),
       );
     }
+    await announce();
 
     if (updatedRow && statusActuallyChanged && committedNextStatus) {
       await spawnNextRecurringTaskIfNeeded({
@@ -1018,17 +1029,6 @@ export async function executeTaskUpdate(
         actorUserId: shadowUserId,
         finishedBy: giver,
       });
-
-      try {
-        const { emitOrgTaskEvent } = await import('../../socket.js');
-        emitOrgTaskEvent(ctx.org_id, 'task:updated', {
-          id: row.id,
-          project_id: row.project_id,
-          changed_fields: Object.keys(update).filter((field) => field !== 'updated_at'),
-        });
-      } catch {
-        // Socket broadcast is best-effort in tests and headless workers.
-      }
     }
     if (updatedRow && typeof update.description === 'string') {
       const { emitOrgTaskEvent } = await import('../../socket.js');
@@ -1173,7 +1173,7 @@ async function announceEmployeeMessage(row: typeof messages.$inferSelect, author
         latest: sql<string>`to_char(max(${messages.created_at}), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
       })
       .from(messages)
-      .where(and(eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
+      .where(and(eq(messages.org_id, row.org_id), eq(messages.parent_id, row.parent_id), eq(messages.is_deleted, false), isConversationMessageSql(messages.metadata)));
     io.to(`space:${row.space_id}`).emit('thread:updated', {
       parent_id: row.parent_id,
       reply_count: replyStats?.count ?? 1,
