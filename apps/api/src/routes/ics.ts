@@ -47,6 +47,11 @@ function publicApiBase(c: { req: { url: string } }): string {
   return new URL(c.req.url).origin.replace(/\/$/, '');
 }
 
+const placeOf = (metadata: unknown): string | null => {
+  const place = (metadata as { location?: unknown } | null)?.location;
+  return typeof place === 'string' ? place.trim() : null;
+};
+
 // ─── Public feed ─────────────────────────────────────────────────────────────
 // GET /api/ics/feed/:token — token IS the auth. No JWT, no session.
 // Returns a text/calendar VCALENDAR with the user's tasks-with-due-dates and
@@ -154,7 +159,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
         url: `${appUrl}/tasks?task=${t.project_prefix}-${t.number}`,
       })),
       ...seriesRows.map((e) => ({
-        uid: `native-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, start: e.timestamp,
+        uid: `native-event-${e.id}@deft`, summary: e.title ?? '(untitled)', description: e.body, location: placeOf(e.metadata), start: e.timestamp,
         repeating: e, url: `${appUrl}/calendar`,
       })),
       ...eventRows.map((e) => {
@@ -163,6 +168,7 @@ export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimit
           uid: `${e.source}-event-${e.id}@deft`,
           summary: e.title ?? '(untitled)',
           description: e.body ?? null,
+          location: placeOf(e.metadata),
           start: e.timestamp as Date,
           end: meta.end ? new Date(meta.end) : null,
           all_day: Boolean(meta.all_day),

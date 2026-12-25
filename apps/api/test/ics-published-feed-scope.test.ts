@@ -97,6 +97,22 @@ test('the feed lists only live tasks the owner may see', async () => {
   }
 });
 
+test('the feed gives the place of an event, once or repeating', async () => {
+  const at = (title: string, metadata: Record<string, unknown>) => ({ org_id: orgA, source: 'native' as const, event_type: 'calendar_event', title, timestamp: due, user_id: owner,
+    metadata: { start: due.toISOString(), end: new Date(due.getTime() + 3_600_000).toISOString(), ...metadata } });
+  await db.insert(events).values([
+    at('ONCE', { location: 'Hall 1, Floor 2' }),
+    at('WEEKLY', { location: 'Studio 3', repeat: { frequency: 'weekly', timezone: 'UTC', until: null, count: null, skipped: [] } }),
+    at('NOWHERE', { location: null }),
+    at('ODD', { location: { lat: 1 } }),
+  ]);
+  const { body } = await fetchFeed(ownerToken);
+  const of = (title: string) => body.split('BEGIN:VEVENT').find((part) => part.includes(`SUMMARY:${title}\r\n`))!;
+  assert.ok(of('ONCE').includes('LOCATION:Hall 1\\, Floor 2\r\n'));
+  assert.ok(of('WEEKLY').includes('LOCATION:Studio 3\r\n'));
+  for (const title of ['NOWHERE', 'ODD']) assert.doesNotMatch(of(title), /LOCATION/);
+});
+
 test('request log lines for a feed fetch never contain the token', async () => {
   const { requestLogger } = await import('../src/lib/request-logger.js');
   const logged: string[] = [];

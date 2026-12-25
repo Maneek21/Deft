@@ -189,6 +189,7 @@ export type OutboundEvent = {
   uid: string;
   summary: string;
   description?: string | null;
+  location?: string | null;
   start: Date;
   end?: Date | null;
   all_day?: boolean;
@@ -234,6 +235,7 @@ export function generateICS(events: OutboundEvent[], opts: { name: string; descr
     }
     lines.push(`SUMMARY:${escapeText(e.summary)}`);
     if (e.description) lines.push(`DESCRIPTION:${escapeText(e.description)}`);
+    if (e.location) lines.push(`LOCATION:${escapeText(e.location)}`);
     if (e.url) lines.push(`URL:${escapeText(e.url)}`);
     lines.push('END:VEVENT');
   }
@@ -280,22 +282,26 @@ function formatDate(d: Date): string {
 function escapeText(s: string): string {
   return s
     .replace(/\\/g, '\\\\')
-    .replace(/\n/g, '\\n')
+    .replace(/\r\n?|\n/g, '\\n')
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;');
 }
 
+/** Folds at 75 bytes of UTF-8, the space before a continued line included, and never inside a character. */
 function foldLine(line: string): string {
-  if (line.length <= 75) return line;
-  const chunks: string[] = [];
-  let i = 0;
-  chunks.push(line.slice(0, 75));
-  i = 75;
-  while (i < line.length) {
-    chunks.push(' ' + line.slice(i, i + 74));
-    i += 74;
+  if (Buffer.byteLength(line) <= 75) return line;
+  let folded = '';
+  let bytes = 0;
+  for (const character of line) {
+    const size = Buffer.byteLength(character);
+    if (bytes + size > 75) {
+      folded += '\r\n ';
+      bytes = 1;
+    }
+    folded += character;
+    bytes += size;
   }
-  return chunks.join('\r\n');
+  return folded;
 }
 
 // ─── Outbound publish-token helpers ──────────────────────────────────────────
