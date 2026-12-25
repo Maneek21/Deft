@@ -133,13 +133,13 @@ describe('sheet-view-model', () => {
   it('keeps row 1 at the top of a sort or a filter only while the sheet keeps it fixed', () => {
     const snap = createEmptySnapshot(3, 1);
     const col = snap.cols[0]!;
-    ['Beacon', 'Alder', 'UptimeKite'].forEach((v, r) => { snap.cells[cellKey(snap.rows[r]!, col)] = v; });
+    ['Beacon', 'Alder', 'Harbor'].forEach((v, r) => { snap.cells[cellKey(snap.rows[r]!, col)] = v; });
     const computed = evaluateSheet(snap);
     const rows = (frozenRows: number) => {
       const sheet = { ...snap, meta: { ...snap.meta, frozenRows } };
       return [
         computeVisibleRowIndices(sheet, computed, [], { colId: col, direction: 'desc' }),
-        computeVisibleRowIndices(sheet, computed, [{ colId: col, op: 'contains', value: 'kite' }], null),
+        computeVisibleRowIndices(sheet, computed, [{ colId: col, op: 'contains', value: 'harb' }], null),
         computeVisibleRowIndices(sheet, computed, [], null),
       ];
     };
