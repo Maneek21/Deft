@@ -70,7 +70,7 @@ async function calendar(address: string, data: Record<string, unknown[]> = {}, {
   }, data);
   await page.addScriptTag({ content: js });
   page.setDefaultTimeout(6_000);
-  await page.locator('[role="tabpanel"] button, [role="tabpanel"] [data-outside]').first().waitFor();
+  await page.locator('[role="tabpanel"]:not(:has([aria-label="Loading calendar"]))').waitFor();
   return { page, errors, done: async () => { assert.deepEqual(errors, []); await page.close(); } };
 }
 
@@ -170,5 +170,36 @@ test('one press shows the list of a day, the next one another day or closes it',
   await panel.getByText('Wednesday, March 25, 2026').waitFor();
   await cell(page, 25).click({ position: { x: 5, y: 90 } });
   await panel.waitFor({ state: 'detached' });
+  await done();
+});
+
+const DAY_ITEMS = {
+  tasks: [{ id: 't', number: 12, title: 'Send the menu', status: 'todo', priority: 'p2', project_prefix: 'FEST', project_color: null, due_date: '2026-03-25T00:00:00.000Z' }],
+  documents: [{ id: 'doc', title: 'Run sheet', icon: null, created_at: '2026-03-25T08:00:00.000Z' }],
+  // 20:30 in New York on the 25th.
+  reminders: [{ id: 'r', message: 'Call the hotel', remind_at: '2026-03-26T00:30:00.000Z', is_sent: false }],
+};
+
+test('Week and Day show the reminders of a day, with their time', async () => {
+  const week = await calendar('view=week&date=2026-03-25', DAY_ITEMS, { zone: 'America/New_York' });
+  const reminder = week.page.locator('[data-all-day="2026-03-25"]').getByRole('button', { name: 'Reminder, 8:30 PM, Call the hotel' });
+  await reminder.focus();
+  await week.page.keyboard.press('Enter');
+  await week.page.locator('aside').getByText('Call the hotel').waitFor();
+  await week.done();
+
+  for (const phone of [false, true]) {
+    const day = await calendar('view=day&date=2026-03-25', DAY_ITEMS, { zone: 'America/New_York', phone });
+    assert.match(await day.page.getByTestId('day-reminders').innerText(), /Reminders · 1\s+8:30 PM\s+Call the hotel/);
+    assert.equal(await day.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await day.done();
+  }
+});
+
+test('Week: a task and a document in the all-day row are links', async () => {
+  const { page, done } = await calendar('view=week&date=2026-03-25', DAY_ITEMS);
+  const row = page.locator('[data-all-day="2026-03-25"]');
+  assert.equal(await row.getByRole('link', { name: 'Send the menu' }).getAttribute('href'), '/tasks?task=FEST-12');
+  assert.equal(await row.getByRole('link', { name: 'Run sheet' }).getAttribute('href'), '/d/doc');
   await done();
 });

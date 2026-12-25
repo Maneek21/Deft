@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { HOUR_LABEL_ROOM, ROW_HEIGHT, START_TIME_FROM_MIN, boxPlacement, eventName, eventSpan, narrowTitleLines, shortTime, useColumnWidth, useTouchFloor } from './time-columns';
-import { CalEvent, DayBucket, HOURS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, plural, type ItemTint } from '@/lib/calendar';
+import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventTint, eventDayKey, eventTimeOnDay, eventTimeRange, plural, type ItemTint } from '@/lib/calendar';
 import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreDocumentsLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { eventKey } from '@/lib/event-repeat';
-import { MapPin, ExternalLink, FileText } from 'lucide-react';
+import { Bell, MapPin, ExternalLink, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { StatusMark } from '@/components/status-mark';
 import { RecordKey } from '@/components/record-key';
@@ -60,6 +60,7 @@ export function DayView({
   const timedEvents: { event: NonNullable<typeof bucket>['events'][0]; startMin: number; durationMin: number }[] = [];
   const allTasks = bucket?.tasks || [];
   const allNotes = bucket?.notes || [];
+  const allReminders = bucket?.reminders || [];
 
   if (bucket) {
     for (const e of bucket.events) {
@@ -79,9 +80,9 @@ export function DayView({
   // opens the day's event list (lib/day-event-layout.ts).
   const { boxes: placements, more } = layoutDayEventsCapped(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
 
-  // Polish3 D8: "All day" holds all-day events (and the day's tasks); documents have their own "Documents" section with
-  // their count. Each shows only when it has items. DOCS-UI verify V19: each shows at most ALL_DAY_LIMIT items, then
-  // "+N more", which opens the day's list. The time grid below always keeps the height.
+  // Polish3 D8: "All day" holds all-day events (and the day's tasks); reminders and documents have their own sections
+  // with their count. Each shows only when it has items. DOCS-UI verify V19: each shows at most ALL_DAY_LIMIT items,
+  // then "+N more", which opens the day's list. The time grid below always keeps the height.
   const allDayCount = allDayEvents.length + allTasks.length;
   const hasAllDay = allDayCount > 0;
   const hasNotes = allNotes.length > 0;
@@ -90,6 +91,10 @@ export function DayView({
   const hiddenAllDay = allDayCount - shownEvents.length - shownTasks.length;
   const shownNotes = allNotes.slice(0, ALL_DAY_LIMIT);
   const hiddenNotes = allNotes.length - shownNotes.length;
+  const hasReminders = allReminders.length > 0;
+  const shownReminders = allReminders.slice(0, ALL_DAY_LIMIT);
+  const hiddenReminders = allReminders.length - shownReminders.length;
+  const sections = [hasAllDay, hasReminders, hasNotes].filter(Boolean).length;
   // Each all-day row is a target: 44 px tall on coarse pointers and narrow screens, as the event boxes are.
   const allDayRowStyle = touchFloor ? { minHeight: 44 } : undefined;
   const moreButton = (count: number, label: string, testId: string) => (
@@ -104,9 +109,9 @@ export function DayView({
 
   return (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-      {(hasAllDay || hasNotes) && (
-      // On a desktop the two sections sit side by side; on a phone, one above the other.
-      <div className={`flex-shrink-0 border-b ${hasAllDay && hasNotes ? 'md:grid md:grid-cols-2' : ''}`} style={{ borderColor: 'var(--ghost-border)' }}>
+      {sections > 0 && (
+      // On a desktop the sections sit side by side; on a phone, one above the other.
+      <div className={`flex-shrink-0 border-b ${['', '', 'md:grid md:grid-cols-2', 'md:grid md:grid-cols-3'][sections]}`} style={{ borderColor: 'var(--ghost-border)' }}>
       {/* All-day section */}
       {hasAllDay && (
         <div data-testid="day-all-day" className="min-w-0 p-3 space-y-1.5">
@@ -143,6 +148,25 @@ export function DayView({
           ))}
 
           {hiddenAllDay > 0 && moreButton(hiddenAllDay, moreAllDayLabel(hiddenAllDay), 'day-all-day-more')}
+        </div>
+      )}
+
+      {/* Reminders section */}
+      {hasReminders && (
+        <div data-testid="day-reminders" className="min-w-0 p-3 space-y-1.5">
+          <span className="deft-label">
+            Reminders <span aria-hidden>{'\u00B7'}</span> {allReminders.length}
+          </span>
+
+          {shownReminders.map((r) => (
+            <div key={r.id} className="flex min-w-0 items-center gap-2 py-1">
+              <Bell size={14} strokeWidth={1.5} aria-hidden="true" className="flex-shrink-0" style={{ color: ITEM_COLORS.reminder }} />
+              <span className="deft-num flex-shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{formatEventTime(r.remind_at)}</span>
+              <span className="min-w-0 break-words text-[13px] line-clamp-2" style={{ color: 'var(--on-surface)' }}>{r.message}</span>
+            </div>
+          ))}
+
+          {hiddenReminders > 0 && moreButton(hiddenReminders, `${hiddenReminders} more ${hiddenReminders === 1 ? 'reminder' : 'reminders'}`, 'day-reminders-more')}
         </div>
       )}
 
