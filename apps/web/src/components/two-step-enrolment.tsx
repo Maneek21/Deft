@@ -139,7 +139,11 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
   );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !onCancel || busy || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      onCancel();
+    }}>
       {error && (
         <AuthAlert role="alert">
           {error}
@@ -155,12 +159,12 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
           </p>
           {needsPassword && (
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Current password"
-              autoComplete="current-password" aria-label="Current password"
+              autoComplete="current-password" aria-label="Current password" autoFocus
               className="deft-input" />
           )}
           {replacing && (
             <input value={proof} onChange={(e) => setProof(e.target.value)} placeholder="Current code or a recovery code"
-              autoComplete="one-time-code" aria-label="Current code or a recovery code"
+              autoComplete="one-time-code" aria-label="Current code or a recovery code" autoFocus
               className="deft-input" />
           )}
           <button type="button" onClick={start} disabled={busy || (replacing && !proof.trim()) || (needsPassword && !password)}

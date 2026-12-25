@@ -92,6 +92,8 @@ export default function ProfileSettingsPage() {
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [passwordSaving, setPasswordSaving] = useState(false);
+  /** Two-step set-ups finished here: each ends the other sign-ins, so their list is read again. */
+  const [enrolments, setEnrolments] = useState(0);
 
   const timezoneOptions = useMemo(() => {
     const browserTz = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '';
@@ -454,8 +456,8 @@ export default function ProfileSettingsPage() {
                 </button>
               </form>
             </div>
-            {section === 'security' && <TwoStepSettings />}
-            {section === 'security' && <SignIns onOpenNotifications={openNotifications} />}
+            {section === 'security' && <TwoStepSettings onEnrolled={() => setEnrolments((count) => count + 1)} />}
+            {section === 'security' && <SignIns key={enrolments} onOpenNotifications={openNotifications} />}
         </section>
       </div>
     </div>
