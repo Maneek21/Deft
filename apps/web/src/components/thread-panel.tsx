@@ -42,7 +42,7 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
-import { MESSAGE_POST_TIMEOUT_MS, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
+import { postMessage, type BoxQuote, type OutboxRow } from '@/lib/room-outbox';
 import { UploadProgress, useFileUpload } from './file-upload';
 import { ProtectedDownload, ProtectedImage } from './protected-file';
 import { Lightbox } from './lightbox';
@@ -752,7 +752,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
     try {
       await turn.come();
       intentKey = await outbox.leave(sentAs, [], intentKey, () => intent.keyFor(body));
-      const response = await api.post(`/api/messages/${spaceId}`, body, { headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS });
+      const response = await postMessage(`/api/messages/${spaceId}`, body, intentKey);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send reply'));
       }

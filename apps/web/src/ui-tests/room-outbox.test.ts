@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import { savedForSends } from '../lib/pending-sends';
-import { filesBack, roomOutbox } from '../lib/room-outbox';
+import { api } from '../lib/api';
+import { filesBack, postMessage, roomOutbox } from '../lib/room-outbox';
 import { clearSessionLocalData } from '../lib/session-local-data';
 
 type Message = { id: string; user_id: string; created_at: string; content: string };
@@ -137,4 +138,35 @@ test('the files of a message that was not scheduled stand in the order of sendin
     for (const one of first === 'scheduled' ? back : back.reverse()) one();
     assert.deepEqual(box(first).files, ['f1', 'f2', 'new'], first);
   }
+});
+
+test('a reload does not cut a sent message off, nor does its text come back; before a reload, and for a very long one, a failure is told', async (t) => {
+  const page = new EventTarget();
+  Object.assign(globalThis, { window: page });
+  t.after(() => { delete (globalThis as { window?: unknown }).window; });
+  const asked: Array<boolean | undefined> = [];
+  let cut = () => {};
+  t.mock.method(api, 'post', (_path: string, _body: unknown, options: { keepalive?: boolean }) => {
+    asked.push(options.keepalive);
+    return new Promise((_, reject) => { cut = () => reject(new TypeError('Failed to fetch')); });
+  });
+  const outcome = async (content: string, leaving: boolean) => {
+    let told = '';
+    postMessage('/api/messages/a', { content }, 'key').catch((error) => { told = error.message; });
+    // The browser cuts the request off first, and tells the page that it goes a moment later.
+    cut();
+    await null;
+    if (leaving) page.dispatchEvent(new Event('pagehide'));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return () => told;
+  };
+  assert.equal((await outcome('Hello', false))(), 'Failed to fetch');
+  assert.equal((await outcome('a'.repeat(20_000), true))(), 'Failed to fetch');
+  const told = await outcome('Hello', true);
+  assert.equal(told(), '');
+  assert.deepEqual(asked, [true, false, true]);
+  // Brought back by the browser as it was: the text returns to the box.
+  page.dispatchEvent(new Event('pageshow'));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(told(), 'Failed to fetch');
 });

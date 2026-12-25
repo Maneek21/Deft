@@ -4,6 +4,7 @@
  * with its room when the person goes to another one or to another page and back. In memory only, for one session: what a
  * session left running changes nothing after its end.
  */
+import { api } from '@/lib/api';
 import { beginSend, endSend, ownIds, type BeforeSend, type PendingSend } from './pending-sends';
 import { onSessionEnd } from './session-local-data';
 
@@ -36,6 +37,28 @@ const EMPTY: RoomOutboxState<never> = { sends: [], quotes: [], files: [], docume
 
 /** A message post without an answer after this long failed: those that wait for it go on. */
 export const MESSAGE_POST_TIMEOUT_MS = 60_000;
+/**
+ * Posts one message. A reload does not cut it off: the browser finishes it, though the page hears that it failed, so
+ * that failure is left aside and the sent text is not offered again. A browser finishes 64 KB in all; a longer message
+ * is cut off, and its text comes back.
+ */
+export async function postMessage(path: string, body: unknown, intentKey: string): Promise<Response> {
+  const keepalive = JSON.stringify(body).length < 10_000;
+  let leaving = false;
+  const leave = () => { leaving = true; };
+  window.addEventListener('pagehide', leave);
+  try {
+    return await api.post(path, body, { headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS, keepalive });
+  } catch (error) {
+    // The failure can be heard just before the page hears that it goes.
+    if (keepalive) await new Promise((resolve) => { setTimeout(resolve); });
+    if (!leaving || !keepalive) throw error;
+    // Only a page the browser brings back as it was goes on from here.
+    return await new Promise((_, reject) => { window.addEventListener('pageshow', () => reject(error), { once: true }); });
+  } finally {
+    window.removeEventListener('pagehide', leave);
+  }
+}
 
 type Listener = { room: string; changed: () => void; sent: (message: unknown, documentIds: string[]) => void };
 

@@ -118,7 +118,7 @@ import {
 } from '@/lib/chat-history-merge';
 import { forgetRoomHistory, visitRoomHistory } from '@/lib/room-history-cache';
 import { savedForSends, withPendingSends } from '@/lib/pending-sends';
-import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-outbox';
+import { filesBack, MESSAGE_POST_TIMEOUT_MS, postMessage, type BoxQuote } from '@/lib/room-outbox';
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
@@ -1543,9 +1543,7 @@ export function SpaceChat({
       // One post per room at a time, in the order they were sent.
       await turn.come();
       intentKey = await outbox.leave(sentAs, shown(), intentKey, () => intent.keyFor(body));
-      const response = await api.post(`/api/messages/${requestSpaceId}`, body, {
-        headers: { 'Idempotency-Key': intentKey }, requestTimeoutMs: MESSAGE_POST_TIMEOUT_MS,
-      });
+      const response = await postMessage(`/api/messages/${requestSpaceId}`, body, intentKey);
       if (!response.ok) {
         throw new Error(await apiErrorMessage(response, 'Failed to send message'));
       }
