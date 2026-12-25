@@ -1140,8 +1140,11 @@ function createCollabServer(): CollabServer {
     if (derived && !derivedStored) {
       // Durable, but its derived copies are still behind: retried with the backoff.
       putEditorsBack(slot, editors!);
-      mergeBlockCreditsBack(slot.blockCredits, blockCredits!);
-      releaseBlockCredits(slot, blockCredits!);
+      // A sheet has no block credits.
+      if (blockCredits) {
+        mergeBlockCreditsBack(slot.blockCredits, blockCredits);
+        releaseBlockCredits(slot, blockCredits);
+      }
       scheduleRetry(slot);
     } else {
       if (slot.retryTimer) clearTimeout(slot.retryTimer);
