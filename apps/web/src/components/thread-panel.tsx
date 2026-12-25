@@ -6,7 +6,7 @@ import { splitChatMarkdownBlocks, escapeChatCode } from '@/lib/chat-markdown-blo
 import { NativeMentionContent } from '@/components/native-mention-content';
 
 import { SentBySchedule } from '@/components/sent-by-schedule';
-import { formatChatInline } from '@/lib/chat-links';
+import { decorateSpaceChatHtml, formatChatInline } from '@/lib/chat-links';
 
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
@@ -31,13 +31,13 @@ import { TaskFromChat } from './chat-parts';
 import { useMessageEdit } from '@/hooks/use-message-edit';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { REMINDER_CHOICES } from '@/lib/message-reminders';
-import { stripHtml } from '@/lib/strip-html';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { spaceJoined, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
 import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText, MoreHorizontal, BookOpen, Pencil, Trash2, CheckSquare, Bookmark, Copy, Quote, Forward, Clock } from 'lucide-react';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer, type SendTurn } from './rich-composer';
@@ -261,7 +261,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
     </ForwardedAnswer>;
   }
   if (isHtml && (content.includes('data-deft-ref-kind') || content.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? content : renderSimpleMarkdown(content)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? content : renderSimpleMarkdown(content), false)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -271,7 +271,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, m
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:var(--accent-subtle);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed, undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(decorateSpaceChatHtml(processed, false), undefined, ownPicturesOnly ? 'own-pictures' : undefined) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat broadcasts={broadcasts} asTyped={asTyped} ownPicturesOnly={ownPicturesOnly}
@@ -975,7 +975,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
                         label={savedMessageIds.has(msg.id) ? 'Remove from saved' : 'Save for later'} onClick={pick(() => { void toggleBookmark(msg.id); })} />
                       <MessageMenuItem icon={<Copy size={16} strokeWidth={1.7} aria-hidden />} label="Copy link" onClick={pick(() => { void copyMessageLink(msg); })} />
                       <MessageMenuItem icon={<Quote size={16} strokeWidth={1.7} aria-hidden />} label="Quote"
-                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: stripHtml(msg.content).slice(0, 200) }))} />
+                        onClick={pick(() => setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) }))} />
                       <MessageMenuItem icon={<Forward size={16} strokeWidth={1.7} aria-hidden />} label="Forward" onClick={pick(() => setForwardMsgId(msg.id))} />
                     </>}
                     <MessageMenuItem icon={<BookOpen size={16} strokeWidth={1.7} aria-hidden />} label={knowledgeSaveLabel(hasFiles)} onClick={pick(() => { void saveToKnowledge(msg, hasFiles); })} />
@@ -1218,7 +1218,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, noteRoom 
           <div className="mx-4 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] py-1 pl-3 pr-1 text-[13px]" style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />

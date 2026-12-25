@@ -57,7 +57,7 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean; broa
         }
         if (options.chat && child.type === 'text' && child.value) {
           const parts: MdNode[] = []; let offset = 0;
-          for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z]{2,6}-\d+)\b/g)) {
+          for (const match of child.value.matchAll(/<@[^|>]+\|([^>]+)>|@(here|all|channel)\b|\b([A-Z][A-Z0-9]{1,5}-\d+)\b/g)) {
             if ((match[2] && !options.broadcasts) || (match[3] && !options.linkifyTasks)) continue;
             parts.push({ type: 'text', value: child.value.slice(offset, match.index) });
             const label = match[1] ? '@' + match[1] : match[2] ? '@' + match[2] : match[3]!;

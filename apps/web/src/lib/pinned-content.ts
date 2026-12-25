@@ -79,7 +79,7 @@ function fromMarkdown(content: string): PinnedPart[] {
 function fromHtml(content: string): PinnedPart[] {
   const native = content.includes('data-deft-ref-kind') || content.includes('[[deft:');
   const inert = document.implementation.createHTMLDocument('');
-  inert.body.innerHTML = sanitizeHtml(native ? nativeMentionTokensToHtml(content) : decorateSpaceChatHtml(content, false));
+  inert.body.innerHTML = sanitizeHtml(decorateSpaceChatHtml(native ? nativeMentionTokensToHtml(content) : content, false));
   let parts: PinnedPart[] = [];
   // The words of a link are a link. A reference among them stands by itself: its stored text is not read, and it is named by its own answer.
   const anchorParts = (anchor: HTMLElement, href: string): PinnedPart[] => {

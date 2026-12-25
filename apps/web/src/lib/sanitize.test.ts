@@ -156,6 +156,13 @@ test('chat preserves task IDs and broadcasts in links and code while decorating 
   assert.equal(root.querySelector('a[href="/tasks?task=OPS-4"]')?.textContent, 'OPS-4');
 });
 
+test('a task key becomes a link when its prefix has digits, and a date or a number does not', () => {
+  const hrefs = (html: string) => Array.from(parse(sanitizeHtml(html, win)).querySelectorAll('a'), node => node.getAttribute('href'));
+  assert.deepEqual(hrefs(decorateSpaceChatHtml('<p>#BCN-11 #B2B-3 #3D-7 #2026-12 #ABCDEFG-1</p>', false, win.document)),
+    ['/tasks?task=BCN-11', '/tasks?task=B2B-3', '/tasks?task=3D-7']);
+  assert.deepEqual(hrefs(linkifyChatTaskReferences('BCN-11 B2B-3 2026-12 ABCDEFG-1')), ['/tasks?task=BCN-11', '/tasks?task=B2B-3']);
+});
+
 test('agent chats omit broadcast suggestions and highlighting while channels keep both', () => {
   function chat(spaceType: string) {
     const broadcasts = supportsChatBroadcasts(spaceType);

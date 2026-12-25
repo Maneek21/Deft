@@ -136,7 +136,8 @@ import {
   approvalContinuationMessageBody,
 } from '@/lib/approval-continuation';
 import { stripHtml } from '@/lib/strip-html';
-import { isTrustedSystemMessage, localDeliveryTime, serializeQuotedMessage } from '@/lib/message-presentation';
+import { isTrustedSystemMessage, localDeliveryTime, quoteText, serializeQuotedMessage } from '@/lib/message-presentation';
+import { QuotedWords } from './quoted-words';
 import { noteEmployeeIds, oneToOneDmAgent, settledAgentNotes, type NoteRoom, type NoteRoomMember } from '@/lib/settled-agent-note';
 import { useArrivalMotion } from '@/lib/motion';
 
@@ -479,7 +480,7 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
     </ForwardedAnswer>;
   }
   if (isHtml && (text.includes('data-deft-ref-kind') || text.includes('[[deft:'))) {
-    return <span className="message-content"><NativeMentionContent html={isHtml ? text : renderSimpleMarkdown(text)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
+    return <span className="message-content"><NativeMentionContent html={decorateSpaceChatHtml(isHtml ? text : renderSimpleMarkdown(text), broadcasts)} mode={ownPicturesOnly ? 'own-pictures' : undefined} /></span>;
   }
 
   if (isHtml) {
@@ -495,8 +496,6 @@ function renderContent(content: string, broadcasts: boolean, asTyped: boolean, o
 function getEmbeddedFiles(content: string): FileAttachment[] {
   return parseFileMarkers(content).files;
 }
-
-const plainMessageText = (content: string) => stripHtml(content);
 
 const messageHasAttachments = (msg: Message) => Boolean(msg.file_ids?.length || msg.files?.length || getEmbeddedFiles(msg.content).length);
 
@@ -2028,7 +2027,7 @@ export function SpaceChat({
             style={{ background: 'var(--surface-container-high)' }}>
             <div className="min-w-0 flex-1 truncate">
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
-              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
+              <span className="ml-2" style={{ color: 'var(--on-surface-variant)' }}><QuotedWords content={quotedMessage.content} /></span>
             </div>
             <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="deft-icon-button flex-shrink-0">
               <X size={16} strokeWidth={1.7} />
@@ -2260,7 +2259,7 @@ export function SpaceChat({
               icon={<Quote size={18} strokeWidth={1.7} />}
               label="Quote"
               onClick={() => {
-                setQuotedMessage({ userName: mobileActionMsg.user_name, content: plainMessageText(mobileActionMsg.content).slice(0, 200) });
+                setQuotedMessage({ userName: mobileActionMsg.user_name, content: quoteText(mobileActionMsg.content) });
                 setMobileActionMsg(null);
               }}
             />
@@ -2700,8 +2699,7 @@ const MessageRow = memo(function MessageRow({
                     <MailOpen size={16} strokeWidth={1.7} aria-hidden /> Mark unread
                   </button>
                   <button type="button" role="menuitem" onClick={() => {
-                    const plain = plainMessageText(msg.content).slice(0, 200);
-                    setQuotedMessage({ userName: msg.user_name, content: plain });
+                    setQuotedMessage({ userName: msg.user_name, content: quoteText(msg.content) });
                     setMoreMenuId(null);
                   }} className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-1.5 text-left text-[13px]">
                     <Quote size={16} strokeWidth={1.7} aria-hidden /> Quote

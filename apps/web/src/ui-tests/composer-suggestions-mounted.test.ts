@@ -40,3 +40,13 @@ test('the list without references keeps the same order', () => {
   assert.match(drawn('all'), /deft-option-chosen.*@all.*Allie Moss/);
   assert.match(drawn('al'), /deft-option-chosen.*Allie Moss.*@all/);
 });
+
+test('a task taken from the # list keeps the # that makes it a link', async (t) => {
+  const { page, keys, html } = await composer.open(t, LAPTOP, {
+    '/api/tasks/search': [{ id: 't1', number: 11, title: 'Book the venue', status: 'todo', priority: 'p2', project_prefix: 'B2B' }],
+  });
+  await keys.type('see #venue');
+  await page.getByRole('button', { name: /Book the venue/ }).waitFor();
+  await keys.press('Enter');
+  assert.equal(await html(), '<p>see #B2B-11 </p>');
+});
