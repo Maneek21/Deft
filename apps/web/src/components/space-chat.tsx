@@ -1516,7 +1516,8 @@ export function SpaceChat({
     // Embed file references as markers in the content
     if (files.length > 0) {
       const fileLines = files.map(
-        (f) => `[[file:${f.id}:${f.name}:${f.type}:${f.size}:${f.url}]]`
+        // A name is free text; these would end the marker.
+        (f) => `[[file:${f.id}:${f.name.replace(/[:[\]<>]/g, '_')}:${f.type}:${f.size}:${f.url}]]`
       );
       content = content + '\n' + fileLines.join('\n');
     }

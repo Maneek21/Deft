@@ -4,7 +4,6 @@ import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
 import { documentAttachments } from '@deft/db/documents';
 import { basename } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import {
   canAccessAttachmentMessage,
   canAccessAttachmentTask,
@@ -15,6 +14,8 @@ import {
 import {
   deliverWithRelease, discardDriveFile, DriveFileStreamError, waitForDriveUploadSlot, writeDriveFileStream, type StreamedFile,
 } from '../lib/drive-file-store.js';
+import { cleanDriveFileName, driveFileStorageKey, MAX_DRIVE_FILE_NAME } from '../lib/drive-files.js';
+import { attachmentDisposition } from './drive-files.js';
 import { localFileStore, StoredFileChangedError } from '../lib/file-store.js';
 import { logId } from '../lib/log-metadata.js';
 import { createTextCheck, MAX_ATTACHMENT_BYTES, processAttachmentHead } from '../lib/attachment-processor.js';
@@ -78,6 +79,12 @@ async function refuseTarget(c: Context, { taskId, messageId, documentId }: Uploa
   return null;
 }
 
+/** The file's name as people see it, by the rule Drive has: its letters, accents and spaces stay. On disk it is stored under a plain one. */
+function shownFileName(raw: string): string {
+  // Too long: its end stays, with the extension.
+  return cleanDriveFileName([...basename(raw)].slice(-MAX_DRIVE_FILE_NAME).join('')) ?? '';
+}
+
 type ReceivedFile = FormFile & { originalName: string; storageKey: string; stored: StreamedFile; isText: boolean };
 
 /**
@@ -100,8 +107,8 @@ async function receiveFile(c: Context, declaredBytes: number | null): Promise<Re
       onEntry: async (file, bytes) => {
         await drop();
         if (!file) return;
-        const originalName = basename(file.name).replace(/[^\w.\-]/g, '_');
-        const storageKey = `${randomUUID()}-${originalName}`;
+        const originalName = shownFileName(file.name);
+        const storageKey = driveFileStorageKey(originalName);
         const text = createTextCheck();
         const checked = async function* () {
           for await (const chunk of bytes) {
@@ -391,7 +398,7 @@ fileServingRoutes.get('/:id', async (c) => {
       const headers = {
         'Content-Type': delivery.file.detected_mime_type || 'application/octet-stream',
         'Content-Length': String(delivery.file.size_bytes),
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(delivery.file.filename)}"`,
+        'Content-Disposition': attachmentDisposition(delivery.file.filename),
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
       };

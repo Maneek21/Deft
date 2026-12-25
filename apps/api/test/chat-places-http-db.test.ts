@@ -97,3 +97,32 @@ test('opening a room answers how far it was read before', options, async () => {
   assert.equal(outside.status, 403);
   assert.equal('read_before' in outside.body, false);
 });
+
+test('a file keeps its own name for people; on disk it has a plain one', options, async () => {
+  const upload = (name: string, type = 'text/plain', text = 'words') => {
+    const form = new FormData();
+    form.set('file', new File([text], name, { type }));
+    return ask(fx.people.member, 'POST', '/api/upload', form);
+  };
+  const name = 'name with spaces & ünïcode (१).txt';
+  const { status, body } = await upload(name);
+  assert.equal(status, 201);
+  assert.equal(body.name, name);
+  const { rows: [row] } = await fx.client.query('SELECT filename, storage_key FROM files WHERE id = $1', [body.id]);
+  assert.equal(row.filename, name);
+  assert.match(row.storage_key, /^[\w.-]+$/);
+  assert.ok((await readdir(uploads)).includes(row.storage_key));
+
+  const download = await ask(fx.people.member, 'GET', `/api/files/${body.id}`);
+  assert.equal(download.status, 200);
+  const disposition = download.headers.get('content-disposition')!;
+  assert.match(disposition, /^attachment; filename="[\w.-]+"; filename\*=UTF-8''/);
+  assert.equal(decodeURIComponent(disposition.split("''")[1]!), name);
+
+  // What orders text about or breaks a line goes; a very long name keeps its end.
+  assert.equal((await upload('invoice\u202Etxt.exe\u0007.txt')).body.name, 'invoicetxt.exe.txt');
+  const long = (await upload(`${'é'.repeat(400)}.txt`)).body.name;
+  assert.deepEqual([[...long].length, long.slice(-5)], [255, 'é.txt']);
+  // The kind is still judged by the name.
+  assert.equal((await upload('page ü.html', 'text/html', '<p>hi</p>')).body.processing_status, 'blocked');
+});
