@@ -246,6 +246,27 @@ for (let run = 1; run <= RUNS; run += 1) {
   });
 }
 
+test('a room that is gone takes its ringing card and the mark of its call along', async (t) => {
+  const call = await aCall(t);
+  await call.open('ben');
+  const shows = async (rooms: string[], what: string) => {
+    let now: unknown;
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline; await wait(30)) {
+      now = await call.on('ben', () => { const { pendingRings, activeHuddles } = (window as any).call; return [pendingRings.map((ring: any) => ring.space_id).sort(), [...activeHuddles.keys()].sort()]; });
+      if (JSON.stringify(now) === JSON.stringify([rooms, rooms])) return;
+    }
+    assert.deepEqual(now, [rooms, rooms], what);
+  };
+  for (const n of [1, 2, 3]) {
+    await call.tell('ben', 'huddle:ring', { huddle_id: `h${n}`, space_id: `s${n}`, space_name: 'yard', created_by_name: 'ada', participants: [{ user_id: 'ada', user_name: 'ada', muted: false }] });
+  }
+  await shows(['s1', 's2', 's3'], 'three rooms ring');
+  await call.tell('ben', 'space:access_lost', { space_id: 's1' });
+  await shows(['s2', 's3'], 'taken out of one');
+  await call.tell('ben', 'space:deleted', { id: 's2' });
+  await shows(['s3'], 'another is archived');
+});
+
 test('a connection that fails is made again once, whichever side loses it', async (t) => {
   const call = await aCall(t);
   await call.join('ada');
