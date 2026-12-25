@@ -12,16 +12,18 @@ export function usePageTitle(title: string | null): void {
     const mine = WITH_APP(title.trim() || 'Untitled');
     let own = document.title;
     document.title = mine;
+    // As the browser gives it back: runs of spaces, tabs and line breaks are one space there.
+    const shown = document.title;
     // The page's own title can arrive after its content.
     const observer = new MutationObserver(() => {
-      if (document.title === mine) return;
+      if (document.title === shown) return;
       own = document.title;
       document.title = mine;
     });
     observer.observe(document.head, { childList: true, subtree: true, characterData: true });
     return () => {
       observer.disconnect();
-      if (document.title === mine) document.title = own;
+      if (document.title === shown) document.title = own;
     };
   }, [title]);
 }
