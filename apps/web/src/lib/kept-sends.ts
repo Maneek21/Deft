@@ -73,6 +73,10 @@ export function failSend(name: string): boolean {
   const tab = tabStorage();
   const send = tab && read(tab, name);
   if (!send) return false;
+  if (!mayKeep(send.draftKey)) {
+    dropSend(name);
+    return false;
+  }
   try {
     tab.setItem(name, JSON.stringify({ ...send, failed: true } satisfies KeptSend));
     return true;

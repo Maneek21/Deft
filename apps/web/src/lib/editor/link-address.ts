@@ -7,7 +7,7 @@ export function linkAddress(typed: string): string | null {
   const href = /^(?:[a-z][a-z0-9+-]*:|[/#])/i.test(address) ? address
     : /^[^@/]+@[^@/]+$/.test(address) ? `mailto:${address}` : `https://${address}`;
   if (!isSafeChatHref(href)) return null;
-  // "javascript%3aalert(1)" is no name of a site either.
+  // The name of the site has to be a valid one too.
   try { new URL(href, 'https://localhost'); } catch { return null; }
   return href;
 }

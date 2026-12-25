@@ -122,6 +122,55 @@ test('refused, it is in its box again with what went with it and why, and stays 
   assert.deepEqual(saved(), ['Plan', 'And this']);
 });
 
+/** Two messages failed and are in the box; one line is taken out, and the other is sent again. */
+function sendOneOfTwo() {
+  for (const { id, key } of [send('a', 'Plan'), send('a', 'And this')]) outbox('a').fail(id, key);
+  writeChatDraft(box('a'), doc('Plan'));
+  const again = send('a', 'Plan');
+  writeChatDraft(box('a'), null);
+  return again;
+}
+
+test('once the box is sent, a line taken out of it stays away after a reload', async (t) => {
+  const { posts, saved } = server(t);
+  const { key } = sendOneOfTwo();
+  for (let page = 0; page < 3; page += 1) {
+    await nextPage();
+    assert.deepEqual([texts('a'), outbox('a').read().tried, keptCount()], [[], [], 0]);
+  }
+  assert.deepEqual([posts.map((one) => one.key), saved()], [[key], ['Plan']]);
+});
+
+test('two that failed, sent again one after the other in the same page, keep their keys', () => {
+  const two = [send('a', 'Plan'), send('a', 'And this')];
+  for (const { id, key } of two) outbox('a').fail(id, key);
+  assert.deepEqual([send('a', 'Plan').key, send('a', 'And this').key], two.map(({ key }) => key));
+  assert.equal(keptCount(), 2);
+});
+
+test('refused when it is sent again, only that message is in the box after a reload', async (t) => {
+  const { posts } = server(t, { Plan: () => Response.json({ error: 'Internal server error' }, { status: 500 }) });
+  const { key } = sendOneOfTwo();
+  for (let page = 0; page < 3; page += 1) {
+    await nextPage();
+    assert.deepEqual([texts('a'), outbox('a').read().tried.map((one) => one.body), keptCount()], [['Plan'], [JSON.stringify({ content: 'Plan' })], 1]);
+  }
+  assert.deepEqual(posts.map((one) => one.key), [key]);
+});
+
+test('a scheduled message goes on after a reload under its key, and exists once', async (t) => {
+  const { posts, saved } = server(t);
+  const post = { content: 'Later', scheduled_for: '2026-10-23T09:00:00.000Z' };
+  outbox('a').schedule('s1', JSON.stringify(post), nothing, ++sent, { draftKey: box('a'), path: '/api/scheduled-messages', post, doc: doc('Later'), kept: () => {} });
+  const { key } = outbox('a').leave('s1', []);
+  // The server has it already; its answer did not come.
+  await postMessage('/api/scheduled-messages', post, key);
+  await nextPage();
+  assert.deepEqual(posts, Array(2).fill({ path: '/api/scheduled-messages', text: 'Later', key }));
+  await nextPage();
+  assert.deepEqual([posts.length, saved(), keptCount(), texts('a'), outbox('a').read().scheduling], [2, ['Later'], 0, [], []]);
+});
+
 test('without a line it is in the box, and a file taken away there does not come back', async (t) => {
   server(t, { Plan: () => { throw new TypeError('Failed to fetch'); } });
   send('a', 'Plan', { ...nothing, files: [{ id: 'f1', url: '/f1', name: 'f1', type: 'text/plain', size: 1 }] });
@@ -176,6 +225,13 @@ test('nothing passes to another person or workspace, and a sign-out clears it', 
   assert.equal(keptCount(), 0);
   await nextPage();
   assert.deepEqual(posts, []);
+});
+
+test('a message that fails after a sign-out in another tab is not kept', () => {
+  const { id, key } = send('a', 'Mine');
+  window.localStorage.removeItem('deft-chat-drafts-of');
+  outbox('a').fail(id, key);
+  assert.equal(keptCount(), 0);
 });
 
 test('a storage that is full keeps nothing, and the message goes as it is', () => {

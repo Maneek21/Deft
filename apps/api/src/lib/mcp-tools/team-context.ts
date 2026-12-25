@@ -22,6 +22,7 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
+import { linkedAgentOrFeedNamedSql, teamNamedSql } from '../guest-names.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { listedProjectHiddenFromGuestSql, visibleListedProjectSql } from '../project-visibility.js';
 import { templateHiddenFromGuestSql } from '../task-templates.js';
@@ -166,6 +167,7 @@ async function resourceCounts(
       access.user_id
         ? or(ne(teamResources.resource_type, 'task_template'), sql`NOT ${templateHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
         : undefined,
+      access.user_id ? linkedAgentOrFeedNamedSql(access.user_id, access.org_id) : undefined,
     ))
     .groupBy(teamResources.team_id, teamResources.resource_type);
   for (const row of rows) {
@@ -195,6 +197,7 @@ export async function listTeamSummaries(
   }
 
   const viewer = await personViewerFor(access);
+  if (viewer) conditions.push(teamNamedSql(viewer));
   const memberVisibilitySql = viewer ? personVisibleSql(viewer, sql`tm.user_id`) : sql`true`;
 
   const rows = await db
@@ -367,7 +370,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
   const linkedResources = await db
     .select()
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, access.org_id), eq(teamResources.team_id, teamId)))
+    .where(and(eq(teamResources.org_id, access.org_id), eq(teamResources.team_id, teamId),
+      access.user_id ? linkedAgentOrFeedNamedSql(access.user_id, access.org_id) : undefined))
     .orderBy(teamResources.resource_type, teamResources.created_at);
 
   const linkedProjectIds = linkedResources
