@@ -25,6 +25,8 @@ import { ModuleIcon } from './modules/module-primitives';
 import { useExperienceNavigation } from './apps/experience-navigation-context';
 import { api } from '@/lib/api';
 import { taskProjectHref } from '@/lib/task-surface-url';
+import { createCoalescedRefetch } from '@/lib/task-event-refetch';
+import { getSocket } from '@/lib/socket';
 import { onProjectChange } from '@/lib/project-changes';
 import { changeProjectList, readProjectList, readProjectListAgain, useProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { formatRelative } from '@/lib/time';
@@ -496,6 +498,21 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
     if (action !== 'updated') changeProjectList(sessionCacheScope, (now) => now.filter((project) => project.id !== id));
     readProjectList(sessionCacheScope).catch(() => {});
   }), [sessionCacheScope]);
+
+  // The number beside a project counts its tasks: read again once after several were made or deleted.
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const recount = createCoalescedRefetch(() => { readProjectListAgain(sessionCacheScope).catch(() => {}); }, 1000, 5000);
+    socket.on('task:created', recount.schedule);
+    socket.on('task:deleted', recount.schedule);
+    return () => {
+      recount.cancel();
+      socket.off('task:created', recount.schedule);
+      socket.off('task:deleted', recount.schedule);
+    };
+  }, [sessionCacheScope]);
 
   const isMyTasksActive = currentView === 'my' && !searchParams.get('person');
   const activeProjectId = currentProjectId;

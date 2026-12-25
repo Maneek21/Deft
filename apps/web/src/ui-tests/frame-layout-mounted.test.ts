@@ -503,3 +503,26 @@ test('the remembered task boards are dropped when the role changes, when the ser
   }
   assert.deepEqual(errors, []);
 });
+
+test('the number of tasks beside a project follows tasks that are made and deleted, with one read for many', async (t) => {
+  const { page } = await open(t, { at: '/tasks?project=p1' });
+  // The projects are read again from here on, with the number the test gives.
+  await page.evaluate(() => {
+    const w = window as any, before = w.__deftApiOverride;
+    w.__made = 0;
+    w.__deftApiOverride = (method: string, bare: string, full: string) => bare === '/api/projects'
+      ? { body: [{ id: 'p1', name: 'Book fair', prefix: 'FAIR', color: null, total_tasks: w.__made, done_tasks: 0, can_post_update: false, newest_update: null }] } : before(method, bare, full);
+    w.__deftDeliver('task:deleted', { id: 'x' });
+  });
+  const row = page.getByRole('button', { name: /Book fair/ }).first();
+  await row.getByText('0', { exact: true }).waitFor();
+  const reads = () => page.evaluate(() => (window as any).__deftApiCalls.filter((call: any) => call.path === '/api/projects').length);
+  const asked = await reads();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__made = 80;
+    for (let n = 0; n < 80; n += 1) w.__deftDeliver('task:created', { id: `t${n}`, project_id: 'p1' });
+  });
+  await row.getByText('80', { exact: true }).waitFor();
+  assert.equal(await reads(), asked + 1);
+});
