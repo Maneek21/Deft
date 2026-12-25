@@ -1248,8 +1248,10 @@ function StatusModal({ onClose }: { onClose: () => void }) {
     // An end that passed while the window was open is no end for what is saved now.
     const kept = ends === 'present' && present.end && new Date(present.end).getTime() > Date.now() ? present.end : null;
     const expiresAt = typeof ends === 'number' ? new Date(Date.now() + ends * 60000).toISOString() : kept;
-    return change('save', { status_emoji: emoji || null, status_text: text || null, status_expires_at: emoji || text ? expiresAt : null },
-      () => api.patch('/api/users/status', { emoji: emoji || null, text: text || null, expires_at: expiresAt }));
+    // Without the spaces around them, as the server keeps them.
+    const [picture, words] = [emoji.trim() || null, text.trim() || null];
+    return change('save', { status_emoji: picture, status_text: words, status_expires_at: picture || words ? expiresAt : null },
+      () => api.patch('/api/users/status', { emoji: picture, text: words, expires_at: expiresAt }));
   };
   const clear = () => change('clear', NO_STATUS, () => api.delete('/api/users/status'));
 

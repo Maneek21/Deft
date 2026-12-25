@@ -58,18 +58,24 @@ export function useOwnStatus() {
   return { confirmStatus, saveStatus };
 }
 
-/** The end of the person's own status, for the one place that is on every page: it goes at its time, or when a sleeping computer wakes. */
-export function useOwnStatusEnd() {
+/** The end of the person's own status, for the one place that is on every page: it goes at its time, or when a sleeping computer wakes. `ended` hears of it. */
+export function useOwnStatusEnd(ended: () => void) {
   const { user } = useAuth();
   const { confirmStatus } = useOwnStatus();
-  const end = user?.status_expires_at ? new Date(user.status_expires_at).getTime() : null;
+  const told = useRef(ended);
+  told.current = ended;
+  // A date that cannot be read is no end: a timer for it would start again and again.
+  const end = new Date(user?.status_expires_at || Number.NaN).getTime() || null;
   useEffect(() => {
     if (end === null) return;
     let timer: ReturnType<typeof setTimeout>;
     const look = () => {
       clearTimeout(timer);
       const left = end - Date.now();
-      if (left <= 0) confirmStatus(NO_STATUS);
+      if (left <= 0) {
+        confirmStatus(NO_STATUS);
+        told.current();
+      }
       // At least once a minute: a long wait does not count the time asleep.
       else timer = setTimeout(look, Math.min(left, 60_000));
     };

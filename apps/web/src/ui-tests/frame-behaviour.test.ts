@@ -394,6 +394,45 @@ test('a status goes from the side menu when it ends, without a reload', async (t
   await app.until('it ends too', () => !app.aside().textContent.includes('🍕'));
 });
 
+test('my own row in the list of people loses the status when it ends, and nobody else does', async (t) => {
+  const people = PEOPLE.map((person, at) => (at < 2 ? { ...person, status_emoji: '🍜', status_text: 'Lunch' } : person));
+  const app = await open(t, { people, user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: new Date(Date.now() + 1500).toISOString() } });
+  const shown = () => (app.window.__deftKnownPeople ?? []).slice(0, 2).map((person: any) => person.status_text);
+  await app.until('the people', () => shown().length === 2);
+  assert.deepEqual([...shown()], ['Lunch', 'Lunch']);
+  await app.until('it ends', () => !app.aside().textContent.includes('🍜'));
+  await app.until('in the list too', () => shown()[0] === null);
+  assert.equal(shown()[1], 'Lunch');
+});
+
+test('an end that cannot be read starts no timer, and the status stays', async (t) => {
+  const app = await open(t, { user: { status_emoji: '🍜', status_text: 'Lunch', status_expires_at: 'soon' } });
+  const start = app.window.setTimeout;
+  const waits: unknown[] = [];
+  app.window.setTimeout = (run: unknown, wait: unknown, ...more: unknown[]) => { waits.push(wait); return start.call(app.window, run, wait, ...more); };
+  await settle();
+  assert.deepEqual(waits.filter((wait) => Number.isNaN(wait)), []);
+  assert.ok(app.aside().textContent.includes('🍜'));
+});
+
+test('a picture and words are shown and saved without the spaces around them', async (t) => {
+  const app = await open(t);
+  const box = await statusWindow(app);
+  box.type('Status emoji', ' 🍜');
+  box.type('Status', '  Back at three ');
+  await settle();
+  assert.deepEqual(await box.saved(), { emoji: '🍜', text: 'Back at three', expires_at: null });
+  const again = await statusWindow(app);
+  assert.deepEqual([again.field('Status emoji').value, again.field('Status').value], ['🍜', 'Back at three']);
+  again.type('Status emoji', ' ');
+  again.type('Status', '  ');
+  await settle();
+  assert.deepEqual(await again.saved(), { emoji: null, text: null, expires_at: null });
+  await settle();
+  await app.userMenu();
+  assert.ok(!app.named('Clear'), 'only spaces are no status');
+});
+
 test('a status without a picture is in the menu, with Clear', async (t) => {
   const app = await open(t, { user: { status_emoji: null, status_text: 'Back at three' } });
   await app.userMenu();

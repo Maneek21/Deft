@@ -7,6 +7,7 @@ import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { directChatPersonNameSql } from '../lib/direct-chat-people.js';
+import { withoutEndedStatus } from '../lib/do-not-disturb.js';
 import { avatarColumn } from '../lib/avatar-address.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
@@ -692,6 +693,7 @@ spaceRoutes.get('/:id/members', async (c) => {
       last_seen_at: users.last_seen_at,
       status_emoji: users.status_emoji,
       status_text: users.status_text,
+      status_expires_at: users.status_expires_at,
       joined_at: spaceMembers.joined_at,
       is_muted: spaceMembers.is_muted,
     })
@@ -705,7 +707,7 @@ spaceRoutes.get('/:id/members', async (c) => {
     // Everyone listed shares this space with the caller; a guest still sees
     // no email address but their own (lib/people-visibility.ts).
     const viewer = await peopleViewer(user.org_id, user.id);
-    return c.json(withoutHiddenEmails(viewer, members, (member) => member.id));
+    return c.json(withoutHiddenEmails(viewer, members.map((member) => withoutEndedStatus(member)), (member) => member.id));
   } catch (err) {
     console.error('Failed to fetch space members:');
     return c.json({ error: 'Failed to fetch space members', code: 'INTERNAL_ERROR' }, 500);

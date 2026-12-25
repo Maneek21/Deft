@@ -149,9 +149,9 @@ export function UserProfileCard({
           {/* Status */}
           {(profile.status_emoji || profile.status_text) && (
             <div className="px-4 pb-2">
-              <div className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                {profile.status_emoji && <span>{profile.status_emoji}</span>}
-                <span className="min-w-0 [overflow-wrap:anywhere]">{profile.status_text || ''}</span>
+              <div className="flex items-start gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                {profile.status_emoji && <span className="flex-shrink-0">{profile.status_emoji}</span>}
+                <span className="line-clamp-3 min-w-0 [overflow-wrap:anywhere]">{profile.status_text || ''}</span>
               </div>
             </div>
           )}

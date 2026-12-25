@@ -15,6 +15,7 @@ import { MissedMailSetting } from '@/components/missed-mail-setting';
 import { DO_NOT_DISTURB } from '@/hooks/use-own-status';
 import { TwoStepSettings } from '@/components/two-step-settings';
 import { SignIns } from '@/components/sign-ins';
+import { firstWholeCharacters } from '@/lib/whole-characters';
 import { changedProfile, changedStatus, EMPTY_PROFILE, followAccount, profileOf, type NotificationChannels, type ProfileForm } from '@/lib/profile-form';
 
 const COMMON_TIMEZONES = [
@@ -334,7 +335,7 @@ export default function ProfileSettingsPage() {
                 </div>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status marker</span>
-                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(e.target.value)} placeholder="Optional short marker" maxLength={8} className="deft-input w-full" />
+                  <input value={statusEmoji} onChange={(e) => setStatusEmoji(firstWholeCharacters(e.target.value, 2))} placeholder="Optional short marker" className="deft-input w-full" />
                 </label>
                 <label className="space-y-1.5">
                   <span className="text-[12px] font-medium" style={{ color: 'var(--muted)' }}>Status text</span>
