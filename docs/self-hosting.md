@@ -45,7 +45,7 @@ Git Bash, run `export MSYS_NO_PATHCONV=1` before the backup and restore commands
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.171.4`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.171.5`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -59,7 +59,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.171.4` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.171.5` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -80,7 +80,7 @@ runs in production mode even on localhost. Set the image in `.env` to match
 the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.4
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.5
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -625,7 +625,8 @@ the resulting record and operational logs when reconciling an uncertain result.
 
 Knowledge capture stores durable wiki records and source citations. Access
 depends on the workspace and, for restricted pages, ownership or room
-membership. Guests see company Knowledge only from their own rooms.
+membership. Guests see company Knowledge only from their own rooms. See the
+[limits](current-limitations.md#guests-chat-and-tasks) for details, also about older pages.
 Check the source before relying on an AI summary. Correct the durable knowledge record as well as the source
 when needed; do not assume editing a chat message rewrites every derived page or
 already-created task. Wiki editing and version history support human correction.
@@ -638,7 +639,9 @@ same conversation. It sorts direct messages itself. Shortly before a meeting it
 can still send recent messages from the attendees, direct messages included, to
 prepare the meeting brief. Defty can send prompts, tasks, knowledge, tool results
 and messages found in any chat the person asking can open, their direct messages
-included, when a request needs them. Embedding and transcription features can
+included, when a request needs them. Catch up sends up to 100 unread
+messages of the chat it is pressed in, or the latest 50 if none are unread; direct
+messages too. Embedding and transcription features can
 send text or audio to their separately configured providers. The text of a voice clip
 can also go to the configured model to be summarized, in direct messages too. Personal MCP clients
 and external employee runtimes receive the records returned by their permitted
@@ -1237,9 +1240,11 @@ configuration backups for recovery.
 
 Use the upgrade flow below. When upgrading from 170, `pnpm db:upgrade`
 adds a column, an index and entries in the history of Knowledge pages. Check that `/health`
-reports `0.3.0-preview.171.4` as the release and for both `schema_head` and `schema_applied`.
+reports `0.3.0-preview.171.5` as the release and `0.3.0-preview.171.4` for both `schema_head` and `schema_applied`.
+Coming from 171.4, no database upgrade is needed.
 
 - Tell guests they will see company Knowledge only from their own rooms.
+  Some older pages may close for them in 171.5; your team still sees every page.
   They can add tasks only to projects they lead or that link to their rooms.
   They can no longer change project names, descriptions, icons or colours.
 - Check **Settings → Agent employees** for **Its owner has left**. Agents
