@@ -25,6 +25,7 @@ import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { inDeletedProject, PROJECT_DELETED } from '../lib/deleted-project.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { readUploadForm, streamOf, UploadFormTooLargeError, type FormFile } from '../lib/upload-form.js';
+import { discardUnrecordedFile } from '../lib/drive-files.js';
 import { isDiskFullError, storageFullError, WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 import { unattachedFileSql } from '../lib/task-attachments.js';
 import { fileAddedToSignedTask } from '../lib/task-sign-offs.js';
@@ -268,7 +269,7 @@ uploadRoutes.post(
         return row;
       });
     } catch (error) {
-      await discardDriveFile(storageKey);
+      await discardUnrecordedFile(user.org_id, storageKey).catch(() => undefined);
       throw error;
     }
 

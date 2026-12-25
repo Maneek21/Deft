@@ -3,7 +3,11 @@
 // client cancelling or going away, the reader stalling, or the deadline.
 // One person has at most half of the places (takeDriveDownloadSlot).
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
+import { serve } from '@hono/node-server';
 import { deliverWithRelease, takeDriveDownloadSlot } from '../src/lib/drive-file-store.js';
 
 function source(chunks: number): ReadableStream<Uint8Array> {
@@ -143,5 +147,32 @@ test('a person has the place back however the download ends', async () => {
       next();
     });
     assert.equal(placesFor('ana'), 8, name);
+  }
+});
+
+test('a download that is broken off, or that nobody reads, is one line in the log', async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, 'error', (...parts: unknown[]) => { logged.push(parts.map((part) => (typeof part === 'string' ? part : inspect(part))).join(' ')); });
+  const endless = () => new ReadableStream<Uint8Array>({ async pull(controller) { await wait(1); controller.enqueue(new Uint8Array(64 * 1024)); } }, { highWaterMark: 0 });
+  for (const breaksOff of [true, false]) {
+    logged.length = 0;
+    const slot = counter();
+    const server = serve({ port: 0, hostname: '127.0.0.1', fetch: (req) => new Response(deliverWithRelease(endless(), slot.release, { signal: req.signal, stallMs: breaksOff ? 10_000 : 150 })) });
+    try {
+      await new Promise((resolve) => { if (server.listening) resolve(null); else server.once('listening', resolve); });
+      const client = request({ port: (server.address() as AddressInfo).port, host: '127.0.0.1' });
+      client.on('error', () => undefined);
+      client.end();
+      const answer = await new Promise<import('node:http').IncomingMessage>((resolve) => { client.once('response', resolve); });
+      answer.on('error', () => undefined);
+      if (breaksOff) { await new Promise((resolve) => { answer.once('data', resolve); }); client.destroy(); }
+      for (let waited = 0; slot.count === 0 && waited < 5_000; waited += 20) await wait(20);
+      await wait(50);
+      assert.equal(slot.count, 1);
+      for (const line of logged) assert.doesNotMatch(line, /\n/, 'no stack');
+      client.destroy();
+    } finally {
+      server.close();
+    }
   }
 });

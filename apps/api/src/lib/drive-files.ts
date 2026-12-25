@@ -752,11 +752,21 @@ async function deleteDriveFileRowsInTx(tx: Tx, orgId: string, fileId: string): P
   return versions.map((row) => row.storage_key);
 }
 
+/**
+ * Deletes the stored bytes of `key` unless a `files` row names them: a write
+ * can commit and still be answered as failed, and then its row needs them.
+ * Throws, with the bytes kept, when that can't be read.
+ */
+export async function discardUnrecordedFile(orgId: string, key: string): Promise<void> {
+  const [recorded] = await db.select({ id: files.id }).from(files).where(and(eq(files.org_id, orgId), eq(files.storage_key, key))).limit(1);
+  if (!recorded) await localFileStore.delete(key);
+}
+
 /** Deletes stored bytes after the rows are gone; a failure leaves an orphan an operator can clean, never a row without bytes. */
-async function deleteStoredBytes(keys: string[]): Promise<number> {
+async function deleteStoredBytes(orgId: string, keys: string[]): Promise<number> {
   let failed = 0;
   for (const key of keys) {
-    try { await localFileStore.delete(key); } catch { failed += 1; }
+    try { await discardUnrecordedFile(orgId, key); } catch { failed += 1; }
   }
   if (failed > 0) console.warn(`[drive-files] ${logNumber(failed)} stored file(s) need cleanup retry`);
   return failed;
@@ -770,7 +780,7 @@ export async function deleteDriveFileForever(actor: DriveActor, fileId: string):
     await audit(tx, actor, 'drive_file.delete', file.id, { drive_id: file.drive_id, name: file.name, versions: removed.length });
     return removed;
   });
-  await deleteStoredBytes(keys);
+  await deleteStoredBytes(actor.org_id, keys);
 }
 
 /** Due for the retention sweep: in a trash longer than DRIVE_FILE_TRASH_DAYS, or in a drive deleted that long ago. */
@@ -807,7 +817,7 @@ export async function purgeExpiredDriveFileTrash(limit = 200): Promise<number> {
         });
         return removed;
       });
-      if (keys) { purged += 1; await deleteStoredBytes(keys); }
+      if (keys) { purged += 1; await deleteStoredBytes(item.org_id, keys); }
     } catch {
       console.warn('[drive-files] a trash purge failed; it is retried on the next sweep');
     }
