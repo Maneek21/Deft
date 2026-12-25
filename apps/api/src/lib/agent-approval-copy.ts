@@ -5,11 +5,15 @@ export const APPROVAL_ALSO_LISTED_COPY = 'It is also mirrored in Notifications u
 /** What Defty writes under a reply that has an approval card. */
 export const APPROVAL_CARD_COPY = `Use the approval card below this message to approve or dismiss it. ${APPROVAL_ALSO_LISTED_COPY}`;
 
+/** What it writes instead to a guest, who gets no card. */
+export const APPROVAL_BY_OTHERS_COPY = 'An owner or admin of this workspace has to approve it first.';
+
 /**
  * Every wording Defty has written about its approval card, matched exactly and removed once the approval is settled.
  * Replies already stored keep their old words, so a wording that changes stays in this list. The longer ones come first.
  */
 export const APPROVAL_CARD_COPIES: readonly string[] = [
+  APPROVAL_BY_OTHERS_COPY,
   APPROVAL_CARD_COPY,
   'Use the approval card below this message to approve or dismiss it. It is also mirrored in Inbox under Needs you.',
   APPROVAL_ALSO_LISTED_COPY,
@@ -24,8 +28,19 @@ const ALSO_THERE = new RegExp(String.raw`(?<=^|[.!?]\s+|\n)(?:You can also (?:ma
 /** The old name inside any other sentence. */
 const OLD_NAME = /\bInbox,?\s+(?:under|in)\s+(?:the\s+)?["']?Approvals["']?(?:\s+tab)?/gi;
 
-/** Defty's own words about where an approval waits give way to one wording: its card is under the message. */
-export function normalizeApprovalSurfaceCopy(text: string): string {
+/** A sentence that sends the reader to a card or to their notifications. */
+const POINTS_AT_CARD = /\b(?:(?:approval|action|proposal|review) cards?\b|approve\/reject|approve\s+(?:or|and)\s+(?:dismiss|reject)|below this message|here to finalize|cards? (?:below|above|under|beside|appears?|will appear|on this message)|(?:for|needs?|await\w*|pending) your approval|you (?:can|need to|have to|must|may) approve|once you approve|(?:Notifications|Inbox),?\s+(?:under|in))/i;
+
+/**
+ * Defty's own words about where an approval waits give way to one wording: its card is under the message. With
+ * `byOthers` the person who asked decides nothing and sees no card, so the reply says who does.
+ */
+export function normalizeApprovalSurfaceCopy(text: string, byOthers = false): string {
+  if (byOthers) {
+    const said = text.replace(SENT_AWAY, '').replace(ALSO_THERE, '').split(/(?<=[.!?])(?=\s)|(?=\n)/u)
+      .filter((sentence) => !POINTS_AT_CARD.test(sentence)).join('').replace(/\n{3,}/g, '\n\n').trim();
+    return [said, APPROVAL_BY_OTHERS_COPY].filter(Boolean).join('\n\n');
+  }
   const normalized = text.replace(SENT_AWAY, APPROVAL_CARD_COPY).replace(ALSO_THERE, APPROVAL_ALSO_LISTED_COPY)
     .replace(OLD_NAME, 'Notifications, under Needs you');
   const mentionsInlineCard = /\b(?:approval card|approve\/reject (?:button|card)|approve or dismiss|below this message|here to finalize)\b/i.test(normalized);

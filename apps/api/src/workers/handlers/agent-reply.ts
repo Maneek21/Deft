@@ -28,7 +28,7 @@ import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-member
 import { calendarDayInZone, resolveViewerTimezone } from '../../lib/task-dates.js';
 import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { straightApostrophes, toPlainText, truncatePlainText } from '../../lib/plain-text.js';
-import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
+import { meansThisRoom, normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { PERSONAL_AGENT_REFUSAL } from '../../lib/agent-management.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { isNoProjectAnswer, noProjectForTask, resolveProjectTarget } from '../../lib/resolve-project-target.js';
@@ -67,6 +67,7 @@ import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-a
 import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
+import { isGuestMember } from '../../lib/guest-org-memory.js';
 import { openWebSearch, webSearchForStorage } from '../../lib/web-search.js';
 
 export async function withAgentWorkingSignal<T>(input: {
@@ -390,7 +391,7 @@ export async function resolvePendingActionTargets(
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
 
-  for (const action of actions) {
+  for (let action of actions) {
     if (!isRecord(action?.params)) {
       resolvedActions.push(action);
       continue;
@@ -531,6 +532,10 @@ export async function resolvePendingActionTargets(
 
     if (action.action === 'post_message') {
       const heldAudience = sharedAudience(audience);
+      if (!action.params.space_id && !action.params.resolved_space_id && meansThisRoom(action.params.space_name)) {
+        const { space_name: _here, ...rest } = action.params;
+        action = { ...action, params: { ...rest, space_id: sourceSpaceId } };
+      }
       // In a shared conversation the candidates are rooms the asker can read,
       // and a warning names only the rooms every reader there can read.
       const resolution = await resolveSpaceTarget(orgId, {
@@ -2464,14 +2469,17 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // another failure that needs to be shown alongside the project problem.
     const noProjectOverNotes = pendingActions.length === 0 && isNoProjectAnswer(writeIntentClarificationMessage)
       && rawPendingActions.every((action: any) => action.action === 'create_task');
+    // A guest's proposals are decided by an owner or admin; a change to a document waits for the guest's own review.
+    const decidedByOthers = pendingActions.some((action: any) => action.action !== DOCUMENT_EDIT_ACTION) && await isGuestMember(orgId, userId);
+    const approvalCopy = (text: string) => normalizeApprovalSurfaceCopy(text, decidedByOthers);
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
-      ? normalizeApprovalSurfaceCopy([
+      ? approvalCopy([
         `I drafted ${fallbackReferentialStatusUpdates.length} task status update${fallbackReferentialStatusUpdates.length === 1 ? '' : 's'} for approval:`,
         ...fallbackReferentialStatusUpdates.map((action: any) => `- ${action.params.task_identifier} → ${action.params.new_status}`),
       ].join('\n'))
       : null;
     const literalPostApprovalReplyText = literalPostMessageOverride
-      ? normalizeApprovalSurfaceCopy(`I drafted a message for #${literalPostMessageOverride.params.space_name}.`)
+      ? approvalCopy(`I drafted a message for #${pendingActions.find((action: any) => action.action === 'post_message')?.params.space_name ?? literalPostMessageOverride.params.space_name}.`)
       : null;
     const taskTargets = pendingActions.flatMap((action: any) =>
       [action.params?.resolved_task_id, action.params?.task_identifier].filter((id): id is string => typeof id === 'string'));
@@ -2483,10 +2491,11 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // The approval text names only tasks every reader of a shared conversation can see.
     const approvalTasksEveryoneSees = await tasksVisibleToAudience(heldAudience, askerApprovalTasks.map((task) => task.id));
     const approvalTasks = askerApprovalTasks.filter((task) => approvalTasksEveryoneSees.has(task.id));
-    const concreteApprovalReplyText = formatDeftyApprovalReply(pendingActions, approvalTasks);
+    const concrete = formatDeftyApprovalReply(pendingActions, approvalTasks);
+    const concreteApprovalReplyText = concrete && decidedByOthers ? approvalCopy(concrete) : concrete;
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
-      ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
-      : normalizeApprovalSurfaceCopy(result.text));
+      ? approvalCopy(compiledActionDraft.summary)
+      : approvalCopy(result.text));
     const primaryReply = targetClarificationMessage && pendingActions.length === 0 && !noProjectOverNotes
       ? targetClarificationMessage
       : pendingActions.length > 0

@@ -110,6 +110,13 @@ test('room: only tools that can run there are offered, and the instructions poin
   assert.match(instructions(), /are not offered here: if the request needs one, call ask_in_direct_message\./);
 });
 
+test('room: summing up the conversation itself is done here, not in a direct message', async () => {
+  await ask('Sum up the day in here', [{ text: 'Quiet.' }], 'room');
+  assert.match(instructions(), /For a summary of this conversation or its day, call search_messages without a query and with limit 50/);
+  await ask('Sum up the day', [{ text: 'Quiet.' }], 'dm');
+  assert.doesNotMatch(instructions(), /For a summary of this conversation/);
+});
+
 test('direct message: every lookup is offered, with no line about the ones left out of rooms', async () => {
   await ask('Hello there', [{ text: 'Hello.' }], 'dm');
   for (const name of ['search_members', 'get_team_workload', 'recall', 'check_calendar', 'read_sheet_range']) assert.ok(offered().includes(name), name);
