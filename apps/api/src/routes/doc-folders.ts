@@ -11,7 +11,7 @@ import type { DocFolderRow } from '@deft/db/documents';
 import { db } from '../lib/db.js';
 import { workingDocumentLinkIds } from '../lib/document-outside-rule.js';
 import { createFolder, deleteFolder, DocumentRefusal, folderContents, restoreFolder, trashFolder, updateFolder } from '../lib/documents.js';
-import { fileHasWorkingLink } from '../lib/drive-file-links.js';
+import { anyFileHasWorkingLink } from '../lib/drive-file-links.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 
 export const docFolderRoutes = new Hono();
@@ -124,11 +124,8 @@ docFolderRoutes.post('/:id/restore', async (c) => {
     if (!(await noBodyOrJson(c))) return invalid(c);
     const { documentIds, fileIds } = await restoreFolder({ orgId: user.org_id, userId: user.id, folderId: c.req.param('id') });
     // The restore has committed: failing to ask never makes it fail.
-    const linksWorkAgain = await (async () => {
-      if ((await workingDocumentLinkIds(db, user.org_id, documentIds)).length > 0) return true;
-      for (const id of fileIds) if (await fileHasWorkingLink(user.org_id, id)) return true;
-      return false;
-    })().catch(() => false);
+    const linksWorkAgain = await (async () => (await workingDocumentLinkIds(db, user.org_id, documentIds)).length > 0
+      || anyFileHasWorkingLink(user.org_id, fileIds))().catch(() => false);
     return c.json({ success: true, links_work_again: linksWorkAgain });
   } catch (error) {
     return failed(c, error, 'restore the folder');

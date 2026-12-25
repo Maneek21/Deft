@@ -420,6 +420,20 @@ test('stored bytes stay while a record names them', { skip: !url && SKIP }, asyn
   await call(who.member, 'DELETE', `/${kept.id}`);
   assert.equal((await call(who.full, 'DELETE', `/${kept.id}/permanent`)).status, 200);
   assert.equal(await localFileStore.stat(key), null, 'the last record takes them along');
+  // The same for a file that was sent for a chat and is taken away again.
+  const sentFile = async () => {
+    const form = new FormData();
+    form.set('file', new File([TEXT], 'draft.txt', { type: 'text/plain' }));
+    return (await (await app.request('/api/upload', { method: 'POST', headers: auth(who.member), body: form })).json() as { id: string }).id;
+  };
+  const [one, two] = [await sentFile(), await sentFile()];
+  const shared = (await fx!.client.query('SELECT storage_key FROM files WHERE id = $1', [two])).rows[0].storage_key as string;
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = $1', [one, shared]);
+  for (const [id, left] of [[one, true], [two, false]] as const) {
+    const res = await app.request(`/api/files/${id}`, { method: 'DELETE', headers: auth(who.member) });
+    assert.deepEqual(await res.json(), { success: true, storage_cleanup: 'complete' });
+    assert.equal(await localFileStore.stat(shared) !== null, left);
+  }
 });
 
 test('size and storage limits refuse before anything is stored', { skip: !url && SKIP }, async () => {

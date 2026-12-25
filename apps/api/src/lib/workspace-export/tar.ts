@@ -129,12 +129,14 @@ export async function packTar(folder: string, tarPath: string, topName: string, 
       try { await copy.sync(); } finally { await copy.close(); }
     }
     await rm(partial, { force: true });
+    created = false;
     await syncDirectory(dirname(tarPath));
   } catch (error) {
     out.destroy();
     await finished(out).catch(() => undefined);
-    if (created) await rm(partial, { force: true });
-    if (published) await rm(tarPath, { force: true });
+    // What cannot be removed does not hide why it failed.
+    if (created) await rm(partial, { force: true }).catch(() => undefined);
+    if (published) await rm(tarPath, { force: true }).catch(() => undefined);
     throw error;
   }
 }

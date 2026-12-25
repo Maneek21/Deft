@@ -1,6 +1,7 @@
 /** An export is on disk before it is called finished: the tar of the command, and the zip of "Download your data". */
 import assert from 'node:assert/strict';
 import * as realFs from 'node:fs';
+import * as realFiles from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,6 +27,25 @@ mock.module('node:fs', { namedExports: {
     return realFs.createWriteStream(path, options);
   },
 } });
+/** Set in a test: links are refused, the synced copy fails, and what cannot be removed. */
+let noLinks = false;
+let copyFails = false;
+let stuck: (path: string) => boolean = () => false;
+mock.module('node:fs/promises', { namedExports: {
+  ...realFiles,
+  link: async (from: string, to: string) => {
+    if (noLinks) throw Object.assign(new Error('stand-in EPERM'), { code: 'EPERM' });
+    return realFiles.link(from, to);
+  },
+  open: async (path: string, flags: string) => {
+    const file = await realFiles.open(path, flags);
+    return { sync: async () => { if (copyFails) throw new Error('stand-in EIO'); steps.push(`${basename(path)} copied and synced`); return file.sync(); }, close: () => file.close() };
+  },
+  rm: async (path: string, options: object) => {
+    if (stuck(path)) throw new Error('stand-in EBUSY');
+    return realFiles.rm(path, options);
+  },
+} });
 mock.module('../src/lib/workspace-export/export.js', { namedExports: {
   exportWorkspace: async ({ outDir }: { outDir: string }) => {
     await mkdir(outDir, { recursive: true });
@@ -42,7 +62,11 @@ before(async () => {
   await mkdir(join(dir, 'in'));
   await writeFile(join(dir, 'in', 'a.txt'), 'a');
 });
-afterEach(async () => { steps.length = 0; failing = false; await rm(join(dir, 'out.tar'), { force: true }); });
+afterEach(async () => {
+  steps.length = 0; failing = noLinks = copyFails = false; stuck = () => false;
+  for (const name of await readdir(dir)) if (name.endsWith('.partial')) await rm(join(dir, name));
+  await rm(join(dir, 'out.tar'), { force: true });
+});
 after(() => rm(dir, { recursive: true, force: true }));
 
 test('the tar and its folder are on disk before the export is written', async () => {
@@ -52,6 +76,40 @@ test('the tar and its folder are on disk before the export is written', async ()
 
 test('a tar whose folder cannot be synced is not written, and nothing of it is left', async () => {
   failing = true;
+  await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out'), /EIO/);
+  assert.deepEqual(await readdir(dir), ['in']);
+});
+
+test('a tar that fails says why, and has no final name, also when something cannot be removed', async () => {
+  failing = true;
+  stuck = (path) => path.endsWith('out.tar');
+  await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out'), /EIO/);
+  await rm(join(dir, 'out.tar'));
+  // The staging file is gone already: it is not removed again.
+  let partials = 0;
+  stuck = (path) => path.endsWith('.partial') && (partials += 1) > 1;
+  await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out'), /EIO/);
+  assert.deepEqual([partials, await readdir(dir)], [1, ['in']]);
+  // The staging file stays: the tar does not.
+  failing = false;
+  stuck = (path) => path.endsWith('.partial');
+  await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out'), /EBUSY/);
+  assert.equal(existsSync(join(dir, 'out.tar')), false);
+});
+
+test('where links are refused the tar is copied, and is on disk too', async () => {
+  await packTar(join(dir, 'in'), join(dir, 'linked.tar'), 'out', 1);
+  steps.length = 0;
+  noLinks = true;
+  await packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out', 1);
+  assert.deepEqual(steps, ['out.tar written and synced', 'out.tar copied and synced', 'folder synced with out.tar']);
+  assert.deepEqual(await realFiles.readFile(join(dir, 'out.tar')), await realFiles.readFile(join(dir, 'linked.tar')));
+  await rm(join(dir, 'linked.tar'));
+  // A file that is there already is left as it is.
+  await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out', 2), /EEXIST/);
+  assert.deepEqual((await readdir(dir)).sort(), ['in', 'out.tar']);
+  await rm(join(dir, 'out.tar'));
+  copyFails = true;
   await assert.rejects(packTar(join(dir, 'in'), join(dir, 'out.tar'), 'out'), /EIO/);
   assert.deepEqual(await readdir(dir), ['in']);
 });

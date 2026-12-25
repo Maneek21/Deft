@@ -318,7 +318,7 @@ fileServingRoutes.delete('/:id', async (c) => {
   if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
 
   try {
-    await localFileStore.delete(deleted.storage_key);
+    await discardUnrecordedFile(user.org_id, deleted.storage_key);
     return c.json({ success: true, storage_cleanup: 'complete' });
   } catch (error) {
     console.warn('Attachment row deleted but storage cleanup must be retried:');
