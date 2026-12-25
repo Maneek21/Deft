@@ -67,7 +67,7 @@ async function isSettledBatchEvidenceAlreadyCaptured(params: {
       SELECT 1
       FROM work_intents wi
       WHERE wi.org_id = ${params.orgId}
-        AND wi.status IN ('proposed', 'converted')
+        AND wi.status IN ('proposed', 'converted', 'dismissed')
         AND wi.metadata->>'source' = 'chat_knowledge_batch'
         AND (
           wi.source_message_id = candidate.message_id

@@ -562,7 +562,7 @@ test('fresh knowledge capture skips when equivalent wiki knowledge already exist
   assert.equal(Number(actionCount.rows[0]?.count ?? 0), 0);
 });
 
-test('settled batch evidence is captured once even when a later classifier changes its kind', async () => {
+for (const status of ['converted', 'dismissed'] as const) test(`batch evidence that was ${status} is not captured again, even when a later classifier changes its kind`, async () => {
   const content = 'Chef Amara confirmed the 12-count sample format and dependable Tuesday arrival.';
   const messageId = await seedMessage(content);
   const firstIntentId = `defty-capture-intent-${crypto.randomUUID()}`;
@@ -573,7 +573,7 @@ test('settled batch evidence is captured once even when a later classifier chang
     source_message_id: messageId,
     source_user_id: USER_ID,
     kind: 'note_candidate',
-    status: 'converted',
+    status,
     title: 'Chef Amara trial preferences',
     proposed_action: 'wiki_create',
     dedupe_key: `defty_capture:note_candidate:wiki_create:${messageId}`,
