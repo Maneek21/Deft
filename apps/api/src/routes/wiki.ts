@@ -10,7 +10,7 @@ import { emitKnowledgeChange } from '../lib/knowledge-events.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages, users } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
-import { lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
+import { decisionState, lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
 import { firstReadableWikiVersionSql, sinceWikiReadersChangedSql, visibleWikiPageCondition, wikiCitationSinceReadersSql, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
@@ -246,7 +246,7 @@ wikiRoutes.get('/', async (c) => {
       .where(and(...conditions))
       .orderBy(
         ...(useFullText && query
-          ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiPages.confidence)]
+          ? [sql`ts_rank(search_vector, websearch_to_tsquery('english', ${query})) DESC`, desc(wikiWeightSql)]
           : [desc(wikiWeightSql), desc(wikiPages.updated_at)])
       )
       .limit(limit)
@@ -535,7 +535,7 @@ wikiRoutes.get('/graph', async (c) => {
         eq(spaces.org_id, user.org_id),
       ))
       .where(and(...conditions))
-      .orderBy(desc(wikiPages.confidence))
+      .orderBy(desc(wikiWeightSql))
       .limit(limit);
 
     // The pages the viewer could see in this scope before the limit ("showing N of M"), read beside the lines.
@@ -763,11 +763,11 @@ wikiRoutes.get('/export', async (c) => {
     })
       .from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
-      .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at));
+      .orderBy(desc(wikiWeightSql), desc(wikiPages.updated_at));
 
     if (format === 'md') {
       const md = pages.map(p =>
-        `# ${p.title}\n\n> Type: ${p.type} | Scope: ${p.scope} | Confidence: ${Math.round(p.confidence * 100)}% | v${p.version}\n\n${p.summary ? `*${p.summary}*\n\n` : ''}${p.content}\n\n---\n`
+        `# ${p.title}\n\n> Type: ${p.type}${decisionState(p).is_reversed ? ' (reversed)' : ''} | Scope: ${p.scope} | Confidence: ${Math.round(p.confidence * 100)}% | v${p.version}\n\n${p.summary ? `*${p.summary}*\n\n` : ''}${p.content}\n\n---\n`
       ).join('\n');
       return new Response(md, {
         headers: { 'Content-Type': 'text/markdown', 'Content-Disposition': 'attachment; filename="wiki-export.md"', 'Cache-Control': 'private, no-store' },
@@ -1000,6 +1000,7 @@ wikiRoutes.post('/ask', async (c) => {
         score: hit.score,
         scope: hit.scope ?? null,
         confidence: hit.confidence ?? null,
+        ...(typeof hit.metadata?.is_reversed === 'boolean' ? { is_reversed: hit.metadata.is_reversed } : {}),
         slug: typeof hit.metadata?.slug === 'string' ? hit.metadata.slug : null,
         type: typeof hit.metadata?.type === 'string' ? hit.metadata.type : hit.source_type,
         summary: typeof hit.metadata?.summary === 'string' ? hit.metadata.summary : null,

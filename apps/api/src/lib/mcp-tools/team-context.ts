@@ -17,6 +17,7 @@ import {
 } from '@deft/db/schema';
 import { db } from '../db.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from '../task-visibility.js';
+import { decisionState, wikiWeightSql } from '../wiki-low-confidence.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../document-access.js';
@@ -477,14 +478,15 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       summary: wikiPages.summary,
       type: wikiPages.type,
       scope: wikiPages.scope,
-      confidence: wikiPages.confidence,
+      confidence: wikiWeightSql,
+      tags: wikiPages.tags,
       updated_at: wikiPages.updated_at,
       is_deleted: wikiPages.is_deleted,
       visible: access.user_id ? sql<boolean>`${visibleWikiPageCondition(access.user_id, access.org_id)}` : sql<boolean>`true`,
     }).from(wikiPages).where(and(eq(wikiPages.org_id, access.org_id), inArray(wikiPages.id, wikiIds)));
-    rows.forEach(({ visible, is_deleted, ...row }) => {
+    rows.forEach(({ visible, is_deleted, tags, ...row }) => {
       if (!visible) hiddenWikiPages.add(row.id);
-      else if (!is_deleted) put('wiki_page', row.id, row);
+      else if (!is_deleted) put('wiki_page', row.id, { ...row, ...decisionState({ type: row.type, tags }) });
     });
   }
 

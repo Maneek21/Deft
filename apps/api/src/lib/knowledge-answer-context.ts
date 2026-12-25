@@ -2,7 +2,7 @@ import { toPlainText } from './plain-text.js';
 
 export type KnowledgeAnswerSource = {
   index: number; source_id: string; title: string; type: string; scope: string | null;
-  confidence: number | null; score: number; summary: string | null; excerpt: string; content: string;
+  confidence: number | null; score: number; summary: string | null; excerpt: string; content: string; is_reversed?: boolean;
 };
 export const KNOWLEDGE_SOURCE_CONTEXT_LIMIT = 6000;
 export const KNOWLEDGE_TOTAL_CONTEXT_LIMIT = 24000;
@@ -21,6 +21,7 @@ export function buildKnowledgeAnswerContext(sources: KnowledgeAnswerSource[]) {
     const header = [
       `[${source.index}] ${title}`,
       `Type: ${source.type.slice(0, 48)}; Scope: ${(source.scope ?? 'unknown').slice(0, 48)}; Confidence: ${source.confidence ?? 'unknown'}; Score: ${Number.isFinite(source.score) ? source.score.toFixed(3) : 'unknown'}`,
+      source.is_reversed ? 'This decision was reversed: it no longer holds.' : null,
       summary ? `Summary: ${summary}` : null,
     ].filter(Boolean).join('\n') + '\n';
     const label = (included:number, truncated:boolean) =>

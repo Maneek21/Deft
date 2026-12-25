@@ -50,7 +50,7 @@ import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-v
 import { visibleProjectSql } from '../project-visibility.js';
 import { calendarDayInZone, isValidTimezone } from '../task-dates.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
-import { wikiWeightSql } from '../wiki-low-confidence.js';
+import { decisionState, wikiWeightSql } from '../wiki-low-confidence.js';
 import {
   employeeMcpWikiVisibilityCondition,
   employeeOwnMemoryCondition,
@@ -76,6 +76,7 @@ type WikiSnippet = {
   summary: string | null;
   type: string;
   confidence: number;
+  is_reversed?: boolean;
   scope?: string | null;
   tier?: string | null;
   space_id?: string | null;
@@ -847,6 +848,7 @@ export async function platformContext(
             summary: wikiPages.summary,
             type: wikiPages.type,
             confidence: wikiWeightSql,
+            tags: wikiPages.tags,
             scope: wikiPages.scope,
             space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id, roomAudience),
             origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id, roomAudience),
@@ -896,6 +898,7 @@ export async function platformContext(
           summary: r.summary,
           type: r.type as string,
           confidence: r.confidence,
+          ...decisionState(r),
           scope: r.scope,
           tier: r.scope === 'org' ? 'org' : r.agent_employee_id === ctx.employee_id ? 'employee' : null,
           space_id: r.space_id,

@@ -33,6 +33,7 @@ import {
   roomPageEveryReaderOpensCondition,
   roomPageEveryReaderSeesCondition,
 } from '../retrieve-context.js';
+import { decisionState, reversedDecisionSql, wikiWeightSql } from '../wiki-low-confidence.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import {
   employeeMcpWikiVisibilityCondition,
@@ -228,6 +229,8 @@ export async function memoryRecall(
             summary: wikiPages.summary,
             content: wikiPages.content,
             type: wikiPages.type,
+            tags: wikiPages.tags,
+            weight: wikiWeightSql,
             agent_employee_id: wikiPages.agent_employee_id,
             space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
             origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
@@ -261,7 +264,8 @@ export async function memoryRecall(
               )`;
             }),
           ))
-          .orderBy(desc(wikiPages.updated_at))
+          // By the last change, and what was taken back after what holds now.
+          .orderBy(reversedDecisionSql, desc(wikiPages.updated_at))
           .limit(limit)
       : [];
     // Fetch from the unified gateway — always pass agent_employee_id and the
@@ -291,6 +295,8 @@ export async function memoryRecall(
         summary: wikiPages.summary,
         content: wikiPages.content,
         type: wikiPages.type,
+        tags: wikiPages.tags,
+        weight: wikiWeightSql,
         agent_employee_id: wikiPages.agent_employee_id,
         space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, ctx.org_id, audience),
         origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, ctx.org_id, audience),
@@ -392,7 +398,8 @@ export async function memoryRecall(
         content: truncated ? fullContent.slice(0, CONTENT_CAP) : fullContent,
         truncated,
         type: row.type ?? '',
-        confidence: 1.0,
+        confidence: decisionState(row).is_reversed ? row.weight : 1.0,
+        ...decisionState(row),
         space_id: row.space_id ?? null,
         origin_space_id: row.origin_space_id ?? null,
         origin_message_id: row.origin_message_id ?? null,
@@ -892,7 +899,8 @@ export async function memoryList(
         title: wikiPages.title,
         summary: wikiPages.summary,
         type: wikiPages.type,
-        confidence: wikiPages.confidence,
+        confidence: wikiWeightSql,
+        tags: wikiPages.tags,
         updated_at: wikiPages.updated_at,
       })
       .from(wikiPages)
@@ -907,6 +915,7 @@ export async function memoryList(
         summary: r.summary,
         type: r.type,
         confidence: r.confidence,
+        ...decisionState(r),
         updated_at: r.updated_at,
       })),
     );
