@@ -14,7 +14,7 @@ const { Window } = createRequire(path.join(web, '../../packages/doc-schema/packa
 let code = '';
 before(async () => { code = await frameScript(); });
 
-type Data = { width?: number; items?: unknown[]; unseen?: number; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
+type Data = { width?: number; items?: unknown[]; unseen?: number; people?: any[]; spaces?: unknown[]; unread?: Array<{ space_id: string; unread: number }>; folded?: boolean; agents?: unknown[]; user?: Record<string, unknown>; fail?: Record<string, number | 'network-error'> };
 async function open(t: any, { user = {}, folded = false, width = 1280, ...data }: Data = {}) {
   const window = new Window({ url: `${ORIGIN}/chat?space=space-a`, width, height: 800, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
   t.after(() => window.happyDOM.close());
