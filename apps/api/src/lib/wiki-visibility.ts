@@ -25,16 +25,69 @@ function readThroughRoom() {
   );
 }
 
+/** The columns of a page that the rule below reads, in the query it stands in. */
+type PageColumns = { org_id: SQLWrapper; id: SQLWrapper; origin_space_id: SQLWrapper; origin_message_id: SQLWrapper };
+
+/**
+ * True when no entry of the page's log says that text came from a room for
+ * which `outside` holds. A company page keeps the room it came from, but text
+ * from another room is not that room's to read. An entry names its room, or
+ * the message it cites. One that cites neither added no room's text, but for
+ * two kinds that did not record it (saves of humanWikiUpsert up to 171.4 and
+ * cascade updates): there the room is not known, and `outside` gets NULL.
+ *
+ * Up to 170 an update could also give a page its room (origin_space_id), or
+ * change it. What the page held before came from elsewhere, so such a page is
+ * never without other text. The update says so in its fields; since 171 one
+ * names origin_space_id only when it moves the page (space_id), and never
+ * fills the origin message. One that did not record its room cites the
+ * message the page names as its origin, and the page was not made from it.
+ * A page made for the workspace from that same room, and never moved since,
+ * holds no other text through it.
+ *
+ * PostgreSQL plans this for every reader of every page, also where a member's
+ * role already answers, and an EXISTS and all inside it twice. So this is one
+ * read of the page's entries, and stands beside an EXISTS, not in one.
+ */
+function wikiPageHasNoTextFromSql(page: PageColumns, outside: (room: SQL) => SQL): SQL {
+  const made = sql`added.operation IN ('create', 'human_mcp_upsert_create')`;
+  const updated = sql`added.operation IN ('update', 'human_mcp_upsert_update')`;
+  const citesOrigin = sql`added.details->>'source_message_id' = ${page.origin_message_id}`;
+  return sql`(SELECT count(*) FILTER (WHERE CASE
+        WHEN ${made} THEN added.room IS NOT NULL
+        WHEN added.operation NOT IN ('update', 'human_mcp_upsert_update', 'cascade_update') THEN false
+        WHEN (added.details ? 'source_space_id') IS TRUE THEN added.details->>'source_space_id' IS NOT NULL
+          AND (added.operation <> 'update' OR added.details->'changed_fields' ?| ARRAY['title', 'content', 'summary', 'tags', 'metadata'])
+        ELSE added.operation <> 'update' OR added.details->>'source_message_id' IS NOT NULL
+      END AND ${outside(sql`added.room`)}) = 0
+    AND count(*) FILTER (WHERE ${updated} AND added.details->'changed_fields' ? 'origin_space_id'
+      AND (NOT added.details->'changed_fields' ? 'space_id' OR (added.details->'changed_fields' ? 'origin_message_id' AND ${citesOrigin}))) = 0
+    AND (count(*) FILTER (WHERE ${updated} AND NOT added.details ? 'source_space_id' AND ${citesOrigin}) = 0
+      OR count(*) FILTER (WHERE ${made} AND ${citesOrigin}) > 0
+      OR (count(*) FILTER (WHERE ${made} AND added.room = ${page.origin_space_id}) > 0
+        AND count(*) FILTER (WHERE added.details->>'scope' <> 'org' OR added.details->'changed_fields' ?| ARRAY['scope', 'space_id']) = 0))
+    FROM (SELECT entry.operation, entry.details, COALESCE(entry.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
+        WHERE cited.id = entry.details->>'source_message_id' AND cited.org_id = entry.org_id)) AS room
+      FROM wiki_ops_log entry WHERE entry.org_id = ${page.org_id} AND entry.page_id = ${page.id} OFFSET 0) added)`;
+}
+
+/** True when `userId` is in every room the page has text from. */
+export function wikiPageTextFromOwnRoomsSql(userId: string | SQLWrapper, page: PageColumns): SQL {
+  return wikiPageHasNoTextFromSql(page, (room) => sql`NOT EXISTS (SELECT 1 FROM space_members added_member
+        WHERE added_member.user_id = ${userId} AND added_member.space_id = ${room} OFFSET 0)`);
+}
+
 /**
  * A company (scope 'org') page `userId` may read. Owners, admins, members and
  * agents read every one (fullWorkspaceViewSql, from org_members, never the
  * session). Anyone else, a guest or an unknown role, reads one only when it
  * came out of one of their own rooms: its space_id or origin_space_id is a
- * space they are a member of. A citation from their room is not enough.
+ * space they are a member of, and no update added text from a room they are
+ * not in. A citation from their room is not enough.
  */
 export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: string): SQL {
   const pageOrg = orgId ? sql`${orgId}` : wikiPages.org_id;
-  return sql`(${fullWorkspaceViewSql(userId, pageOrg)} OR EXISTS (
+  return sql`(${fullWorkspaceViewSql(userId, pageOrg)} OR (EXISTS (
     SELECT 1 FROM ${spaceMembers} guest_page_member
     JOIN ${spaces} guest_page_space ON guest_page_space.id = guest_page_member.space_id
     WHERE guest_page_member.user_id = ${userId}
@@ -42,7 +95,7 @@ export function orgWikiPageReadableSql(userId: string | SQLWrapper, orgId?: stri
       AND (guest_page_space.id = ${wikiPages.space_id} OR guest_page_space.id = ${wikiPages.origin_space_id})
       AND EXISTS (SELECT 1 FROM org_members guest_page_om WHERE guest_page_om.org_id = ${wikiPages.org_id}
         AND guest_page_om.user_id = ${userId} AND guest_page_om.is_active = true)
-  ))`;
+  ) AND ${wikiPageTextFromOwnRoomsSql(userId, wikiPages)}))`;
 }
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
@@ -235,6 +288,23 @@ export async function resolveVisibleWikiSlugs(executor: Pick<NodePgDatabase, 'se
     ids.add(id);
   }
   return { ids: [...ids] };
+}
+
+/**
+ * The company pages that text from the room `spaceId` may be added to without
+ * a person choosing the page: those of the same room, and those of no room.
+ * Guests read a company page through its room (orgWikiPageReadableSql).
+ */
+export function orgWikiPageTakesRoomTextSql(spaceId: string | null): SQL {
+  const sameRoom = (column: SQLWrapper) => spaceId
+    ? sql`(${column} IS NULL OR ${column} = ${spaceId})`
+    : sql`${column} IS NULL`;
+  // A room's page that already holds text of another room is closed to the room's guests: new text goes to a page they can read.
+  const unmixed = spaceId
+    ? sql`((${wikiPages.space_id} IS NULL AND ${wikiPages.origin_space_id} IS NULL)
+      OR ${wikiPageHasNoTextFromSql(wikiPages, (room) => sql`${room} IS DISTINCT FROM ${spaceId}`)})`
+    : sql`true`;
+  return sql`(${sameRoom(wikiPages.space_id)} AND ${sameRoom(wikiPages.origin_space_id)} AND ${unmixed})`;
 }
 
 /**
