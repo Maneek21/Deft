@@ -1,0 +1,60 @@
+// Many random trials of apps/web/test/mounted/shared-editing-kinds.ts at once, counted. For this evidence branch only.
+//   node --import tsx <this file> <group | failing | quiet> <how many> <first seed>      from apps/web
+import { createRequire } from 'node:module';
+import { appendFileSync } from 'node:fs';
+import path from 'node:path';
+
+const web = process.cwd();
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+const [group, howMany, first] = [process.argv[2], Number(process.argv[3]), Number(process.argv[4])];
+
+const result = await build({
+  stdin: { contents: `import * as kinds from './test/mounted/shared-editing-kinds'; import * as quiet from './test/mounted/shared-editing-quiet'; Object.assign(window, kinds, quiet);`, resolveDir: web, loader: 'tsx' },
+  bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+  banner: { js: 'var process = { env: {} }; var __name = (value) => value;' },
+  alias: { '@': path.join(web, 'src'), 'node:crypto': path.join(web, 'test/mounted/random-int.ts') },
+  define: { 'process.env.NODE_ENV': '"test"' },
+});
+const browser = await chromium.launch({ headless: true });
+
+/** The answers of `call(first seed, count)` for all seeds, in a new tab every 200, so that nothing adds up. */
+async function all(call) {
+  const answers = [];
+  let tab = null;
+  for (let from = first; from < first + howMany; from += 20) {
+    if ((from - first) % 200 === 0) {
+      await tab?.close();
+      tab = await browser.newPage();
+      await tab.route('**/*', (route) => (route.request().url() === 'http://localhost/' ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }) : route.abort()));
+      await tab.goto('http://localhost/');
+      await tab.addScriptTag({ content: result.outputFiles[0].text });
+    }
+    answers.push(await tab.evaluate(call, [from, Math.min(20, first + howMany - from), group]));
+  }
+  return answers;
+}
+
+const summary = { group, from: first, trials: howMany };
+let isRight = true;
+if (group === 'failing') {
+  const parts = await all(([from, count]) => window.failingTrials(from, count));
+  Object.assign(summary, { failed: parts.reduce((sum, one) => sum + one.failed, 0), bad: parts.flatMap((one) => one.bad) });
+  isRight = summary.failed > 0 && summary.bad.length === 0;
+} else if (group === 'quiet') {
+  summary.bad = (await all(([from, count]) => window.quietTrials(from, count))).flat();
+  isRight = summary.bad.length === 0;
+} else {
+  const done = (await all(([from, count, which]) => window.compare(from, count, which))).flat();
+  const seeds = (which, problem) => done.filter((one) => one[which][problem]).length;
+  for (const problem of ['lost', 'doubled', 'twice', 'returned', 'order', 'place', 'format', 'apart', 'broken']) summary[problem] = `${seeds('without', problem)} > ${seeds('repaired', problem)}`;
+  summary.letters = ['without', 'repaired'].map((which) => done.reduce((sum, one) => sum + (one[which].lost ?? 0), 0)).join(' > ');
+  summary.worse = done.filter(({ worse }) => worse).map(({ seed, without, repaired }) => ({ seed, without, repaired }));
+  summary.moreLost = done.filter(({ without, repaired }) => (repaired.lost ?? 0) > (without.lost ?? 0)).map(({ seed, without, repaired }) => ({ seed, without: without.lost ?? 0, repaired: repaired.lost }));
+  isRight = seeds('repaired', 'apart') + seeds('repaired', 'broken') === 0 && !summary.worse.some(({ without, repaired }) => (repaired.lost ?? 0) > (without.lost ?? 0));
+}
+await browser.close();
+console.log(JSON.stringify(summary, null, 1));
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\`\`\`json\n${JSON.stringify(summary)}\n\`\`\`\n`);
+if (!isRight) process.exitCode = 1;

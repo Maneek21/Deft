@@ -1,0 +1,47 @@
+name: Block kind trials
+# Thousands of random trials of the shared editor, for this evidence branch only.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: block-kind-trials-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  trials:
+    name: Trials, ${{ matrix.group }}
+    if: github.head_ref == 'claude/fix-block-kind-merge-evidence' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: two, count: 1000 }
+          - { group: three, count: 1000 }
+          - { group: undo, count: 1000 }
+          - { group: everyone, count: 1000 }
+          - { group: formatted, count: 1000 }
+          - { group: restart, count: 1000 }
+          - { group: failing, count: 1500 }
+          - { group: quiet, count: 3000 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Trials
+        working-directory: apps/web
+        run: node --import tsx ../../scripts/feature-evidence/block-kind-trials.mjs ${{ matrix.group }} ${{ matrix.count }} 200001

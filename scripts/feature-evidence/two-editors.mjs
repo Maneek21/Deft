@@ -7,7 +7,6 @@ const LINES = {
   band: 'The brass band plays at three.',
 };
 const ADDED = {
-  proofs: ' Ask for two proofs.',
   lamps: ' And six chairs from the studio.',
   band: ' They need a small stage and four sockets, and somebody who meets them at the back door.',
 };
@@ -71,27 +70,13 @@ export async function run({ open, photo, video, step, check, until, sleep }, kep
     const screens = [priya, leo];
     for (const screen of screens) { await screen.goto(page); await body(screen).getByText(LINES.proofs).waitFor(); await screen.getByRole('toolbar', { name: 'Formatting' }).waitFor(); }
 
-    await step(leo, 'Leo, on the right, makes the first line a heading');
-    await toEndOf(leo, LINES.proofs);
-    await tool(leo, 'Heading');
-    await check('Both see the heading', () => both(screens, 'The heading', (lines) => lines[0] === `heading: ${LINES.proofs}`));
-
-    await step(priya, 'Priya, on the left, adds a sentence to it');
-    await toEndOf(priya, LINES.proofs);
-    await priya.keyboard.type(ADDED.proofs, { delay: 60 });
-    await check('Both see the sentence', () => both(screens, 'The sentence', (lines) => lines[0] === `heading: ${LINES.proofs}${ADDED.proofs}`));
-
-    await step(leo, kept ? 'Leo takes the heading back with Ctrl+Z. Priya’s sentence stays' : 'Leo takes the heading back with Ctrl+Z. Priya’s sentence is gone too');
-    await leo.keyboard.press('ControlOrMeta+z');
-    await check(kept ? 'The line is no heading any more, and has the sentence' : 'The sentence is gone for both', () => both(screens, 'After Ctrl+Z', (lines) => lines[0] === `line: ${LINES.proofs}${kept ? ADDED.proofs : ''}`));
-
     connection.stall();
-    await step(priya, 'Priya’s connection stalls for a moment, and Priya goes on writing');
+    await step(priya, 'Priya’s connection, on the left, stalls for a moment, and Priya goes on writing');
     await toEndOf(priya, LINES.lamps);
     await priya.keyboard.type(ADDED.lamps, { delay: 60 });
     await check('Leo does not see it yet', async () => has(await read(priya), ADDED.lamps) && !has(await read(leo), ADDED.lamps));
 
-    await step(leo, 'Leo makes the same line a checkbox');
+    await step(leo, 'Leo, on the right, makes the same line a checkbox');
     await toEndOf(leo, LINES.lamps);
     await tool(leo, 'Checkbox list');
     await check('It is a checkbox for Leo', () => until(async () => (await read(leo)).includes(`checkbox: ${LINES.lamps}`), 'The checkbox'));
