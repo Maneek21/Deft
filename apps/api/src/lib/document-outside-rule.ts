@@ -51,7 +51,7 @@ export function documentLinkWorksSql(): SQL {
 export async function workingDocumentLinkIds(reader: Pick<typeof db, 'select'>, orgId: string, documentIds: readonly string[]): Promise<string[]> {
   if (documentIds.length === 0) return [];
   const rows = await reader.select({ id: documentOutsideLinks.id }).from(documentOutsideLinks)
-    .where(and(eq(documentOutsideLinks.org_id, orgId), inArray(documentOutsideLinks.document_id, [...documentIds]), documentLinkWorksSql()));
+    .where(and(eq(documentOutsideLinks.org_id, orgId), sql`${documentOutsideLinks.document_id} = ANY(${sql.param([...documentIds])}::text[])`, documentLinkWorksSql()));
   return rows.map((row) => row.id);
 }
 
