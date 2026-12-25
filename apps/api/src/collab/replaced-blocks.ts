@@ -260,7 +260,8 @@ class RunIndex {
 type Content = { text: string; parts: Array<Range & { id: Id; first: boolean }> };
 /** Where something goes: in a Y.XmlText, or among an element's children. */
 type Place = { text: Y.XmlText; index: number } | { parent: Parent; index: number };
-type Built = { block: Block; element: Y.XmlElement; children: Built[] };
+/** A new element for `block`. `fill` puts its content in, once it is in the document: before, Yjs passes over an error in that. */
+type Built = { block: Block; element: Y.XmlElement; children: Built[]; fill(): void };
 
 /** Runs that go to `to` together: text with the same marks, or one mention or line break. */
 type Move = { runs: Run[]; marks: Marks; to: Y.XmlElement };
@@ -1268,8 +1269,9 @@ export class ReplacedBlocks {
       else {
         // What is behind it goes into a Y.XmlText of its own, as the editor does it.
         const made = new Y.XmlText();
-        made.applyDelta(rest);
         block.insert(at + 1, [element, made]);
+        // Not before, as with Built.fill.
+        made.applyDelta(rest);
         this.linkRest(text, index, made);
         text.delete(index, text.length - index);
       }
@@ -1348,6 +1350,7 @@ export class ReplacedBlocks {
         const { clientID: client } = this.doc;
         const clock = Y.getState(this.doc.store, client);
         parent.insert(index, made.map((one) => one.element));
+        for (const one of made) one.fill();
         this.noteAuthor(client, clock, Y.getState(this.doc.store, client) - clock, run.author);
         for (const one of made) this.linkBuilt(work, one, run.author?.user ?? null);
         child.next ??= made[0]!.element._item!.id;
@@ -1449,16 +1452,17 @@ function build(block: Block, isElsewhere: (block: Block) => boolean, name = bloc
   if (!getDocumentSchema().nodes[name] || isElsewhere(block)) return [];
   const element = elementOf(block, name);
   if (name === 'taskItem' && block.name !== 'taskItem') element.setAttribute('checked', false as unknown as string);
-  if (block.kind === 'leaf') return [{ block, element, children: [] }];
+  if (block.kind === 'leaf') return [{ block, element, children: [], fill() {} }];
   if (block.kind === 'text') {
     const content: Array<Y.XmlText | Y.XmlElement> = [];
+    const texts: Array<() => void> = [];
     let delta: Array<{ insert: string; attributes: Marks }> = [];
     let marks: Marks = {};
     const close = () => {
       if (delta.length > 0) {
-        const text = new Y.XmlText();
-        text.applyDelta(delta);
+        const [text, all] = [new Y.XmlText(), delta];
         content.push(text);
+        texts.push(() => text.applyDelta(all));
       }
       [delta, marks] = [[], {}];
     };
@@ -1470,16 +1474,20 @@ function build(block: Block, isElsewhere: (block: Block) => boolean, name = bloc
       else if (run.block) content.push(elementOf(run.block));
     }
     close();
-    if (content.length > 0) element.insert(0, content);
-    return [{ block, element, children: [] }];
+    return [{ block, element, children: [], fill() {
+      if (content.length > 0) element.insert(0, content);
+      for (const text of texts) text();
+    } }];
   }
   const children = [...runsOf(block)].flatMap((run) => (run.live && run.block ? build(run.block, isElsewhere) : []));
   if (children.length === 0) return [];
   const content = children.map((child) => child.element);
   // An item starts with a paragraph.
   if (ITEMS.has(name) && content[0]!.nodeName !== 'paragraph') content.unshift(new Y.XmlElement('paragraph'));
-  element.insert(0, content);
-  return [{ block, element, children }];
+  return [{ block, element, children, fill() {
+    element.insert(0, content);
+    for (const child of children) child.fill();
+  } }];
 }
 
 /** The parts that `a` and `b` begin and end with: from `clock` in `a` and `to` in `b`. */
