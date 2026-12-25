@@ -554,3 +554,21 @@ test('W2-AI-003 task read questions are never create intents; explicit creation 
   for (const phrase of reads) assert.equal(hasExplicitCreateTaskIntent(phrase), false, phrase);
   for (const phrase of creates) assert.equal(hasExplicitCreateTaskIntent(phrase), true, phrase);
 });
+
+test('a question with "who" is a read; a request that follows it still counts', async () => {
+  const { hasExplicitCreateTaskIntent, hasExplicitRegisteredWriteIntent } = await import('../src/workers/handlers/agent-reply.js');
+  for (const phrase of [
+    '@Defty who works on this task?', 'Who works on the "Press list" task for the launch?', 'Who is assigned to the task for the launch?',
+    'who should do the task for Jonah?', 'Who’s on the ticket for the bug?', 'Can you tell me who has the task for the launch?',
+    'Who should I assign this task to?', 'Who can update the document?', 'Whose task should move first?', 'Do you know who set the status of this task?',
+  ]) {
+    assert.equal(hasExplicitCreateTaskIntent(phrase), false, phrase);
+    assert.equal(hasExplicitRegisteredWriteIntent(phrase), false, phrase);
+  }
+  for (const phrase of [
+    'Who works on the launch? Create a task for Jonah to call them', 'Who owns the press list and create a task for me to ask them',
+  ]) assert.equal(hasExplicitCreateTaskIntent(phrase), true, phrase);
+  for (const phrase of ['Who works on this task? Then assign it to Jonah', 'Who has the task? Mark the task done', 'Create a task for whoever is free', 'Post a message to #team: who is in?']) {
+    assert.equal(hasExplicitRegisteredWriteIntent(phrase), true, phrase);
+  }
+});

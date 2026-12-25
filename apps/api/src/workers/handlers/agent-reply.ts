@@ -105,12 +105,18 @@ function stripMentionSyntax(content: string): string {
     .trim();
 }
 
+/** "Who works on this task?", "Can you tell me who has the task for the launch?" */
+const WHO_QUESTION = /^(?:(?:hey|hi|please|so|and)[, ]+)*(?:(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?tell\s+me\s+|do\s+you\s+know\s+)?who(?:m|se|'s)?\b/i;
+const WRITE_VERBS = 'create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert';
+const LATER_WRITE = new RegExp(`(?:\\band\\b|\\bthen\\b|[,.;!?])\\s*(?:(?:please|then|also)\\s+)*(?:${WRITE_VERBS})\\b`, 'i');
+
 export function hasExplicitCreateTaskIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
   // Questions about a task are reads even when they contain "task ... for me".
   // An explicit later create clause still wins for a mixed request.
   const laterCreate = /(?:\band\b|\bthen\b|[.;!?])\s*(?:please\s+)?(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain);
-  const readRequest = /^(?:(?:can|could|would|will)\s+you\s+|please\s+|for me[, ]+)*(?:summari[sz]e|show|explain|what\s+is|list|find|tell\s+me\s+about|read|describe|give\s+me|look\s+up)\b/i.test(plain);
+  const readRequest = /^(?:(?:can|could|would|will)\s+you\s+|please\s+|for me[, ]+)*(?:summari[sz]e|show|explain|what\s+is|list|find|tell\s+me\s+about|read|describe|give\s+me|look\s+up)\b/i.test(plain)
+    || WHO_QUESTION.test(straightApostrophes(plain));
   if (readRequest && !laterCreate) return false;
   const positive =
     /\b(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain) ||
@@ -123,7 +129,9 @@ export function hasExplicitCreateTaskIntent(content: string): boolean {
 export function hasExplicitRegisteredWriteIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
   if (isReadOnlyAgentRequest(plain)) return false;
-  const asksForChange = /\b(?:create|add|make|open|track|write|save|record|capture|post|send|put|share|update|edit|change|set|mark|move|close|reopen|assign|comment|label|link|unlink|remove|promote|convert)\b/i.test(plain);
+  // Asking who does something changes nothing, unless a later clause asks for a change.
+  if (WHO_QUESTION.test(straightApostrophes(plain)) && !LATER_WRITE.test(plain)) return false;
+  const asksForChange = new RegExp(`\\b(?:${WRITE_VERBS})\\b`, 'i').test(plain);
   const namesWorkspaceObject =
     /\b(?:tasks?|todos?|tickets?|subtasks?|messages?|announcements?|channels?|spaces?|wiki|pages?|knowledge|facts?|decisions?|resources?|notes?|documents?|files?|reports?|spreadsheets?|csv|canvas|reminders?|status|assignees?|priorities|due dates?|labels?|dependencies|thread replies)\b/i.test(plain) ||
     /\b(?:post|send|put|share)\b.{0,80}(?:#|\bchannel\s+|\bspace\s+)[a-z0-9]/i.test(plain);
