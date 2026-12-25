@@ -2154,8 +2154,8 @@ describe('repeat task assignment vs job retry', () => {
     const humanCtx = { org_id: ORG_ID, user_id: HUMAN_USER_ID };
     const empCtx = { org_id: ORG_ID, employee_id: 'emp-1', trust_level: 'autonomous' };
 
-    // 1. Personal MCP rejects direct backlog -> done and cancelled -> done (no writes, no recurrence)
-    for (const badInitial of ['backlog', 'cancelled']) {
+    // 1. Personal MCP rejects cancelled -> done (no writes, no recurrence)
+    for (const badInitial of ['cancelled']) {
       for (const tool of ['humanUpdate', 'humanTransition'] as const) {
         const h = buildMcpHarness(badInitial);
         const res = tool === 'humanUpdate'
@@ -2170,7 +2170,7 @@ describe('repeat task assignment vs job retry', () => {
       }
     }
 
-    // 2. All 3 MCP writers: competing move to backlog before lock is rejected;
+    // 2. All 3 MCP writers: done on a task cancelled before the lock is rejected;
     //    concurrent deletion before lock fails closed; overlapping Done deduplicates side effects.
     for (const writer of ['humanUpdate', 'humanTransition', 'empUpdate'] as const) {
       const invokeDone = async (h: ReturnType<typeof buildMcpHarness>) => (
@@ -2181,14 +2181,14 @@ describe('repeat task assignment vs job retry', () => {
             : h.empUpdate({ caller_employee_slug: 'planner', task_id: TASK_ID, patch: { status: 'done' } }, empCtx, { skipReceipt: true, actionId: 'act-1' })
       );
 
-      // 2a. Competing backlog move before lock -> INVALID_TRANSITION, zero side effects
+      // 2a. Cancelled by someone else before the lock -> INVALID_TRANSITION, zero side effects
       {
         const h = buildMcpHarness('in_progress');
-        h.setBeforeLock(() => { h.getRow().status = 'backlog'; });
+        h.setBeforeLock(() => { h.getRow().status = 'cancelled'; });
         const res = await invokeDone(h);
-        assert.equal(res.isError, true, `${writer}: competing backlog move must reject done`);
+        assert.equal(res.isError, true, `${writer}: a competing cancel must reject done`);
         assert.match(res.error, /INVALID_TRANSITION/);
-        assert.equal(h.getRow().status, 'backlog');
+        assert.equal(h.getRow().status, 'cancelled');
         assert.equal(h.counts.writes, 0);
         assert.equal(h.counts.recurrences, 0);
         assert.equal(h.counts.workflows, 0);

@@ -364,6 +364,35 @@ test('a field opens its choices and saves the one picked, with the keyboard', as
   await choices.waitFor({ state: 'detached' });
 });
 
+test('a task in Backlog or To Do goes straight to Done, from its status and as a subtask from its box', async (t) => {
+  for (const [from, choices] of [
+    ['backlog', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled']],
+    ['todo', ['Backlog', 'To Do', 'In Progress', 'Done', 'Cancelled']],
+    ['cancelled', ['Backlog', 'Cancelled']],
+  ] as const) {
+    const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [task(4, 'Saddle stitch and trim', from)] });
+    await panelOf(page).getByRole('group', { name: 'Status', exact: true }).getByRole('button').click();
+    const menu = page.getByRole('dialog', { name: 'Status' });
+    await menu.getByRole('button', { name: 'Backlog' }).waitFor();
+    assert.deepEqual(await menu.getByRole('button').allInnerTexts().then((names: string[]) => names.map((name) => name.trim())), choices, from);
+    if (from === 'cancelled') continue;
+    await menu.getByRole('button', { name: 'Done' }).click();
+    await page.waitForFunction(() => (window as any).__deftLastPatch?.status === 'done');
+  }
+
+  const subtask = (id: string, title: string, status: string) => ({ ...task(9, title, status), id, parent_task_id: 't4' });
+  const children = [subtask('s1', 'Fold the sheets', 'todo'), subtask('s2', 'Order more staples', 'backlog'), subtask('s3', 'Laminate the cover', 'cancelled')];
+  const { page } = await open(t, { at: '/tasks?project=p1&view=board&task=FEST-4', tasks: [{ ...task(4, 'Saddle stitch and trim', 'todo'), subtasks: children }], unlisted: children });
+  await panelOf(page).getByRole('tab', { name: /^Subtasks/ }).click();
+  for (const title of ['Fold the sheets', 'Order more staples']) {
+    await panelOf(page).getByRole('button', { name: `Complete ${title}` }).click();
+    await panelOf(page).getByRole('button', { name: `Reopen ${title}` }).waitFor();
+  }
+  const cancelled = panelOf(page).getByRole('button', { name: 'Complete Laminate the cover' });
+  assert.equal(await cancelled.isDisabled(), true);
+  assert.equal(await cancelled.getAttribute('title'), 'A cancelled subtask goes back to Backlog first');
+});
+
 test('in Select, a card has a real checkbox, and ticking it does not open the task', async (t) => {
   const { page } = await open(t);
   await page.locator('[data-task-card="t4"]').first().waitFor();
