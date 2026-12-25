@@ -145,3 +145,74 @@ test('a file keeps its own name for people; on disk it has a plain one', options
   // The kind is still judged by the name.
   assert.equal((await upload('page ü.html', 'text/html', '<p>hi</p>')).body.processing_status, 'blocked');
 });
+
+const noticesOf = async (user: string) => (await fx.client.query(`SELECT type, title, body, link FROM notifications WHERE org_id = $1 AND user_id = $2 ORDER BY created_at`, [fx.orgId, user])).rows;
+/** Runs the job of that name to its end without success. */
+async function giveUp(name: string, data: object, orgId = fx.orgId) {
+  await enqueue(QUEUE, name, data as Record<string, unknown>, { maxAttempts: 2, orgId });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const claim = await dequeueJob(QUEUE, { leaseMs: 10_000 });
+    assert.ok(claim);
+    assert.equal(await failJob(claim.id, claim.lockToken, 'no luck'), true);
+    await fx.client.query('UPDATE job_queue SET run_at = now() WHERE queue = $1', [QUEUE]);
+    if (attempt === 1) assert.deepEqual(await noticesOf(fx.people.member), [], 'it is tried again first');
+  }
+}
+
+test('the sender of a scheduled message that is given up is told once, with their words, and it is not sent later', options, async () => {
+  const { member } = fx.people;
+  const schedule = async (space = fx.spaces.team, content = '<p>Doors open at <strong>nine</strong></p>\n[[file:gone:plan.txt:text/plain:4:/api/files/gone]]') => {
+    const id = randomUUID();
+    await fx.client.query(`INSERT INTO scheduled_messages(id,org_id,user_id,space_id,content,scheduled_for) VALUES($1,$2,$3,$4,$5,now())`, [id, fx.orgId, member, space, content]);
+    return id;
+  };
+  const status = async (id: string) => (await fx.client.query('SELECT status FROM scheduled_messages WHERE id = $1', [id])).rows[0].status;
+  const told = { type: 'system', title: 'Your scheduled message was not sent', body: 'Doors open at nine', link: null };
+
+  const id = await schedule();
+  await giveUp('scheduled-message-send', { scheduledId: id });
+  assert.equal(await status(id), 'cancelled');
+  assert.deepEqual(await noticesOf(member), [told]);
+  assert.equal(await sendScheduledMessage(id), false);
+  assert.equal((await noticesOf(member)).length, 1);
+
+  // A job of another workspace gives up nothing here.
+  await fx.client.query('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+  const other = await schedule();
+  const stranger = (await fx.client.query('SELECT id FROM orgs WHERE id <> $1 LIMIT 1', [fx.orgId])).rows[0].id;
+  await giveUp('scheduled-message-send', { scheduledId: other }, stranger);
+  assert.deepEqual([await status(other), await noticesOf(member)], ['pending', []]);
+
+  // A worker that stopped in the last attempt ends it too.
+  await enqueue(QUEUE, 'scheduled-message-send', { scheduledId: other }, { maxAttempts: 1, orgId: fx.orgId });
+  assert.ok(await dequeueJob(QUEUE, { leaseMs: 10_000 }));
+  await fx.client.query(`UPDATE job_queue SET lock_expires_at = now() - interval '1 second' WHERE queue = $1 AND status = 'running'`, [QUEUE]);
+  await cleanupStaleJobs();
+  assert.deepEqual([await status(other), await noticesOf(member)], ['cancelled', [told]]);
+
+  // Nor is a message sent into a room its sender is no longer in: that is told as well.
+  await fx.client.query('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+  const lost = await schedule(fx.spaces.other, '<p>Hello all</p>');
+  assert.equal(await sendScheduledMessage(lost), false);
+  assert.deepEqual([await status(lost), await noticesOf(member)], ['cancelled', [{ ...told, body: 'Hello all' }]]);
+});
+
+test('a reminder that is given up is shown late, once', options, async () => {
+  const { member, member2 } = fx.people;
+  await fx.client.query('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+  const source = await say('The code is 4711', new Date(), member2);
+  const remind = async (message: string, about: string | null) => {
+    const id = randomUUID();
+    await fx.client.query('INSERT INTO reminders(id,org_id,user_id,message,remind_at,source_message_id) VALUES($1,$2,$3,$4,now(),$5)', [id, fx.orgId, member, message, about]);
+    return id;
+  };
+  const late = { type: 'reminder', body: 'This reminder could not be shown on time.', link: '/reminders' };
+  const own = await remind('Water the plants', null);
+  await giveUp('reminder-fire', { reminderId: own });
+  assert.deepEqual(await noticesOf(member), [{ ...late, title: 'Water the plants' }]);
+  assert.equal((await fx.client.query('SELECT is_sent FROM reminders WHERE id = $1', [own])).rows[0].is_sent, true);
+
+  await fx.client.query('DELETE FROM notifications WHERE org_id = $1', [fx.orgId]);
+  await giveUp('reminder-fire', { reminderId: await remind('The code is 4711', source) });
+  assert.deepEqual(await noticesOf(member), [{ ...late, title: 'Message reminder' }]);
+});

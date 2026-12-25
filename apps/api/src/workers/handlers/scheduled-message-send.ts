@@ -12,6 +12,7 @@ import {
   toMessageAttachment,
 } from '../../lib/message-attachments.js';
 import { notADriveFileSql } from '../../lib/drive-file-guards.js';
+import { tellUnsentScheduledMessage } from '../../lib/scheduled-work-notice.js';
 
 type ScheduledMessageJobData = {
   scheduledId?: unknown;
@@ -68,7 +69,7 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
           eq(scheduledMessages.id, scheduledId),
           eq(scheduledMessages.status, 'sending'),
         ));
-      return null;
+      return { unsent: scheduled };
     }
 
     const [message] = await tx
@@ -136,6 +137,10 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
   });
 
   if (!result) return false;
+  if ('unsent' in result) {
+    await tellUnsentScheduledMessage(result.unsent!).catch(() => console.warn('[scheduled-message] the sender was not told'));
+    return false;
+  }
 
   // Read again with files, as routes/messages.ts does: their pictures' sizes come with them.
   const attachments = result.attachments.length === 0 ? []
