@@ -58,6 +58,12 @@ export function parseICS(text: string, now = new Date()): ParsedEvent[] {
   return readICSFeed(text, now).events;
 }
 
+/** Throws for a text that is not a calendar: a web page, or anything without a calendar's first line. */
+export function assertCalendarText(text: string): void {
+  if (/<!doctype html|<html[\s>]/i.test(text.slice(0, 500))) throw new Error('The URL returned a web page, not an ICS feed');
+  if (!/^\uFEFF?[^\S\r\n]*BEGIN:VCALENDAR[^\S\r\n]*$/im.test(text)) throw new Error('Not a calendar');
+}
+
 export function readICSFeed(text: string, now = new Date()): ParsedFeed {
   let raw: ReturnType<typeof nodeIcal.sync.parseICS>;
   try {
@@ -316,6 +322,7 @@ export function humanizeIcsError(err: unknown): string {
   }
   const message = (err as Error)?.message ?? '';
   if (/web page/i.test(message)) return 'The URL returned a web page, not a calendar feed. Use the secret/public ICS URL.';
+  if (message === 'Not a calendar') return 'This address does not lead to a calendar. Use the secret/public ICS URL.';
   if (/^ICS parse failed/.test(message)) return 'Feed could not be read as a calendar.';
   return 'Feed could not be imported.';
 }

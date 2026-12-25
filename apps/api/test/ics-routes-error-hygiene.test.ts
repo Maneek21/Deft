@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer, request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { Hono } from 'hono';
 import { db } from '../src/lib/db.js';
@@ -40,10 +41,14 @@ test('calendar feed route failures return and log a neutral message', async (t) 
   const writes = { delete: t.mock.fn(failingChain), update: t.mock.fn(failingChain) };
   t.mock.method(db, 'transaction', (run: (tx: typeof writes) => Promise<unknown>) => run(writes));
   const logged: unknown[][] = [];
-  const origs = { error: console.error, warn: console.warn, log: console.log, insert: db.insert, update: db.update, del: db.delete, select: db.select, lookup: publicFetchDeps.lookup };
-  // The feed's name resolves to a public address, so saving it passes the
-  // address check and reaches the failing insert.
+  const origs = { error: console.error, warn: console.warn, log: console.log, insert: db.insert, update: db.update, del: db.delete, select: db.select, deps: { ...publicFetchDeps } };
+  // The feed's name resolves to a public address and gives a calendar, so
+  // saving it passes both checks and reaches the failing insert.
+  const server = createServer((_, res) => res.end('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n'));
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  t.after(() => new Promise((closed) => server.close(closed)));
   publicFetchDeps.lookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  publicFetchDeps.request = (_, options) => httpRequest({ ...options, hostname: '127.0.0.1', port: (server.address() as { port: number }).port });
   console.error = (...a: unknown[]) => void logged.push(a);
   console.warn = (...a: unknown[]) => void logged.push(a);
   console.log = (...a: unknown[]) => void logged.push(a);
@@ -83,6 +88,6 @@ test('calendar feed route failures return and log a neutral message', async (t) 
   } finally {
     Object.assign(console, { error: origs.error, warn: origs.warn, log: origs.log });
     (db as any).insert = origs.insert; (db as any).update = origs.update; (db as any).delete = origs.del; (db as any).select = origs.select;
-    publicFetchDeps.lookup = origs.lookup;
+    Object.assign(publicFetchDeps, origs.deps);
   }
 });

@@ -178,7 +178,7 @@ test('what left the calendar goes: every date of a series, and a single event th
   await syncOne(sub);
   assert.equal((await rows(sub)).length, all.length);
   text = '<html>Sign in</html>';
-  await syncOne(sub);
+  await assert.rejects(syncOne(sub), /web page/);
   assert.equal((await rows(sub)).length, all.length);
   // Many feeds list only what is recent or to come, so one that has begun stays.
   assert.deepEqual((await sync(sub, single)).map((row) => row.title), ['begun', 'single']);
