@@ -196,8 +196,9 @@ export async function executeMemoryUpdate(
       }
       if (isPromotion) {
         setFragments.push(sql`scope = 'org'`);
-        // An org page is in no room; where it came from is kept.
-        setFragments.push(sql`origin_space_id = COALESCE(origin_space_id, space_id)`);
+        // An org page is in no room; the room it leaves is kept as where it came from (as wiki_update does).
+        setFragments.push(sql`origin_space_id = COALESCE(space_id, origin_space_id)`);
+        setFragments.push(sql`origin_message_id = CASE WHEN origin_space_id <> space_id THEN NULL ELSE origin_message_id END`);
         setFragments.push(sql`space_id = NULL`);
         setFragments.push(sql`agent_employee_id = NULL`);
         // Its new readers get the page as it is now, not the text before.

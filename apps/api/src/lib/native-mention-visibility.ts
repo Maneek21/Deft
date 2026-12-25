@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql, wikiPageTextFromOwnRoomsSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -53,7 +53,8 @@ const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 // never needs it.
 //
 // `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
-// mention-delivery rule inside the Inbox and notification rules: it changes no
+// mention-delivery rule inside the Inbox and notification rules and for the
+// mentioned pages of a text (resolveNativeMentions): it changes no
 // result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
   userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
@@ -76,11 +77,12 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR EXISTS (
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED} AND (${fullWorkspaceViewSql(userId, sql`w.org_id`)} OR (EXISTS (
             SELECT 1 FROM space_members gsm JOIN spaces gs ON gs.id = gsm.space_id
             WHERE gsm.user_id = ${userId} AND gs.org_id = w.org_id AND (gs.id = w.space_id OR gs.id = w.origin_space_id)
               AND EXISTS (SELECT 1 FROM org_members gom WHERE gom.org_id = w.org_id
-                AND gom.user_id = ${userId} AND gom.is_active = true))))
+                AND gom.user_id = ${userId} AND gom.is_active = true))
+            AND ${wikiPageTextFromOwnRoomsSql(userId, { org_id: sql`w.org_id`, id: sql`w.id`, origin_space_id: sql`w.origin_space_id`, origin_message_id: sql`w.origin_message_id` })})))
           OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
           OR (w.scope = 'space' AND EXISTS (
             SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id

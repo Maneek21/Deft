@@ -671,7 +671,7 @@ export async function resolveNativeMentions(ctx: NativeMentionContext, refs: Nat
       FROM wiki_pages mention_wiki
       WHERE mention_wiki.org_id = ${ctx.orgId} AND mention_wiki.id = ANY(${sql.param(wikiIds)}::text[])
         AND mention_wiki.is_deleted = false
-        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`)}`))
+        AND ${nativeSourceAccessSql(ctx.userId, sql`'wiki_page'`, sql`mention_wiki.id`, sql`mention_wiki.org_id`, { planOnce: true })}`))
       .filter(row => actorAllows(ctx, actor, { project_id: null, space_id: row.space_id }))
       .map(({ id, label, href }) => ({ id, label, href })));
   }
