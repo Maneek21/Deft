@@ -36,7 +36,7 @@ import { canWriteMemoryScope } from '@deft/shared/memory-scope';
 import { defaultWikiScope, newPageScopes } from '@/lib/wiki-write-scope';
 import { CHANNEL_WITH_COMPANY_SCOPE, INCLUDE_COMPANY_MEMORY_HINT, companyMemoryNote } from '@/lib/graph-company-memory';
 import { GraphNoLines, graphCountWords, linesOf, reasonOf, type GraphEdgeData } from './graph-lines';
-import { addressWithoutPage, graphKeyOf, scopeOfAddress, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
+import { addressWithoutPage, graphKeyOf, scopeOfAddress, stepsBackToList, viewOfAddress, withGraphScope, type GraphScope, type KnowledgeView } from './knowledge-address';
 import { useNativeMentionsCapability } from '@/lib/native-mentions';
 
 
@@ -707,6 +707,12 @@ export default function KnowledgePage() {
     setSaveError(null);
     setDeleteError(false);
     if (searchParams.get('slug')) {
+      // The list this page was opened from is there already: no second one is written.
+      const steps = stepsBackToList(searchParams);
+      if (steps > 0) {
+        window.history.go(-steps);
+        return;
+      }
       const next = new URLSearchParams(searchParams.toString());
       next.delete('slug');
       const qs = next.toString();
