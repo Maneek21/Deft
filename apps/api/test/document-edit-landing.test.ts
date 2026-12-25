@@ -1,6 +1,6 @@
 /**
  * Where an agent's edit to a document lands (plan Task M5, with the 25 Nov
- * consult's changes and the owner's answers): decideEditLanding's six rules,
+ * consult's changes and the owner's answers): decideEditLanding's rules,
  * first match wins, and askerRequestedDirect's fixed phrases. Pure: nothing
  * here reads the database.
  *
@@ -34,6 +34,7 @@ const BASE: EditLandingInput = {
   requestOverride: null,
   askerMessageText: 'Tidy up the intro, please',
   otherHumansOpen: false,
+  guestCanOpen: false,
 };
 const land = (patch: Partial<EditLandingInput>): EditLanding => decideEditLanding({ ...BASE, ...patch });
 
@@ -101,6 +102,32 @@ test('rule 4: a drive that requires suggestions makes every edit a suggestion, a
     { name: 'a full asker', input: { drive: SUGGEST_ONLY_DRIVE, askerRole: 'full', mode: 'direct' }, expect: suggestOnly },
     { name: 'a suggest-only My drive', input: { drive: { ...MY_DRIVE, agentSuggestOnly: true }, mode: 'direct' }, expect: suggestOnly },
     { name: 'the model asking for a suggestion', input: { drive: SUGGEST_ONLY_DRIVE, requestOverride: 'suggest' }, expect: suggestOnly },
+  ]);
+});
+
+test('rule 4a: a document a guest can open takes suggestions only, whatever the trust, the setting, the request or the asker\'s words', () => {
+  const guestCanOpen = { landing: 'suggest', reason: 'guest_can_open' } as const;
+  for (const trustLevel of ['standard', 'autonomous'] as const) {
+    for (const mode of ['direct', 'suggest', 'suggest_when_open'] as const) {
+      for (const requestOverride of [null, 'direct', 'suggest'] as const) {
+        for (const askerMessageText of [null, 'Tidy up the intro', 'just do it', "Rewrite it, don't suggest"]) {
+          for (const drive of ALL_DRIVES) {
+            const input = { trustLevel, mode, requestOverride, askerMessageText, drive, guestCanOpen: true };
+            assert.deepEqual(land(input), guestCanOpen, JSON.stringify(input));
+          }
+        }
+      }
+    }
+  }
+  runTable([
+    { name: 'not known', input: { guestCanOpen: undefined as never, mode: 'direct' }, expect: guestCanOpen },
+    { name: 'null', input: { guestCanOpen: null as never, mode: 'direct' }, expect: guestCanOpen },
+    { name: 'a full asker', input: { guestCanOpen: true, askerRole: 'full', mode: 'direct' }, expect: guestCanOpen },
+    // Rules 1 to 4 still come first.
+    { name: 'nobody asked', input: { guestCanOpen: true, askerId: null }, expect: { landing: 'refuse', reason: 'unprompted' } },
+    { name: 'an asker who can only comment', input: { guestCanOpen: true, askerRole: 'comment' }, expect: { landing: 'refuse', reason: 'asker_cannot_edit' } },
+    { name: 'Conservative', input: { guestCanOpen: true, trustLevel: 'conservative' }, expect: { landing: 'suggest', reason: 'conservative_trust' } },
+    { name: 'a suggest-only drive', input: { guestCanOpen: true, drive: SUGGEST_ONLY_DRIVE }, expect: { landing: 'suggest', reason: 'drive_suggest_only' } },
   ]);
 });
 
@@ -289,7 +316,7 @@ test('text inside a document saying "just do it" never makes an edit direct', ()
   }
   // There is no input that carries document text: the decision reads the asker's message and nothing else.
   assert.deepEqual(Object.keys(BASE).sort(),
-    ['askerId', 'askerMessageText', 'askerRole', 'drive', 'mode', 'otherHumansOpen', 'requestOverride', 'trustLevel']);
+    ['askerId', 'askerMessageText', 'askerRole', 'drive', 'guestCanOpen', 'mode', 'otherHumansOpen', 'requestOverride', 'trustLevel']);
 });
 
 test('the model asking for direct without the phrase in the asker\'s message gets a suggestion', () => {

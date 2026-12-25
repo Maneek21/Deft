@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { api } from '@/lib/api';
 import { read, send } from '@/lib/settings-request';
 import { LoadFailed } from '@/components/load-failed';
@@ -21,6 +21,8 @@ type ApiKey = {
   last_used_at: string | null;
   request_count: number;
   is_active: boolean;
+  /** Signs an agent in. It can be ended, for good, and not switched. */
+  agent_key?: boolean;
   expires_at: string | null;
   created_at: string;
   /** Sent with each key, including keys of deleted agents. */
@@ -39,7 +41,12 @@ type AgentEmployee = {
 export default function ApiAccessPage() {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ id: string; what: 'delete' | 'end' } | null>(null);
+  // The button that asked last: it has the keyboard again when its question closes.
+  const [asked, setAsked] = useState<typeof confirming>(null);
+  const askedBy = (id: string, what: 'delete' | 'end') => asked?.id === id && asked.what === what;
+  const ask = (id: string, what: 'delete' | 'end') => { setAsked(null); setConfirming({ id, what }); };
+  const closeQuestion = () => { setAsked(confirming); setConfirming(null); };
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const toast = useToast();
@@ -61,17 +68,18 @@ export default function ApiAccessPage() {
 
   const handleDelete = async (id: string) => {
     const deleted = await send(api.delete(`/api/api-keys/${id}`));
-    setConfirmDelete(null);
+    closeQuestion();
     if (deleted.ok) setKeys(prev => prev.filter(k => k.id !== id));
     else failed('Could not delete the key.', deleted.reason);
   };
 
   const handleToggleActive = async (key: ApiKey) => {
-    const changed = await send(api.fetch(`/api/api-keys/${key.id}`, {
+    const changed = await read<Partial<ApiKey>>(api.fetch(`/api/api-keys/${key.id}`, {
       method: 'PUT',
       body: JSON.stringify({ is_active: !key.is_active }),
     }));
-    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, is_active: !k.is_active } : k));
+    closeQuestion();
+    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, ...changed.data } : k));
     else failed(`Could not change ${key.name}.`, changed.reason);
   };
 
@@ -80,6 +88,10 @@ export default function ApiAccessPage() {
     const emp = employees.find(e => e.id === id);
     return emp?.name || null;
   };
+  // What ending this key asks for. A deleted agent has no page to make a new key on; one whose owner left is taken over first.
+  const endQuestion = (k: ApiKey) => 'This key stops working at once and can\'t be turned on again.'
+    + (employees.some(e => e.id === k.agent_employee_id && !e.owner_left)
+      ? ' The agent needs a new key, and its document access has to be given again. To keep that access, make a new key on the agent\'s page instead: that ends this one too.' : '');
   // A key bound to an agent that is or was an owner or admin is the owner's to change.
   const keyLocked = (k: ApiKey) => !canManageAgent(k.management ?? (k.agent_employee_id ? employees.find(e => e.id === k.agent_employee_id)?.management : undefined));
 
@@ -121,7 +133,7 @@ export default function ApiAccessPage() {
         <AccessNote
           icon={ShieldCheck}
           title="Rotate on exposure"
-          body="Turn off or delete any key that was pasted into an unsafe place."
+          body="End or delete any key that was pasted into an unsafe place. To stop an agent altogether, pause it."
         />
       </div>
 
@@ -145,7 +157,7 @@ export default function ApiAccessPage() {
           {keys.map(k => (
             <div
               key={k.id}
-              className="deft-soft-card flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3"
+              className={`deft-soft-card flex flex-col gap-2 px-4 py-3 ${confirming?.id === k.id ? '' : 'md:flex-row md:items-center md:gap-3'}`}
             >
               {/* Title row */}
               <div className="flex-1 min-w-0">
@@ -192,15 +204,28 @@ export default function ApiAccessPage() {
                 </div>
               </div>
 
-              {/* Actions row — inline on md+, wraps below title on mobile */}
+              {/* Actions row — inline on md+, below the title on mobile and while it asks */}
               {keyLocked(k) ? (
                 <span className="flex-shrink-0 text-[11px]" style={{ color: 'var(--muted)' }} title={OWNER_ONLY_AGENT_NOTE}>
                   Owner only
                 </span>
               ) : (
-              <div className="flex items-center gap-3 flex-shrink-0">
+              <div className="flex flex-wrap items-center gap-3 flex-shrink-0">
                 {!k.is_active && employees.some(agent => agent.id === k.agent_employee_id && agent.owner_left) ? (
                   <Link className="deft-btn deft-btn-secondary deft-btn-sm" href={`/settings/agent-employees/${k.agent_employee_id}/access`}>Take over</Link>
+                ) : k.agent_key && !k.is_active ? (
+                  // A deleted agent has no page to make one on.
+                  employees.some(agent => agent.id === k.agent_employee_id) && (
+                    <Link className="deft-btn deft-btn-secondary deft-btn-sm" href={`/settings/agent-employees/${k.agent_employee_id}/developer`}>Make a new key</Link>
+                  )
+                ) : k.agent_key ? (
+                  confirming?.id === k.id && confirming.what === 'end' ? (
+                    <Question label={`End ${k.name}`} text={endQuestion(k)} onConfirm={() => handleToggleActive(k)} onKeep={closeQuestion} />
+                  ) : (
+                    <button type="button" autoFocus={askedBy(k.id, 'end')} onClick={() => ask(k.id, 'end')} className="deft-btn deft-btn-secondary deft-btn-sm">
+                      End key
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
@@ -223,22 +248,14 @@ export default function ApiAccessPage() {
                   </button>
                 )}
 
-                {/* Delete */}
-                {confirmDelete === k.id ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => handleDelete(k.id)}
-                      className="deft-btn deft-btn-danger deft-btn-sm"
-                    >
-                      Confirm
-                    </button>
-                    <button className="deft-icon-button" onClick={() => setConfirmDelete(null)} aria-label="Keep this key">
-                      <X size={12} />
-                    </button>
-                  </div>
+                {/* Delete: not next to the question of ending the key */}
+                {confirming?.id === k.id && confirming.what === 'end' ? null : confirming?.id === k.id && confirming.what === 'delete' ? (
+                  <Question label={`Delete ${k.name}`} onConfirm={() => handleDelete(k.id)} onKeep={closeQuestion} />
                 ) : (
                   <button
-                    onClick={() => setConfirmDelete(k.id)}
+                    type="button"
+                    autoFocus={askedBy(k.id, 'delete')}
+                    onClick={() => ask(k.id, 'delete')}
                     className="deft-icon-button"
                     title="Delete key"
                   >
@@ -252,6 +269,23 @@ export default function ApiAccessPage() {
         </div>
       )}
     </div>
+    </div>
+  );
+}
+
+/** The question before a key is ended or deleted. The keyboard starts on keeping it. */
+function Question({ label, text, onConfirm, onKeep }: { label: string; text?: string; onConfirm: () => void; onKeep: () => void }) {
+  const id = useId();
+  const describedBy = text && id;
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap items-center gap-2">
+      {text && <p id={id} className="w-full text-[12px]" style={{ color: 'var(--text-secondary)' }}>{text}</p>}
+      <button type="button" onClick={onConfirm} aria-describedby={describedBy} className="deft-btn deft-btn-danger deft-btn-sm">
+        Confirm
+      </button>
+      <button type="button" autoFocus onClick={onKeep} aria-describedby={describedBy} aria-label="Keep this key" className="deft-icon-button">
+        <X size={12} />
+      </button>
     </div>
   );
 }

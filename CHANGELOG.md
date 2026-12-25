@@ -10,6 +10,50 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.171.4] — 2026-12-25 (prerelease)
+
+A small update: you stay signed in when the connection drops, what people see follows their current access, and ending an agent's key ends it everywhere.
+This is a core release with no Hermes compatibility claim.
+
+### Before you upgrade
+
+- **Run `pnpm db:upgrade` before starting the new app.** Two add-only upgrades: `0.3.0-preview.171.3` adds a column to `web_sessions`, and `0.3.0-preview.171.4` adds entries and an index to `wiki_ops_log`. The new app needs both.
+- **Going back:** start the 171.3 app on the upgraded database. Don't run 171.3's `db:upgrade` there; it refuses a newer database.
+- **Did you turn off or delete an agent's key in an earlier version?** Open the agent and make a new key: that ends every older one. To stop an agent altogether, pause it.
+- **Reload open pages after the upgrade.** A page that was open before keeps the old behaviour until it is reloaded.
+
+### Signing in
+
+- You stay signed in, in every window, when the connection drops while Deft renews your sign-in.
+- When the server cannot renew your sign-in just then, Deft keeps it and tries again.
+- If your sign-in ends by itself, half-written chat messages wait in that tab until you sign in again. Signing out still clears them, and nobody else who signs in sees them.
+
+### Knowledge, meetings and drives
+
+- The history and the activity of a Knowledge page start when its present readers could first read it.
+- Meeting prep follows current access to the messages and tasks it is written from. Some older notices may say "This meeting prep is no longer available."
+- Drive downloads are shared fairly between people.
+- Uploaded files are written to disk before the upload is confirmed.
+
+### Documents and sheets
+
+- Sheets keep saving when one database write is refused.
+- When the connection drops while you edit a document, Deft says that offline changes need the page to stay open, and asks before you close or reload it. Going to another page in Deft does not ask, so wait until the document is live again.
+
+### Chat
+
+- Automatic sorting of chat messages with your AI provider covers channels only. Direct messages are sorted by Deft's own rules, on your server.
+- "Don’t save this" and "don’t create a task" also work with a curly apostrophe.
+- After a message could not be scheduled, its choices take a click from the moment you can choose again.
+
+### Agents and approvals
+
+- Service API access: ending an agent's key now ends it everywhere, and the page says when a new key is needed. An ended key can't be turned on again. To replace a key, make the new one directly: it takes over the agent's document access and ends the old key.
+- An approval card names each task by its key and title, for example `BCN-17 "Test C"`, in chat and in Notifications.
+- Defty suggests changes in documents and sheets that guests can open, at every trust level.
+- Defty's confirmations are shorter in shared rooms.
+- When Deft turns down one of several steps, such as a post to a room that does not exist, Defty's answer names it.
+
 ## [0.3.0-preview.171.3] — 2026-12-24 (prerelease)
 
 A small update: Knowledge pages stay where they are, projects and drives get their settings, and AI apps read times as you mean them.

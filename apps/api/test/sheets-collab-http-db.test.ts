@@ -203,6 +203,86 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
   });
 });
 
+/** A new sheet with one live client, and the keys of its first cells. */
+async function openSheetFor(t: { after(fn: () => void): void }, title: string) {
+  const created = await fx!.request(fx!.people.member, 'POST', '/api/documents', { drive_id: fx!.workspaceDriveId, kind: 'spreadsheet', title });
+  assert.equal(created.status, 201);
+  const { document: { id } } = (await created.json()) as { document: { id: string } };
+  const client = connectCollab({ url: srv!.url, documentId: id, token: await tokenFor(fx!.people.member, fx!.orgId) });
+  t.after(() => client.destroy());
+  await client.waitSynced();
+  const row = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).get(0);
+  const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+  return {
+    id, client, a1: cellKey(row, cols[0]!), b1: cellKey(row, cols[1]!),
+    cells: client.ydoc.getMap(SHEET_YDOC_KEYS.cells),
+    stored: async () => (await fx!.client.query(
+      'SELECT d.content_text, s.snapshot_json, s.ydoc_state FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1', [id],
+    )).rows[0] as { content_text: string; snapshot_json: SheetSnapshotV1; ydoc_state: Buffer | null },
+  };
+}
+
+/** The value of a cell in the stored live state. */
+function storedCell(state: Buffer | null, key: string): unknown {
+  if (!state) return undefined;
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, new Uint8Array(state));
+    return doc.getMap(SHEET_YDOC_KEYS.cells).get(key);
+  } finally {
+    doc.destroy();
+  }
+}
+
+test('a sheet stays live when one database write is refused, and its stored copies follow', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const sheet = await openSheetFor(t, 'One refused write');
+    const refuse = `refuse_${sheet.id.replaceAll('-', '')}`;
+    await fx!.client.query(`CREATE FUNCTION ${refuse}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+    const allow = () => fx!.client.query(`DROP FUNCTION IF EXISTS ${refuse}() CASCADE`);
+    try {
+      await fx!.client.query(`CREATE TRIGGER ${refuse} BEFORE UPDATE ON document_spreadsheets FOR EACH ROW
+        WHEN (NEW.document_id = '${sheet.id}' AND NEW.snapshot_json IS DISTINCT FROM OLD.snapshot_json) EXECUTE FUNCTION ${refuse}()`);
+      const refusedBefore = collabStateForTest().derivedFallbacks;
+      sheet.cells.set(sheet.a1, 'Kept');
+      await pollUntil(() => collabStateForTest().derivedFallbacks > refusedBefore, 'the copies are refused', 10_000);
+      await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.a1) === 'Kept', 'the live state is stored alone', 10_000);
+      assert.equal((await sheet.stored()).snapshot_json.cells[sheet.a1], undefined, 'the copies are still behind');
+    } finally {
+      await allow();
+    }
+    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.a1] === 'Kept', 'the copies are stored by the retry', 45_000);
+    assert.ok((await sheet.stored()).content_text.includes('Kept'));
+    // The same connection still writes.
+    sheet.cells.set(sheet.b1, 'After');
+    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.b1] === 'After', 'the next change is stored', 20_000);
+    assert.equal(sheet.client.closes.length, 0);
+  });
+});
+
+test('a sheet with a character the database cannot store stays live and keeps its changes', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+  await withSheetsFlag('true', async () => {
+    collabTestSeams.derivedEveryMs = 100;
+    t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+    const sheet = await openSheetFor(t, 'One odd character');
+    sheet.cells.set(sheet.a1, 'North\0wind');
+    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.a1) === 'North\0wind', 'the live state is stored', 10_000);
+    sheet.cells.set(sheet.b1, 'Later');
+    await pollUntil(async () => storedCell((await sheet.stored()).ydoc_state, sheet.b1) === 'Later', 'the next change is stored', 10_000);
+    const read = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheet.id}/sheet`);
+    assert.equal(read.status, 200);
+    assert.equal(((await read.json()) as { sheet: { snapshot: SheetSnapshotV1 } }).sheet.snapshot.cells[sheet.b1], 'Later');
+    assert.equal(sheet.client.closes.length, 0);
+    // Without the character the copies follow.
+    sheet.cells.set(sheet.a1, 'Northwind');
+    await pollUntil(async () => (await sheet.stored()).snapshot_json.cells[sheet.a1] === 'Northwind', 'the copies are stored', 45_000);
+  });
+});
+
 test('pre-apply collab validation rejects disallowed root keys and malformed ColumnMeta without mutating live doc (spec §1.4)', async (t) => {
   if (!fx || !srv) return t.skip(SKIP);
 

@@ -3,7 +3,7 @@
 import type { Editor, JSONContent } from '@tiptap/core';
 import { EditorState, Selection } from '@tiptap/pm/state';
 import type { Mapping } from '@tiptap/pm/transform';
-import { CHAT_DRAFT_MAX_BYTES, readChatDraft, writeChatDraft } from './chat-drafts';
+import { CHAT_DRAFT_MAX_BYTES, draftWaitsForItsPerson, readChatDraft, writeChatDraft } from './chat-drafts';
 import { onSessionEnd } from './session-local-data';
 
 /** An empty box: one paragraph with nothing in it. */
@@ -105,7 +105,7 @@ export function takePlace(key: string | null, after?: Promise<unknown>): Place {
 export const olderOnItsWay = (key: string | null, at: number) => Boolean(key && lines.get(key)?.some((place) => place.at < at));
 
 let session = 0;
-/** Moves on when a session ends: a box keeps no draft after its own. */
+/** Moves on when a session ends: after its own a box keeps a draft only for the same person's return. */
 export const draftSession = () => session;
 
 /** Drafts that the tab's storage did not take: over its limit, or it refuses. */
@@ -113,8 +113,10 @@ const unstored = new Map<string, JSONContent>();
 
 /** Keeps the draft in the tab's storage, or else in memory for the session. `of`: the session it was written in. */
 export function keepDraft(key: string, doc: JSONContent | null, of: number, maxBytes?: number): void {
-  if (of !== session) return;
-  if (writeChatDraft(key, doc, maxBytes) || !doc) unstored.delete(key);
+  const late = of !== session;
+  if (late && !(doc && draftWaitsForItsPerson(key))) return;
+  // After the session what the storage does not take is gone: nothing is held in memory.
+  if (writeChatDraft(key, doc, maxBytes) || !doc || late) unstored.delete(key);
   else unstored.set(key, doc);
 }
 

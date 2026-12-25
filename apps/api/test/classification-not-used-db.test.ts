@@ -1,4 +1,8 @@
-/** The model reads a chat message only where one of its results could be used. The model is a stub; the database is real. */
+/**
+ * A chat message is sorted only where a result could be used: a channel's by
+ * the model, a direct message by Deft's own rules. The model is a stub; the
+ * database is real.
+ */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, describe, test } from 'node:test';
@@ -67,15 +71,15 @@ describe('messages whose classification is not used', { skip: !safeTestDatabaseU
   });
 
   const blocked = 'I am blocked by the missing copy.';
-  const cases: Array<[string, string, boolean, string]> = [
+  const cases: Array<[string, string, boolean | 'rules', string]> = [
     ['public', plain, true, 'the Knowledge job reads public rooms'],
     ['public', `<@${mina}|Mina> ${plain}`, true, 'also with a mention'],
     ['withDefty', '@Defty what is open for the launch?', true, 'and private rooms Defty is in'],
     ['private', request, true, 'a request can reach Mina'],
-    ['pair', request, true, 'also in a direct message'],
-    ['pair', plain, true, 'whether it is a request is for the model to say'],
-    ['pair', `<@${mina}|Mina> ${blocked}`, true, 'a blocked alert can follow'],
-    ['self', blocked, true, 'also alone'],
+    ['private', plain, true, 'whether it is a request is for the model to say'],
+    ['pair', request, 'rules', 'a direct message'],
+    ['pair', `<@${mina}|Mina> ${blocked}`, 'rules', 'a blocked alert can follow'],
+    ['self', blocked, 'rules', 'also alone'],
     ['pair', `<@${mina}|Mina> please review the launch copy.`, false, 'the mention itself reaches Mina'],
     ['private', '@here please review the launch copy.', false, 'so does @here'],
     ['private', '@Defty please review the launch copy.', false, 'written to an agent'],
@@ -85,18 +89,18 @@ describe('messages whose classification is not used', { skip: !safeTestDatabaseU
     ['agent', request, false, 'only another agent is there'],
     ['left', request, false, 'only somebody who left the workspace is there'],
   ];
-  for (const [space, content, expected, why] of cases) test(`${space}: ${expected ? 'asks the model' : 'does not ask'} (${why})`, async () => {
+  for (const [space, content, expected, why] of cases) test(`${space}: ${expected === 'rules' ? 'uses the own rules' : expected ? 'asks the model' : 'does not ask'} (${why})`, async () => {
     const { called, observation, classified, attention } = await observe(space, content);
-    assert.equal(called, expected);
+    assert.equal(called, expected === true);
     assert.ok(observation.completed_at);
-    if (expected) return;
+    if (expected) return assert.equal(classified.length, 1);
     assert.equal(observation.status, 'ignored');
     assert.equal(observation.ignored_reason, 'classification_not_used');
     assert.deepEqual([classified, attention], [[], []]);
   });
 
-  test('a request in a direct message still reaches the person asked', async () => {
-    const { attention } = await observe('pair', request);
+  test('a request in a private channel still reaches the person asked', async () => {
+    const { attention } = await observe('private', request);
     assert.deepEqual(attention.map((item) => item.user_id), [mina]);
   });
 

@@ -9,15 +9,17 @@ import {
 const files = new Map<string, string>();
 const removed: string[] = [];
 let failure: 'ENOSPC' | 'EDQUOT' | 'open' | null = null;
-type Handle = { path: string; close(): Promise<void> };
+type Handle = { path: string; sync(): Promise<void>; close(): Promise<void> };
 mock.module('node:fs/promises', { namedExports: {
   mkdir: async () => undefined,
   open: async (path: string, flags: string): Promise<Handle> => {
+    const handle = { path, sync: async () => undefined, close: async () => undefined };
+    if (flags === 'r') return handle;
     assert.equal(flags, 'wx');
     if (failure === 'open') throw Object.assign(new Error('full'), { code: 'ENOSPC' });
     assert.ok(!files.has(path));
     files.set(path, '');
-    return { path, close: async () => undefined };
+    return handle;
   },
   writeFile: async (target: string | Handle, bytes: Uint8Array) => {
     const path = typeof target === 'string' ? target : target.path;

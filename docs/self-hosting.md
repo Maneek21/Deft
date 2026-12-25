@@ -44,7 +44,7 @@ Commands below use Bash; Windows users can use Git Bash with Docker Desktop.
 
 For the independently sideloaded Email developer preview, use a Host
 built with the **apps-developer-preview** browser profile, such as
-`v0.3.0-preview.170`; its `browser-feature-evidence.json` lists the profile. Follow the independent
+`v0.3.0-preview.171.3`; its `browser-feature-evidence.json` lists the profile. Follow the independent
 [Email setup guide](https://github.com/Maneek21/deft-email/blob/main/docs/setup.md)
 and the `compatibility.json` attached to the Email release being installed
 for the exact Host version and image digest, schema version, sealed Kit downloads, HTTPS/OAuth and
@@ -58,7 +58,7 @@ required. Keep only one active Host when operating the small demo database;
 overlapping Host processes consume separate connection pools.
 
 For a fresh evaluation, follow the [README quick start](../README.md#quick-start-with-docker),
-which pins `v0.3.0-preview.170` and its image digest. Use that release's own Compose
+which pins `v0.3.0-preview.171.3` and its image digest. Use that release's own Compose
 files and environment template together; this source checkout can differ from
 the published image. The source-build instructions below are for contributors.
 Tagged preview releases publish an amd64 image to
@@ -76,10 +76,10 @@ for **all four** required secrets: `POSTGRES_PASSWORD`, `JWT_SECRET`,
 JWT signing keys of at least 32 characters, rejects known template/default values
 and surrounding whitespace, and preserves accepted key bytes exactly. Docker
 runs in production mode even on localhost. Set the image in `.env` to match
-the release you downloaded. For preview.171 the tag has no leading `v`.
+the release you downloaded. The image tag has no leading `v`.
 
 ```bash
-DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171
+DEFT_IMAGE=ghcr.io/maneek21/deft:0.3.0-preview.171.3
 ```
 
 For another host or port, set `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_API_URL`,
@@ -1300,7 +1300,8 @@ CI also runs `pnpm --filter @deft/db check:add-only-upgrades`. It checks SQL fil
 added since the release tag named by `origin/master` and refuses changes to
 released SQL. New files may add tables, optional columns and non-unique indexes;
 drops, renames, type changes, narrowing constraints and data rewrites fail.
-Procedural or otherwise unclassified SQL fails closed. This structural check
+Procedural or otherwise unclassified SQL fails closed, unless the checksum of the
+file is on the list of reviewed files in the script. This structural check
 does not replace testing the previous application release on the new schema.
 
 #### Dumps taken before schema `0.3.0-preview.148`
@@ -1376,7 +1377,7 @@ configuration backups for recovery.
 ### Moving from 170 to 171
 
 Use the upgrade flow below. When upgrading from 170, `pnpm db:upgrade`
-makes no database changes. Check that `/health` reports `0.3.0-preview.171` as the release
+makes no database changes. Check that `/health` reports `0.3.0-preview.171.3` as the release
 and `0.3.0-preview.170.1` for both `schema_head` and `schema_applied`.
 
 - Tell guests they will see company Knowledge only from their own rooms.

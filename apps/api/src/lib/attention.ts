@@ -1,5 +1,6 @@
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
 import { withoutHiddenRequesters } from './access-request-notice-people.js';
+import { withoutUnreadablePreps } from './meeting-prep-access.js';
 import { withMentionNames } from './mention-preview-text.js';
 import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import {
@@ -495,7 +496,7 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
 }
 
 type ReaderItem = {
-  org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; body: string | null; metadata: unknown;
+  org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; title: string; body: string | null; metadata: unknown;
 };
 
 /**
@@ -538,7 +539,7 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
  * reader may be told, or as its kind (lib/mention-preview-text.ts).
  */
 export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
-  return withMentionNames((await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem));
+  return withMentionNames((await withoutUnreadablePreps(await withoutHiddenRequesters(await withReaderDraftItemBodies(items)))).map(projectAttentionItem));
 }
 
 type LegacyNotification = typeof notifications.$inferSelect;

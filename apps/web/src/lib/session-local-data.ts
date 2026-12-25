@@ -1,9 +1,10 @@
-// What this browser keeps for the person signed in, and drops when their session ends: kept chat drafts, their
+// What this browser keeps for the person signed in, and drops when their session ends: kept chat drafts (only a
+// sign-out drops those of the person themselves, lib/chat-drafts.ts), their
 // highlight colour, and their look (lib/appearance-sync.ts). The mode stays, so the sign-in page does not change
 // under the next person.
 
 import type { Appearance } from '@deft/shared/appearance';
-import { clearAllChatDrafts } from './chat-drafts';
+import { clearAllChatDrafts, endChatDrafts } from './chat-drafts';
 import { followStoredHighlight, setHighlight } from './theme-store';
 
 /** The one entry: whose it is, what the account had, and whether a choice still has to reach it. */
@@ -56,10 +57,12 @@ export function onSessionEnd(listener: () => void): void {
 
 /**
  * Every way a session ends passes here: sign-out, sign-in, expiry, a refused identity check, another tab's switch.
- * This tab's drafts and memory always go. What the tabs share goes only for the person this tab had signed in.
+ * This tab's memory always goes. What the tabs share goes only for the person this tab had signed in. Drafts go too,
+ * unless `keepDrafts`: the session ended by itself, so they wait for the same person (lib/chat-drafts.ts).
  */
-export function clearSessionLocalData(): void {
-  clearAllChatDrafts();
+export function clearSessionLocalData({ keepDrafts = false }: { keepDrafts?: boolean } = {}): void {
+  if (keepDrafts) endChatDrafts();
+  else clearAllChatDrafts();
   const look = readLook();
   if (heldBy && (!look || look.userId === heldBy)) {
     writeLook(null);

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import {
   automationRuns,
   events,
@@ -28,7 +28,9 @@ import { createNotificationIfAllowed } from './notification-policy.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { previousMeetingNotes, type PreviousMeetingNotes } from './meeting-notes.js';
+import { readablePrepSources } from './meeting-prep-access.js';
 import { documentRoleFor } from './document-access.js';
+import { emitVisibleNotification } from './notification-delivery.js';
 import { emitToUser } from '../socket.js';
 import { eventOn, type SeriesDay } from './event-repeat.js';
 
@@ -52,12 +54,6 @@ function renderPreviousNotes(notes: PreviousMeetingNotes | null): string {
 }
 
 const DRAFT_SECTIONS = ['agenda', 'decisions', 'updates'] as const;
-
-/** The draft without the items that cite `sourceId` (delivery to a recipient who can no longer open the notes). */
-function draftWithoutSource(draft: MeetingPrepDraft, sourceId: string): MeetingPrepDraft {
-  const kept = (items: MeetingPrepDraft['agenda']) => items.filter((item) => !item.source_ids.includes(sourceId));
-  return { agenda: kept(draft.agenda), decisions: kept(draft.decisions), updates: kept(draft.updates) };
-}
 
 /**
  * The draft as the run details keep it once the notes were evidence (rule
@@ -86,7 +82,8 @@ function normalizedAttendees(metadata: unknown): Attendee[] {
   });
 }
 
-function fallbackMeetingDraft(evidence: MeetingEvidence[]): MeetingPrepDraft {
+/** The prep made of its sources, without a model. */
+function fallbackMeetingPrep(evidence: MeetingEvidence[]): { draft: MeetingPrepDraft; generator: 'fallback'; model: null } {
   const tasksOnly = evidence.filter((item) => item.kind === 'task').slice(0, 4);
   const messagesOnly = evidence.filter((item) => item.kind === 'message').slice(0, 3);
   const toItems = (items: MeetingEvidence[]) => items.map((item) => ({
@@ -94,9 +91,13 @@ function fallbackMeetingDraft(evidence: MeetingEvidence[]): MeetingPrepDraft {
     source_ids: [item.source_id],
   }));
   return {
-    agenda: toItems(tasksOnly.slice(0, 3)),
-    decisions: [],
-    updates: toItems(messagesOnly.length > 0 ? messagesOnly : tasksOnly.slice(3, 4)),
+    draft: {
+      agenda: toItems(tasksOnly.slice(0, 3)),
+      decisions: [],
+      updates: toItems(messagesOnly.length > 0 ? messagesOnly : tasksOnly.slice(3, 4)),
+    },
+    generator: 'fallback',
+    model: null,
   };
 }
 
@@ -238,10 +239,9 @@ async function synthesizeMeetingPrep(
   userId: string,
   evidence: MeetingEvidence[],
 ) {
-  const fallback = fallbackMeetingDraft(evidence);
   const provider = await resolveReasonProvider(orgId);
   if (!provider.apiKey && provider.provider !== 'ollama') {
-    return { draft: fallback, generator: 'fallback' as const, model: null };
+    return fallbackMeetingPrep(evidence);
   }
   try {
     const response = await runAgentQuery({
@@ -269,12 +269,12 @@ async function synthesizeMeetingPrep(
     };
   } catch (error) {
     console.error('[meeting-prep-automation] Grounded synthesis failed; using fallback:');
-    return { draft: fallback, generator: 'fallback' as const, model: null };
+    return fallbackMeetingPrep(evidence);
   }
 }
 
 /** The brief of a meeting, once per start. `day`: which date of a repeating event it is. */
-export async function generateMeetingPrep(eventId: string, now = new Date(), day?: SeriesDay) {
+export async function generateMeetingPrep(eventId: string, day?: SeriesDay) {
   const [row] = await db.select({
     id: events.id,
     org_id: events.org_id,
@@ -324,7 +324,7 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
   }
 
   try {
-    await updateAutomationRun(claim.run.id, { status: 'gathering_context', startedAt: now });
+    await updateAutomationRun(claim.run.id, { status: 'gathering_context', startedAt: new Date() });
     const evidence = await gatherMeetingEvidence({ ...meeting, user_id: meeting.user_id });
     // The last notes linked to an earlier meeting of the same title that the
     // recipient (never the notes' creator) can open, cited by reference (M2).
@@ -333,6 +333,7 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
       evidence.push({ source_id: `document:${notes.id}`, kind: 'document', text: `Notes from the last meeting, "${notes.title}": ${notes.excerpt}` });
     }
     const synthesis = await synthesizeMeetingPrep(meeting.org_id, meeting.org_name, meeting.user_id, evidence);
+    const written = evidence.filter((item) => item.kind !== 'document');
     // The brief is stored only while the recipient's active membership row is
     // held, so a removal cannot commit between the check and the write. Rows
     // are locked user first, then membership, the same order member removal uses.
@@ -345,10 +346,10 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
       )).for('share');
       if (!membership) return null;
       // The notes are read again for the recipient after synthesis, just before
-      // delivery (M2): one who lost them meanwhile gets the briefing without
-      // their excerpt, their citation or any item that cites them.
+      // delivery (M2): one who lost them meanwhile gets the briefing made of
+      // its other sources, since any item of a model may carry their words.
       const cited = notes !== null && await documentRoleFor(recipientId, meeting.org_id, notes.id, tx) !== null;
-      const draft = notes && !cited ? draftWithoutSource(synthesis.draft, `document:${notes.id}`) : synthesis.draft;
+      const { draft, generator, model } = notes && !cited ? fallbackMeetingPrep(written) : synthesis;
       const briefText = renderMeetingPrepDraft(meeting.title || 'Upcoming meeting', draft) + (cited ? renderPreviousNotes(notes) : '');
       const citations: MeetingPrepCitation[] = cited ? [{ type: 'document', id: notes!.id, title: notes!.title }] : [];
       const [row] = await tx.insert(meetingBriefs).values({
@@ -362,11 +363,30 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
         setWhere: eq(meetingBriefs.org_id, meeting.org_id),
       }).returning();
       if (!row) throw new Error('Meeting brief for this event belongs to another workspace');
-      // Written with the brief: GET /api/calendar/briefs hides a brief whose
-      // cited notes its reader can no longer open (briefCitationsVisibleSql).
-      await tx.update(automationRuns).set({ result_entity_id: row.id, generator: synthesis.generator, output: { citations } })
-        .where(eq(automationRuns.id, claim.run.id));
-      return { brief: row, briefText, citations };
+      // D09: a failed run is reclaimed with the same run id. A retry of a run
+      // that already has a notice makes no second one; two attempts at the
+      // same moment can.
+      const [alreadyNotified] = await tx.select({ id: notifications.id }).from(notifications).where(and(
+        eq(notifications.org_id, meeting.org_id),
+        eq(notifications.user_id, recipientId),
+        sql`${notifications.metadata}->>'automation_run_id' = ${claim.run.id}`,
+      )).limit(1);
+      // The brief has one writer, whose citations and sources are those of its
+      // text: GET /api/calendar/briefs goes by them.
+      await tx.update(automationRuns).set({ result_entity_id: null }).where(and(
+        eq(automationRuns.org_id, meeting.org_id),
+        eq(automationRuns.kind, 'meeting_prep'),
+        eq(automationRuns.result_entity_id, row.id),
+        ne(automationRuns.id, claim.run.id),
+      ));
+      await tx.update(automationRuns).set({
+        result_entity_id: row.id,
+        generator,
+        // Run details carry the notes by reference only (rule C4): neither the
+        // notes' text nor a draft item that cites them is kept.
+        output: { draft: draftForStorage(draft, notes), evidence: written, model, citations },
+      }).where(eq(automationRuns.id, claim.run.id));
+      return { brief: row, briefText, generator, citations, alreadyNotified };
     });
     const brief = delivery?.brief ?? null;
     if (!delivery || !brief || !await getActiveOrgMembership(meeting.org_id, recipientId)) {
@@ -374,15 +394,11 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
       return notActive;
     }
 
-    // D09: a failed run is reclaimed with the same run id. If an earlier
-    // attempt already notified for this run, the retry must not notify again.
-    const [alreadyNotified] = await db.select({ id: notifications.id }).from(notifications).where(and(
-      eq(notifications.org_id, meeting.org_id),
-      eq(notifications.user_id, meeting.user_id),
-      sql`${notifications.metadata}->>'automation_run_id' = ${claim.run.id}`,
-    )).limit(1);
-    const { briefText, citations } = delivery;
-    const notification = alreadyNotified ? null : await createNotificationIfAllowed({
+    const { briefText, generator, citations, alreadyNotified } = delivery;
+    // Asked right before each thing that carries the text.
+    const readable = async () => (!citations[0] || await documentRoleFor(recipientId, meeting.org_id, citations[0].id) !== null)
+      && (await readablePrepSources(recipientId, meeting.org_id, [written]))[0]!;
+    const notification = alreadyNotified || !await readable() ? null : await createNotificationIfAllowed({
       org_id: meeting.org_id,
       user_id: meeting.user_id,
       type: 'system',
@@ -393,32 +409,23 @@ export async function generateMeetingPrep(eventId: string, now = new Date(), day
       // listed and counted only while the recipient can open it (F9's rule,
       // nativeNotificationAccessSql).
       metadata: {
-        event_id: meeting.id, automation_run_id: claim.run.id, generator: synthesis.generator, citations,
+        event_id: meeting.id, automation_run_id: claim.run.id, generator, citations,
+        prep_sources: [...new Set(written.map((item) => item.source_id))],
         ...(citations[0] ? { document_id: citations[0].id } : {}),
       },
     }, { channel: 'calendar' });
-    if (notification) emitToUser(notification.org_id, meeting.user_id, 'notification:new', notification);
-    emitToUser(meeting.org_id, meeting.user_id, 'meeting-brief:new', {
+    if (notification && await readable()) await emitVisibleNotification(notification);
+    if (await readable()) emitToUser(meeting.org_id, meeting.user_id, 'meeting-brief:new', {
       event_id: meeting.id,
       ...(day ? { event_date: day.date } : {}),
       event_title: meeting.title,
       brief_text: briefText,
-      generator: synthesis.generator,
+      generator,
       citations,
     });
 
     const run = await updateAutomationRun(claim.run.id, {
       status: 'delivered',
-      generator: synthesis.generator,
-      // Run details carry the notes by reference only (rule C4): neither the
-      // notes' text nor a draft item that cites them is kept.
-      output: {
-        draft: draftForStorage(synthesis.draft, notes),
-        evidence: evidence.filter((item) => item.kind !== 'document'),
-        model: synthesis.model,
-        citations,
-      },
-      resultEntityId: brief.id,
       completedAt: new Date(),
     });
     return { brief, run, alreadyExisted: false, citations };

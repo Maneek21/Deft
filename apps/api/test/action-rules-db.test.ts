@@ -16,7 +16,8 @@ import pg from 'pg';
 import { visibleCaptureActionSql } from '../src/lib/agent-action-visibility.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from '../src/lib/defty-identity.js';
 import { POST_MESSAGES_ONLY_MARKER } from '../src/lib/agent-posting-only.js';
-import { approvalReviewFacts, readActionContentAnswers } from '../src/lib/approval-review-facts.js';
+import { contentVisibleByReader, readActionContentAnswers } from '../src/lib/action-content.js';
+import { approvalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { actionContentVisibleSql, moduleActionCandidateSql, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { ONE_SNAPSHOT, readActionRuleScope, type ActionRuleScope } from '../src/lib/agent-action-rule-scope.js';
 import { closeDb, db } from '../src/lib/db.js';
@@ -43,6 +44,8 @@ async function insert(table: string, rows: Array<Record<string, unknown>>) {
     FROM jsonb_populate_recordset(NULL::${table}, $1::jsonb) r`, [JSON.stringify(rows)]);
 }
 const at = '2026-03-01T10:00:00';
+/** When `page-org` and `page-twice` were opened to the readers they have now, and a time after it. */
+const opened = '2026-03-05T10:00:00', later = '2026-03-10T10:00:00';
 const made = { created_at: at, updated_at: at };
 
 /** Who reads: each with the role their session carries. */
@@ -67,6 +70,9 @@ const targets: Record<string, unknown[]> = {
   note_id: ['note-mine', 'note-org', 'note-room', 'note-moved', 'note-moved-away', 'note-other', 'doc-open', 'doc-private', 'doc-shared', 'doc-deleted', 'doc-other'].map(id),
   page_id: ['page-org', 'page-ann', 'page-ops', 'page-other'].map(id),
   slug: ['page-org', 'page-ann', 'page-ops', 'page-other', 'page-twice'].map(id),
+  wiki_page_id: ['page-org', 'page-ops', 'page-other'].map(id),
+  knowledge_id: ['page-org', 'page-ops'].map(id),
+  decision_id: ['page-org', 'page-ops'].map(id),
   space_id: [...rooms.map(([name]) => name), 'room-other'].map(id),
   resolved_space_id: [...rooms.map(([name]) => name), 'room-other'].map(id),
   visibility_space_id: [...rooms.map(([name]) => name), 'room-other'].map(id),
@@ -101,7 +107,7 @@ function action(content: Partial<Record<(typeof COLUMNS)[number], unknown>>, res
     message_id: chance(0.4) ? id(chance(0.75) ? 'msg-launch' : pick(['msg-plan', 'msg-old', 'msg-ops', 'msg-other'])) : null,
     plan_id: chance(0.1) ? id(pick(['plan-launch', 'plan-ops', 'plan-none', 'plan-missing'])) : null,
     action: pick(['create_task', 'post_message', 'edit_document', 'module_record_create', 'module_record_task_link', 'app_record_mirror_nominate', 'external_decision']),
-    approval_tier: 'quick', approval_status: pick(['pending', 'approved', 'rejected']), created_at: at, updated_at: at,
+    approval_tier: 'quick', approval_status: pick(['pending', 'approved', 'rejected']), created_at: chance(0.4) ? later : at, updated_at: at,
     result: null, before_state: null, after_state: null, ...content, params, ...kind, ...rest,
   });
 }
@@ -148,8 +154,8 @@ before(async () => {
         room && id(room), id('ann'), `${kind}:${id(source)}:employee:${id(agent)}`, at]);
     }
   }
-  await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id) VALUES($1,$4,$5,'p','[]',$6),($2,$4,$5,'p','[]',$7),($3,$4,$5,'p','[]',NULL)",
-    [id('plan-launch'), id('plan-ops'), id('plan-none'), org, id('ann'), id('launch'), id('ops')]);
+  await q("INSERT INTO agent_plans(id,org_id,user_id,title,steps,conversation_id,created_at) VALUES($1,$4,$5,'p','[]',$6,$8),($2,$4,$5,'p','[]',$7,$8),($3,$4,$5,'p','[]',NULL,$9)",
+    [id('plan-launch'), id('plan-ops'), id('plan-none'), org, id('ann'), id('launch'), id('ops'), at, later]);
   await q("INSERT INTO projects(id,org_id,name,prefix,lead_id) VALUES($1,$2,'P',$3,$4),($5,$6,'P',$7,$8)", [id('project'), org, `R${run.slice(0, 5)}`, id('admin'), id('project-other'), otherOrg, `S${run.slice(0, 5)}`, id('stranger')]);
   let number = 0;
   for (const [name, inOrg, project, by, metadata, deleted] of [
@@ -175,12 +181,17 @@ before(async () => {
     // One page's slug is another page's id.
     ['page-named', 'page-twice', org, 'space', null, 'plan'], ['page-twice', 'page-odd', org, 'org', null, null], ['page-other', 'page-other', otherOrg, 'org', null, null],
   ] as const) await q("INSERT INTO wiki_pages(id,org_id,scope,type,title,slug,content,user_id,space_id) VALUES($1::text,$2,$3,(enum_range(NULL::wiki_page_type))[1],$1::text,$4,'x',$5,$6)", [id(pageId), inOrg, scope, id(slug), user && id(user), room && id(room)]);
+  // `page-ops` has had its readers since before any action, the other two since `opened`.
+  for (const [page, when] of [['page-org', opened], ['page-twice', opened], ['page-ops', '2026-02-01T10:00:00']] as const) {
+    await q(`INSERT INTO wiki_ops_log(id,org_id,operation,page_id,details,performed_by,created_at) VALUES(gen_random_uuid()::text,$1,'update',$2,'{"changed_fields":["scope","space_id"],"version":1}','system',$3)`, [org, id(page), when]);
+  }
   // Enough others that a lookup by id is the cheaper one.
   await q("INSERT INTO documents(id,org_id,drive_id,title,content_json) SELECT $1::text||'-doc-'||n, $1, $2, 'd', '{}' FROM generate_series(1,500) n", [org, id('drive-open')]);
 
   // Each key, in each column, with each value; then actions that name several things, or nothing.
   for (const [key, values] of Object.entries(targets)) for (const column of COLUMNS) for (const value of [...values, ...none]) action({ [column]: { [key]: value } });
   for (const key of ['page_id', 'slug']) for (const value of [...targets[key]!, ...none]) action({ before_state: { wiki_proposal_target: { [key]: value } } });
+  for (const value of targets.wiki_page_id!) for (let times = 0; times < 6; times += 1) action({ params: { _approval_guard: { page_id: value } } });
   for (const value of spaceNames) for (let times = 0; times < 6; times += 1) action({ params: { space_name: value } });
   for (const column of COLUMNS.slice(1)) for (const value of spaceNames) action({ [column]: { space_name: value } });
   for (let n = 0; n < 1200; n += 1) {
@@ -204,7 +215,7 @@ after(async () => {
   if (skip) return;
   try {
     const orgs = [[org, otherOrg]];
-    for (const table of ['agent_action_approvers', 'agent_actions', 'agent_channel_events', 'agent_plans', 'tasks', 'projects', 'notes', 'note_document_map', 'wiki_pages', 'document_shares', 'documents', 'drive_members', 'drives', 'messages']) {
+    for (const table of ['agent_action_approvers', 'agent_actions', 'agent_channel_events', 'agent_plans', 'tasks', 'projects', 'notes', 'note_document_map', 'wiki_ops_log', 'wiki_pages', 'document_shares', 'documents', 'drive_members', 'drives', 'messages']) {
       await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
     }
     await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))', orgs);
@@ -241,7 +252,25 @@ test('every reader reads the content of the same actions as before, and nobody o
       }
     }
   }
-  for (const key of [...Object.keys(targets), 'space_name', 'wiki_proposal_target']) assert.deepEqual([...shown.get(key)!].sort(), [false, true], `${key}: some may read it and some may not`);
+  for (const key of [...Object.keys(targets), 'space_name', 'wiki_proposal_target', '_approval_guard']) assert.deepEqual([...shown.get(key)!].sort(), [false, true], `${key}: some may read it and some may not`);
+});
+
+test('asked of the actions a list has read, for one reader or for several together, the rule answers the same', { skip }, async () => {
+  const ids = actions.map((row) => row.id);
+  let decided = 0;
+  for (const role of new Set(readers.map((reader) => reader.role))) {
+    const alike = readers.filter((reader) => reader.role === role);
+    const together = await contentVisibleByReader({ org_id: org, role }, alike.map((reader) => id(reader.name)), ids);
+    for (const reader of alike) {
+      const then = await answers(reference.actionContentVisibleSql(role, optionsOf(reader)));
+      const alone = await db.transaction((tx) => readActionContentAnswers(tx, { id: id(reader.name), org_id: org, role }, ids), ONE_SNAPSHOT);
+      const [one, all] = [new Map([...alone].map(([action, answer]) => [action, answer.visible])), new Map(ids.map((action) => [action, together.get(id(reader.name))!.has(action)]))];
+      assert.deepEqual([differing(one, then).slice(0, 3), differing(all, then).slice(0, 3)], [[], []], reader.name);
+      decided += [...one].filter(([action, visible]) => visible && actions.find((row) => row.id === action)!.approval_status === 'pending').length;
+    }
+  }
+  assert.ok(decided > 100, `${decided} pending ones are told`);
+  assert.deepEqual(await contentVisibleByReader({ org_id: org, role: 'member' }, [id('ann')], []), new Map([[id('ann'), new Set()]]));
 });
 
 test('every reader sees the same actions as before', { skip }, async () => {
@@ -279,13 +308,13 @@ test('with the checks of some actions only, the rules answer as before on those 
     then.set(reader.name, { content, visible: seen });
   }
   const names = (row: Action, key: string) => COLUMNS.some((column) => key in Object((row[column] ?? {}) as object));
-  const plain = (row: Action) => !Object.keys(targets).some((key) => names(row, key)) && !names(row, 'space_name') && !names(row, 'wiki_proposal_target');
+  const plain = (row: Action) => !Object.keys(targets).some((key) => names(row, key)) && !names(row, 'space_name') && !names(row, 'wiki_proposal_target') && !names(row, '_approval_guard');
   const of = (...employees: Array<string | null>) => (row: Action) => employees.map((name) => name && id(name)).includes(row.agent_employee_id as string | null) && row.source !== 'defty_capture';
   const sets: Array<[string, (row: Action) => boolean]> = [
     ['Defty', of(null, 'deft')], ['Defty with no target', (row) => of(null, 'deft')(row) && plain(row)], ['Defty with no room', (row) => of(null, 'deft')(row) && !row.conversation_id && !row.message_id && !('source_message_id' in (row.params as object))],
     ['a working agent', of('bot')], ['an agent without events', (row) => of('bot')(row) && !row.channel_event_id], ['stopped agents', of('paused', 'gone', 'unhealthy', 'posting')], ['ownerless', of('ownerless')], ['personal agents', of('mine', 'theirs')],
     ['captures', (row) => row.source === 'defty_capture'], ['module writes', (row) => String(row.action).startsWith('module_')], ['no module writes', (row) => !String(row.action).startsWith('module_') && of('bot')(row)], ['plans', (row) => Boolean(row.plan_id)],
-    ...[...Object.keys(targets), 'space_name', 'wiki_proposal_target'].map((key): [string, (row: Action) => boolean] => [key, (row) => names(row, key)]),
+    ...[...Object.keys(targets), 'space_name', 'wiki_proposal_target', '_approval_guard'].map((key): [string, (row: Action) => boolean] => [key, (row) => names(row, key)]),
     ...Array.from({ length: 12 }, (_, n): [string, (row: Action) => boolean] => {
       const some = new Set(Array.from({ length: 1 + n % 8 }, () => pick(actions).id));
       return [`some ${n}`, (row) => some.has(row.id)];
@@ -305,7 +334,7 @@ test('with the checks of some actions only, the rules answer as before on those 
           assert.ok(long(visible(reader, scope)) * 4 < long(visible(reader)), 'who sees them is a quarter of the whole rule at most');
           assert.ok(long(actionContentVisibleSql(reader.role, optionsOf(reader), scope)) * 2 < long(actionContentVisibleSql(reader.role, optionsOf(reader))), 'and who reads them half of it');
         }
-        const flags = { ...scope.gate, events: !scope.gate.noChannelEvents, defty: scope.defty, deftyRooms: scope.deftyRooms, plans: scope.plans, restricted: scope.restricted, moduleWrites: scope.moduleWrites };
+        const flags = { ...scope.gate, events: !scope.gate.noChannelEvents, defty: scope.defty, deftyRooms: scope.deftyRooms, plans: scope.plans, restricted: scope.restricted, moduleWrites: scope.moduleWrites, knowledge: scope.knowledge };
         for (const [flag, on] of Object.entries(flags)) if (flag !== 'noChannelEvents') parts.set(flag, (parts.get(flag) ?? new Set()).add(on === true));
         const { rows } = await tx.execute(sql`SELECT agent_actions.id, (${actionContentVisibleSql(reader.role, optionsOf(reader), scope)}) AS content, COALESCE((${visible(reader, scope)}), false) AS visible
           FROM agent_actions WHERE agent_actions.org_id = ${org}`);

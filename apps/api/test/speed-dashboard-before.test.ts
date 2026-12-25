@@ -11,10 +11,11 @@ import { db } from '../src/lib/db.js';
 import { roomReadMarker } from '../src/lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../src/lib/document-draft-params.js';
 import { withActionReceipts } from '../src/lib/agent-action-receipts.js';
-import { actionRowVersion, contentAnswersOf, withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
+import { withApprovalReviewFacts } from '../src/lib/approval-review-facts.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../src/lib/standup-automation.js';
-import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
+import { listWithContent } from '../src/lib/action-content.js';
+import { redactActionContent, visibleModuleActionSql } from '../src/lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../src/lib/agent-approval-resolver.js';
 import { messagePreviewTexts } from '../src/lib/message-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../src/lib/calendar-event-visibility.js';
@@ -351,7 +352,7 @@ dashboardBeforeRoutes.get('/', async (c) => {
 
     // 8b. Recent/pending agent activity for the cockpit surface. This keeps
     // the dashboard useful even when the frontend only renders a subset.
-    const recentAgentActivity = await db.select({
+    const recentAgentActivity = await listWithContent(user, async (tx) => tx.select({
       id: agentActions.id,
       action: agentActions.action,
       source: agentActions.source,
@@ -364,8 +365,6 @@ dashboardBeforeRoutes.get('/', async (c) => {
       source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
-      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
-      row_version: actionRowVersion(),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -375,11 +374,8 @@ dashboardBeforeRoutes.get('/', async (c) => {
         visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
       ))
       .orderBy(desc(agentActions.created_at))
-      .limit(12)
-      .then(async (listed) => {
-        const { rows, answers } = contentAnswersOf(listed);
-        return withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers));
-      });
+      .limit(12))
+      .then(async ({ rows, answers }) => withViewerCanReview(user, await withApprovalReviewFacts(user, rows.map(redactActionContent), answers)));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,
