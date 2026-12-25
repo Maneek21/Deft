@@ -191,6 +191,38 @@ test('teams: a guest gets the teams they are in or lead and those of their rooms
   assert.equal((await call(owner, '/api/teams')).body.length, 6);
 });
 
+test('teams: a guest who leads one can’t find out by it about others, people, rooms or agents', { skip }, async () => {
+  const change = (body: object) => call(guest, `/api/teams/${T.led}`, 'PATCH', body);
+  // A handle that is taken and one that is free answer alike; the team's own one is no change.
+  assert.deepEqual(await change({ handle: handle(teamNames.other) }), await change({ handle: `${seen}-free` }));
+  assert.equal((await change({ handle: `${seen}-free` })).status, 403);
+  const own = await change({ handle: handle(teamNames.led), color: '#123456' });
+  assert.deepEqual([own.status, own.body.color], [200, '#123456']);
+  const unknown = randomUUID();
+  for (const [what, there] of [['lead_user_id', owner], ['default_space_id', roomB]] as const) {
+    const answer = await change({ [what]: there });
+    assert.deepEqual(answer, await change({ [what]: unknown }), what);
+    assert.equal(answer.status, 400, what);
+  }
+  const add = (user_id: string) => call(guest, `/api/teams/${T.led}/members`, 'POST', { user_id });
+  assert.deepEqual(await add(owner), await add(unknown));
+  const link = (resource_type: string, resource_id: string) => call(guest, `/api/teams/${T.led}/resources`, 'POST', { resource_type, resource_id });
+  assert.deepEqual(await link('space', roomB), await link('space', unknown));
+  assert.equal((await link('space', roomB)).status, 400);
+  // What is theirs works: a person and a room they share.
+  try {
+    assert.equal((await add(member)).status, 201);
+    assert.equal((await link('space', roomA)).status, 201);
+  } finally {
+    await c.query('DELETE FROM team_members WHERE team_id = $1', [T.led]);
+    await c.query('DELETE FROM team_resources WHERE team_id = $1', [T.led]);
+  }
+  // An owner names everybody and everything, as before.
+  const byOwner = await call(owner, `/api/teams/${T.other}/resources`, 'POST', { resource_type: 'space', resource_id: roomA });
+  assert.equal(byOwner.status, 201);
+  await c.query('DELETE FROM team_resources WHERE team_id = $1', [T.other]);
+});
+
 test('teams: a guest’s own AI app and the native cards follow the same rule', { skip }, async () => {
   const list = textOf(await humanTeamList({ include_archived: true, limit: 100 }, mcp(guest)));
   answers.push(['team_list', list]);
@@ -238,6 +270,27 @@ test('tags: a guest gets the tags on what they can see, in the list and in every
   assert.deepEqual(keysOf(G, (await call(member, '/api/tags')).body), ['a', 'b', 'both', 'task', 'unused']);
   assert.deepEqual(keysOf(G, (await call(member, `/api/search?q=${encodeURIComponent(`#${hidden}`)}`)).body.tags), ['b', 'unused']);
   assert.deepEqual(keysOf(G, (await call(member, `/api/tags/search?q=${hidden}`)).body), ['b', 'unused']);
+});
+
+test('tags: a guest’s search finds theirs among many others, by name and by no other order', { skip }, async () => {
+  const search = async (text: string) => ((await call(guest, `/api/search?q=${encodeURIComponent(`#${text}`)}`)).body.tags as Array<{ name: string }>).map((tag) => tag.name);
+  const many = `${seen}-many`, names = ['f', 'e', 'd', 'c', 'b', 'a'].map((letter) => `${many}-${letter}`);
+  try {
+    // Six the guest is not told of are made first; the one they see comes last.
+    for (const name of names) await c.query('INSERT INTO tags (id, org_id, name) VALUES (gen_random_uuid()::text, $1, $2)', [org, name]);
+    assert.deepEqual(await search(many), []);
+    const show = (name: string) => c.query(`INSERT INTO entity_tags (id, org_id, tag_id, entity_type, entity_id)
+      SELECT gen_random_uuid()::text, $1, id, 'message', $3 FROM tags WHERE org_id = $1 AND name = $2`, [org, name, messageA]);
+    await show(names[0]!);
+    assert.deepEqual(await search(many), [names[0]]);
+    for (const name of names.slice(1)) await show(name);
+    assert.deepEqual(await search(many), [...names].reverse().slice(0, 5), 'the first five by name, whichever was made first');
+    // A sign that stands for "anything" in a pattern is only itself.
+    for (const text of ['%', '_', '\\']) assert.deepEqual(await search(`${many}${text}`), [], text);
+  } finally {
+    await c.query('DELETE FROM entity_tags WHERE org_id = $1 AND tag_id IN (SELECT id FROM tags WHERE org_id = $1 AND name LIKE $2)', [org, `${many}-%`]);
+    await c.query('DELETE FROM tags WHERE org_id = $1 AND name LIKE $2', [org, `${many}-%`]);
+  }
 });
 
 test('labels: a guest gets the labels on tasks they can see', { skip }, async () => {

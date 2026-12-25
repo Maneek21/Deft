@@ -251,6 +251,7 @@ async function seedNotices(): Promise<void> {
     [people.guest, 'system', { task_id: tasks[0] }], [people.guest, 'system', { task_id: tasks[4] }],
     [people.owner, 'system', { type: 'manager_pulse', redCount: 1 }], [people.owner, 'system', { digest_full: 'The week' }],
     [people.guest, 'system', { type: 'manager_pulse', redCount: 1 }], [people.member, 'system', { digest_full: 'The week' }],
+    [people.owner, 'system', { type: 'burnout_alert', confidence: 1 }], [people.member, 'system', { type: 'burnout_alert', confidence: 1 }],
     [people.guest, 'system', { digest_full: 'The week', task_id: tasks[0] }],
   ] as const) {
     const id = randomUUID();
@@ -259,9 +260,9 @@ async function seedNotices(): Promise<void> {
   }
 }
 
-/** The team pulse and the weekly digest: only for who is an owner or an admin now. */
+/** The team pulse, a strain alert and the weekly digest: only for who is an owner or an admin now. */
 const leadersOnly = (reader: Parameters<typeof noticeRule170>[0], names: Parameters<typeof noticeRule170>[1], orgId: Parameters<typeof noticeRule170>[2]) => sql`(
-  (${names}->>'type' IS DISTINCT FROM 'manager_pulse' AND ${names}->>'digest_full' IS NULL)
+  (${names}->>'type' IS DISTINCT FROM 'manager_pulse' AND ${names}->>'type' IS DISTINCT FROM 'burnout_alert' AND ${names}->>'digest_full' IS NULL)
   OR (SELECT lead.role::text FROM org_members lead WHERE lead.org_id = ${orgId} AND lead.user_id = ${reader} AND lead.is_active) IN ('owner', 'admin'))`;
 /** The whole rule: release 170's, and since 172 the check of a sign-off that a notice names, and who a notice for leaders is shown to. */
 const wholeNoticeRule: typeof noticeRule170 = (reader, names, orgId, ...rest) => {

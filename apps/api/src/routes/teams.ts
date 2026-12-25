@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
+import { publicSpaceVisibleSql, readableSpaceSql } from '../lib/space-visibility.js';
 import {
   agentActions,
   agentEmployees,
@@ -190,18 +190,20 @@ async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
   return { response: c.json({ error: 'Team lead or org admin role required', code: 'FORBIDDEN' }, 403) };
 }
 
-async function getActiveOrgUserIds(orgId: string, userIds: string[]) {
+async function getActiveOrgUserIds(viewer: PeopleViewer, userIds: string[]) {
   const unique = Array.from(new Set(userIds));
   if (unique.length === 0) return [];
   const rows = await db
     .select({ user_id: orgMembers.user_id })
     .from(orgMembers)
-    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, unique)));
+    .where(and(eq(orgMembers.org_id, viewer.orgId), eq(orgMembers.is_active, true), inArray(orgMembers.user_id, unique),
+      personVisibleSql(viewer, orgMembers.user_id)));
   return rows.map((row) => row.user_id);
 }
 
-async function validateActiveOrgUsers(orgId: string, userIds: string[]) {
-  const active = new Set(await getActiveOrgUserIds(orgId, userIds));
+/** Whether all of them are active here and people the caller sees: a guest who leads a team gets one answer for a hidden and an unknown one. */
+async function validateActiveOrgUsers(viewer: PeopleViewer, userIds: string[]) {
+  const active = new Set(await getActiveOrgUserIds(viewer, userIds));
   return userIds.every((id) => active.has(id));
 }
 
@@ -229,10 +231,14 @@ async function storedResource(orgId: string, type: ResourceType, id: string): Pr
 }
 
 /** `viewerId`, when given, must be able to see the resource; a hidden one answers like a missing one. */
-async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: string, viewerId?: string) {
+/** Whether there is such a thing here. For a guest who leads a team a room, a feed or an agent that is not theirs answers like none. */
+async function resourceBelongsToOrg(viewer: PeopleViewer, type: ResourceType, id: string) {
+  const { orgId, userId: viewerId } = viewer;
   switch (type) {
     case 'space': {
-      const [row] = await db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, id))).limit(1);
+      const [row] = await db.select({ id: spaces.id }).from(spaces).where(and(eq(spaces.org_id, orgId), eq(spaces.id, id),
+        // By value: inside the rule `spaces` is its own.
+        viewer.guest ? readableSpaceSql(viewerId, sql`${id}`, sql`${orgId}`) : undefined)).limit(1);
       return Boolean(row);
     }
     case 'project': {
@@ -240,7 +246,7 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
         .select({ id: projects.id })
         .from(projects)
         .where(and(eq(projects.org_id, orgId), eq(projects.id, id), eq(projects.is_deleted, false),
-          viewerId ? visibleProjectSql(viewerId) : undefined))
+          visibleProjectSql(viewerId)))
         .limit(1);
       return Boolean(row);
     }
@@ -252,7 +258,7 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
           eq(wikiPages.org_id, orgId),
           eq(wikiPages.id, id),
           eq(wikiPages.is_deleted, false),
-          viewerId ? visibleWikiPageCondition(viewerId, orgId) : undefined,
+          visibleWikiPageCondition(viewerId, orgId),
         ))
         .limit(1);
       return Boolean(row);
@@ -266,7 +272,7 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: icsSubscriptions.id })
         .from(icsSubscriptions)
-        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id)))
+        .where(and(eq(icsSubscriptions.org_id, orgId), eq(icsSubscriptions.id, id), viewer.guest ? eq(icsSubscriptions.user_id, viewerId) : undefined))
         .limit(1);
       return Boolean(row);
     }
@@ -274,9 +280,7 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: taskTemplates.id })
         .from(taskTemplates)
-        .where(and(eq(taskTemplates.id, id), viewerId
-          ? visibleTemplateSql(viewerId, orgId)
-          : and(eq(taskTemplates.is_deleted, false), or(eq(taskTemplates.org_id, orgId), isNull(taskTemplates.org_id)))))
+        .where(and(eq(taskTemplates.id, id), visibleTemplateSql(viewerId, orgId)))
         .limit(1);
       return Boolean(row);
     }
@@ -284,7 +288,8 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: agentEmployees.id })
         .from(agentEmployees)
-        .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, id), eq(agentEmployees.is_deleted, false)))
+        .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, id), eq(agentEmployees.is_deleted, false),
+          personVisibleSql(viewer, agentEmployees.user_id)))
         .limit(1);
       return Boolean(row);
     }
@@ -713,13 +718,14 @@ teamRoutes.post('/', async (c) => {
   }
 
   const memberIds = Array.from(new Set([...(parsed.data.member_ids ?? []), parsed.data.lead_user_id].filter(Boolean) as string[]));
-  if (!(await validateActiveOrgUsers(user.org_id, memberIds))) {
+  const viewer = await peopleViewer(user.org_id, user.id);
+  if (!(await validateActiveOrgUsers(viewer, memberIds))) {
     return c.json({ error: 'Team members and leads must be active users in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
   const refused = await refusePersonalAgents(c, user, memberIds);
   if (refused) return refused;
 
-  if (parsed.data.default_space_id && !(await resourceBelongsToOrg(user.org_id, 'space', parsed.data.default_space_id))) {
+  if (parsed.data.default_space_id && !(await resourceBelongsToOrg(viewer, 'space', parsed.data.default_space_id))) {
     return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
   }
 
@@ -872,6 +878,10 @@ teamRoutes.patch('/:id', async (c) => {
     if (!HANDLE_REGEX.test(handle)) {
       return c.json({ error: 'Handle must be lowercase alphanumeric with hyphens only', code: 'VALIDATION_ERROR' }, 400);
     }
+    // Handles are unique, so "taken" would tell a guest of a team they are not told of.
+    if (manager.viewer.guest && handle !== manager.team.handle) {
+      return c.json({ error: 'Only members can change the handle of a team', code: 'FORBIDDEN' }, 403);
+    }
     const [existing] = await db
       .select({ id: teams.id })
       .from(teams)
@@ -885,7 +895,7 @@ teamRoutes.patch('/:id', async (c) => {
 
   if (parsed.data.lead_user_id !== undefined) {
     const leadId = parsed.data.lead_user_id ?? null;
-    if (leadId && !(await validateActiveOrgUsers(user.org_id, [leadId]))) {
+    if (leadId && !(await validateActiveOrgUsers(manager.viewer, [leadId]))) {
       return c.json({ error: 'Team lead must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
     }
     const refused = leadId && leadId !== manager.team.lead_user_id ? await refusePersonalAgents(c, user, [leadId]) : null;
@@ -895,7 +905,7 @@ teamRoutes.patch('/:id', async (c) => {
 
   if (parsed.data.default_space_id !== undefined) {
     const spaceId = parsed.data.default_space_id ?? null;
-    if (spaceId && !(await resourceBelongsToOrg(user.org_id, 'space', spaceId))) {
+    if (spaceId && !(await resourceBelongsToOrg(manager.viewer, 'space', spaceId))) {
       return c.json({ error: 'Default space must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
     }
     updates.default_space_id = spaceId;
@@ -933,7 +943,7 @@ teamRoutes.post('/:id/members', async (c) => {
   if (!parsed.success) {
     return c.json({ error: 'Invalid member payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
-  if (!(await validateActiveOrgUsers(user.org_id, [parsed.data.user_id]))) {
+  if (!(await validateActiveOrgUsers(manager.viewer, [parsed.data.user_id]))) {
     return c.json({ error: 'Team member must be an active user in this organization', code: 'INVALID_MEMBERS' }, 400);
   }
   const refused = await refusePersonalAgents(c, user, [parsed.data.user_id]);
@@ -1022,7 +1032,7 @@ teamRoutes.post('/:id/resources', async (c) => {
     return c.json({ error: 'Invalid resource payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
   const resource = await storedResource(user.org_id, parsed.data.resource_type, parsed.data.resource_id);
-  if (!resource || !(await resourceBelongsToOrg(user.org_id, resource.type, resource.id, user.id))) {
+  if (!resource || !(await resourceBelongsToOrg(manager.viewer, resource.type, resource.id))) {
     return c.json({ error: 'Resource must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
   }
 

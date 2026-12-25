@@ -71,6 +71,14 @@ export function removeEndedHuddle(
   return next;
 }
 
+/** Without the call of a room that is no longer this person's: they are not told when it ends. */
+export function withoutRoom(current: Map<string, ActiveHuddleInfo>, spaceId: string): Map<string, ActiveHuddleInfo> {
+  if (!current.has(spaceId)) return current;
+  const next = new Map(current);
+  next.delete(spaceId);
+  return next;
+}
+
 export function shouldCleanupEndedHuddle(activeHuddleId: string | null, endedHuddleId: string): boolean {
   return activeHuddleId === endedHuddleId;
 }

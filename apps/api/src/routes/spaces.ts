@@ -1040,8 +1040,8 @@ spaceRoutes.delete('/:id', async (c) => {
       reason: 'space_archived',
     });
 
-    // Notify connected clients
-    emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
+    // Who could open it until now. Archived once more, there is nobody to tell.
+    if (!space.is_archived) emitToRoomReaders(user.org_id, spaceId, 'space:deleted', { id: spaceId });
 
     return c.json({ success: true });
   } catch (err) {

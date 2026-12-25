@@ -240,6 +240,30 @@ test('W2-LIFE-003: archiving announces space:deleted with the id only', async (t
   }
 });
 
+test('an archived channel: members who read it without being in it hear of it, guests who were not in it do not, and only once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = randomUUID();
+  await client!.query("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,'public',$4)", [id, ORG, `${CANARY} open`, U.creator]);
+  await client!.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, U.creator]);
+  const realtime = await harness();
+  try {
+    const [reader, guest] = [await realtime.open(U.member), await realtime.open(U.guest)];
+    const archive = async () => assert.equal((await call(U.creator, 'DELETE', `/api/spaces/${id}`)).status, 200);
+    const last = async (one: typeof reader, marks: number) => {
+      getIO()!.to(`org:${ORG}`).emit('workspace:updated', { id: 'last' });
+      await waitFor(() => named(one.events, 'workspace:updated').length >= marks, 'the last event');
+    };
+    await archive();
+    await waitFor(() => named(reader.events, 'space:deleted').length > 0, 'the reader hears of it');
+    await archive();
+    await last(guest, 1);
+    await last(reader, 2);
+    assert.deepEqual([named(reader.events, 'space:deleted'), named(guest.events, 'space:deleted')], [[{ id }], []]);
+  } finally {
+    await realtime.close();
+  }
+});
+
 test('two people who add the same person at one moment: one adds them, the other hears that they are there', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const add = (actor: string) => call(actor, 'POST', `/api/spaces/${S.other}/members`, { user_id: U.owner });

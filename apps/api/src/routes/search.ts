@@ -410,9 +410,9 @@ searchRoutes.get('/', async (c) => {
       }).from(tags).where(matching).limit(5);
       const on = rows[0]?.on;
       if (!on) return rows.map(({ on: _on, ...tag }) => tag);
-      // A guest finds only tags on something they can see.
+      // A guest finds only tags on something they can see, by name: the order they were made in would tell which was there before.
       return on.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
-        .where(and(matching, tagNamedToGuestSql(user, on))).limit(5)).map(tagForGuest);
+        .where(and(matching, tagNamedToGuestSql(user, on))).orderBy(tags.name).limit(5)).map(tagForGuest);
     });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for

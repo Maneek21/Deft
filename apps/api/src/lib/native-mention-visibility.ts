@@ -213,7 +213,7 @@ export const EVERY_NOTICE: NoticeShape = Object.freeze({
 
 /**
  * What a notice names, from its own columns: each test is never null. `work`: a task or a project (noticeNamesGuestHiddenTaskSql).
- * `leaders`: the team pulse and the weekly team digest, which are written for who leads the workspace.
+ * `leaders`: the team pulse, a strain alert and the weekly team digest, which are written for who leads the workspace.
  * `space` and `message` only without a mention delivery, `drive` only without a document: the rule (noticeAccessSql) asks
  * for a place only in the ELSE of its delivery check and for a drive only after its document check, so a notice naming
  * both is answered without them, and is outside every shape that lacks the delivery or the document.
@@ -236,9 +236,9 @@ export function noticeShapeColumns(metadata: SQL, link: SQL, type: SQL): Record<
   };
 }
 
-/** Whether a notice is a team pulse or a weekly team digest. Never null. */
+/** Whether a notice is a team pulse, a strain alert or a weekly team digest. Never null. */
 export function noticeForLeadersSql(metadata: SQL): SQL<boolean> {
-  return sql<boolean>`(COALESCE(${metadata}->>'type' = 'manager_pulse', false) OR ${metadata}->'digest_full' IS NOT NULL)`;
+  return sql<boolean>`(COALESCE(${metadata}->>'type' IN ('manager_pulse', 'burnout_alert'), false) OR ${metadata}->'digest_full' IS NOT NULL)`;
 }
 
 /** Those are written for the owners and the admins, and shown to a reader only while they are one. */

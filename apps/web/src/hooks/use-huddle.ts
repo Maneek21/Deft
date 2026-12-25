@@ -9,6 +9,7 @@ import {
   huddlesFromSnapshot,
   removeEndedHuddle,
   shouldCleanupEndedHuddle,
+  withoutRoom,
 } from '@/lib/huddle-state';
 import type {
   ActiveHuddleInfo,
@@ -44,6 +45,7 @@ import {
   type PictureKind,
 } from '@/lib/huddle-picture';
 import { api } from '@/lib/api';
+import { onSpaceAccessLost } from '@/lib/space-access';
 import type SimplePeer from 'simple-peer';
 import { callParts, loadCallParts } from '@/lib/call-parts';
 import { PART_MISSING } from '@/lib/load-part';
@@ -736,6 +738,13 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       }
     };
 
+    // Who is no longer in a room is not told when its call ends, so its ringing card and its mark go now, in every tab.
+    // A call of their own there is ended by the server (huddle:ended).
+    const offRoomGone = onSpaceAccessLost(socket, (spaceId) => {
+      setActiveHuddles(prev => withoutRoom(prev, spaceId));
+      setPendingRings(prev => prev.some(ring => ring.space_id === spaceId) ? prev.filter(ring => ring.space_id !== spaceId) : prev);
+    });
+
     const requestHuddleSnapshot = () => socket.emit('huddle:list', {});
 
     const onSocketDisconnect = () => {
@@ -778,6 +787,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       socket.off('huddle:error', onHuddleError);
       socket.off('connect', requestHuddleSnapshot);
       socket.off('disconnect', onSocketDisconnect);
+      offRoomGone();
       clearResponseWatchdog();
       cleanup();
     };
