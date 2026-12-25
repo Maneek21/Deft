@@ -781,7 +781,7 @@ test('a slow mention cannot replace a newer task dialog and waiting for projects
   } finally { await close(); }
 });
 
-test('sending a message sends no "stopped typing": nothing here ever says that somebody started', async () => {
+test('sending a message says "stopped typing" once, after "started" once', async () => {
   const { page, errors, close } = await open();
   try {
     await page.evaluate(() => {
@@ -794,7 +794,7 @@ test('sending a message sends no "stopped typing": nothing here ever says that s
     await page.keyboard.type('See you Friday');
     await page.getByRole('button', { name: /^Send message/ }).first().click();
     await page.waitForFunction(() => (window as any).__deftLastPost?.content?.includes('See you Friday'));
-    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), []);
+    assert.deepEqual(await page.evaluate(() => (window as any).__deftEmitted().filter((event: string) => event.startsWith('typing:'))), ['typing:start', 'typing:stop']);
     assert.deepEqual(errors, []);
   } finally { await close(); }
 });

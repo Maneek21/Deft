@@ -125,6 +125,7 @@ import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsR
 import { MESSAGE_TEXT } from './message-text';
 import { EditBox } from './message-edit-box';
 import { useMessageEdit } from '@/hooks/use-message-edit';
+import { useTypingNames, useTypingSignal } from '@/hooks/use-typing';
 import { messageTaskDraft, useMessageActions } from '@/hooks/use-message-actions';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { CALL_ROOM } from '@/lib/bottom-dock';
@@ -191,6 +192,7 @@ type Message = {
   user_timezone?: string | null;
   reply_count: number;
   latest_reply_at: string | null;
+  has_unread_thread_replies?: boolean;
   file_ids: string[];
   files?: FileAttachment[];
   metadata?: Record<string, unknown> | null;
@@ -608,7 +610,7 @@ export function SpaceChat({
   const agentStates = useAgentStates(connectedAgentShown);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
-  const [typingUsers, setTypingUsers] = useState<Map<string, string>>(new Map());
+  const typing = useTypingSignal(spaceId);
   // presence is provided by ChatContext — no local state needed
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   // The message the keyboard is in: its tools show as they do under the pointer.
@@ -624,7 +626,6 @@ export function SpaceChat({
   const [renamingSpace, setRenamingSpace] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const typingTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const [showMembers, setShowMembers] = useState(false);
@@ -1312,6 +1313,7 @@ export function SpaceChat({
         const sending = msg.user_id === user?.id && outbox.read().sends.length > 0;
         if (visit.isCurrent() && !sending) noteArrival(msg.id);
       }
+      if (msg.parent_id && visit.accepts(msg.space_id) && msg.user_id !== user?.id && isUnreadReply(msg)) live({ type: 'thread_unread', parent_id: msg.parent_id, unread: true });
       onNew(msg);
     };
     const onThreadUpdated = (data: { parent_id: string; reply_count: number; latest_reply_at: string | null; removed_reply_at?: string }) => {
@@ -1324,11 +1326,9 @@ export function SpaceChat({
       deletedLive.current.add(data.id);
       live({ type: 'deleted', id: data.id });
     };
-    const onTypingStart = (data: { user_id: string; user_name: string; space_id: string }) => {
-      if (data.space_id === spaceId && data.user_id !== user?.id) setTypingUsers((prev) => new Map(prev).set(data.user_id, data.user_name));
-    };
-    const onTypingStop = (data: { user_id: string; space_id: string }) => {
-      if (data.space_id === spaceId) setTypingUsers((prev) => { const n = new Map(prev); n.delete(data.user_id); return n; });
+    // Read in this window or another; it says whether a later reply is still unread.
+    const onThreadRead = (data: { parent_id: string; space_id: string; unread: boolean }) => {
+      if (data.space_id === spaceId) live({ type: 'thread_unread', parent_id: data.parent_id, unread: data.unread });
     };
     // presence is handled globally in the app layout
 
@@ -1343,8 +1343,7 @@ export function SpaceChat({
     socket.on('message:new', onNewAndNote);
     socket.on('message:edited', onEdited);
     socket.on('message:deleted', onDeleted);
-    socket.on('typing:start', onTypingStart);
-    socket.on('typing:stop', onTypingStop);
+    socket.on('thread:read', onThreadRead);
     // presence:update handled by layout
     socket.on('reaction:added', onReactionAdded);
     socket.on('reaction:removed', onReactionRemoved);
@@ -1444,8 +1443,7 @@ export function SpaceChat({
       socket.off('message:new', onNewAndNote);
       socket.off('message:edited', onEdited);
       socket.off('message:deleted', onDeleted);
-      socket.off('typing:start', onTypingStart);
-      socket.off('typing:stop', onTypingStop);
+      socket.off('thread:read', onThreadRead);
       // presence:update handled by layout
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
@@ -1645,7 +1643,7 @@ export function SpaceChat({
     if (results.length > 0) outbox.change(({ files: attached }) => ({ files: [...attached, ...results] }));
   };
 
-  const typingText = Array.from(typingUsers.values());
+  const typingText = useTypingNames(spaceId, user?.id);
   const isDm = spaceType === 'dm' || spaceType === 'group_dm';
   const broadcasts = supportsChatBroadcasts(spaceType);
   const canRename = !isDm && spaces.some(s => s.id === spaceId && s.can_rename);
@@ -1697,7 +1695,7 @@ export function SpaceChat({
         router.push(href);
       })}>
       {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
-      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
+      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'} onInput={typing.onInput}>
         {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
         <div
           data-room-header=""
@@ -1988,7 +1986,7 @@ export function SpaceChat({
 
         {/* Typing indicator */}
         {typingText.length > 0 && (
-          <div className="px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--outline)' }}>
+          <div className="truncate px-6 py-1 text-[12px] flex-shrink-0" style={{ color: 'var(--outline)' }}>
             <span style={{ color: 'var(--on-surface-variant)' }}>{typingText.join(', ')}</span>
             {' '}{typingText.length === 1 ? 'is' : 'are'} typing...
           </div>
@@ -2045,7 +2043,7 @@ export function SpaceChat({
           key={spaceId}
           draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
-          onSend={handleRichSend}
+          onSend={(...message) => { typing.stop(); return handleRichSend(...message); }}
           onScheduleSend={handleScheduleSend}
           onEditLastMessage={handleEditLastMessage}
           pendingFiles={pendingFiles}
@@ -2890,9 +2888,10 @@ const MessageRow = memo(function MessageRow({
                     orgMembers={orgMembers}
                   />
                   <ThreadIndicator
+                    threadId={msg.id}
                     replyCount={msg.reply_count}
                     latestReplyAt={msg.latest_reply_at}
-                    hasUnread={(msg as any).has_unread_thread_replies}
+                    hasUnread={msg.has_unread_thread_replies}
                     onClick={() => setThreadMessage(msg)}
                   />
                 </>
@@ -3062,9 +3061,10 @@ const MessageRow = memo(function MessageRow({
                     orgMembers={orgMembers}
                   />
                   <ThreadIndicator
+                    threadId={msg.id}
                     replyCount={msg.reply_count}
                     latestReplyAt={msg.latest_reply_at}
-                    hasUnread={(msg as any).has_unread_thread_replies}
+                    hasUnread={msg.has_unread_thread_replies}
                     onClick={() => setThreadMessage(msg)}
                   />
                 </>
@@ -3147,17 +3147,24 @@ function MessageReactions({
 }
 
 /** Thread reply count indicator */
+/** A line that only says what happened to a request leaves no thread unread (api lib/thread-turns.ts). */
+const isUnreadReply = (message: { metadata?: unknown }) => (message.metadata as { kind?: unknown } | null | undefined)?.kind !== 'system_note';
+
 function ThreadIndicator({
+  threadId,
   replyCount,
   latestReplyAt,
   hasUnread,
   onClick,
 }: {
+  threadId: string;
   replyCount?: number;
   latestReplyAt?: string | null;
   hasUnread?: boolean;
   onClick: () => void;
 }) {
+  // Beside the open thread the dot would say what the panel shows.
+  const open = useChatContext().threadMessage?.id === threadId;
   if (!replyCount || replyCount === 0) return null;
 
   return (
@@ -3167,8 +3174,11 @@ function ThreadIndicator({
       className="group mt-1 flex min-h-6 items-center gap-1.5 text-[13px] font-medium max-md:min-h-11"
       style={{ color: 'var(--primary)' }}
     >
-      {hasUnread && (
-        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary)' }} />
+      {hasUnread && !open && (
+        <>
+          <div data-thread-unread="" className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary)' }} />
+          <span className="sr-only">New replies.</span>
+        </>
       )}
       <span className="group-hover:underline inline-flex items-center gap-1">
         {replyCount} thread {replyCount === 1 ? 'reply' : 'replies'}

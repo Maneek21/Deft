@@ -15,6 +15,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { setupSocket } from '../src/socket.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { messagePost } from '../src/lib/mcp-tools/writes.js';
 import { humanCommentOnTask, humanTaskCreate } from '../src/lib/mcp-tools/human/domains/tasks.js';
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
@@ -98,6 +99,9 @@ async function call(actor: string, method: string, path: string, body?: unknown)
   });
   app.route('/api/tasks', (await import('../src/routes/tasks.js')).taskRoutes);
   app.route('/api/upload', (await import('../src/routes/upload.js')).uploadRoutes);
+  app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
+  app.route('/api/messages', (await import('../src/routes/messages.js')).messageRoutes);
+  app.route('/api/bookmarks', (await import('../src/routes/bookmarks.js')).bookmarkRoutes);
   const form = body instanceof FormData;
   const res = await app.request(path, {
     method,
@@ -186,4 +190,82 @@ test('a file put on a task is told to the open task, as a removed one is', async
   await waitFor(() => updates('jonah', task.id, 'attachments').length === 1, 'the file');
   assert.deepEqual(updates('jonah', task.id, 'attachments'), [{ id: task.id, project_id: PROJECT, changed_fields: ['attachments'] }]);
   assert.equal(updates('guest', task.id, 'attachments').length, 0);
+});
+
+const post = async (actor: string, content: string, parent_id?: string) => {
+  const sent = await call(actor, 'POST', `/api/messages/${ROOM}`, { content, ...(parent_id ? { parent_id } : {}) });
+  assert.equal(sent.status, 201, sent.text);
+  return sent.json as { id: string };
+};
+
+test("reading a room is told to the person's own windows only", async () => {
+  const message = await post(MIRA, 'The stage is up');
+  const read = (name: string) => told(name, 'space:read', (data) => data.space_id === ROOM);
+  assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`)).status, 200);
+  await waitFor(() => read('phone').length === 1, 'the whole room');
+  assert.equal((await call(JONAH, 'POST', `/api/spaces/${ROOM}/read`, { through: message.id })).status, 200);
+  await waitFor(() => read('phone').length === 2, 'read up to a message');
+  assert.deepEqual(read('phone')[1], { space_id: ROOM });
+  assert.equal((await call(GUEST, 'POST', `/api/spaces/${ROOM}/read`)).status, 403);
+  await quiet();
+  for (const name of ['mira', 'guest']) assert.equal(read(name).length, 0, name);
+});
+
+test('a room with a new name is told to the people who can open it', async () => {
+  const renamed = await call(MIRA, 'PATCH', `/api/spaces/${ROOM}`, { name: 'stage crew' });
+  assert.equal(renamed.status, 200, renamed.text);
+  await waitFor(() => told('jonah', 'space:updated').length === 1, 'the new name');
+  assert.deepEqual(told('jonah', 'space:updated'), [{ id: ROOM }], 'only the id: the name is read through the list');
+  assert.equal((await call(JONAH, 'PATCH', `/api/spaces/${ROOM}`, { name: 'mine' })).status, 403);
+  await quiet();
+  assert.equal(told('jonah', 'space:updated').length, 1, 'a refused change says nothing');
+  assert.equal(told('guest', 'space:updated').length, 0);
+});
+
+test("reading a thread is told to the person's own windows, with whether something in it is still unread", async () => {
+  const root = await post(MIRA, 'Who brings the ladder?');
+  const first = await post(MIRA, 'The tall one', root.id);
+  const second = await post(MIRA, 'By noon', root.id);
+  await post(JONAH, 'Thanks', root.id); // Their own reply is never unread to them.
+  const read = (name: string) => told(name, 'thread:read', (data) => data.parent_id === root.id);
+  for (const [body, unread] of [[{ through: first.id }, true], [{ through: second.id }, false], [undefined, false]] as const) {
+    const before = read('phone').length;
+    assert.equal((await call(JONAH, 'POST', `/api/messages/${root.id}/thread-read`, body)).status, 200);
+    await waitFor(() => read('phone').length === before + 1, 'the thread');
+    assert.deepEqual(read('phone').at(-1), { parent_id: root.id, space_id: ROOM, unread });
+    const listed = (await call(JONAH, 'GET', `/api/messages/${ROOM}`)).json.messages.find((one: { id: string }) => one.id === root.id);
+    assert.equal(listed.has_unread_thread_replies, unread, 'as the list says it');
+  }
+  await quiet();
+  assert.equal(read('mira').length, 0);
+});
+
+test("saving a message and taking it out of Saved is told to the person's own windows", async () => {
+  const message = await post(MIRA, 'Gate code changes on Friday');
+  const saved = (name: string) => told(name, 'bookmark:changed', (data) => data.message_id === message.id).map((data) => data.saved);
+  assert.equal((await call(JONAH, 'POST', '/api/bookmarks', { message_id: message.id, space_id: ROOM })).status, 201);
+  assert.equal((await call(JONAH, 'DELETE', `/api/bookmarks/${message.id}`)).status, 200);
+  await waitFor(() => saved('phone').length === 2, 'both changes');
+  assert.deepEqual(saved('phone'), [true, false]);
+  assert.equal((await call(JONAH, 'DELETE', `/api/bookmarks/${message.id}`)).status, 404);
+  await quiet();
+  assert.equal(saved('phone').length, 2, 'nothing changed the second time');
+  assert.equal(saved('mira').length, 0);
+});
+
+test("a thread reply from an agent's older tool arrives whole, with the thread's new count", async () => {
+  const bot = `live-bot-${stamp}`;
+  await q("INSERT INTO users (id, email, name, is_agent, kind) VALUES ($1, $2, 'Scout', true, 'agent')", [bot, `${bot}@test.local`]);
+  await q("INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, 'member', true)", [ORG, bot]);
+  await q('INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)', [ROOM, bot]);
+  await q("INSERT INTO agent_employees (id, org_id, user_id, slug, name, role, system_prompt, created_by) VALUES ($1, $2, $1, $1, 'Scout', 'custom', '', $3)", [bot, ORG, MIRA]);
+  const root = await post(MIRA, 'Is the power on?');
+  const answer = await messagePost({ caller_employee_slug: bot, space_id: ROOM, content: 'Yes, all three lines', parent_id: root.id },
+    { org_id: ORG, employee_id: bot, employee_slug: bot, trust_level: 'autonomous' } as any);
+  const reply = payload(answer);
+  await waitFor(() => told('jonah', 'thread:updated', (data) => data.parent_id === root.id).length === 1, 'the count');
+  assert.equal(told('jonah', 'thread:updated', (data) => data.parent_id === root.id)[0].reply_count, 1);
+  const [arrived, ...more] = told('jonah', 'message:new', (data) => data.id === reply.id);
+  assert.equal(more.length, 0);
+  assert.deepEqual([arrived.user_name, arrived.user_kind, arrived.content, arrived.reactions, 'user_avatar' in arrived], ['Scout', 'agent', 'Yes, all three lines', [], true]);
 });
