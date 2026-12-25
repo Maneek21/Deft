@@ -63,6 +63,7 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { usePageTitle } from '@/lib/use-page-title';
 import { useIsPhone } from '@/hooks/use-is-phone';
 import { getSocket } from '@/lib/socket';
 import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
@@ -444,6 +445,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null, bl
   });
   const document = doc.data?.document ?? null;
   const lostAccess = lost || (doc.error !== undefined && isNoAccess(doc.error));
+  usePageTitle(document && !lostAccess ? document.title : null);
   const live = document?.live === true && !lostAccess;
   const revalidate = doc.mutate;
   const onStatus = useCallback((status: CollabStatus) => {
