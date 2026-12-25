@@ -1676,28 +1676,203 @@ test('the channel panel: an emptied entry says at the field that it needs a text
   assert.deepEqual(errors, []);
 });
 
-test('the channel panel: when the server says that a text is missing, its words stand at the field', async (t) => {
-  const bare = { ...ENTRY, content: '' };
-  const SAID = 'Write some text. An entry cannot be emptied.';
-  const { page, errors } = await open(t, '/panel', { answers: (method, url) => (method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_REQUIRED' } }
-    : url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries: [bare] } } : undefined) });
-  await page.getByText(ENTRY.title).click();
-  await page.getByRole('button', { name: 'Edit' }).click();
-  const field = page.getByRole('textbox', { name: 'Details' });
-  await page.getByRole('button', { name: 'Save' }).click();
-  const said = page.getByRole('alert').filter({ hasText: SAID });
-  await said.waitFor();
-  assert.equal(await page.getByRole('alert').count(), 1);
-  assert.equal(await field.getAttribute('aria-describedby'), await said.getAttribute('id'));
-  assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
-  assert.deepEqual(errors, []);
-});
-
 /** With a session of its own, as in the app: an unanswered request and the list under an @ belong to one. */
 const signedIn = async (page: any) => {
   await page.evaluate(() => localStorage.setItem('deft-access-token', `x.${btoa(JSON.stringify({ id: 'u-priya', org_id: 'org-1', sid: 's', exp: 4102444800 }))}.x`));
   await page.reload();
 };
+const DISCARD = { name: 'Discard what you wrote?' };
+/** Where the tab stands: its address and its place in the history. */
+const place = (page: any) => page.evaluate(() => [window.location.href, (window as any).navigation.currentEntry.index, (window as any).navigation.entries().length]);
+/** A link beside the page, as the side bar has them: it goes through the app's router. */
+const linkBeside = (page: any) => page.evaluate(() => {
+  const link = document.createElement('a');
+  link.href = '/chat?space=s1';
+  link.textContent = 'general';
+  link.style.cssText = 'position:fixed;left:0;bottom:0;z-index:60';
+  link.onclick = (event) => { event.preventDefault(); (window as any).__deftRouter.push('/chat?space=s1'); };
+  document.body.append(link);
+});
+const WAYS: Array<[string, (page: any) => Promise<unknown>, (search: string) => boolean]> = [
+  ['another page on the map', (page) => page.getByRole('button', { name: 'Launch plan (Concept, 100% confidence)' }).click(), (at) => at.includes('slug=page-2')],
+  ['a tab', (page) => page.getByRole('tab', { name: 'Pages' }).click(), (at) => at.includes('view=pages')],
+  // As the browser's own button does it. It answers with the step taken or, when it was stopped, not at all.
+  ['the browser\'s Back', async (page) => { void page.goBack({ timeout: 1500 }).catch(() => {}); }, (at) => at.startsWith('/knowledge') && !at.includes('slug=')],
+  ['a link beside the page', (page) => page.getByRole('link', { name: 'general' }).click(), (at) => at === '/chat?space=s1'],
+];
+const two: Answers = (method, url) => (method === 'GET' && url.pathname === '/api/wiki/page-2' ? { body: { ...DETAIL, id: 'w2', slug: 'page-2', title: 'Launch plan' } } : undefined);
+const at = (page: any) => page.evaluate(() => window.location.pathname + window.location.search);
+const reached = async (page: any, there: (search: string) => boolean) => {
+  for (let i = 0; i < 60 && !there(await at(page)); i += 1) await page.waitForTimeout(50);
+  assert.ok(there(await at(page)), await at(page));
+};
+
+for (const [way, go, there] of WAYS) test(`a page with typed words is left by ${way} only after the person said so`, async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: two });
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await linkBeside(page);
+  await page.getByRole('button', { name: BEACON }).click();
+  const panel = page.locator('aside[data-map-panel]');
+  const asked = page.getByRole('dialog', DISCARD);
+  const text = panel.getByRole('textbox', { name: 'Content' });
+  await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+  await text.fill('Two queues now.');
+  await reached(page, (search) => search.includes('slug=page-1'));
+  const before = await place(page);
+  // Twice: the second time it asks as the first.
+  for (let round = 0; round < 2; round += 1) {
+    await go(page);
+    await asked.waitFor();
+    await asked.getByRole('button', { name: 'Keep writing' }).click();
+    await asked.waitFor({ state: 'detached' });
+    await page.waitForTimeout(150);
+    assert.deepEqual(await place(page), before, 'the address and the history are as before');
+    assert.equal(await text.inputValue(), 'Two queues now.');
+    assert.equal(await page.getByRole('tab', { selected: true }).innerText(), 'Graph');
+  }
+  await go(page);
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await reached(page, there);
+  await text.waitFor({ state: 'detached' });
+  assert.equal(await asked.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a page that is being edited is left without a question while nothing was changed, or after it was saved', async (t) => {
+  for (const [, go, there] of WAYS) for (const saved of [false, true]) {
+    const { page, errors } = await open(t, '/knowledge?view=stats', { width: 1440, height: 900, answers: (method, url) => (method === 'PATCH' ? { body: { success: true } } : two(method, url)) });
+    await page.getByRole('tab', { name: 'Graph' }).click();
+    await linkBeside(page);
+    await page.getByRole('button', { name: BEACON }).click();
+    const panel = page.locator('aside[data-map-panel]');
+    await panel.getByRole('button', { name: 'Edit', exact: true }).click();
+    const text = panel.getByRole('textbox', { name: 'Content' });
+    await text.fill('Two queues now.');
+    if (saved) {
+      await panel.getByRole('button', { name: 'Save', exact: true }).click();
+      await text.waitFor({ state: 'detached' });
+    } else await text.fill(DETAIL.content);
+    await reached(page, (search) => search.includes('slug=page-1'));
+    await go(page);
+    await reached(page, there);
+    assert.equal(await page.getByRole('dialog', DISCARD).count(), 0);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
+test('a whole page with typed words: Back asks, also from a page opened out of another; closing the browser tab asks while there are changes', async (t) => {
+  const { page, errors } = await open(t, '/knowledge?view=pages');
+  await page.locator('[data-wiki-row]').nth(1).getByRole('button').first().click();
+  const text = page.getByRole('textbox', { name: 'Content' });
+  const asked = page.getByRole('dialog', DISCARD);
+  const closing = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await closing(), false);
+  await text.fill('Two queues now.');
+  assert.equal(await closing(), true);
+  const before = await place(page);
+  // Pressed again while the question stands, Back leaves nothing either.
+  await page.evaluate(() => window.history.back());
+  await asked.waitFor();
+  await page.evaluate(() => window.history.back());
+  await page.waitForTimeout(200);
+  assert.deepEqual(await place(page), before);
+  await asked.getByRole('button', { name: 'Keep writing' }).click();
+  assert.equal(await text.inputValue(), 'Two queues now.');
+  await text.fill(DETAIL.content);
+  assert.equal(await closing(), false);
+  await page.evaluate(() => window.history.back());
+  await page.locator('[data-wiki-row]').first().waitFor();
+  assert.equal(await asked.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const beside of [true, false]) test(`Escape in a page that is edited ${beside ? 'beside the map' : 'as a whole'} does what Cancel does, once, and not what a menu, a list or a dialog takes`, async (t) => {
+  const { page, errors } = await open(t, beside ? '/knowledge?view=graph&slug=page-1' : '/knowledge?slug=page-1', { width: 1440, height: 900, answers: (_method, url) => (
+    url.pathname === '/api/native-mentions/capabilities' ? { body: { enabled: true } }
+      : url.pathname === '/api/native-mentions/search' ? { body: { items: [] } } : undefined) });
+  await signedIn(page);
+  const text = page.getByRole('textbox', { name: 'Content' });
+  const asked = page.getByRole('dialog', DISCARD);
+  const edit = page.getByRole('button', { name: 'Edit', exact: true });
+  // Nothing typed: it closes at once, wherever the focus is. The page itself stays.
+  await edit.click();
+  await text.waitFor();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press('Escape');
+  await text.waitFor({ state: 'detached' });
+  await edit.waitFor();
+  assert.equal(await asked.count(), 0);
+
+  await edit.click();
+  await text.fill('Two queues now.');
+  await text.press('Escape');
+  await asked.waitFor();
+  await page.waitForTimeout(150);
+  assert.equal(await asked.count(), 1);
+  // This Escape is the question's own: the words stay, and nothing asks again.
+  await page.keyboard.press('Escape');
+  await asked.waitFor({ state: 'detached' });
+  await page.waitForTimeout(150);
+  assert.equal(await asked.count(), 0);
+  assert.equal(await text.inputValue(), 'Two queues now.');
+
+  // The list of people under an @ takes its own Escape.
+  await text.press('End');
+  await text.pressSequentially(' @pri');
+  const list = page.getByRole('listbox');
+  await list.waitFor();
+  await text.press('Escape');
+  await list.waitFor({ state: 'detached' });
+  assert.equal(await asked.count(), 0);
+  if (beside) {
+    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Create page' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog', { name: 'Create page' }).waitFor({ state: 'detached' });
+    assert.equal(await asked.count(), 0);
+    await page.getByRole('button', { name: 'More', exact: true }).first().click();
+    await page.getByRole('menu').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached' });
+    assert.equal(await asked.count(), 0);
+  }
+  await text.press('Escape');
+  await asked.getByRole('button', { name: 'Discard' }).click();
+  await text.waitFor({ state: 'detached' });
+  await page.getByText(DETAIL.content).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('Back to Knowledge goes back to the list that is there already, over every page opened from it', async (t) => {
+  for (const pages of [1, 2]) {
+    const { page, errors } = await open(t, '/knowledge?view=stats', { answers: (method, url) => (method !== 'GET' ? undefined
+      : url.pathname === '/api/wiki/page-1' ? { body: { ...DETAIL, linked_pages: [{ slug: 'page-2', title: 'Launch plan', type: 'concept', summary: null }] } } : two(method, url)) });
+    await page.getByRole('tab', { name: 'Pages' }).click();
+    await page.locator('[data-wiki-row]').nth(1).getByRole('button').first().click();
+    if (pages === 2) {
+      await page.getByRole('button', { name: /Launch plan/ }).click();
+      await page.getByRole('heading', { level: 1, name: 'Launch plan' }).waitFor();
+    }
+    await reached(page, (search) => search.includes(`slug=page-${pages}`));
+    await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+    await page.locator('[data-wiki-row]').first().waitFor();
+    await reached(page, (search) => search === '/knowledge?view=pages');
+    assert.equal((await place(page))[1], (await page.evaluate(() => (window as any).navigation.entries().findIndex((entry: any) => entry.url.endsWith('view=pages')))));
+    // The next step back is what stood before the list.
+    await page.evaluate(() => window.history.back());
+    await reached(page, (search) => search === '/knowledge?view=stats');
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // Opened by a link, there is no list behind it: this entry becomes the list.
+  const { page } = await open(t, '/knowledge?slug=page-1&view=pages');
+  const [, index] = await place(page);
+  await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await reached(page, (search) => search === '/knowledge?view=pages');
+  assert.equal((await place(page))[1], index);
+});
 
 test('a new page: when the one made before is deleted meanwhile, the next press makes a new one; closing the window gives the request up', async (t) => {
   const { page, errors } = await open(t, '/knowledge?view=pages');
@@ -1760,5 +1935,22 @@ test('a new page: when the one made before is deleted meanwhile, the next press 
   end();
   assert.equal(keys.length, 2);
   assert.equal(new Set(keys).size, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('the channel panel: when the server says that a text is missing, its words stand at the field', async (t) => {
+  const bare = { ...ENTRY, content: '' };
+  const SAID = 'Write some text. An entry cannot be emptied.';
+  const { page, errors } = await open(t, '/panel', { answers: (method, url) => (method === 'PATCH' ? { status: 400, body: { error: SAID, code: 'TEXT_REQUIRED' } }
+    : url.pathname === '/api/spaces/s1/knowledge' ? { body: { entries: [bare] } } : undefined) });
+  await page.getByText(ENTRY.title).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const field = page.getByRole('textbox', { name: 'Details' });
+  await page.getByRole('button', { name: 'Save' }).click();
+  const said = page.getByRole('alert').filter({ hasText: SAID });
+  await said.waitFor();
+  assert.equal(await page.getByRole('alert').count(), 1);
+  assert.equal(await field.getAttribute('aria-describedby'), await said.getAttribute('id'));
+  assert.ok(await field.evaluate((el: Element) => el === document.activeElement), 'the field has the focus');
   assert.deepEqual(errors, []);
 });
