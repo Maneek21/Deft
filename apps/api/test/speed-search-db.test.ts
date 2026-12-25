@@ -2225,6 +2225,8 @@ type Case = {
   basePeak: number; livePeak: number; embeddings: number; hidesMarker: boolean;
   /** Files the live route lists. With any, their names are a second statement. */
   files: number;
+  /** The live route finds none of the tags the one before did: a guest is told of no tag on nothing they see. */
+  hidesTags?: boolean;
   /** Whether every round must hold exactly basePeak and livePeak (else livePeak is a ceiling). */
   exactPeaks?: boolean;
 };
@@ -2246,7 +2248,8 @@ async function pairedCase(c: Case) {
       const where = `${c.label}, round ${round}`;
       assert.equal(one.live.status, 200, `${where}: ${one.live.text}`);
       assert.equal(one.before.status, 200, `${where}: ${one.before.text}`);
-      assert.equal(withoutFiles(one.live.text, c.files), one.before.text, `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
+      const expected = c.hidesTags ? JSON.stringify({ ...JSON.parse(one.before.text), tags: [] }) : one.before.text;
+      assert.equal(withoutFiles(one.live.text, c.files), expected, `${where}: the same bytes\nbefore: ${one.before.text}\nlive:   ${one.live.text}`);
       assert.ok(one.live.statements <= one.before.statements, `${where}: statements ${one.live.statements} <= ${one.before.statements}`);
       assert.equal(one.live.files, c.files > 0 ? 2 : 1, `${where}: the files group's statements`);
       assert.ok(one.live.rows <= one.before.rows, `${where}: rows ${one.live.rows} <= ${one.before.rows}`);
@@ -2303,10 +2306,10 @@ test('someone of another workspace (a sparse answer): same bytes, no more asked 
   assert.equal(body.modules.length, 1, 'their own workspace\'s App record');
 });
 
-test('a guest (a medium answer): same bytes, no more asked of the database', { skip }, async () => {
+test('a guest (a medium answer): same bytes but for the tags, no more asked of the database', { skip }, async () => {
   const { live } = await pairedCase({
     label: 'guest, medium', viewer: () => fx.people.guest, q: WORD,
-    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 2,
+    basePeak: SEARCH_PEAK_BEFORE, livePeak: 2, embeddings: 1, hidesMarker: true, files: 2, hidesTags: true,
   });
   const body = JSON.parse(live[0]!.text);
   assert.ok(body.messages.length > 0, 'the guest finds the chat they are in');

@@ -156,8 +156,8 @@ test('install ping: once per event through signup and invite acceptance', { skip
 
   await t.test('has-workspace tells the setup screen whether the ping is on', async () => {
     await freshInstall(SELF_HOSTED_ENV);
-    assert.deepEqual(await (await app.request('/api/auth/has-workspace')).json(), { hasWorkspace: false, install_ping: true });
+    assert.deepEqual(await (await app.request('/api/auth/has-workspace')).json(), { hasWorkspace: false, open_signup: true, install_ping: true });
     await freshInstall({ ...SELF_HOSTED_ENV, DEFT_TELEMETRY: 'off' });
-    assert.deepEqual(await (await app.request('/api/auth/has-workspace')).json(), { hasWorkspace: false });
+    assert.deepEqual(await (await app.request('/api/auth/has-workspace')).json(), { hasWorkspace: false, open_signup: true });
   });
 });

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo } from 'react';
 import useSWR, { mutate as mutateSWR } from 'swr';
-import useSWRInfinite from 'swr/infinite';
+import useSWRInfinite, { unstable_serialize } from 'swr/infinite';
 import { ModuleRelatedLatestResponseSchema } from '@deft/shared/modules';
 import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
@@ -15,6 +15,7 @@ import {
   sessionSWRPath,
 } from '@/lib/session-cache';
 import { moduleSessionRequestPath } from '@/lib/module-session-cache';
+import { onSessionEnd } from '@/lib/session-local-data';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
 import {
   normalizeBundledModulesResponse,
@@ -161,9 +162,10 @@ export function useModuleRecords(
     () => subscribeModulePageResume(sessionCacheScope, () => swr.mutate(), window, document),
     [sessionCacheScope, swr.mutate],
   );
+  const listKey = unstable_serialize(getKey);
   useEffect(
-    () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate()),
-    [sessionCacheScope, slug, swr.mutate],
+    () => registerModuleInfiniteCacheRevalidator(sessionCacheScope, slug, () => swr.mutate(), { listKey }),
+    [sessionCacheScope, slug, swr.mutate, listKey],
   );
   const pages = useMemo(() => (swr.data ?? []).map(normalizeModuleRecordPage), [swr.data]);
   const records = useMemo<ModuleRecord[]>(() => {
@@ -358,21 +360,33 @@ type ModuleInfiniteCacheRevalidator = Readonly<{
   sessionCacheScope: string;
   slug: string;
   taskCache: boolean;
+  /** The cache key of a list of records that is on the page. */
+  listKey?: string;
   revalidate: () => Promise<unknown>;
 }>;
 
 const moduleInfiniteCacheRevalidators = new Set<ModuleInfiniteCacheRevalidator>();
+/** Lists of records that were on the page and are still in the cache, by their key. */
+const closedModuleLists = new Map<string, ModuleInfiniteCacheRevalidator>();
+onSessionEnd(() => closedModuleLists.clear());
 
 export function registerModuleInfiniteCacheRevalidator(
   sessionCacheScope: string | null,
   slug: string,
   revalidate: () => Promise<unknown>,
-  options: { taskCache?: boolean } = {},
+  options: { taskCache?: boolean; listKey?: string } = {},
 ): () => void {
   if (!sessionCacheScope || !slug) return () => undefined;
-  const entry = { sessionCacheScope, slug, taskCache: options.taskCache === true, revalidate };
+  const entry = { sessionCacheScope, slug, taskCache: options.taskCache === true, listKey: options.listKey, revalidate };
   moduleInfiniteCacheRevalidators.add(entry);
-  return () => moduleInfiniteCacheRevalidators.delete(entry);
+  if (entry.listKey) closedModuleLists.delete(entry.listKey);
+  return () => {
+    moduleInfiniteCacheRevalidators.delete(entry);
+    // Not one that closes with its session, nor one that is still on the page somewhere else.
+    if (!entry.listKey || getActiveSessionCacheScope() !== sessionCacheScope) return;
+    if ([...moduleInfiniteCacheRevalidators].some((other) => other.listKey === entry.listKey)) return;
+    closedModuleLists.set(entry.listKey, entry);
+  };
 }
 
 function refreshModuleInfiniteCaches(slug?: string, taskCachesOnly = false): Promise<unknown[]> {
@@ -443,7 +457,29 @@ export function useModuleRealtime(slug?: string) {
   }, [sessionCacheScope, slug]);
 }
 
+/** One page of a list of records. */
+function isModuleListPageKey(key: unknown, slug?: string): boolean {
+  if (!isModuleCacheKey(key)) return false;
+  const list = /^\/api\/modules\/([^/?]+)\/records(?:\?|\/query(?:::|$))/u.exec(moduleSessionRequestPath(key as string));
+  return Boolean(list) && (!slug || list![1] === encodeURIComponent(slug));
+}
+
+/**
+ * A list that is not on the page has nobody to read it again, and opened later it would first show, and could keep,
+ * what it had. So it is forgotten, and so are the pages, which the open lists read again anyway. `revalidate` also
+ * ends what was asked for a moment ago: a list opened again at once must not wait for that.
+ */
+function forgetClosedModuleLists(slug?: string): void {
+  for (const [key, entry] of closedModuleLists) {
+    if (slug && entry.slug !== slug) continue;
+    closedModuleLists.delete(key);
+    void mutateSWR(key, undefined, { revalidate: true });
+  }
+  void mutateSWR((key) => isModuleListPageKey(key, slug), undefined, { revalidate: true });
+}
+
 export function refreshModuleCaches(slug?: string) {
+  forgetClosedModuleLists(slug);
   return Promise.all([
     mutateSWR((key) => isModuleCacheKey(key, slug)),
     refreshModuleInfiniteCaches(slug),

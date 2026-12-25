@@ -877,7 +877,7 @@ export function Sidebar({
     {
       label: 'Settings',
       icon: <Settings size={14} strokeWidth={1.5} />,
-      onSelect: () => router.push('/settings'),
+      onSelect: () => { handleNav(); router.push('/settings'); },
     },
     {
       label: 'Log out',

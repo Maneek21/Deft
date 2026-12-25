@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "tsx --test test/convert.test.ts test/html.test.ts test/markdown.test.ts test/templates.test.ts test/proposal-order.test.ts test/templates-data.test.ts test/embeds.test.ts",
-    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit",
+    "typecheck:fast": "pnpm dlx tsc-rs@0.9.0 --noEmit"
   },
   "exports": {
     ".": "./src/index.ts",

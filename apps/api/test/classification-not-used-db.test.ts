@@ -1,7 +1,7 @@
 /**
- * A chat message is sorted only where a result could be used: a channel's by
- * the model, a direct message by Deft's own rules. The model is a stub; the
- * database is real.
+ * A chat message is sorted only where a result could be used: a public
+ * channel's by the model, any other by Deft's own rules. The model is a stub;
+ * the database is real.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -74,9 +74,9 @@ describe('messages whose classification is not used', { skip: !safeTestDatabaseU
   const cases: Array<[string, string, boolean | 'rules', string]> = [
     ['public', plain, true, 'the Knowledge job reads public rooms'],
     ['public', `<@${mina}|Mina> ${plain}`, true, 'also with a mention'],
-    ['withDefty', '@Defty what is open for the launch?', true, 'and private rooms Defty is in'],
-    ['private', request, true, 'a request can reach Mina'],
-    ['private', plain, true, 'whether it is a request is for the model to say'],
+    ['withDefty', '@Defty what is open for the launch?', 'rules', 'and private rooms Defty is in'],
+    ['private', request, 'rules', 'a private channel'],
+    ['private', plain, 'rules', 'whatever it says'],
     ['pair', request, 'rules', 'a direct message'],
     ['pair', `<@${mina}|Mina> ${blocked}`, 'rules', 'a blocked alert can follow'],
     ['self', blocked, 'rules', 'also alone'],
@@ -99,9 +99,9 @@ describe('messages whose classification is not used', { skip: !safeTestDatabaseU
     assert.deepEqual([classified, attention], [[], []]);
   });
 
-  test('a request in a private channel still reaches the person asked', async () => {
-    const { attention } = await observe('private', request);
-    assert.deepEqual(attention.map((item) => item.user_id), [mina]);
+  test('a request in a public channel reaches the person asked; in a private channel only a mention does', async () => {
+    assert.deepEqual((await observe('public', request)).attention.map((item) => item.user_id), [mina]);
+    assert.deepEqual((await observe('private', request)).attention, []);
   });
 
   test('the catch-up does not queue a message again that was finished without the model', async () => {

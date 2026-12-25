@@ -111,11 +111,11 @@ before(async () => {
   }
   await c.query(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, 'gpv hello')`, [org, sharedRoom, sharer]);
   await c.query(`INSERT INTO user_groups (id, org_id, name, handle, created_by) VALUES ($1, $2, 'gpv group', $3, $4)`, [group, org, `gpv-${run}`, owner]);
-  for (const user of [sharer, stranger, owner]) {
+  for (const user of [guest, sharer, stranger, owner]) {
     await c.query(`INSERT INTO user_group_members (id, group_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [group, user]);
   }
-  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id, created_by) VALUES ($1, $2, 'gpv team', $3, 'org', $4, $4)`,
-    [team, org, `gpv-team-${run}`, stranger]);
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, lead_user_id, created_by, default_space_id) VALUES ($1, $2, 'gpv team', $3, 'org', $4, $4, $5)`,
+    [team, org, `gpv-team-${run}`, stranger, sharedRoom]);
   for (const [user, role] of [[stranger, 'lead'], [sharer, 'member']]) {
     await c.query(`INSERT INTO team_members (id, org_id, team_id, user_id, role) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`, [org, team, user, role]);
   }
@@ -343,9 +343,9 @@ test('space members, group members and team members follow the same rule', async
 
   const groupForGuest = await get(guest, `/api/groups/${group}`);
   assert.equal(groupForGuest.status, 200);
-  assert.deepEqual(ids(groupForGuest.body.members), [sharer]);
+  assert.deepEqual(ids(groupForGuest.body.members), sorted(guest, sharer));
   assertGuestEmails(groupForGuest.body.members);
-  assert.deepEqual(ids((await get(sharer, `/api/groups/${group}`)).body.members), sorted(sharer, stranger, owner));
+  assert.deepEqual(ids((await get(sharer, `/api/groups/${group}`)).body.members), sorted(guest, sharer, stranger, owner));
 
   const teamForGuest = await get(guest, `/api/teams/${team}`);
   assert.equal(teamForGuest.status, 200);
