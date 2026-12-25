@@ -111,6 +111,8 @@ emojiRoutes.delete('/:id', async (c) => {
 
   const membership = await getActiveOrgMembership(user.org_id, user.id);
   const canModerate = membership?.role === 'owner' || membership?.role === 'admin';
+  // A guest is not told that there is such an emoji.
+  if (membership?.role === 'guest' && emoji.uploaded_by !== user.id) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
   if (!membership || (emoji.uploaded_by !== user.id && !canModerate)) {
     return c.json({ error: 'Only the creator, an owner, or an admin can delete this emoji', code: 'FORBIDDEN' }, 403);
   }

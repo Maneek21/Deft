@@ -2421,13 +2421,14 @@ export async function executeAction(
           updates.assignee_id = resolved.value.id;
         }
 
+        const labelViewer = await peopleViewer(orgId, userId);
         for (const [namesField, idsField] of [['add_label_names', 'add_label_ids'], ['remove_label_names', 'remove_label_ids']] as const) {
           if (!Array.isArray(requested[namesField])) continue;
           const names = [...new Set(requested[namesField].filter((value: unknown): value is string => typeof value === 'string' && value.trim().length > 0))];
           const ids: string[] = [];
           for (const name of names) {
             const matches = await db.select({ id: labels.id, name: labels.name }).from(labels)
-              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`, labelNamedSql(await peopleViewer(orgId, userId))));
+              .where(and(eq(labels.org_id, orgId), sql`lower(${labels.name}) = lower(${name})`, labelNamedSql(labelViewer)));
             if (matches.length !== 1) return { success: false, result: null, error: `Label must match exactly once: ${name}` };
             ids.push(matches[0]!.id);
           }

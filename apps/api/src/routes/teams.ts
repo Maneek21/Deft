@@ -172,11 +172,12 @@ function withVisibleTeamPeople<T extends { lead_user_id: string | null; created_
 }
 
 async function requireVisibleTeam(c: Context, user: AuthUser, teamId: string) {
-  const team = await getTeamFor(await peopleViewer(user.org_id, user.id), teamId);
+  const viewer = await peopleViewer(user.org_id, user.id);
+  const team = await getTeamFor(viewer, teamId);
   if (!team || !(await canSeeTeam(user, team))) {
     return { response: c.json({ error: 'Team not found', code: 'NOT_FOUND' }, 404) };
   }
-  return { team };
+  return { team, viewer };
 }
 
 async function requireTeamManager(c: Context, user: AuthUser, teamId: string) {
@@ -408,8 +409,7 @@ async function decorateResourcesForUser(
   });
 }
 
-async function buildTeamSummary(orgId: string, teamId: string, viewerId: string) {
-  const viewer = await peopleViewer(orgId, viewerId);
+async function buildTeamSummary(orgId: string, teamId: string, viewer: PeopleViewer) {
   const [memberCount] = await db
     .select({ count: count(teamMembers.id) })
     .from(teamMembers)
@@ -440,7 +440,7 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
   const resourceRows = await db
     .select({ type: teamResources.resource_type, count: count(teamResources.id) })
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId), teamResourceVisibleSql(viewerId, orgId)))
+    .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId), teamResourceVisibleSql(viewer.userId, orgId)))
     .groupBy(teamResources.resource_type);
 
   const [latestSnapshot] = await db
@@ -498,7 +498,7 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       .select()
       .from(teamResources)
       .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId), teamResourceVisibleSql(viewer.id, orgId))),
-    buildTeamSummary(orgId, teamId, viewer.id),
+    peopleViewer(orgId, viewer.id).then((people) => buildTeamSummary(orgId, teamId, people)),
   ]);
 
   const projectIds = resources.filter((row) => row.resource_type === 'project').map((row) => row.resource_id);
@@ -773,7 +773,7 @@ teamRoutes.get('/:id/summary', async (c) => {
   const user = c.get('user');
   const visible = await requireVisibleTeam(c, user, c.req.param('id'));
   if ('response' in visible) return visible.response;
-  return c.json(await buildTeamSummary(user.org_id, visible.team.id, user.id));
+  return c.json(await buildTeamSummary(user.org_id, visible.team.id, visible.viewer));
 });
 
 teamRoutes.get('/:id', async (c) => {
@@ -783,7 +783,7 @@ teamRoutes.get('/:id', async (c) => {
 
   // A guest sees only the people who share a space with them, without their
   // email addresses (lib/people-visibility.ts).
-  const viewer = await peopleViewer(user.org_id, user.id);
+  const { viewer } = visible;
   const visiblePeople = await visiblePersonIds(viewer);
   const [leadRow] = visible.team.lead_user_id && canSeePerson(visiblePeople, visible.team.lead_user_id)
     ? await db.select({ id: users.id, name: users.name, email: users.email, avatar_url: avatarColumn(c) }).from(users).where(eq(users.id, visible.team.lead_user_id)).limit(1)
@@ -830,7 +830,7 @@ teamRoutes.get('/:id', async (c) => {
       kind: member.kind === 'agent' || member.agent_employee_id ? 'agent' : member.kind,
     })),
     resources: decoratedResources,
-    summary: await buildTeamSummary(user.org_id, visible.team.id, user.id),
+    summary: await buildTeamSummary(user.org_id, visible.team.id, visible.viewer),
   });
 });
 

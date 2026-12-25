@@ -21,7 +21,7 @@ import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { fullWorkspaceViewSql, personVisibleSql, visibleEmailSql, type PeopleViewer } from '../lib/people-visibility-sql.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
-import { namedTagIds } from './tags.js';
+import { tagForGuest, taggedForGuest } from './tags.js';
 import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
@@ -400,16 +400,16 @@ searchRoutes.get('/', async (c) => {
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
     const tagsRead = read(async () => {
       const found = (among?: string[]) => db.select({
-        id: tags.id, name: tags.name, color: tags.color,
+        id: tags.id, name: tags.name, color: tags.color, all: fullWorkspaceViewSql(user.id, sql`${user.org_id}`),
       }).from(tags)
         .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`),
           among ? inArray(tags.id, among) : undefined))
         .limit(5);
       const rows = await found();
-      if (rows.length === 0) return rows;
       // A guest finds only tags on something they can see.
-      const named = await namedTagIds(user, true);
-      return named ? found([...named]) : rows;
+      const guest = rows.length > 0 && !rows[0]!.all;
+      const shown = guest ? await found([...await taggedForGuest(user, true)]) : rows;
+      return shown.map(({ all: _all, ...tag }) => guest ? tagForGuest(tag) : tag);
     });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for

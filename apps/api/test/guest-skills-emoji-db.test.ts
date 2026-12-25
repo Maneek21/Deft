@@ -72,13 +72,13 @@ after(async () => {
   await closeDb();
 });
 
-async function get(person: string, path: string) {
+async function get(person: string, path: string, method = 'GET') {
   const app = new Hono();
   // The session claims 'member': only org_members says who is a guest.
   app.use('*', async (ctx, next) => { ctx.set('user', { id: person, org_id: org, email: 'x@test.local', sid: 's', role: 'member' } as never); await next(); });
   app.route('/api/skills', skillsRoutes);
   app.route('/api/emoji', emojiRoutes);
-  const response = await app.request(path);
+  const response = await app.request(path, { method });
   return { status: response.status, body: await response.json() as any };
 }
 const listed = async (person: string, query = '') => {
@@ -110,11 +110,18 @@ test('how many agents have a skill counts those of this workspace, for a guest t
   const count = async (person: string, key: Skill) => (await get(person, `/api/skills/${S[key]}/stats`)).body.installed_on_agents;
   assert.deepEqual([await count(guest, 'both'), await count(guest, 'builtIn')], [1, 1]);
   assert.deepEqual([await count(member, 'both'), await count(member, 'builtIn'), await count(member, 'nobody')], [2, 2, 0]);
+  await c.query('UPDATE agent_employees SET is_deleted = true WHERE id = $1', [employee.a]);
+  try {
+    assert.deepEqual([await count(guest, 'builtIn'), await count(member, 'both')], [0, 1], 'a deleted agent is not counted');
+  } finally { await c.query('UPDATE agent_employees SET is_deleted = false WHERE id = $1', [employee.a]); }
 });
 
 test('custom emoji are listed for everyone but a guest', { skip }, async () => {
   assert.deepEqual(await get(guest, '/api/emoji'), { status: 200, body: [] });
   for (const person of [owner, admin, member]) assert.deepEqual((await get(person, '/api/emoji')).body.map((row: { name: string }) => row.name), ['party'], person);
+  // Nor does deleting one by its number say that there is one.
+  const { rows: [{ id: party }] } = await c.query('SELECT id FROM custom_emoji WHERE org_id = $1', [org]);
+  assert.deepEqual(await get(guest, `/api/emoji/${party}`, 'DELETE'), await get(guest, `/api/emoji/${id()}`, 'DELETE'));
 });
 
 test('when the agent leaves the room, or is deleted, its skill goes', { skip }, async () => {

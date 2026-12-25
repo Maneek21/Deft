@@ -21,7 +21,7 @@
 // `true`, so their statements stay as they are.
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import {
-  agentEmployeeSkills, agentEmployees, entityTags, labels, skills, spaceMembers, spaces, tags, tasks, taskLabels, teamMembers, teams, userGroupMembers, userGroups,
+  agentEmployeeSkills, agentEmployees, labels, skills, spaceMembers, spaces, tasks, taskLabels, teamMembers, teams, userGroupMembers, userGroups,
 } from '@deft/db/schema';
 import { personVisibleSql, type PeopleViewer } from './people-visibility-sql.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -72,9 +72,4 @@ export function skillNamedSql(viewer: PeopleViewer): SQL {
     JOIN ${agentEmployees} named_skill_agent ON named_skill_agent.id = named_skill_link.agent_employee_id
     WHERE named_skill_agent.org_id = ${viewer.orgId} AND named_skill_agent.is_deleted = false
       AND ${personVisibleSql(viewer, sql`named_skill_agent.user_id`)}))` : ALL;
-}
-
-/** For a query over `tags`: a tag on nothing at all, as one that was just made is. */
-export function unusedTagSql(): SQL {
-  return sql`NOT EXISTS (SELECT 1 FROM ${entityTags} used_tag WHERE used_tag.tag_id = ${tags.id})`;
 }

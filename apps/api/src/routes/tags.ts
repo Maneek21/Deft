@@ -6,7 +6,6 @@ import { db } from '../lib/db.js';
 import { tags, entityTags, tasks, messages, users, projects, clips, orgMembers, spaces, spaceMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import type { AuthUser } from '../middleware/auth.js';
-import { unusedTagSql } from '../lib/guest-names.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
@@ -186,22 +185,32 @@ async function visibleTagCounts(user: AuthUser, inTurn = false): Promise<Array<{
  * The tags a guest is told of: those on something they can see. Null for
  * everyone else, who is told of every tag (lib/guest-names.ts).
  */
-export async function namedTagIds(user: AuthUser, inTurn = false): Promise<ReadonlySet<string> | null> {
+async function namedTagIds(user: AuthUser): Promise<ReadonlySet<string> | null> {
   if (!(await peopleViewer(user.org_id, user.id)).guest) return null;
+  return taggedForGuest(user);
+}
+
+/** The tags on something this guest can see. `inTurn` as for visibleTagCounts. */
+export async function taggedForGuest(user: AuthUser, inTurn = false): Promise<ReadonlySet<string>> {
   return new Set((await visibleTagCounts(user, inTurn)).map((row) => row.tag_id));
 }
 
 /**
+ * A tag as a guest gets it: without its colour, or when it was made. Names are
+ * unique, so making a tag gives them the one there is, and either would tell
+ * them that somebody else made it before.
+ */
+export const tagForGuest = <T extends { color: string | null }>(tag: T): T => ({ ...tag, color: null });
+
+/**
  * Whether the caller may put this tag on something. A guest may, when they are
- * told of it, or it is on nothing yet (they just made it), or they give its
- * name: names are unique, so making a tag gives them the one there is.
+ * told of it or they give its name. Not for being on nothing yet: that too
+ * would tell a tag they just made from one that was there.
  */
 async function isTagToAdd(user: AuthUser, tag: { id: string; name: string }, name: string | undefined): Promise<boolean> {
   if (name === tag.name) return true;
   const named = await namedTagIds(user);
-  if (named === null || named.has(tag.id)) return true;
-  const [unused] = await db.select({ id: tags.id }).from(tags).where(and(eq(tags.id, tag.id), unusedTagSql())).limit(1);
-  return Boolean(unused);
+  return named === null || named.has(tag.id);
 }
 
 async function canSeeTagEntity(entityType: TagEntityType, entityId: string, user: AuthUser, access: 'member' | 'read' = 'member') {
@@ -245,9 +254,9 @@ tagRoutes.get('/', async (c) => {
   const tagsWithCounts = result.map(t => ({
     ...t,
     count: counts.get(t.id) || 0,
-  })).filter(t => !guest || t.count > 0);
+  }));
 
-  return c.json(tagsWithCounts);
+  return c.json(guest ? tagsWithCounts.filter(t => t.count > 0).map(({ created_at: _made, ...tag }) => tagForGuest(tag)) : tagsWithCounts);
 });
 
 // POST / — create tag
@@ -262,25 +271,26 @@ tagRoutes.post('/', async (c) => {
 
   const { guest } = await peopleViewer(user.org_id, user.id);
   // A guest gets the same answer whether or not there was such a tag.
-  const forGuest = (tag: typeof tags.$inferSelect) => ({ id: tag.id, org_id: tag.org_id, name: tag.name, color: parsed.data.color || null });
+  const forGuest = (tag: typeof tags.$inferSelect) => tagForGuest({ id: tag.id, org_id: tag.org_id, name: tag.name, color: tag.color });
 
   // Check for existing
-  const [existing] = await db.select().from(tags)
+  const find = async () => (await db.select().from(tags)
     .where(and(eq(tags.org_id, user.org_id), eq(tags.name, parsed.data.name)))
-    .limit(1);
-
-  if (existing) {
-    if (guest) return c.json(forGuest(existing), 201);
-    return c.json(existing); // Return existing tag (idempotent)
+    .limit(1))[0];
+  let existing = await find();
+  if (!existing) {
+    const [tag] = await db.insert(tags).values({
+      org_id: user.org_id,
+      name: parsed.data.name,
+      color: parsed.data.color || null,
+    }).onConflictDoNothing().returning();
+    if (tag) return c.json(guest ? forGuest(tag) : tag, 201);
+    // Somebody made it at this moment.
+    existing = await find();
   }
 
-  const [tag] = await db.insert(tags).values({
-    org_id: user.org_id,
-    name: parsed.data.name,
-    color: parsed.data.color || null,
-  }).returning();
-
-  return c.json(guest ? forGuest(tag!) : tag, 201);
+  if (guest && existing) return c.json(forGuest(existing), 201);
+  return c.json(existing); // Return existing tag (idempotent)
 });
 
 // DELETE /:id — delete tag (owners and admins only)
@@ -468,7 +478,7 @@ tagRoutes.get('/entity/:type/:entityId', async (c) => {
       eq(entityTags.org_id, user.org_id),
     ));
 
-  return c.json(results);
+  return c.json(results.length && (await peopleViewer(user.org_id, user.id)).guest ? results.map(tagForGuest) : results);
 });
 
 // GET /search — autocomplete search
@@ -490,5 +500,5 @@ tagRoutes.get('/search', async (c) => {
     .orderBy(tags.name)
     .limit(10);
 
-  return c.json(results);
+  return c.json(named ? results.map(tagForGuest) : results);
 });

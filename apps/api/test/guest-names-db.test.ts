@@ -312,12 +312,24 @@ test('tags: a hidden one answers a guest only who gives its name, and the answer
   answers.pop(); // it says the name the guest gave
   assert.deepEqual([again.status, Object.keys(again.body).sort(), again.body.color], [made.status, Object.keys(made.body).sort(), made.body.color]);
   assert.equal(again.body.id, G.b);
+  const unlike = (tag: { id: string; name: string }) => ({ ...tag, id: '', name: '' });
   try {
+    // By their ids alone the new one and the one that was there answer alike.
+    await sameAsMissing((tag) => `/api/tags/${tag}/apply`, made.body.id, 'POST', put);
     for (const tag of [made.body, again.body]) {
       assert.equal((await call(guest, `/api/tags/${tag.id}/apply`, 'POST', { ...put, name: tag.name })).status, 200, tag.name);
       answers.pop(); // it has the id the guest gave
     }
     assert.ok((await c.query('SELECT 1 FROM entity_tags WHERE tag_id = $1 AND entity_id = $2', [G.b, messageA2])).rowCount);
+    // Now that both are on the guest's message, no list says which was there: not by colour, not by age.
+    for (const path of ['/api/tags', `/api/tags/entity/message/${messageA2}`, '/api/tags/search?q=-tag-', `/api/search?q=${encodeURIComponent('#-tag-')}`]) {
+      const { body } = await call(guest, path);
+      answers.pop(); // it has the name the guest gave
+      const rows = (Array.isArray(body) ? body : body.tags) as Array<{ id: string; name: string }>;
+      const [one, other] = [made.body.id, G.b].map((tag) => rows.find((row) => row.id === tag)!);
+      assert.ok(one && other, path);
+      assert.deepEqual(unlike(one!), unlike(other!), path);
+    }
   } finally {
     await c.query('DELETE FROM entity_tags WHERE org_id = $1 AND entity_id = $2', [org, messageA2]);
     await c.query('DELETE FROM tags WHERE org_id = $1 AND name = $2', [org, fresh]);

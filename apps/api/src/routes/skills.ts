@@ -278,7 +278,8 @@ skillsRoutes.get('/:slug/stats', async (c) => {
       .select({ cnt: sql<number>`count(*)::int` })
       .from(agentEmployeeSkills)
       .innerJoin(agentEmployees, eq(agentEmployees.id, agentEmployeeSkills.agent_employee_id))
-      .where(and(eq(agentEmployeeSkills.skill_id, target.id), eq(agentEmployees.org_id, user.org_id), personVisibleSql(viewer, agentEmployees.user_id)));
+      .where(and(eq(agentEmployeeSkills.skill_id, target.id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false),
+        personVisibleSql(viewer, agentEmployees.user_id)));
 
     return c.json({
       installed_on_agents: Number(agentRow?.cnt ?? 0),
