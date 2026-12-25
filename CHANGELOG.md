@@ -26,7 +26,7 @@ This is a core release with no Hermes compatibility claim.
 - A guest reads a workspace page only when all its text comes from rooms they are in. A page that already holds text from another room no longer opens for them, nor do its earlier versions. Your team still sees every page.
 - Some other pages from earlier versions may close for guests too: those your own AI app updated, and those that got their room from a later update. The page's history does not say which room all their text came from. A closed page stays closed. To share it with guests again, make a new page in a room they are in.
 - A suggested change that has waited since an earlier version is refused when its page came from another room.
-- A page that leaves a room for the whole workspace now always keeps that room as the one it came from, also when it was made from a message in another room. Pages opened to the workspace before this update stay as they are; if you invite guests, check which of those they can open.
+- A page that leaves a room for the whole workspace now always keeps that room as the one it came from, also when it was made from a message in another room. Pages that left a room before this update stay as they are; if you invite guests, check which of those they can open.
 - Guests see which fields of a page changed and when, but not the suggestions people or agents wrote into its activity.
 - When your own AI app saves a workspace page by title, it updates a page of the same room, or of no room. To change any other page, it names that page's slug. A save that names one room and cites a message of another is refused; it gives one of them.
 - The activity list loads faster in workspaces with many pages.
