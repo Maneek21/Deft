@@ -139,3 +139,25 @@ test('the lists say what a task waits for, as far as the reader sees it, and whe
     await client.query("UPDATE tasks SET recurrence = NULL, status = 'todo' WHERE id = ANY($1::text[])", [[T.open, T.other]]);
   }
 });
+
+test('a guest is told nothing of a task another one waits for in a project they do not see', { skip }, async () => {
+  const { client, people: { guest, member } } = fx;
+  const link = randomUUID();
+  await client.query("INSERT INTO task_relationships(id, source_task_id, target_task_id, type) VALUES ($1,$2,$3,'blocks')", [link, T.away, T.open]);
+  try {
+    const row = async (user: string) => (await read(user, LISTS[0]!)).find((task) => task.id === T.open)!;
+    assert.deepEqual((await row(member)).blockers, [{ id: T.away, key: 'AWY-6', open: true }]);
+    assert.deepEqual((await row(guest)).blockers, [], 'nor that there is one');
+    const paths = [LISTS[0]!, ask(LISTS[0]!, `ids=${T.open}`), LISTS[2]!, `/api/tasks/${T.open}`, `/api/tasks/${T.open}/dependencies`];
+    for (const path of paths) {
+      const res = await fx.request(guest, 'GET', path);
+      assert.equal(res.status, 200, path);
+      const said = await res.text();
+      for (const secret of ['AWY', 'Away', T.away, link]) assert.ok(!said.includes(secret), `${path}: ${secret}`);
+    }
+    const links = await (await fx.request(guest, 'GET', paths[4]!)).json();
+    assert.deepEqual(links, { blocks: [], blocked_by: [], relates_to: [] });
+  } finally {
+    await client.query('DELETE FROM task_relationships WHERE id = $1', [link]);
+  }
+});

@@ -404,6 +404,8 @@ test('021: grouping the task table by due date uses the viewer\'s day', async (t
   assert.equal(la.status, 200, la.text);
   // Los Angeles: Today (A: due 10 Dec), then Next 7 days (B, C: due 11 Dec).
   assert.deepEqual(ids(la.json().data), [TZ_A, TZ_B, TZ_C]);
+  const down = await tasksApi(LA_USER, `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:desc&sort=number:asc:last`);
+  assert.deepEqual(ids(down.json().data), [TZ_B, TZ_C, TZ_A], 'and downwards the least pressing first');
   // Paging one row at a time walks the same order.
   const walked: string[] = [];
   let cursor: string | null = null;
