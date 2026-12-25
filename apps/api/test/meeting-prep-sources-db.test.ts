@@ -581,8 +581,8 @@ test('one page for two readers: each row follows its own', { skip }, async () =>
   assert.deepEqual([names(one, mine(one)), names(two, mine(two))], [[], [two.said, two.titled]]);
 });
 
-test('a public room, a direct message and an archived room follow the rule of the room', { skip }, async () => {
-  for (const [type, role, stays] of [['public', 'member', true], ['public', 'guest', false], ['dm', 'member', false]] as const) {
+test('a public room and an archived room follow the rule of the room', { skip }, async () => {
+  for (const [type, role, stays] of [['public', 'member', true], ['public', 'guest', false]] as const) {
     const m = await meetingOf(role, type);
     await generateMeetingPrep(m.event);
     shown(m, await read(m));
@@ -596,6 +596,16 @@ test('a public room, a direct message and an archived room follow the rule of th
   await room.hide(m);
   hidden(m, await read(m));
 });
+
+for (const type of ['dm', 'group_dm', 'agent_conversation']) {
+  test(`what was said in a ${type} room is not in the prep, nor among its sources`, { skip }, async () => {
+    const m = await meetingOf('member', type);
+    await generateMeetingPrep(m.event);
+    const texts = await read(m);
+    assert.deepEqual(names(m, texts), [m.titled]);
+    assert.doesNotMatch(JSON.stringify(texts), new RegExp(m.message));
+  });
+}
 
 test('other rows are the very same, without a query, and a page of notices takes three', { skip }, async () => {
   let queries = 0;

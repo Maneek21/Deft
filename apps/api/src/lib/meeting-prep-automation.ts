@@ -159,13 +159,15 @@ async function gatherMeetingEvidence(meeting: {
       });
     }
 
-    // Only read messages from spaces the brief recipient can access, and only
-    // messages authored by attendees in the same org.
+    // Only read messages from channels the brief recipient is in, and only
+    // messages authored by attendees in the same org. Direct and group
+    // messages, and conversations with an agent, stay out.
     const recipientSpaces = await db.select({ space_id: spaceMembers.space_id })
       .from(spaceMembers)
       .innerJoin(spaces, and(
         eq(spaceMembers.space_id, spaces.id),
         eq(spaces.org_id, meeting.org_id),
+        inArray(spaces.type, ['public', 'private']),
       ))
       .where(eq(spaceMembers.user_id, meeting.user_id));
     const allowedSpaceIds = recipientSpaces.map((row) => row.space_id);
