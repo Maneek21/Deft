@@ -145,6 +145,28 @@ test('two requests with one key at the same time make one page; a key belongs to
   assert.equal(await count('wiki_pages', "org_id=$1 AND title='Parking' AND is_deleted=false", [orgId]), 1);
 });
 
+test('the list of changes names who made each one, and has decisions taken back and made active again', { skip }, async () => {
+  const made = await call(ana, 'POST', '/api/wiki', { ...text('We ship on Tuesdays'), type: 'decision' });
+  await call(ben, 'PATCH', `/api/decisions/${made.body.id}`, { is_reversed: true });
+  await call(ben, 'PATCH', `/api/decisions/${made.body.id}`, { is_reversed: true });
+  await call(ana, 'PATCH', `/api/decisions/${made.body.id}`, { is_reversed: false });
+  await call(ana, 'PATCH', `/api/decisions/${made.body.id}`, { tags: ['release'] });
+  await q("INSERT INTO wiki_ops_log(id,org_id,operation,page_id,performed_by,created_at) VALUES($1,$2,'lint',$3,'system',now() - interval '1 day')", [randomUUID(), orgId, made.body.id]);
+  const entries = async (user: string) => (await call(user, 'GET', '/api/wiki/log?limit=100')).body.entries
+    .filter((entry: any) => entry.page_id === made.body.id)
+    .map((entry: any) => [entry.operation, entry.performed_by_name]);
+  assert.deepEqual(await entries(ana), [
+    ['reactivate', 'Ana Reyes'], ['reverse', 'Ben Okafor'], ['create', 'Ana Reyes'], ['lint', null],
+  ]);
+
+  // A guest reads the name of someone they share a room with, and no other.
+  await q('UPDATE wiki_pages SET origin_space_id=$2 WHERE id=$1', [made.body.id, room]);
+  const guest = await entries(gus);
+  assert.deepEqual(guest.filter(([, name]: [string, string | null]) => name === 'Ben Okafor'), []);
+  assert.deepEqual(guest.find(([operation]: [string]) => operation === 'reverse'), ['reverse', null]);
+  assert.deepEqual(guest.find(([operation]: [string]) => operation === 'create'), ['create', 'Ana Reyes']);
+});
+
 test('a decision taken back keeps its confidence, and does not come before what holds now', { skip }, async () => {
   const old = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Monday', 'The release train leaves on Monday.'), type: 'decision', confidence: 1 });
   const current = await call(ana, 'POST', '/api/wiki', { ...text('Release train leaves Thursday', 'The release train leaves on Thursday.'), type: 'decision', confidence: 0.6 });

@@ -1611,3 +1611,38 @@ test('390 px: Escape on the sheet over the map asks before typed words go', asyn
   await sheet.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 });
+
+test('Activity says who made each change, and has a new one without a reload', async (t) => {
+  const at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const entry = (id: string, operation: string, more: object) => ({ id, operation, page_title: PAGES[0]!.title, page_slug: 'page-0', details: null, performed_by: 'u1', performed_by_name: 'Priya Shah', created_at: at, ...more });
+  const entries = [
+    entry('l4', 'reverse', { performed_by_name: 'Jonas Weber' }),
+    entry('l3', 'update', { details: { by_agent: true, updated_fields: ['content'] } }),
+    entry('l2b', 'update', { performed_by_name: 'Scout', performed_by_kind: 'agent', details: { by_agent: true } }),
+    entry('l2', 'lint', { performed_by: 'system', performed_by_name: null }),
+    entry('l1', 'create', { performed_by: null, performed_by_name: null }),
+  ];
+  const { page, errors } = await open(t, '/knowledge?view=activity', { answers: (method, url) => (url.pathname === '/api/wiki/log' ? { body: { entries } }
+    : method === 'POST' && url.pathname === '/api/wiki' ? { status: 201, body: { id: 'n', slug: 'n' } } : undefined) });
+  const rows = () => page.locator('#knowledge-view .deft-label.ml-auto').evaluateAll((found: HTMLElement[]) => found.map((who) => who.textContent!.replace(/ · .*$/, '')));
+  await page.getByText('Jonas Weber').waitFor();
+  assert.deepEqual(await rows(), ['Jonas Weber', 'Priya Shah, through an agent', 'Scout', 'Deft', 'Someone']);
+
+  // A page made here is in the list at once.
+  entries.unshift(entry('l5', 'create', { page_title: 'Desk hours', performed_by_name: 'Mina Sato' }));
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Title' }).fill('Desk hours');
+  await page.getByRole('textbox', { name: 'Content' }).fill('At nine.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByText('Mina Sato').waitFor();
+  // So is a change made while a page or another tab was open.
+  entries.unshift(entry('l6', 'update', { performed_by_name: 'Noor Haddad' }));
+  await page.getByRole('button', { name: PAGES[0]!.title }).first().click();
+  await page.getByRole('button', { name: 'Back to Knowledge' }).click();
+  await page.getByText('Noor Haddad').waitFor();
+  entries.unshift(entry('l7', 'reactivate', { performed_by_name: 'Ravi Menon' }));
+  await page.getByRole('tab', { name: 'Pages' }).click();
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.getByText('Ravi Menon').waitFor();
+  assert.deepEqual(errors, []);
+});

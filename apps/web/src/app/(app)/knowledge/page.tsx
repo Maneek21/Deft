@@ -80,6 +80,13 @@ function formatActivityDetails(operation: string, details: any): string {
   return JSON.stringify(details).slice(0, 100);
 }
 
+/** Who made a change: Deft itself, an agent, or a person, by hand or through one. A guest gets no name of a person they may not see. */
+function activityBy(entry: { performed_by: string | null; performed_by_name?: string | null; performed_by_kind?: string | null; details?: { by_agent?: unknown } | null }): string {
+  if (entry.performed_by === 'system') return 'Deft';
+  const name = entry.performed_by_name?.trim() || 'Someone';
+  return entry.details?.by_agent === true && entry.performed_by_kind !== 'agent' ? `${name}, through an agent` : name;
+}
+
 type WikiPage = {
   id: string;
   type: string;
@@ -457,6 +464,7 @@ export default function KnowledgePage() {
   const [deleteError, setDeleteError] = useState(false);
   // An answer or a graph that comes back after a newer request is thrown away.
   const askRequest = useRef(0);
+  const activityRequest = useRef(0);
   const graphRequest = useRef(0);
   const [viewMode, setViewMode] = useState<'pages' | 'activity' | 'stats' | 'doctor'>(() => {
     const view = viewOfAddress(searchParams);
@@ -476,8 +484,9 @@ export default function KnowledgePage() {
   // Only what is on screen is fetched: the map unless a page covers it, the list on the Pages tab.
   const graphShown = showGraph && !(selectedSlug !== null && !mapPanel);
   const pagesShown = !showGraph && viewMode === 'pages' && selectedSlug === null;
-  const shown = useRef({ graph: graphShown, pages: pagesShown });
-  shown.current = { graph: graphShown, pages: pagesShown };
+  const activityShown = !showGraph && viewMode === 'activity' && selectedSlug === null;
+  const shown = useRef({ graph: graphShown, pages: pagesShown, activity: activityShown });
+  shown.current = { graph: graphShown, pages: pagesShown, activity: activityShown };
   const graphScope = useRef<GraphScope>({ mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg });
   graphScope.current = { mode: graphMode, spaceId: graphSpaceId, includeOrg: graphIncludeOrg };
   /** The map's scope as it is fetched. */
@@ -646,8 +655,11 @@ export default function KnowledgePage() {
       pagesAbortRef.current?.abort();
     };
   }, [fetchPages, pagesShown]);
-  /** After a change: the list is fetched again only while it is shown; the Pages tab fetches it when it opens. */
-  const refreshPages = () => { if (shown.current.pages) void fetchPages(); };
+  /** After a change: a list is fetched again only while it is shown; its tab fetches it when it opens. */
+  const refreshPages = () => {
+    if (shown.current.pages) void fetchPages();
+    if (shown.current.activity) void fetchActivity();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -887,18 +899,19 @@ export default function KnowledgePage() {
   }, [selectedSlug, detail?.version, showHistory, sessionCacheScope, historyKey]);
 
   const fetchActivity = async () => {
+    const request = ++activityRequest.current;
     setActivityLoading(true);
     setActivityError(false);
     try {
       const res = await api.get('/api/wiki/log?limit=30');
-      if (res.ok) {
-        const data = await res.json();
-        setActivityLog(data.entries || []);
-      } else setActivityError(true);
+      const data = res.ok ? await res.json() : null;
+      if (request !== activityRequest.current) return;
+      if (data) setActivityLog(data.entries || []);
+      else setActivityError(true);
     } catch {
-      setActivityError(true);
+      if (request === activityRequest.current) setActivityError(true);
     } finally {
-      setActivityLoading(false);
+      if (request === activityRequest.current) setActivityLoading(false);
     }
   };
 
@@ -1084,10 +1097,15 @@ export default function KnowledgePage() {
     router.push(`/knowledge?${next.toString()}`);
   };
 
+  // The changes are read each time they are shown: a page may have been changed since.
+  useEffect(() => {
+    if (activityShown) void fetchActivity();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activityShown]);
+
   // Whichever way a view was opened, a tab or a link, it loads what it shows.
   useEffect(() => {
     if (showGraph) return;
-    if (viewMode === 'activity' && activityLog.length === 0) void fetchActivity();
     if (viewMode === 'stats' && !stats) void fetchStats();
     if (viewMode === 'doctor' && !doctor) void fetchDoctor();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1644,7 +1662,7 @@ export default function KnowledgePage() {
       {/* Activity View */}
       {viewMode === 'activity' && !showGraph && (
         <div className="-mx-px px-px pb-1 md:flex-1 md:overflow-y-auto">
-          {activityLoading ? (
+          {activityLoading && activityLog.length === 0 ? (
             spinner('Loading activity')
           ) : activityError ? (
             loadFailed('Activity could not be loaded.', () => void fetchActivity())
@@ -1660,6 +1678,7 @@ export default function KnowledgePage() {
                       <span className="deft-chip" style={{ background: `var(--status-${pair}-bg)`, color: `var(--status-${pair}-fg)`, borderColor: 'transparent' }}>
                         {entry.operation === 'create' ? <Plus size={12} aria-hidden="true" />
                           : entry.operation === 'contradiction' ? <AlertTriangle size={12} aria-hidden="true" />
+                          : entry.operation === 'reverse' ? <RotateCcw size={12} aria-hidden="true" />
                           : <History size={12} aria-hidden="true" />}
                         {entry.operation}
                       </span>
@@ -1670,8 +1689,8 @@ export default function KnowledgePage() {
                           {entry.page_title}
                         </button>
                       )}
-                      <span className="deft-label deft-num ml-auto">
-                        {formatRelative(entry.created_at)}
+                      <span className="deft-label deft-num ml-auto [overflow-wrap:anywhere]">
+                        {activityBy(entry)} &middot; {formatRelative(entry.created_at)}
                       </span>
                     </div>
                     {entry.details && (

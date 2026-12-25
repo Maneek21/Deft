@@ -7,7 +7,7 @@ import type { CoreDatabaseTransaction } from '../lib/database-transaction.js';
 import { db } from '../lib/db.js';
 import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-create.js';
 import { emitKnowledgeChange } from '../lib/knowledge-events.js';
-import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages } from '@deft/db/schema';
+import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, orgMembers, messages, users } from '@deft/db/schema';
 import { createNotificationsIfAllowed } from '../lib/notification-policy.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { lowConfidencePageSql, wikiWeightSql } from '../lib/wiki-low-confidence.js';
@@ -589,12 +589,15 @@ wikiRoutes.get('/log', async (c) => {
             ELSE ${guardedPersonFieldSql(viewer, wikiOpsLog.performed_by)}
           END`
         : wikiOpsLog.performed_by,
+      performed_by_name: guardedPersonFieldSql(viewer, wikiOpsLog.performed_by, users.name),
+      performed_by_kind: guardedPersonFieldSql(viewer, wikiOpsLog.performed_by, users.kind),
       created_at: wikiOpsLog.created_at,
       page_title: wikiPages.title,
       page_slug: wikiPages.slug,
     })
       .from(wikiOpsLog)
       .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
+      .leftJoin(users, eq(users.id, wikiOpsLog.performed_by))
       .where(and(...conditions))
       // Entries of one nightly check have the same time; the id keeps them in one order from page to page
       .orderBy(desc(wikiOpsLog.created_at), desc(wikiOpsLog.id))
