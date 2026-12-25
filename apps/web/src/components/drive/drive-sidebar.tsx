@@ -185,7 +185,7 @@ function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void
   );
 }
 
-/** The sidebar's contextual area on /drive and /d/: Quick access, then My drive, your drives and + New drive (not for guests). */
+/** The sidebar's contextual area on /drive, /d/ and /f/: Quick access, then My drive, your drives and + New drive (not for guests). */
 export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
