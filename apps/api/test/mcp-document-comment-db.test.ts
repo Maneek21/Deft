@@ -472,6 +472,11 @@ test('a comment nobody approved is not shown when a guest was given the document
   assert.deepEqual([thread.is_deleted, thread.body_text], [true, '']);
   assert.ok(!text(thread).includes(lost.phrase));
   assert.equal(await noticeCount(thread.id), 0, 'nobody told');
+  // The action says why, and so does the same request sent again.
+  assert.equal((await actionsOf(lost.doc.id))[0].error, GUEST_READS_COMMENT_COPY);
+  const again = await employee({ document_id: lost.doc.id, body_markdown: `Please tighten ${lost.phrase}`, idempotency_key: `guest-in-between-${run}` },
+    employeeCtx('standard'));
+  assert.ok(again.text.includes(GUEST_READS_COMMENT_COPY), again.text);
 
   // Approved by a person it is shown, and without a guest as before.
   const approved = await queuedEmployeeComment('guest-approved');

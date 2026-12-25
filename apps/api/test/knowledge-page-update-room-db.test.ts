@@ -179,6 +179,7 @@ test('the card says whose guests read the page once the change is made', { skip 
     ['an update asked in the page\'s room', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content }, fx.spaces.team, { room_name: team, reads: true }],
     ['an update asked in another room', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content }, staff, { room_name: team, reads: false }],
     ['one that names its source', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: content, source_space_id: fx.spaces.team }, staff, { room_name: team, reads: true }],
+    ['one that names a room, though the page stays the workspace\'s', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { ...content, space_id: fx.spaces.team } }, staff, { room_name: team, reads: false }],
     ['one that brings no text', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { confidence: 0.4 } }, staff, { room_name: team, reads: true }],
     ['one that closes the page', 'wiki_update', { page_id: (await page(fx.spaces.team)).id, patch: { ...content, scope: 'space', space_id: staff } }, staff, undefined],
     ['a page of a room without guests', 'wiki_update', { page_id: (await page(staff)).id, patch: content }, fx.spaces.team, undefined],

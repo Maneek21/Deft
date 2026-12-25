@@ -47,7 +47,7 @@
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
 import { THREAD_TURN_LIMIT } from './thread-turns.js';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
@@ -865,7 +865,14 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {
     if (!(error instanceof CommentRefusal)) throw error;
-    await db.transaction((tx) => clearPendingCommentInTx(tx, i.orgId, i.actionId));
+    await db.transaction(async (tx) => {
+      await clearPendingCommentInTx(tx, i.orgId, i.actionId);
+      // An approval writes its own outcome. One that ran by itself has nobody else to write it, and a retry reads it here.
+      await tx.update(agentActions).set({ error: error.message }).where(and(
+        eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'),
+        isNull(agentActions.approved_by_user_id), isNull(agentActions.executed_at),
+      ));
+    });
     return { success: false, result: { terminal_refusal: true }, error: error.message };
   }
 }

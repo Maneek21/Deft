@@ -38,7 +38,8 @@ export async function guestReadersOfWaiting(orgId: string, actions: readonly Wai
     }
     // eslint-disable-next-line no-await-in-loop -- a list rarely holds more than one
     const page = await pageOf(orgId, row, params);
-    if (!page?.room || (text(patch.scope) ?? page.scope) !== 'org' || patch.space_id) continue;
+    // A room named in the change says nothing here: a page of the whole workspace is in none (executeWikiUpdate).
+    if (!page?.room || (text(patch.scope) ?? page.scope) !== 'org') continue;
     // An agent's text is from where it was asked. What Defty writes in a chat names no such room: it is the text of the
     // person who reads it on the card and approves it.
     const written = row.action === 'wiki_write' ? params : patch;
