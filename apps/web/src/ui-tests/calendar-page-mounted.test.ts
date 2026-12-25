@@ -203,3 +203,26 @@ test('Week: a task and a document in the all-day row are links', async () => {
   assert.equal(await row.getByRole('link', { name: 'Run sheet' }).getAttribute('href'), '/d/doc');
   await done();
 });
+
+test('an hour before midnight is proposed until midnight of the next day', async () => {
+  // The clocks change in New York on 8 March 2026.
+  const { page, done } = await calendar('view=day&date=2026-03-08', {}, { zone: 'America/New_York' });
+  const slot = page.getByTestId('day-time-grid').locator('.cursor-pointer');
+  await slot.nth(23).click();
+  const form = page.getByRole('dialog', { name: 'New event' });
+  const fields = async () => Promise.all(['Date', 'Start', 'End date', 'End'].map((label) => form.getByLabel(label, { exact: true }).inputValue()));
+  assert.deepEqual(await fields(), ['2026-03-08', '23:00', '2026-03-09', '00:00']);
+  // The end stays with its day when that changes.
+  await form.getByLabel('Date', { exact: true }).fill('2026-12-31');
+  assert.deepEqual(await fields(), ['2026-12-31', '23:00', '2027-01-01', '00:00']);
+  await form.getByLabel('Date', { exact: true }).fill('2026-03-08');
+  await form.getByLabel('Title').fill('Late call');
+  await form.getByRole('button', { name: 'Create event' }).click();
+  await form.waitFor({ state: 'detached' });
+  const sent = await page.evaluate(() => (window as any).__deftLastPost);
+  assert.deepEqual([sent.start, sent.end], ['2026-03-09T03:00:00.000Z', '2026-03-09T04:00:00.000Z']);
+
+  await slot.nth(22).click();
+  assert.deepEqual(await fields(), ['2026-03-08', '22:00', '2026-03-08', '23:00']);
+  await done();
+});

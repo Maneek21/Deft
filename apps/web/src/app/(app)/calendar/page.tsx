@@ -8,7 +8,7 @@ import { createCoalescedRefetch, taskEventTouches, type TaskEventPayload } from 
 import { getUserTimezone } from '@/lib/time';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  briefFor, bucketByDay, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
+  briefFor, bucketByDay, dayAfter, eventDayKey, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -69,7 +69,7 @@ export default function CalendarPage() {
 
   // Feature 4: Create event modal
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [createDefaults, setCreateDefaults] = useState<{ date?: string; start?: string; end?: string }>({});
+  const [createDefaults, setCreateDefaults] = useState<{ date?: string; start?: string; endDate?: string; end?: string }>({});
 
   // Feature 7: Event detail modal
   const [selectedEvent, setSelectedEvent] = useState<CalEvent | null>(null);
@@ -258,7 +258,9 @@ export default function CalendarPage() {
     setCreateDefaults({
       date: dateKey,
       start: `${String(hour).padStart(2, '0')}:00`,
-      end: `${String(Math.min(hour + 1, 23)).padStart(2, '0')}:00`,
+      // The last hour ends at midnight, which is the next day.
+      endDate: hour === 23 ? dayAfter(dateKey) : dateKey,
+      end: `${String((hour + 1) % 24).padStart(2, '0')}:00`,
     });
     setShowCreateModal(true);
   }, []);
@@ -446,6 +448,7 @@ export default function CalendarPage() {
           onCreated={handleEventCreated}
           defaultDate={createDefaults.date}
           defaultStart={createDefaults.start}
+          defaultEndDate={createDefaults.endDate}
           defaultEnd={createDefaults.end}
         />
       )}

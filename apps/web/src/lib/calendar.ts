@@ -100,6 +100,12 @@ export function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/** The day after a YYYY-MM-DD day; what is no such day, as while a year is typed, stays as it is. */
+export const dayAfter = (dateKey: string): string => {
+  const next = new Date(Date.parse(dateKey) + 86_400_000);
+  return Number.isNaN(next.getTime()) ? dateKey : next.toISOString().slice(0, 10);
+};
+
 export function buildMonthGrid(firstOfMonth: Date): Date[] {
   const startDow = firstOfMonth.getDay();
   const gridStart = new Date(firstOfMonth);
