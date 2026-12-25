@@ -74,6 +74,8 @@ export type XlsxTab = {
   charts: number;
   pictures: number;
   merged: number;
+  /** The rows at the top that the file keeps in view. */
+  frozenRows: number;
   /** Rows or columns with values that Excel hides. */
   hasHidden: boolean;
 };
@@ -431,6 +433,7 @@ async function scanTab(pack: Package, path: string, tabName: string, known?: Kno
   let formulas = 0;
   let formulasWithoutResult = 0;
   let merged = 0;
+  let frozenRows = 0;
   let hasHidden = false;
 
   let row = -1;
@@ -515,6 +518,13 @@ async function scanTab(pack: Package, path: string, tabName: string, known?: Kno
           if (/^(?:1|true)$/.test(at.get('hidden') ?? '') && hiddenCols.length < 100) hiddenCols.push([Number(at.get('min')) - 1, Number(at.get('max')) - 1]);
           break;
         }
+        case 'pane': {
+          const at = attributes(tag);
+          const rows = Number(at.get('ySplit') ?? 0);
+          // Behind the cells it belongs to someone's own view of the tab.
+          if (row === -1 && /^frozen/.test(at.get('state') ?? '') && Number.isInteger(rows) && rows > 0) frozenRows = rows;
+          break;
+        }
         case 'mergeCell': {
           const { from, to } = rangeAt(attributes(tag).get('ref') ?? '');
           merged += 1;
@@ -556,7 +566,7 @@ async function scanTab(pack: Package, path: string, tabName: string, known?: Kno
       colCount = Math.max(colCount, (place % GRID_COLS) + 1);
     });
   }
-  return { kept, keptChars, needed, covered, coveredCells, usesStrings, rowCount, colCount, cellCount, headerCount, outside, tooMany, formulas, formulasWithoutResult, merged, hasHidden };
+  return { kept, keptChars, needed, covered, coveredCells, usesStrings, rowCount, colCount, cellCount, headerCount, outside, tooMany, formulas, formulasWithoutResult, merged, frozenRows, hasHidden };
 }
 
 /** Which of the shared texts are empty. One past the end of the list counts as a text. */
@@ -705,7 +715,7 @@ export async function readXlsxTab(bytes: Uint8Array, signal?: AbortSignal): Prom
   return {
     name: tab.name, cells, rowCount, colCount, cellCount, headerCount,
     otherTabs: tabs.length - 1,
-    formulas, formulasWithoutResult, merged, hasHidden,
+    formulas, formulasWithoutResult, merged, frozenRows: scan.frozenRows, hasHidden,
     charts: count(/^xl\/charts\/chart(?:ex)?\d*\.xml$/),
     pictures: count(/^xl\/media\/[^/]+$/),
   };

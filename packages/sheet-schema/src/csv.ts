@@ -387,8 +387,8 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
   }
 
   return {
-    // Once the first line has become the column names, row 1 is a row like any other.
-    meta: { formatVersion: 1, frozenRows: headerRow ? 0 : 1, frozenCols: 0 },
+    // Row 1 is a row like any other: the first line has become the column names, or is no heading.
+    meta: { formatVersion: 1, frozenRows: 0, frozenCols: 0 },
     rows,
     cols,
     colMeta,

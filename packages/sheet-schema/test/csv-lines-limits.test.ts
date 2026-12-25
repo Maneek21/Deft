@@ -26,10 +26,10 @@ describe('parseCsvMatrix lines and limits', () => {
     assert.deepEqual(Object.values(sheet.cells), ['Northwind', 42]);
   });
 
-  it('fixes row 1 only when the first line stays in the sheet', () => {
+  it('fixes no row, whether or not the first line stays in the sheet', () => {
     const csv = 'Service\nBeacon\nHarbor\n';
     assert.equal(csvToSheetSnapshot(csv).meta.frozenRows, 0);
-    assert.equal(csvToSheetSnapshot(csv, { hasHeader: false }).meta.frozenRows, 1);
+    assert.equal(csvToSheetSnapshot(csv, { hasHeader: false }).meta.frozenRows, 0);
   });
 
   it('finds the separator in the first lines', () => {
