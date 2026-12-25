@@ -163,6 +163,8 @@ beforeEach(async () => {
   if (skip) return;
   for (const table of ['attention_deliveries', 'attention_events', 'attention_items', 'notifications']) await q(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
   await q("DELETE FROM job_queue WHERE org_id=$1 OR name='attention-delivery'", [org]);
+  // The worker runs here for real. Daily jobs of the whole installation, left due by other test files, wait: they would write about these people too.
+  await q("UPDATE job_queue SET run_at=now() + interval '1 day' WHERE queue='scheduled-jobs' AND status='pending' AND org_id IS DISTINCT FROM $1 AND run_at<=now() + interval '1 hour'", [org]);
   await q("UPDATE org_members SET is_active=true, role='member' WHERE org_id=$1", [org]);
   await q('UPDATE users SET notification_preferences=$2, status_text=NULL WHERE id=ANY($1::text[])', [everyone, JSON.stringify({ push: { enabled: true, chat: true } })]);
   room = await addRoom('private', [ada, ben, cara]);

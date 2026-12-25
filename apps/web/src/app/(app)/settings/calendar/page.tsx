@@ -483,7 +483,7 @@ function AddSubscriptionForm({
       className="deft-soft-card mb-3 p-4 space-y-3"
     >
       {err && (
-        <div className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>
+        <div role="alert" className="px-3 py-2 text-sm rounded" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>
           {err}
         </div>
       )}
