@@ -26,20 +26,34 @@ function readThroughRoom() {
 }
 
 /**
- * True when `userId` is in every room whose text an update added to the page.
- * A company page keeps the room it came from, but text from another room is
- * not that room's to read. The page's log names the room each update cites
- * (executeWikiUpdate). An update that cites no room adds nothing to check.
+ * True when no entry of the page's log says that text came from a room for
+ * which `outside` holds. A company page keeps the room it came from, but text
+ * from another room is not that room's to read. An entry names its room, or
+ * the message it cites. One that cites neither added no room's text, but for
+ * two kinds that did not record it (saves of humanWikiUpsert up to 171.4 and
+ * cascade updates): there the room is not known, and `outside` gets NULL.
  */
-export function wikiPageTextFromOwnRoomsSql(userId: string | SQLWrapper, orgId: SQLWrapper, pageId: SQLWrapper): SQL {
+function wikiPageHasNoTextFromSql(orgId: SQLWrapper, pageId: SQLWrapper, outside: (room: SQL) => SQL): SQL {
+  const room = sql`COALESCE(added.details->>'source_space_id', (SELECT cited.space_id FROM messages cited
+    WHERE cited.id = added.details->>'source_message_id' AND cited.org_id = added.org_id))`;
   return sql`NOT EXISTS (
     SELECT 1 FROM wiki_ops_log added
-    WHERE added.org_id = ${orgId} AND added.page_id = ${pageId} AND added.operation = 'update'
-      AND added.details->>'source_space_id' IS NOT NULL
-      AND added.details->'changed_fields' ?| ARRAY['title', 'content', 'summary']
-      AND NOT EXISTS (SELECT 1 FROM space_members added_member
-        WHERE added_member.space_id = added.details->>'source_space_id' AND added_member.user_id = ${userId})
+    WHERE added.org_id = ${orgId} AND added.page_id = ${pageId}
+      AND CASE
+        WHEN added.operation IN ('create', 'human_mcp_upsert_create') THEN ${room} IS NOT NULL
+        WHEN added.operation NOT IN ('update', 'human_mcp_upsert_update', 'cascade_update') THEN false
+        WHEN (added.details ? 'source_space_id') IS TRUE THEN added.details->>'source_space_id' IS NOT NULL
+          AND (added.operation <> 'update' OR added.details->'changed_fields' ?| ARRAY['title', 'content', 'summary', 'tags', 'metadata'])
+        ELSE added.operation <> 'update' OR added.details->>'source_message_id' IS NOT NULL
+      END
+      AND ${outside(room)}
   )`;
+}
+
+/** True when `userId` is in every room the page has text from. */
+export function wikiPageTextFromOwnRoomsSql(userId: string | SQLWrapper, orgId: SQLWrapper, pageId: SQLWrapper): SQL {
+  return wikiPageHasNoTextFromSql(orgId, pageId, (room) => sql`NOT EXISTS (SELECT 1 FROM space_members added_member
+        WHERE added_member.user_id = ${userId} AND added_member.space_id = ${room})`);
 }
 
 /**
@@ -265,7 +279,12 @@ export function orgWikiPageTakesRoomTextSql(spaceId: string | null): SQL {
   const sameRoom = (column: SQLWrapper) => spaceId
     ? sql`(${column} IS NULL OR ${column} = ${spaceId})`
     : sql`${column} IS NULL`;
-  return sql`(${sameRoom(wikiPages.space_id)} AND ${sameRoom(wikiPages.origin_space_id)})`;
+  // A room's page that already holds text of another room is closed to the room's guests: new text goes to a page they can read.
+  const unmixed = spaceId
+    ? sql`((${wikiPages.space_id} IS NULL AND ${wikiPages.origin_space_id} IS NULL)
+      OR ${wikiPageHasNoTextFromSql(wikiPages.org_id, wikiPages.id, (room) => sql`${room} IS DISTINCT FROM ${spaceId}`)})`
+    : sql`true`;
+  return sql`(${sameRoom(wikiPages.space_id)} AND ${sameRoom(wikiPages.origin_space_id)} AND ${unmixed})`;
 }
 
 /**

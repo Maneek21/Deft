@@ -606,7 +606,7 @@ async function findSimilarWikiPage(params: {
       eq(wikiPages.is_deleted, false),
       eq(wikiPages.type, params.wikiType),
       eq(wikiPages.scope, params.scope),
-      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : sql`TRUE`,
+      params.scope === 'space' ? eq(wikiPages.space_id, params.spaceId) : orgWikiPageTakesRoomTextSql(params.spaceId),
       visibleWikiPageCondition(params.sourceUserId, params.orgId),
     ))
     .limit(250);

@@ -45,7 +45,7 @@ const specs: PageSpec[] = [
   { key: 'org-cited', scope: 'org', type: 'fact' },
   { key: 'org-own-update', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: guestRoom },
   { key: 'org-mixed', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: otherRoom },
-  { key: 'org-retagged', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: otherRoom, changedFields: ['tags'] },
+  { key: 'org-retagged', scope: 'org', type: 'fact', originSpaceId: guestRoom, updatedFrom: otherRoom, changedFields: ['confidence'] },
   { key: 'decision-mixed', scope: 'org', type: 'decision', originSpaceId: guestRoom, updatedFrom: otherRoom },
   { key: 'space-room', scope: 'space', type: 'fact', spaceId: guestRoom },
   { key: 'space-other', scope: 'space', type: 'fact', spaceId: otherRoom },

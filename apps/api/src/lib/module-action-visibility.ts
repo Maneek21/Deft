@@ -2,6 +2,7 @@ import { and, inArray, notInArray, or, sql, type SQL, type SQLWrapper } from 'dr
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
+import { isGuestRole } from './people-visibility-sql.js';
 import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
@@ -243,8 +244,11 @@ function actionContentParts(role: string | undefined, userId: string | SQL, orgI
   const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
   const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
     OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
+  // An update made from a guest's message repeats the whole page, which the guest may not read.
+  const pageOfGuest = isGuestRole(role) ? sql`(NOT (${isCapture} AND ${agentActions.action} = 'wiki_update') OR EXISTS (SELECT 1 FROM ${wikiPages}
+    WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} = ${agentActions.params}->>'page_id' AND ${visibleWikiPageCondition(userId)}))` : sql`true`;
   return {
-    reviewer: (requester: BoundRequester) => sql`(${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR ${specialApproval})`,
+    reviewer: (requester: BoundRequester) => sql`(${pageOfGuest} AND (${requesterOrReviewerSql({ userId, orgId, requester: requester.id })} OR ${specialApproval}))`,
     readable: sql`((CASE
         WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
         WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}

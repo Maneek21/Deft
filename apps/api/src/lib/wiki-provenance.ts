@@ -295,6 +295,18 @@ export async function loadReadableMessageIdSet(
 const LOG_MESSAGE_KEYS = ['source_message_id', 'origin_message_id', 'message_id'] as const;
 const LOG_SPACE_KEYS = ['space_id', 'source_space_id', 'origin_space_id'] as const;
 
+/** What a guest reads of an entry: which fields changed and when, never text somebody wrote into it. */
+const GUEST_LOG_KEYS = [
+  ...LOG_MESSAGE_KEYS, ...LOG_SPACE_KEYS, 'version', 'previous_version', 'changed_fields', 'updated_fields', 'type', 'scope', 'by_agent', 'issue',
+] as const;
+
+export function guestWikiOpsLogDetails<T extends { details: unknown }>(rows: T[]): T[] {
+  return rows.map((row) => {
+    const details = row.details && typeof row.details === 'object' && !Array.isArray(row.details) ? row.details as Record<string, unknown> : {};
+    return { ...row, details: Object.fromEntries(GUEST_LOG_KEYS.filter((key) => key in details).map((key) => [key, details[key]])) };
+  });
+}
+
 /**
  * Redact unreadable message/space provenance fields inside `wiki_ops_log.details`
  * under D-003 before returning log/contradiction/doctor rows to `userId`.

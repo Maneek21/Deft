@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { AgentSetGrew, type AgentManagementRefusal, type AgentManagementTx, manageAgents, type ManagementActor, PERSONAL_AGENT_CHANGE_REFUSAL } from '../lib/agent-management.js';
+import { isGuestRole } from '../lib/guest-org-memory.js';
 import { applySkillTextRulesToWrite, sanitizeSkillForRead } from '../lib/skill-sanitizer.js';
 import {
   skills,
@@ -45,7 +46,8 @@ function refuseGuestSkillWrite(c: Context): Response | null {
 
 /** The skills the caller may read: the bundled ones and, unless they are a guest, their workspace's own. */
 function readableSkills(user: { org_id: string; role?: string }) {
-  return user.role === 'guest' ? isNull(skills.org_id) : or(isNull(skills.org_id), eq(skills.org_id, user.org_id));
+  const bundled = and(isNull(skills.org_id), eq(skills.source, 'bundled'));
+  return isGuestRole(user.role) ? bundled : or(isNull(skills.org_id), eq(skills.org_id, user.org_id));
 }
 
 // ─── Schemas ──────────────────────────────────────────────────────────

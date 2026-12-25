@@ -16,6 +16,7 @@ import {
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
   readableSpaceIdsSubquerySql,
+  guestWikiOpsLogDetails,
   sanitizeWikiOpsLogDetails,
   visibleMessageCitationPredicateSql,
   visibleWikiCitationCountSql,
@@ -585,7 +586,8 @@ wikiRoutes.get('/log', async (c) => {
       .limit(limit)
       .offset(offset);
 
-    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+    const readable = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+    const entries = viewer.guest ? guestWikiOpsLogDetails(readable) : readable;
 
     const [countResult] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)

@@ -559,7 +559,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
     const requestedSlug = args.slug?.trim() ? slugify(args.slug.trim()) : null;
     const titleKey = title.toLowerCase();
     // A slug names one page. A title may match a company page of another room, whose guests would read this text.
-    const sameRoom = requestedSlug || scope !== 'org' ? sql`true` : orgWikiPageTakesRoomTextSql(sourceMessage?.space_id ?? spaceId);
+    const room = sourceMessage?.space_id ?? spaceId;
+    const byTitle = !requestedSlug && scope === 'org';
     const existingRows = await db.execute(sql`
       SELECT *
       FROM wiki_pages
@@ -568,8 +569,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
         AND ${visibleWikiPageCondition(ctx.user_id)}
         AND (${requestedSlug ? sql`slug = ${requestedSlug}` : sql`lower(title) = ${titleKey}`})
         AND (${scope === 'space' ? sql`scope = 'space' AND space_id = ${spaceId}` : sql`scope = ${scope}`})
-        AND ${sameRoom}
-      ORDER BY updated_at DESC
+        AND ${byTitle ? orgWikiPageTakesRoomTextSql(room) : sql`true`}
+      ORDER BY ${byTitle ? sql`(space_id IS NULL AND origin_space_id IS NULL), ` : sql``}updated_at DESC
       LIMIT 1
     `);
     const existing = (((existingRows as any).rows ?? []) as Array<Record<string, any>>)[0];
@@ -646,7 +647,7 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
           operation: 'human_mcp_upsert_update',
           page_id: page.id,
           performed_by: ctx.user_id,
-          details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null },
+          details: { title, slug: page.slug, scope, source_message_id: sourceMessage?.id ?? null, source_space_id: room },
         });
       }
       return textResult({
@@ -755,7 +756,7 @@ export const knowledgeTools: HumanToolDescriptor[] = [
     schema: () => ({
       name: 'wiki_upsert',
       title: 'Create Or Update Deft Knowledge',
-      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
+      description: 'Create or update a wiki page as the connected human. Prefer this over memory_write when adding durable knowledge because it updates an existing matching slug/title instead of creating duplicates. A title matches a company page only when that page is from the same room (space_id or source_message_id) or from no room; pass slug to update a known page. Reuse idempotency_key only for the same intent. Human personal-MCP write: requires write:wiki.',
       annotations: { readOnlyHint: false, destructiveHint: false },
       inputSchema: {
         type: 'object',

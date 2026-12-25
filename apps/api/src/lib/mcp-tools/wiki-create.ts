@@ -810,6 +810,11 @@ export async function executeWikiUpdate(
         || (opts?.sourceReaderUserId && !(await wikiPageVisibleToUser(tx, existingPage.id, opts.sourceReaderUserId, ctx.org_id)))) {
         throw new WikiUpdateRefusal(frozen ? refusalResult('WIKI_PAGE_UNAVAILABLE') : wikiTargetUnavailableResult());
       }
+      // Nor does it add to a company page of another room, as a proposal made up to 171.4 may ask.
+      if (opts?.sourceReaderUserId && existingPage.scope === 'org'
+        && [existingPage.space_id, existingPage.origin_space_id].some((room) => room && room !== args.source_space_id)) {
+        refuseWith('WIKI_PAGE_UNAVAILABLE');
+      }
       if (frozen && wikiUpdateRevision(existingPage, args.patch) !== frozen.revision) {
         refuseWith('WIKI_PAGE_CHANGED');
       }

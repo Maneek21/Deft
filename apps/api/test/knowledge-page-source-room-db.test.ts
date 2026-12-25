@@ -103,8 +103,14 @@ test('a page that already holds text of another room is not the guest\'s to read
   const result = await executeWikiUpdate({
     page_id: page.id, patch: { content: `${page.content}\n\nThe Orchard flyers cost us half of what we charge.` },
     source_message_id: message.id, source_space_id: staffRoom, source_user_id: fx.people.member,
-  } as any, { org_id: fx.orgId, employee_id: defty } as any, { skipReceipt: true, sourceReaderUserId: fx.people.member });
+  } as any, { org_id: fx.orgId, employee_id: defty } as any, { skipReceipt: true });
   assert.ok(!result.isError, JSON.stringify(result.content));
+  // The same change waiting since an earlier version, as the capture of that message, is refused.
+  const waiting = await executeWikiUpdate({
+    page_id: page.id, patch: { content: 'The Orchard flyers: a change of an earlier version.' },
+    source_message_id: message.id, source_space_id: staffRoom, source_user_id: fx.people.member,
+  } as any, { org_id: fx.orgId, employee_id: defty } as any, { skipReceipt: true, sourceReaderUserId: fx.people.member });
+  assert.equal(waiting.isError, true);
 
   for (const path of [`/api/wiki/${page.slug}`, `/api/wiki/${page.slug}/history`, `/api/wiki/${page.slug}/history/1`, `/api/wiki/${page.slug}/history/2`]) {
     const response = await fx.request(fx.people.guest, 'GET', path);
@@ -122,6 +128,66 @@ test('a page that already holds text of another room is not the guest\'s to read
   assert.equal((await fx.request(fx.people.guest, 'GET', `/api/wiki/${page.slug}`)).status, 200);
   await fx.removeSpaceMember(staffRoom, fx.people.guest);
   assert.equal((await fx.request(fx.people.guest, 'GET', `/api/wiki/${page.slug}`)).status, 404);
+
+  // The room's next decision goes to a page its guests can read.
+  await settle(fx.spaces.team, 'Do we still print the Orchard flyers on recycled paper?', 'We decided the Orchard flyers are printed by Lindholm on recycled paper in two sizes.');
+  const pages = await pagesWith('Orchard');
+  assert.equal(pages.length, 2);
+  assert.doesNotMatch(pages[0]!.content, /two sizes/);
+  assert.doesNotMatch(pages[1]!.content, /half of what/);
+  assert.equal((await fx.request(fx.people.guest, 'GET', `/api/wiki/${pages[1]!.slug}`)).status, 200);
+});
+
+test('entries of earlier versions count, also when they did not record a room', { skip }, async () => {
+  const message = async (room: string) => (await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [randomUUID(), fx.orgId, room, fx.people.member, 'A cited message.'])).rows[0].id as string;
+  const [own, foreign] = [await message(fx.spaces.team), await message(staffRoom)];
+  const entries: Array<[string, Record<string, unknown> | null, boolean]> = [
+    // Saves of a person's AI app.
+    ['human_mcp_upsert_update', { title: 'x', source_message_id: own }, true],
+    ['human_mcp_upsert_update', { title: 'x', source_message_id: foreign }, false],
+    ['human_mcp_upsert_update', { title: 'x', source_message_id: null }, false],
+    ['human_mcp_upsert_update', { title: 'x', source_message_id: null, source_space_id: null }, true],
+    ['human_mcp_upsert_update', { title: 'x', source_message_id: null, source_space_id: staffRoom }, false],
+    // Text added from a message, and what that changed on other pages.
+    ['update', { source_message_id: own, appended_text: 'x' }, true],
+    ['update', { source_message_id: foreign, appended_text: 'x' }, false],
+    ['update', { source_message_id: randomUUID(), appended_text: 'x' }, false],
+    ['cascade_update', { triggered_by: 'other', appended_text: 'x' }, false],
+    // The page was made in another room than it names now.
+    ['create', { source_message_id: foreign }, false],
+    ['create', { source_message_id: randomUUID() }, true],
+    ['create', { title: 'x', type: 'fact', scope: 'org' }, true],
+    // An edit by hand, a change of readers, a nightly note, and an entry without details.
+    ['update', { updated_fields: ['content'] }, true],
+    ['update', { changed_fields: ['scope', 'space_id'], version: 2 }, true],
+    ['update', { changed_fields: ['confidence'], source_space_id: staffRoom }, true],
+    ['update', { changed_fields: ['tags'], source_space_id: staffRoom }, false],
+    ['lint', { issue: 'stale' }, true],
+    ['update', null, true],
+  ];
+  const slugs = entries.map((_, i) => `log-entry-${i}-${fx.orgId.slice(0, 8)}`);
+  for (const [i, [operation, details]] of entries.entries()) {
+    const id = randomUUID();
+    await fx.client.query("INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, origin_space_id, created_via) VALUES ($1, $2, 'org', 'fact', $3, $3, 'Text.', $4, 'human')", [id, fx.orgId, slugs[i], fx.spaces.team]);
+    await fx.client.query('INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), fx.orgId, operation, id, details]);
+  }
+  for (const [i, [operation, details, readable]] of entries.entries()) {
+    const label = `${operation} ${JSON.stringify(details)}`;
+    assert.equal((await fx.request(fx.people.guest, 'GET', `/api/wiki/${slugs[i]}`)).status, readable ? 200 : 404, label);
+    assert.equal((await fx.request(fx.people.member, 'GET', `/api/wiki/${slugs[i]}`)).status, 200, label);
+  }
+});
+
+test('a guest reads what changed on a page, not the text somebody wrote into its activity', { skip }, async () => {
+  const id = randomUUID();
+  await fx.client.query("INSERT INTO wiki_pages (id, org_id, scope, type, title, slug, content, origin_space_id, created_via) VALUES ($1, $2, 'org', 'fact', 'Activity', $3, 'Text.', $4, 'human')", [id, fx.orgId, `activity-${id.slice(0, 8)}`, fx.spaces.team]);
+  await fx.client.query("INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details) VALUES ($1, $2, 'suggest_update', $3, $4), ($5, $2, 'update', $3, $6)",
+    [randomUUID(), fx.orgId, id, { suggested_content: 'Seen in another room.', reason: 'Our own reason.', by_agent: true }, randomUUID(), { updated_fields: ['content'] }]);
+  const log = async (user: string) => ((await (await fx.request(user, 'GET', '/api/wiki/log?limit=100')).json()) as any).entries.filter((entry: any) => entry.page_id === id)
+    .sort((a: any, b: any) => a.operation.localeCompare(b.operation)).map((entry: any) => entry.details);
+  assert.deepEqual(await log(fx.people.guest), [{ by_agent: true }, { updated_fields: ['content'] }]);
+  assert.equal((await log(fx.people.member))[0].suggested_content, 'Seen in another room.');
 });
 
 test('a save by title keeps to its room; a save by slug names the page', { skip }, async () => {
@@ -136,7 +202,7 @@ test('a save by title keeps to its room; a save by slug names the page', { skip 
   assert.equal(second.id, other.id);
 
   const again = await save({ title: 'Quarry prices', content: 'Prices the client agreed to, second edition.', space_id: fx.spaces.team });
-  assert.equal(again.operation, 'updated');
+  assert.deepEqual([again.operation, again.id], ['updated', mine.id], 'the page of the room comes before one of no room');
   const bySlug = await save({ title: 'Quarry prices', slug: mine.slug, content: 'Prices the client agreed to, third edition.' });
   assert.deepEqual([bySlug.operation, bySlug.id], ['updated', mine.id]);
 
