@@ -147,6 +147,30 @@ describe('sheet-view-model', () => {
     assert.deepEqual(rows(0), [[2, 0, 1], [2], [0, 1, 2]]);
   });
 
+  it('keeps every fixed row at the top of a sort or a filter, as sorting the sheet does', () => {
+    const snap = createEmptySnapshot(5, 1);
+    const col = snap.cols[0]!;
+    ['Title', 'Name', 'Beacon', 'Harbor', 'Alder'].forEach((v, r) => { snap.cells[cellKey(snap.rows[r]!, col)] = v; });
+    const computed = evaluateSheet(snap);
+    const rows = (frozenRows: number, preserveHeaderRow?: boolean) => {
+      const sheet = { ...snap, meta: { ...snap.meta, frozenRows } };
+      const sort = { colId: col, direction: 'asc', preserveHeaderRow } as const;
+      const filter = { colId: col, op: 'contains', value: 'harb' } as const;
+      return [
+        computeVisibleRowIndices(sheet, computed, [], sort),
+        computeVisibleRowIndices(sheet, computed, [filter], sort),
+      ];
+    };
+    assert.deepEqual(rows(2), [[0, 1, 4, 2, 3], [0, 1, 3]]);
+    assert.deepEqual(rows(2, true), rows(2));
+    assert.deepEqual(rows(0, true), [[0, 4, 2, 3, 1], [0, 3]]);
+    assert.deepEqual(rows(2, false), [[4, 2, 3, 1, 0], [3]]);
+    assert.deepEqual(rows(9), [[0, 1, 2, 3, 4], [0, 1, 2, 3, 4]]);
+    // Without a sort too.
+    const filtered = { ...snap, meta: { ...snap.meta, frozenRows: 2 } };
+    assert.deepEqual(computeVisibleRowIndices(filtered, computed, [{ colId: col, op: 'contains', value: 'harb' }], null), [0, 1, 3]);
+  });
+
   /** The values of a column under a heading that a filter shows. */
   const shown = (values: Array<string | number | null>, op: ColumnFilterOp, value: string, meta: Partial<ColumnMeta> = {}) => {
     const snap = createEmptySnapshot(values.length + 1, 1);
