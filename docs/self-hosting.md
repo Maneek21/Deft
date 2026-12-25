@@ -425,7 +425,9 @@ person who is or was an owner or admin, a pending admin invite included. The sam
 applies to an agent that is or was an owner or admin: only the owner resets its
 keys, manages its API keys and webhooks, pauses or resumes it, or edits, clones or
 deletes it. Admins can manage member-level agents, except an agent on someone's own
-Claude Code or Codex: they can pause it, and only that person can change it. The first
+Claude Code or Codex: they can pause it, and only that person can change it. A
+[Claude or Codex that a member connected](agent-bridge.md#your-own-claude-and-codex)
+has fixed settings; admins can pause, resume or delete it. The first
 account stays the owner: this release has no way to hand that role to someone else, so
 create it for the person who will keep it.
 
