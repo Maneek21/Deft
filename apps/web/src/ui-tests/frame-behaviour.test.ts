@@ -309,6 +309,49 @@ const statusWindow = async (app: Awaited<ReturnType<typeof open>>) => {
   return { dialog, field, type, ends, saved, said: () => ends().options[ends().selectedIndex].textContent };
 };
 
+/** Searches for `words`, which the server answers with `search`; the rows as they read. */
+const searched = async (app: Awaited<ReturnType<typeof open>>, words: string, search: Record<string, unknown[]>) => {
+  app.data.search = search;
+  app.press('k', { ctrlKey: true });
+  const field = () => app.document.querySelector('input[placeholder="Search anything..."]') as any;
+  await app.until('search', field);
+  Object.getOwnPropertyDescriptor(app.window.HTMLInputElement.prototype, 'value')!.set!.call(field(), words);
+  field().dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  const rows = () => [...app.document.querySelectorAll('[data-index]')] as any[];
+  await app.until('the results', () => rows().length > 0);
+  return rows;
+};
+const DIRECT = { id: 'dm-2', name: 'Person 01, Priya Shah', type: 'dm', member_ids: ['u-priya', 'u-1'] };
+const GROUP = { id: 'dm-3', name: 'Priya Shah, Person 01, Person 02', type: 'group_dm', member_ids: ['u-priya', 'u-1', 'u-2'] };
+const ROOM = { id: 'space-a', name: 'general', type: 'public' };
+
+test('search shows a direct message under the other people, with the sign of a conversation, and a channel with #', async (t) => {
+  const app = await open(t, { spaces: [ROOM, DIRECT, GROUP] });
+  const message = { id: 'm1', content: 'Bread at nine', user_name: 'Person 01' };
+  const rows = await searched(app, 'person', {
+    spaces: [DIRECT, GROUP, ROOM].map(({ id, name, type }) => ({ id, name, type })),
+    messages: [{ ...message, space_id: 'dm-2', space_name: DIRECT.name }, { ...message, id: 'm2', space_id: 'space-a', space_name: 'general' }],
+  });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Person 01', 'Person 01, Person 02', '# general', 'Bread at ninePerson 01', 'Bread at nine#general']);
+  assert.deepEqual(rows().slice(0, 3).map((row) => Boolean(row.querySelector('[role="img"][aria-label="Direct message"]'))), [true, true, false]);
+});
+
+test('a search for my own name does not list every direct message I have', async (t) => {
+  const app = await open(t, { spaces: [ROOM, DIRECT] });
+  const rows = await searched(app, 'priya', { spaces: [DIRECT, { id: 'space-p', name: 'priya-garden', type: 'public' }] });
+  assert.deepEqual(rows().map((row) => row.textContent), ['# priya-garden']);
+});
+
+test('search says who is active or idle, and nothing of anybody else', async (t) => {
+  const app = await open(t);
+  app.window.__deftDeliver('presence:init', [{ user_id: 'u-0', status: 'online' }, { user_id: 'u-1', status: 'idle' }]);
+  const people = [0, 1, 2].map((n) => ({ id: `u-${n}`, name: `Person 0${n}`, email: null }));
+  const rows = await searched(app, 'person', { people });
+  assert.deepEqual(rows().map((row) => row.textContent), ['Person 00Active', 'Person 01Idle', 'Person 02']);
+  app.window.__deftDeliver('presence:update', { user_id: 'u-0', status: 'offline' });
+  await app.until('it follows', () => rows()[0].textContent === 'Person 00');
+});
+
 test('Set your status opens with the present status and its end, and keeps what is not changed', async (t) => {
   const end = new Date(Date.now() + 20 * 60_000).toISOString();
   const app = await open(t, { user: { status_emoji: '🏠', status_text: 'Working remotely', status_expires_at: end } });

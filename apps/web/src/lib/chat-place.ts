@@ -19,3 +19,13 @@ export function chatPlace(space: ChatPlace, me: { id: string } | null | undefine
   const names = space.type === 'group_dm' ? space.name.split(',') : [space.name];
   return { people: names.map((name, index) => ({ id: `${space.id}:${index}`, name: name.trim() })), label: space.name, said: space.name };
 }
+
+/**
+ * The chats found for `words`, without the direct messages found only by the reader's own name: it is part of every
+ * one's stored name, and none of them shows it.
+ */
+export function withoutOwnNameMatches<T extends ChatPlace>(found: T[], words: string, ownName: string | undefined, labelOf: (space: T) => string): T[] {
+  const typed = words.toLowerCase();
+  if (!ownName?.toLowerCase().includes(typed)) return found;
+  return found.filter((space) => (space.type !== 'dm' && space.type !== 'group_dm') || labelOf(space).toLowerCase().includes(typed));
+}

@@ -5,12 +5,13 @@ import { useRouter, usePathname } from 'next/navigation';
 import { api } from '@/lib/api';
 import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
-  Search, Hash, CheckSquare, User, MessageSquare,
+  Search, Hash, CheckSquare, User, MessageCircle, MessageSquare,
   Sun, Plus, Settings, Bot, Tag, CalendarDays,
   BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer, Palette, X,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
+import { chatPlace, withoutOwnNameMatches } from '@/lib/chat-place';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { useTheme } from './theme-provider';
@@ -104,7 +105,7 @@ export function CommandPalette() {
   const pathname = usePathname();
   const { user, org } = useAuth();
   const { saveStatus } = useOwnStatus();
-  const { openDmWith } = useChatContext();
+  const { openDmWith, spaces, orgMembers, presence } = useChatContext();
   // Defty by id: a guest's member list carries no one else's email (Q15).
   const deftyUserId = org?.defty_user_id ?? null;
   const { toggleTheme } = useTheme();
@@ -192,6 +193,12 @@ export function CommandPalette() {
     setFilters((current) => current.filter((filter) => filter.key !== key));
     inputRef.current?.focus();
   }, []);
+
+  // A direct message is named after the other people in it (lib/chat-place.ts), which only the list of chats knows.
+  const placeOf = (space: { id: string; name: string; type?: string }) => chatPlace(spaces.find((known) => known.id === space.id) ?? space, user, orgMembers);
+
+  const placeOfRef = useRef(placeOf);
+  useEffect(() => { placeOfRef.current = placeOf; });
 
   const me = useMemo(() => (user ? { id: user.id, name: user.name } : null), [user?.id, user?.name]);
   const choices = useFilterChoices(step, query, me, setFilter);
@@ -353,7 +360,7 @@ export function CommandPalette() {
           if (requestId !== searchRequestRef.current) return;
           setSearchNotice(moduleSearchNotice(data));
           setResults({
-            spaces: data.spaces ?? [],
+            spaces: withoutOwnNameMatches(data.spaces ?? [], words, me?.name, (space) => placeOfRef.current(space).label),
             tasks: data.tasks ?? [],
             people: data.people ?? [],
             messages: data.messages ?? [],
@@ -734,7 +741,9 @@ export function CommandPalette() {
                 startIndex={0}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
-                renderItem={(item, isSelected) => (
+                renderItem={(item, isSelected) => {
+                  const place = placeOf(item);
+                  return (
                   <button
                     className="deft-control min-h-9 w-full flex items-center gap-3 px-4 text-left"
                     style={{
@@ -744,14 +753,22 @@ export function CommandPalette() {
                     }}
                     onClick={() => { router.push(`/chat?space=${item.id}`); close(); }}
                   >
-                    <span
-                      className="text-[11px] px-1.5 py-0.5 rounded"
-                      style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)', fontFamily: 'var(--font-mono)' }}
-                    >
-                      # {item.name}
-                    </span>
+                    {place.people ? (
+                      <>
+                        <MessageCircle size={14} strokeWidth={1.5} aria-label="Direct message" role="img" className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
+                        <span className="min-w-0 flex-1 truncate text-[13px]">{place.label}</span>
+                      </>
+                    ) : (
+                      <span
+                        className="text-[11px] px-1.5 py-0.5 rounded"
+                        style={{ background: 'var(--surface-container-highest)', color: 'var(--on-surface-variant)', fontFamily: 'var(--font-mono)' }}
+                      >
+                        # {item.name}
+                      </span>
+                    )}
                   </button>
-                )}
+                  );
+                }}
               />
               {/* Tasks */}
               <ResultGroup
@@ -802,12 +819,15 @@ export function CommandPalette() {
                   >
                     <User size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{item.name}</span>
-                    <span
-                      className="text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded"
-                      style={{ background: 'rgba(48, 164, 108, 0.15)', color: 'var(--status-green)', letterSpacing: '0.05em' }}
-                    >
-                      Active
-                    </span>
+                    {presence.get(item.id) === 'online' && (
+                      <span
+                        className="text-[11px] font-semibold uppercase px-1.5 py-0.5 rounded"
+                        style={{ background: 'rgba(48, 164, 108, 0.15)', color: 'var(--status-green)', letterSpacing: '0.05em' }}
+                      >
+                        Active
+                      </span>
+                    )}
+                    {presence.get(item.id) === 'idle' && <span className="text-[11px]" style={{ color: 'var(--outline)' }}>Idle</span>}
                   </button>
                 )}
               />
@@ -831,7 +851,7 @@ export function CommandPalette() {
                   >
                     <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
                     <span className="text-[13px] flex-1 truncate">{stripHtml(item.content)}</span>
-                    <span className="text-[11px]" style={{ color: 'var(--outline)' }}>#{item.space_name}</span>
+                    <span className="max-w-[45%] truncate text-[11px]" style={{ color: 'var(--outline)' }}>{placeOf({ id: item.space_id, name: item.space_name }).said}</span>
                   </button>
                 )}
               />
