@@ -3841,6 +3841,36 @@ test('a date of the filter that is emptied with the keyboard is taken away, and 
   assert.deepEqual(errors, []);
 });
 
+test('a date of the filter that is emptied and typed anew at once keeps the old one until the new one is whole', async (t) => {
+  const { page, errors } = await open(t, { at: '/tasks?project=p1&view=table&dateFrom=2026-12-26' });
+  const from = page.getByLabel('From', { exact: true });
+  const inAddress = () => page.evaluate(() => new URLSearchParams(location.search).get('dateFrom'));
+  await page.getByRole('button', { name: 'Export CSV' }).waitFor();
+  const keys = (await dateKeys(page))('2027-11-15');
+  const emptyAndBegin = async () => {
+    await page.getByRole('button', { name: /^Due/ }).first().click();
+    await from.focus();
+    for (let part = 0; part < 3; part += 1) { await page.keyboard.press('Backspace'); await page.keyboard.press('ArrowRight'); }
+    for (let part = 0; part < 3; part += 1) await page.keyboard.press('ArrowLeft');
+    await page.keyboard.type(keys.slice(0, 2));
+    assert.equal(await from.evaluate((field: HTMLInputElement) => field.validity.badInput), true, 'half typed');
+  };
+  await emptyAndBegin();
+  await page.waitForTimeout(900);
+  assert.equal(await inAddress(), '2026-12-26', 'longer than the pause');
+  await page.keyboard.type(keys.slice(2));
+  await page.waitForFunction(() => location.search.includes('dateFrom=2027-11-15'));
+  assert.deepEqual(await askedFrom(page), ['2026-12-26', '2027-11-15']);
+  await page.keyboard.press('Escape');
+  await from.waitFor({ state: 'detached' });
+  await emptyAndBegin();
+  await page.mouse.click(5, 5);
+  await from.waitFor({ state: 'detached' });
+  await page.waitForTimeout(900);
+  assert.equal(await inAddress(), '2027-11-15', 'left while half typed');
+  assert.deepEqual(errors, []);
+});
+
 test('fast typing in the search of a filter keeps every letter', async (t) => {
   const members = ['Priya Shah', 'Rahul Mehta', 'Rahel Stern'].map((name, at) => ({ id: `u${at}`, name, email: null, avatar_url: null, kind: 'human' }));
   const { page, errors } = await open(t, { answers: { 'GET /api/members': members, 'GET /api/tasks/labels': [{ id: 'l1', name: 'Print', color: '#336699' }, { id: 'l2', name: 'Paper', color: '#993366' }] } });
