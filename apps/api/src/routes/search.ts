@@ -399,17 +399,20 @@ searchRoutes.get('/', async (c) => {
     // Search tags (by name, only if query starts with # or matches tag names)
     const tagQuery = q.startsWith('#') ? q.slice(1) : q;
     const tagsRead = read(async () => {
-      const found = (named?: SQL) => db.select({
-        id: tags.id, name: tags.name, color: tags.color, all: fullWorkspaceViewSql(user.id, sql`${user.org_id}`),
-      }).from(tags)
-        .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${escapeSearchLike(tagQuery)}%`),
-          named))
-        .limit(5);
-      const rows = await found();
+      const pattern = `%${escapeSearchLike(tagQuery)}%`;
+      const matching = and(eq(tags.org_id, user.org_id), ilike(tags.name, pattern));
+      // For a guest also what kinds of item the matching tags are on; null for everyone else.
+      const rows = await db.select({
+        id: tags.id, name: tags.name, color: tags.color,
+        on: sql<string[] | null>`CASE WHEN ${fullWorkspaceViewSql(user.id, sql`${user.org_id}`)} THEN NULL
+          ELSE ARRAY(SELECT DISTINCT tagged.entity_type::text FROM entity_tags tagged JOIN tags found_tag ON found_tag.id = tagged.tag_id
+            WHERE found_tag.org_id = ${user.org_id} AND found_tag.name ILIKE ${pattern}) END`,
+      }).from(tags).where(matching).limit(5);
+      const on = rows[0]?.on;
+      if (!on) return rows.map(({ on: _on, ...tag }) => tag);
       // A guest finds only tags on something they can see.
-      const guest = rows.length > 0 && !rows[0]!.all;
-      const shown = guest ? await found(tagNamedToGuestSql(user)) : rows;
-      return shown.map(({ all: _all, ...tag }) => guest ? tagForGuest(tag) : tag);
+      return on.length === 0 ? [] : (await db.select({ id: tags.id, name: tags.name, color: tags.color }).from(tags)
+        .where(and(matching, tagNamedToGuestSql(user, on))).limit(5)).map(tagForGuest);
     });
 
     // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for

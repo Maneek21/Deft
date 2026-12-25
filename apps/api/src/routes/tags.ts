@@ -151,41 +151,44 @@ async function resolveVisibleTagEntities(
 function visibleTagKinds(user: AuthUser) {
   const count = sql<number>`count(*)::int`;
   const tagged = (...types: TagEntityType[]) => and(eq(entityTags.org_id, user.org_id), inArray(entityTags.entity_type, types.map(asStoredEntityType)));
-  return [
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+  return {
+    task: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(tasks, and(eq(tasks.id, entityTags.entity_id), eq(tasks.org_id, user.org_id)))
       .innerJoin(projects, and(eq(tasks.project_id, projects.id), eq(projects.org_id, user.org_id)))
       .where(and(tagged('task'), eq(tasks.is_deleted, false), visibleTaskCondition(user.id)))
       .groupBy(entityTags.tag_id),
     // Messages: not deleted, in a space of this org the caller may read.
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    message: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(messages, and(eq(messages.id, entityTags.entity_id), eq(messages.org_id, user.org_id)))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, user.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
       .where(and(tagged('message'), eq(messages.is_deleted, false),
         readableSpaceSql(user.id, messages.space_id, messages.org_id)))
       .groupBy(entityTags.tag_id),
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    document: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(documents, and(eq(documents.id, entityTags.entity_id), eq(documents.org_id, user.org_id)))
       .where(and(tagged('document'), visibleDocumentCondition(user.id, user.org_id)))
       .groupBy(entityTags.tag_id),
-    db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
+    clip: db.select({ tag_id: entityTags.tag_id, count }).from(entityTags)
       .innerJoin(clips, eq(clips.id, entityTags.entity_id))
       .where(and(tagged('clip'), accessibleClipSql(user.org_id, user.id, 'read')))
       .groupBy(entityTags.tag_id),
-  ];
+  };
 }
 
 async function visibleTagCounts(user: AuthUser): Promise<Array<{ tag_id: string; count: number }>> {
-  return (await Promise.all(visibleTagKinds(user))).flat();
+  return (await Promise.all(Object.values(visibleTagKinds(user)))).flat();
 }
 
 /**
  * For a query over `tags`: the ones a guest is told of, those on something
  * they can see. Everyone else is told of every tag (lib/guest-names.ts).
+ * `on`: the kinds of item the tags are on, for a caller that knows them, so
+ * that the rules of the other kinds are not planned.
  */
-export function tagNamedToGuestSql(user: AuthUser): SQL {
-  return sql`${tags.id} IN (SELECT seen_tag.tag_id FROM (${sql.join(visibleTagKinds(user).map((kind) => sql`${kind}`), sql` UNION ALL `)}) seen_tag)`;
+export function tagNamedToGuestSql(user: AuthUser, on?: readonly string[]): SQL {
+  const kinds = Object.entries(visibleTagKinds(user)).filter(([kind]) => !on || on.includes(kind)).map(([, seen]) => sql`${seen}`);
+  return kinds.length ? sql`${tags.id} IN (SELECT seen_tag.tag_id FROM (${sql.join(kinds, sql` UNION ALL `)}) seen_tag)` : sql`false`;
 }
 
 /**

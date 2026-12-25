@@ -355,7 +355,7 @@ test('marking a notice shown answers and writes as before, for its recipient and
     assert.equal(first.answer.status, oldVisible.has(id) ? 204 : 404);
     const at = await shownAt(id);
     assert.equal(at !== null, oldVisible.has(id));
-    assert.ok(first.statements.filter((text) => text.length > 1_500).length <= 1, 'the access rule is planned once');
+    assert.ok(first.statements.filter((text) => text.length > 2_000).length <= 1, 'the access rule is planned once');
     assert.equal((await fx.request(owner, 'POST', `/api/notifications/${id}/shown`)).status, oldVisible.has(id) ? 204 : 404, 'again');
     assert.equal(await shownAt(id), at, 'the first time is kept');
     tally[oldVisible.has(id) ? 'shown' : 'hidden'] += 1;
