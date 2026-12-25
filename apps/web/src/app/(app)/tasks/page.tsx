@@ -77,6 +77,7 @@ import {
 } from '@/lib/task-view-config';
 import { deletedProjectText } from '@/lib/deleted-project';
 import { sendTaskChange, taskRefusalText } from '@/lib/task-change';
+import { onTaskSaved, savedParts, type TaskSave } from '@/lib/task-saves';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
 import type { SignOffMark } from '@/lib/task-sign-offs';
@@ -1125,6 +1126,15 @@ export default function TasksPage() {
     // As it is now: the answer may come after another task was opened, or this one closed.
     setSelectedTask((open) => (open?.id === updatedTask.id ? { ...open, ...updatedTask } : open));
   };
+  // What an open task saved, also one that is closed by now.
+  const showSave = (save: TaskSave) => {
+    marks.changed(save.id);
+    setTasks((prev) => prev.map((t) => (t.id === save.id ? { ...t, ...listRow(savedParts(t.labels, save)) } : t)));
+    setSelectedTask((open) => (open?.id === save.id ? { ...open, ...savedParts(open.labels, save) } : open));
+  };
+  const showSaveRef = useRef(showSave);
+  showSaveRef.current = showSave;
+  useEffect(() => onTaskSaved((save) => showSaveRef.current(save)), []);
 
   // Fix 1: sync filter changes to URL
   const handleFiltersChange = useCallback((next: Filters) => {

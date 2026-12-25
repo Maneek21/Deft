@@ -4152,3 +4152,200 @@ test('the names of labels are read once for a history, and again for a label it 
   await panelOf(page).getByText('Print', { exact: true }).waitFor();
   assert.equal(await sent(page, 'GET', '/api/tasks/labels'), reads + 1);
 });
+
+const URGENT = { id: 'l1', name: 'Urgent', color: '#c00' };
+const PAPER = [{ id: 'paper', label: 'Paper', type: 'text' }];
+const T4_LOST = { 'PATCH /api/tasks/t4': 'network-error', 'POST /api/tasks/t4/labels': 'network-error' };
+/** One change of each kind: how it is made on t4, the message when it is not saved, and how the open task shows it. */
+const CHANGES: Record<string, { make: (page: any) => Promise<void>; said: string; shown: (page: any) => Promise<unknown> }> = {
+  title: {
+    make: async (page) => { await retitle(page, 'Saddle stitch by Friday'); await titleBox(page).press('Enter'); await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor(); },
+    said: 'The title “Saddle stitch by Friday” was not saved.',
+    shown: (page) => heading(page, 'Saddle stitch by Friday').waitFor(),
+  },
+  status: {
+    make: (page) => pick(page, 'Status', 'Done'),
+    said: 'Status “Done” was not saved.',
+    shown: (page) => fieldOf(page, 'Status').getByText('Done').waitFor(),
+  },
+  'custom field': {
+    make: async (page) => { await panelOf(page).getByLabel('Paper', { exact: true }).fill('Uncoated'); await panelOf(page).getByLabel('Paper', { exact: true }).blur(); },
+    said: 'Paper “Uncoated” was not saved.',
+    shown: (page) => page.waitForFunction(() => (document.querySelector('[aria-label="Paper"]') as HTMLInputElement | null)?.value === 'Uncoated'),
+  },
+  label: {
+    make: async (page) => {
+      await panelOf(page).getByRole('button', { name: 'Label', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Labels' }).getByRole('button', { name: 'Urgent' }).click();
+      await messages(page).getByText('was not added').waitFor();
+      await page.keyboard.press('Escape');
+    },
+    said: 'The label “Urgent” was not added.',
+    shown: (page) => panelOf(page).getByRole('button', { name: 'Remove Urgent' }).waitFor(),
+  },
+};
+const openLost = async (t: any, extra: Options = {}) => {
+  const { page, errors } = await open(t, { at: AT_T4, keeps: true, customFields: PAPER, refused: T4_LOST, answers: { 'GET /api/tasks/labels': [URGENT] }, ...extra });
+  await heading(page, 'Saddle stitch and trim').waitFor();
+  return { page, errors };
+};
+const closeTask = async (page: any) => {
+  await panelOf(page).getByRole('button', { name: 'Close task' }).click();
+  await panelOf(page).waitFor({ state: 'detached' });
+};
+const openT3 = async (page: any) => {
+  await goTo(page, '/tasks?project=p1&view=board&task=FEST-3');
+  await heading(page, 'Print run on Press 2').waitFor();
+};
+const cardOfT4 = (page: any) => page.locator('[data-task-card="t4"]');
+
+for (const [kind, change] of Object.entries(CHANGES)) {
+  test(`Try again on a ${kind} shows in the task that was closed and opened again`, async (t) => {
+    for (const offline of [false, true]) {
+      const { page, errors } = await openLost(t, { offline });
+      await change.make(page);
+      await closeTask(page);
+      await messages(page).getByText(change.said).waitFor();
+      await goTo(page, AT_T4);
+      await heading(page, 'Saddle stitch and trim').waitFor();
+      await works(page);
+      await again(page);
+      await change.shown(page);
+      assert.deepEqual(errors, []);
+    }
+  });
+
+  test(`Try again on a ${kind} shows in a task that opens before the answer`, async (t) => {
+    const { page, errors } = await openLost(t);
+    await change.make(page);
+    await openT3(page);
+    await messages(page).getByText(change.said).waitFor();
+    await works(page);
+    await hold(page, kind === 'label' ? 'POST /api/tasks/t4/labels' : 'PATCH /api/tasks/t4');
+    await again(page);
+    await goTo(page, AT_T4);
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (kind === 'label') await page.evaluate((label: unknown) => { (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').labels = [label]; }, URGENT);
+    await letGo(page);
+    await change.shown(page);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('Try again on a label while another task is open, or none, marks the card', async (t) => {
+  for (const leave of [openT3, closeTask]) {
+    const { page } = await openLost(t);
+    await CHANGES.label!.make(page);
+    await leave(page);
+    await works(page);
+    await again(page);
+    await cardOfT4(page).getByText('Urgent').first().waitFor();
+    assert.equal(await panelOf(page).getByRole('button', { name: 'Remove Urgent' }).count(), 0);
+  }
+});
+
+test('Try again on a label marks the card also after Tasks was left and opened again', async (t) => {
+  const { page } = await openLost(t);
+  await CHANGES.label!.make(page);
+  await closeTask(page);
+  await page.evaluate(() => (window as any).__deftTasks(false));
+  await cardOfT4(page).waitFor({ state: 'detached' });
+  await page.evaluate(() => (window as any).__deftTasks(true));
+  await cardOfT4(page).waitFor();
+  await works(page);
+  await again(page);
+  await cardOfT4(page).getByText('Urgent').first().waitFor();
+});
+
+test('a task that is read twice while it opens shows the read that began last', async (t) => {
+  const { page } = await openLost(t);
+  await CHANGES.status!.make(page);
+  await openT3(page);
+  await works(page);
+  // The read of the task that opens is answered last, with what the server held when it began.
+  await page.evaluate(() => {
+    const before = (window as any).__deftApiOverride;
+    let reads = 0;
+    (window as any).__deftApiOverride = (method: string, bare: string, full: string) => {
+      if (method !== 'GET' || !full.startsWith('/api/tasks/t4?include') || ++reads > 1) return before(method, bare, full);
+      const old = structuredClone(before(method, bare, full));
+      return new Promise((resolve) => { (window as any).__firstRead = () => resolve(old); });
+    };
+  });
+  await goTo(page, AT_T4);
+  await page.waitForFunction(() => (window as any).__firstRead);
+  await again(page);
+  await fieldOf(page, 'Status').getByText('Done').waitFor();
+  await page.evaluate(() => (window as any).__firstRead());
+  await page.waitForTimeout(200);
+  await fieldOf(page, 'Status').getByText('Done').waitFor();
+});
+
+test('a title saved later takes away the message of the one that was not saved', async (t) => {
+  for (const answered of ['before', 'after'] as const) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, refused: T4_LOST });
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    if (answered === 'after') await hold(page, 'PATCH /api/tasks/t4');
+    await retitle(page, 'First');
+    await titleBox(page).press('Enter');
+    if (answered === 'before') await panelOf(page).getByText(TITLE_NOT_SAVED).waitFor();
+    await closeTask(page);
+    if (answered === 'before') {
+      await messages(page).getByText('The title “First” was not saved.').waitFor();
+      await works(page);
+    } else {
+      // The first one stays on its way; what is sent from here on is answered at once.
+      await page.evaluate(() => { (window as any).__deftHold = undefined; });
+      await works(page);
+    }
+    await goTo(page, AT_T4);
+    await heading(page, 'Saddle stitch and trim').waitFor();
+    await retitle(page, 'Second');
+    await titleBox(page).press('Enter');
+    await heading(page, 'Second').waitFor();
+    if (answered === 'after') {
+      await refuse(page, T4_LOST);
+      await letGo(page);
+      await page.waitForTimeout(200);
+    }
+    assert.equal(await messages(page).getByText('was not saved').count(), 0, answered);
+    assert.equal((await kept(page)).title, 'Second');
+  }
+});
+
+test('text of a project field that is typed when another task opens, or the task closes, is saved on its own task', async (t) => {
+  for (const leave of [openT3, closeTask, async (page: any) => goTo(page, '/tasks?project=p1&view=board')]) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, customFields: PAPER, tasks: [{ ...TASKS[0]!, metadata: { paper: 'Coated' } }, ...TASKS.slice(1)] });
+    const paper = panelOf(page).getByLabel('Paper', { exact: true });
+    await paper.fill('Uncoated');
+    await leave(page);
+    await page.waitForFunction(() => (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').metadata.paper === 'Uncoated');
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 1);
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t3'), 0);
+    if (leave === openT3) assert.equal(await paper.inputValue(), '');
+  }
+});
+
+test('a number field with something else in it sends nothing and shows the saved number again', async (t) => {
+  for (const [copies, saved] of [[200, '200'], [null, '']] as const) {
+    const { page } = await open(t, { at: AT_T4, keeps: true, customFields: [{ id: 'copies', label: 'Copies', type: 'number' }], tasks: [{ ...TASKS[0]!, metadata: { copies } }, ...TASKS.slice(1)] });
+    const field = panelOf(page).getByLabel('Copies', { exact: true });
+    for (const typed of ['-', '35e', '1e999']) {
+      await field.click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.type(typed);
+      await field.blur();
+      await page.waitForTimeout(50);
+      assert.equal(await field.inputValue(), saved, typed);
+      assert.equal(await field.evaluate((input: HTMLInputElement) => input.validity.badInput), false, `${typed} is gone`);
+    }
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+    // Also when the task closes on it.
+    await field.click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('35e');
+    await goTo(page, '/tasks?project=p1&view=board');
+    await panelOf(page).waitFor({ state: 'detached' });
+    assert.equal(await sent(page, 'PATCH', '/api/tasks/t4'), 0);
+  }
+});

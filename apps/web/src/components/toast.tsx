@@ -34,6 +34,8 @@ function set(next: readonly Toast[]) {
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const dismiss = (id: number) => set(toasts.filter((toast) => toast.id !== id));
 const mark = (id: number, how: Pick<Toast, 'kept' | 'pointed'>) => set(toasts.map((toast) => (toast.id === id ? { ...toast, ...how } : toast)));
+/** Takes a message away that something newer has made pointless, by its `once` name. */
+export const withdrawToast = (once: string) => { if (toasts.some((toast) => toast.once === once)) set(toasts.filter((toast) => toast.once !== once)); };
 function show(person: string | undefined, toast: ToastInput) {
   // Something that ends after its person has signed out is nobody else's business.
   if (!person || person !== reader) return;
