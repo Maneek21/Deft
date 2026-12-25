@@ -95,8 +95,9 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
     }
   }
 
-  // 2. Action budget gate — matches the existing chat-mention behavior.
-  if (employee.daily_action_count >= employee.max_daily_actions) {
+  // 2. Action budget gate. A webhook's call was accepted from outside and does not come again, so it waits for the
+  // agent's next day, as a question in chat does.
+  if (trigger_kind !== 'webhook' && employee.daily_action_count >= employee.max_daily_actions) {
     console.warn("[employee-trigger] Employee <redacted> has exhausted daily action budget"
     );
     return;
@@ -161,5 +162,6 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
   } catch (err) {
     console.error("[employee-trigger] failed to queue <redacted> for <redacted>:"
     );
+    throw err; // the queue tries again
   }
 }
