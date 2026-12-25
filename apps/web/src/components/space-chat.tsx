@@ -1657,7 +1657,6 @@ export function SpaceChat({
     : spaceName;
   // The panel, the thread's or Knowledge, that lies over this conversation.
   const lies = threadLies === 'beside' ? knowledgeLies : threadLies;
-  const over = lies === 'over';
   // Knowledge may be open behind a thread that lies over the room. Its button then says "Open" and puts it in the thread's place.
   const knowledgeSeen = showKnowledge && threadLies === 'beside';
   const toggleKnowledge = () => {
@@ -1667,8 +1666,6 @@ export function SpaceChat({
     }
     setShowKnowledge(!knowledgeSeen);
   };
-  // The messages go on under a panel that lies over them. What can be pressed there, and what is centred, keeps clear of it.
-  const clearOfPanel = over ? 'md:pr-[400px]' : '';
   // In a sentence: "#" is for a channel only.
   const here = isDm ? displayName : `#${spaceName}`;
 
@@ -1696,8 +1693,8 @@ export function SpaceChat({
         if (isThreadlessChannelMessageDestination(href, window.location.origin)) setThreadMessage(null);
         router.push(href);
       })}>
-      {/* Everything but the messages stands beside a panel that lies over them; behind one that covers them nothing can be reached. */}
-      <div className={`flex flex-col h-full flex-1 min-w-0 ${clearOfPanel}`} inert={lies === 'covers'}>
+      {/* The room stands beside a panel that lies over it; behind one that covers it nothing can be reached. */}
+      <div className={`flex flex-col h-full flex-1 min-w-0 ${lies === 'over' ? 'md:pr-[400px]' : ''}`} inert={lies === 'covers'}>
         {/* Header; notification cards stand under it (components/notification-toasts.tsx). */}
         <div
           data-room-header=""
@@ -1847,10 +1844,10 @@ export function SpaceChat({
         {activeTab === 'docs' && <SpaceDocsTab sessionScope={sessionCacheScope} spaceId={spaceId} spaceName={spaceName} isDm={isDm} isPublic={spaceType === 'public'} />}
 
         {/* Messages (kept mounted, and hidden, while the Docs tab shows) */}
-        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${over ? 'md:-mr-[400px]' : ''} ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
+        <div className={`flex-1 overflow-y-auto px-3 md:px-4 py-0.5 relative ${activeTab === 'docs' ? 'hidden' : ''}`} ref={scrollContainerRef}>
           <div ref={listContentRef}>
           {recapSummary && (
-            <div className={`deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4 ${over ? 'md:mr-[400px]' : ''}`}>
+            <div className="deft-soft-card sticky top-2 z-10 mx-1 mb-4 mt-2 p-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="deft-section-title">Catch up</span>
                 <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="deft-icon-button -my-1 -mr-2">
@@ -1860,7 +1857,6 @@ export function SpaceChat({
               <div className="message-content max-w-[75ch] text-[14px] leading-[21px]" style={{ color: 'var(--on-surface)' }}><NativeMentionMarkdown content={recapSummary} chat linkifyTasks broadcasts={false} ownPicturesOnly /></div>
             </div>
           )}
-          <div className={clearOfPanel}>
           {historyStatus === 'error' && (
             <ChatLoadError message="Could not load messages." onRetry={() => { void retryHistory(); }} retrying={historyRetrying} />
           )}
@@ -1892,7 +1888,6 @@ export function SpaceChat({
               description="Send a message to kick things off."
             />
           )}
-          </div>
           {drawnMessages.map((msg, i, visibleMessages) => {
             const prev = i > 0 ? visibleMessages[i - 1] : null;
             const grouped = prev ? shouldGroup(prev, msg) : false;
@@ -1972,7 +1967,6 @@ export function SpaceChat({
                 spaceName={spaceName}
                 isDm={isDm}
                 broadcasts={broadcasts}
-                over={over}
                 moreButtonRef={moreButtonRef}
                 scrollContainerRef={scrollContainerRef}
               />
@@ -1980,7 +1974,7 @@ export function SpaceChat({
           })}
           <div ref={messagesEndRef} className={CALL_ROOM} />
           <span role="status" className="sr-only">{sendsHere.length > 0 ? 'Sending' : ''}</span>
-          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} besidePanel={over} />}
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
           </div>
         </div>
 
@@ -2457,7 +2451,6 @@ type MessageRowProps = {
   spaceName: string;
   isDm: boolean;
   broadcasts: boolean;
-  over: boolean;
   moreButtonRef: React.RefObject<HTMLButtonElement | null>;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 };
@@ -2482,7 +2475,7 @@ const MessageRow = memo(function MessageRow({
   act, msg, sender, words, first, grouped, showDaySeparator, showUnreadDivider, isSystemMessage, settledNote, isSending, hasActions,
   hovered, isHovered, highlighted, menuOpen, remindOpen, pickerOpen, reactionPickerOpen, capturingDiscussion, saved,
   editing, editContent, editError, continueShown, continueDisabled, knowledgeMark, presenceState, agentState, previews, prompts, placed,
-  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, over, moreButtonRef, scrollContainerRef,
+  orgMembers, userId, sessionScope, spaceId, spaceName, isDm, broadcasts, moreButtonRef, scrollContainerRef,
 }: MessageRowProps) {
   const {
     setHoveredId, setFocusedId, setMoreMenuId, setReminderMenuId, setEmojiPickerMsgId, setMobileActionMsg,
@@ -2493,15 +2486,11 @@ const MessageRow = memo(function MessageRow({
   } = act;
   const msgMeta = (msg.metadata ?? {}) as Record<string, unknown>;
   const writtenByDefty = sender.isDefty || msgMeta.is_agent_reply === true || isForwardedAnswer(msgMeta);
-  // As in the list around it: what can be pressed, and what is centred, keeps clear of a panel that lies over it.
-  const clearOfPanel = over ? 'md:pr-[400px]' : '';
-  // A message with the keyboard in it makes room, so a link or a button is never reached behind the panel.
-  const clearInFocus = over ? 'md:has-[:focus-visible]:pr-[400px]' : '';
   return (
     <div data-message-id={msg.id}>
       {/* Day separator */}
       {showDaySeparator && (
-        <div className={`my-5 flex items-center justify-center ${clearOfPanel}`}>
+        <div className="my-5 flex items-center justify-center">
           <span className="text-[12px] font-semibold" style={{ color: 'var(--outline)' }}>
             {formatDayLabel(msg.created_at)}
           </span>
@@ -2521,7 +2510,7 @@ const MessageRow = memo(function MessageRow({
 
       {/* System message */}
       {isSystemMessage && (
-        <div className={`flex justify-center py-1.5 ${clearOfPanel}`}>
+        <div className="flex justify-center py-1.5">
           <span
             className="inline-block max-w-[75ch] rounded-[var(--radius-md)] px-3 py-1 text-center text-[12px] leading-4 [&_.message-content]:!text-[12px] [&_.message-content]:!leading-4"
             data-agent-note={settledNote ? 'settled' : undefined}
@@ -2589,7 +2578,7 @@ const MessageRow = memo(function MessageRow({
             role={isHovered ? 'toolbar' : undefined}
             aria-label={isHovered ? 'Message actions' : undefined}
             onKeyDown={moveInToolbar}
-            className={`absolute -top-5 right-3 ${over ? 'md:right-[412px]' : ''} z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
+            className={`absolute -top-5 right-3 z-10 hidden items-center rounded-[var(--radius-md)] p-0.5 md:flex ${isHovered ? '' : 'pointer-events-none opacity-0'}`}
             style={{ background: 'var(--surface-container)', border: '1px solid var(--ghost-border)', boxShadow: 'var(--shadow-pop)' }}
           >
             {isHovered && <>
@@ -2761,7 +2750,7 @@ const MessageRow = memo(function MessageRow({
         )}
 
         {grouped ? (
-          <div data-knowledge-row="" className={`flex gap-3 py-[2px] ${clearInFocus}`}>
+          <div data-knowledge-row="" className="flex gap-3 py-[2px]">
             <div className="relative w-8 flex-shrink-0 flex items-start justify-center">
               <div className="flex items-center justify-center gap-1 pt-[3px]">
                 {isHovered && (
@@ -2900,7 +2889,7 @@ const MessageRow = memo(function MessageRow({
             </div>
           </div>
         ) : (
-          <div data-knowledge-row="" className={`flex gap-3 py-1.5 ${clearInFocus}`}>
+          <div data-knowledge-row="" className="flex gap-3 py-1.5">
             <div className="relative h-8 w-8 flex-shrink-0 self-start">
               <div
                 className="cursor-pointer hover:opacity-80"

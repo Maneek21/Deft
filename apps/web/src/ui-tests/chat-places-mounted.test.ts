@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+import { frameScript, ORIGIN, PEOPLE, SERVER, SPACES } from '../../test/mounted/frame-harness';
+
+// Keeping your place in Chat, in a browser: the real app layout with the real chat page, and only the network, socket and
+// sign-in replaced (test/mounted). #general has 160 messages, read fifty at a time; pictures come when a test lets them.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const { chromium } = createRequire(path.join(web, 'package.json'))('playwright');
+
+let css = '';
+let js = '';
+let browser: any;
+/** A plain picture, 300 by 280, and what lets it into a page. */
+let picture: Buffer;
+const letIn = new Map<any, () => void>();
+before(async () => {
+  [css, js] = await Promise.all([appStyles(['src/app/(app)/layout.tsx', 'src/app/(app)/chat', 'src/components']), frameScript('(app)/chat/page.tsx')]);
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  const blank = await browser.newPage({ viewport: { width: 300, height: 280 } });
+  picture = await blank.screenshot();
+  await blank.close();
+});
+after(() => browser?.close());
+
+/** The server's rooms, their messages, and how far Priya, whose screen this is, has read in each. */
+const CHAT = `(() => {
+  const w = window;
+  const message = (id, space, minute, more) => Object.assign({ id, space_id: space, parent_id: null, content: 'Message ' + id, user_id: 'u-1', user_name: 'Person 01', user_avatar: null,
+    user_kind: 'human', is_deleted: false, edited_at: null, created_at: new Date(Date.UTC(2026, 9, 1, 8, minute * 6)).toISOString(), reactions: [], reply_count: 0, latest_reply_at: null, file_ids: [] }, more);
+  const rooms = w.__rooms = {
+    'space-a': Array.from({ length: 160 }, (_, n) => message('a' + n, 'space-a', n, w.__pictures && w.__pictures.includes(n)
+      ? { file_ids: ['pic-' + n], files: [{ id: 'pic-' + n, url: '/api/files/pic-' + n, name: 'crates.png', type: 'image/png', size: 900 }] } : {})),
+    'space-b': [message('b0', 'space-b', 1, { content: '<p>See <a href="https://yard.example/plan?a=1&amp;b=2">the plan</a></p>', metadata: { link_previews: [
+      { url: 'https://yard.example/plan?a=1&b=2', title: 'The yard plan', description: 'Who loads what', image: null, favicon: null, siteName: 'Yard' },
+      { url: 'https://old.example/', title: 'A link that was taken out', description: null, image: null, favicon: null, siteName: null },
+      { url: 'javascript:alert(1)', title: 'No link', description: null, image: null, favicon: null, siteName: null },
+    ] } })],
+  };
+  if (w.__mine) Object.assign(rooms['space-a'].at(-1), { user_id: 'u-priya', user_name: 'Priya Shah' });
+  const readAt = w.__readAt = { 'space-a': rooms['space-a'].at(-1).created_at, 'space-b': rooms['space-b'].at(-1).created_at };
+  w.__message = message;
+  w.__arrive = (one) => { rooms[one.space_id].push(one); w.__deftDeliver('message:new', one); };
+  const frame = ${SERVER};
+  w.__asked = [];
+  w.__deftApiOverride = (method, bare, full) => {
+    w.__asked.push(method + ' ' + full);
+    const [, , , space] = bare.split('/');
+    if (method === 'GET' && rooms[space] && bare === '/api/messages/' + space) {
+      const before = new URLSearchParams(full.split('?')[1] || '').get('cursor');
+      const upTo = before ? rooms[space].findIndex((one) => one.id === before) : rooms[space].length;
+      const page = rooms[space].slice(Math.max(0, upTo - 50), upTo);
+      return { body: { messages: page, next_cursor: page.length === 50 ? page[0].id : null } };
+    }
+    if (method === 'GET' && bare.endsWith('/thread')) return { body: { parent: rooms['space-a'].find((one) => one.id === space), replies: [] } };
+    if (method === 'POST' && w.__answers && w.__answers[bare]) return w.__answers[bare];
+    if (method === 'POST' && bare.endsWith('/read')) {
+      const before = readAt[space];
+      readAt[space] = rooms[space].at(-1).created_at;
+      return { body: { success: true, read_before: before } };
+    }
+    if (method === 'POST' && bare.endsWith('/mark-unread')) {
+      readAt[space] = new Date(Date.parse(rooms[space].find((one) => one.id === w.__deftLastPost.message_id).created_at) - 1).toISOString();
+      return { body: { success: true } };
+    }
+    if (method === 'DELETE' && bare.endsWith('/members/me')) {
+      w.__deftTestData.spaces = w.__deftTestData.spaces.filter((one) => one.id !== space);
+      // The server says so on the socket too, before its answer or after.
+      const lost = () => w.__deftDeliver('space:access_lost', { space_id: space });
+      if (w.__lossFirst) { lost(); return new Promise((done) => setTimeout(() => done({ body: { success: true } }), 150)); }
+      setTimeout(lost, 5);
+      return { body: { success: true } };
+    }
+    if (method === 'GET' && bare.endsWith('/members')) return { body: w.__deftTestData.people };
+    return frame(method, bare, full);
+  };
+})()`;
+
+type Options = { at?: string; width?: number; height?: number; pictures?: number[]; mine?: boolean; phone?: boolean; zone?: string };
+async function open(t: any, { at = '/chat?space=space-a', width = 1280, height = 800, pictures = [], mine = false, phone = false, zone = 'UTC' }: Options = {}) {
+  const session = await browser.newContext({ timezoneId: zone, reducedMotion: 'reduce', viewport: { width, height }, hasTouch: phone, isMobile: phone });
+  t.after(() => session.close());
+  const page = await session.newPage();
+  page.setDefaultTimeout(8000);
+  await page.addInitScript('globalThis.__name = (value) => value;');
+  const errors: string[] = [];
+  page.on('pageerror', (error: Error) => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  // A picture's file is asked for by its own reader, past the stand-in for the network; it waits until the test lets it in.
+  const arrived = new Promise<void>((resolve) => { letIn.set(page, resolve); });
+  await page.route('**/*', async (route: any) => {
+    const url = route.request().url();
+    if (!url.startsWith(`${ORIGIN}/`)) return route.abort();
+    if (!url.includes('/api/files/')) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'light', css }) });
+    await arrived;
+    return route.fulfill({ contentType: 'image/png', body: picture });
+  });
+  await page.goto(`${ORIGIN}${at}`);
+  await page.evaluate((data: any) => {
+    const w = window as any;
+    Object.assign(w, { __deftTestData: data.data, __pictures: data.pictures, __mine: data.mine, __deftLateRouter: true, __deftTestUser: { timezone: 'UTC' } });
+    localStorage.setItem('deft-sidebar-collapsed', 'false');
+  }, { data: { spaces: SPACES, people: PEOPLE }, pictures, mine });
+  await page.evaluate(CHAT);
+  await page.addScriptTag({ content: js });
+  // A link of the app goes through its router (the frame's stand-in for next/link only calls onClick).
+  await page.evaluate(() => document.addEventListener('click', (event) => {
+    const link = (event.target as Element).closest('a[href^="/chat?space="]');
+    if (link) (window as any).__deftRouter.push(link.getAttribute('href'));
+  }));
+  await page.locator('[data-message-id]').first().waitFor({ state: 'attached' });
+  await page.waitForTimeout(500);
+  return page;
+}
+/** Once a smooth scroll to it has ended. */
+const atEnd = async (page: any) => { for (let i = 0; i < 40 && (await list(page)).away !== 0; i++) await page.waitForTimeout(50); assert.equal((await list(page)).away, 0, 'at its end'); };
+const row = (page: any, id: string) => page.locator(`[data-message-id="${id}"]`);
+const words = (page: any, id: string) => row(page, id).getByText(`Message ${id}`, { exact: true });
+const top = async (page: any, id: string) => (await words(page, id).boundingBox())!.y;
+const still = (now: number, then: number, what: string) => assert.ok(Math.abs(now - then) <= 2, `${what}: ${now}, was ${then}`);
+const pill = (page: any) => page.getByRole('button', { name: /↓/ });
+const arrive = (page: any, id: string, minute: number, more = {}, space = 'space-a') => page.evaluate(([id, space, minute, more]: any[]) => {
+  const w = window as any;
+  w.__arrive(w.__message(id, space, minute, more));
+}, [id, space, minute, more]);
+/** The part of the list that shows, and how far its end is. */
+const list = (page: any) => page.evaluate(() => {
+  let el = document.querySelector('[data-message-id]') as HTMLElement;
+  while (getComputedStyle(el).overflowY !== 'auto') el = el.parentElement!;
+  const { top, bottom } = el.getBoundingClientRect();
+  return { top, bottom, away: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) };
+}) as Promise<{ top: number; bottom: number; away: number }>;
+const scrollTo = async (page: any, id: string) => {
+  await row(page, id).evaluate((el: Element) => el.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(150);
+};
+const inView = async (page: any, id: string) => {
+  const { top: from, bottom } = await list(page);
+  const at = (await words(page, id).boundingBox())!;
+  return at.y >= from && at.y + at.height <= bottom;
+};
+const room = (page: any, name: string) => page.locator('a[href^="/chat?space="]').filter({ hasText: new RegExp(`^${name}\\d*$`) }).first();
+const marked = (page: any) => page.evaluate(() => Array.from(document.querySelectorAll('a[href^="/chat?space="][aria-current="page"]'), (el) => el.getAttribute('href')));
+const menu = async (page: any, id: string, item: string) => {
+  await words(page, id).hover();
+  await row(page, id).getByRole('button', { name: 'More message actions' }).click();
+  await page.getByRole('menuitem', { name: item, exact: true }).click();
+};
+const line = (page: any) => page.evaluate(() => Array.from(document.querySelectorAll('[data-message-id]')).filter((el) => /New messages/.test(el.textContent ?? '')).map((el) => el.getAttribute('data-message-id')));
+
+for (const width of [1280, 1100, 1024]) test(`${width} px: the messages wrap beside an open thread`, async (t) => {
+  const page = await open(t, { width });
+  await arrive(page, 'long', 170, { content: `Message long ${'and so the crates go to the yard by the north gate '.repeat(8)}` });
+  await row(page, 'long').waitFor();
+  await row(page, 'long').hover();
+  await row(page, 'long').getByRole('button', { name: 'Reply', exact: true }).click();
+  await page.waitForURL(/thread=long/);
+  await page.waitForTimeout(300);
+  const panel = (await page.locator('[data-side-panel] > *').boundingBox())!;
+  const text = (await row(page, 'long').locator('.message-content').boundingBox())!;
+  assert.ok(text.x + text.width <= panel.x, `the words end at ${text.x + text.width}, the thread begins at ${panel.x}`);
+  const send = (await page.getByRole('button', { name: 'Send message from composer toolbar' }).first().boundingBox())!;
+  assert.ok(send.x + send.width <= panel.x, 'Send is beside it too');
+});
+
+test('820 px: with no room for both, the thread takes all of it', async (t) => {
+  const page = await open(t, { width: 820 });
+  await words(page, 'a159').hover();
+  await row(page, 'a159').getByRole('button', { name: 'Reply', exact: true }).click();
+  await page.waitForURL(/thread=a159/);
+  await page.waitForTimeout(300);
+  const panel = (await page.locator('[data-side-panel] > *').boundingBox())!;
+  assert.deepEqual([panel.x, panel.x + panel.width], [240, 820]);
+});
