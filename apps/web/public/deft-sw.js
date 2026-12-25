@@ -1,3 +1,9 @@
+// Calls an open page has already rung for (src/lib/call-ring.ts).
+const rang = new Set();
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'deft-call-rang' && typeof event.data.tag === 'string') rang.add(event.data.tag);
+});
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try {
@@ -11,6 +17,7 @@ self.addEventListener('push', (event) => {
     badge: '/brand/deft-icon.png',
     tag: payload.tag || 'deft-attention',
     renotify: false,
+    silent: rang.has(payload.tag),
     data: { url: payload.url || '/inbox?lane=needs_you' },
   }));
 });
