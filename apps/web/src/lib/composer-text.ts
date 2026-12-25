@@ -58,7 +58,9 @@ export type Place = {
   readonly turn: Promise<void>;
   /** Nothing was before it. */
   readonly first: boolean;
-  /** Its session ended. */
+  /** The session it was sent in. */
+  readonly of: number;
+  /** That session ended. */
   readonly over: boolean;
   /** It was answered, or does not go. */
   leave(): void;
@@ -82,7 +84,7 @@ export function takePlace(key: string | null, after?: Promise<unknown>): Place {
   });
   turn.catch(() => {}); // Not every page waits for it.
   const place: Queued = {
-    at: ++sent, turn, go,
+    at: ++sent, of, turn, go,
     first: line.length === 0 && !after,
     get over() { return of !== session; },
     end() { refuse(new Error(NOT_SENT)); },
@@ -111,13 +113,15 @@ export const draftSession = () => session;
 /** Drafts that the tab's storage did not take: over its limit, or it refuses. */
 const unstored = new Map<string, JSONContent>();
 
-/** Keeps the draft in the tab's storage, or else in memory for the session. `of`: the session it was written in. */
-export function keepDraft(key: string, doc: JSONContent | null, of: number, maxBytes?: number): void {
+/** Keeps the draft in the tab's storage, or else in memory for the session. `of`: the session it was written in. Answers whether the storage took it. */
+export function keepDraft(key: string, doc: JSONContent | null, of: number, maxBytes?: number): boolean {
   const late = of !== session;
-  if (late && !(doc && draftWaitsForItsPerson(key))) return;
+  if (late && !(doc && draftWaitsForItsPerson(key))) return false;
+  const stored = writeChatDraft(key, doc, maxBytes);
   // After the session what the storage does not take is gone: nothing is held in memory.
-  if (writeChatDraft(key, doc, maxBytes) || !doc || late) unstored.delete(key);
+  if (stored || !doc || late) unstored.delete(key);
   else unstored.set(key, doc);
+  return stored;
 }
 
 export const keptDraft = (key: string): JSONContent | null => unstored.get(key) ?? readChatDraft(key);
@@ -157,9 +161,10 @@ export function takeCameBack(key: string): CameBack | undefined {
 
 /**
  * From a box that is closed: the text goes to the box open for the same draft, or is kept before the draft there. With
- * `message`, why it was not sent, also of files alone. `at`: the place of the first of them.
+ * `message`, why it was not sent, also of files alone. `place`: that of the first of them.
  */
-export function giveBack(key: string | null, docs: JSONContent[], message: string, at: number): void {
+export function giveBack(key: string | null, docs: JSONContent[], message: string, place: Place): void {
+  const { at, of, over } = place;
   const doc = joinTexts(docs);
   if (!key || !(doc || message)) return;
   const open = openBoxes.get(key);
@@ -169,6 +174,8 @@ export function giveBack(key: string | null, docs: JSONContent[], message: strin
   // What came back before is older.
   const older = Math.min(back?.blocks ?? 0, kept.length);
   // Two texts may be over the size of one; neither is dropped for it.
-  if (doc) keepDraft(key, { type: 'doc', content: [...kept.slice(0, older), ...doc.content!, ...kept.slice(older)] }, session, CHAT_DRAFT_MAX_BYTES * 2);
-  cameBack.set(key, { message: message || (back?.message ?? ''), blocks: older + (olderOnItsWay(key, at) ? 0 : doc?.content!.length ?? 0) });
+  const stored = Boolean(doc) && keepDraft(key, { type: 'doc', content: [...kept.slice(0, older), ...doc!.content!, ...kept.slice(older)] }, of, CHAT_DRAFT_MAX_BYTES * 2);
+  // Of a session that ended only what the storage took stays, and not why it came back.
+  if (over && !stored) return;
+  cameBack.set(key, { message: over ? '' : message || (back?.message ?? ''), blocks: older + (olderOnItsWay(key, at) ? 0 : doc?.content!.length ?? 0) });
 }

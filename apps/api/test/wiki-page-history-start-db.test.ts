@@ -601,7 +601,8 @@ test('a pending action from before, in a room that was archived, is read by who 
   const closed = randomUUID();
   await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Closed','private',$3)", [closed, orgId, ana]);
   for (const id of [ana, olga]) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), closed, id]);
-  const id = await act({ by: ana, employee: null, name: 'wiki_write', params: { slug: page.slug, content: 'Words' }, status: 'pending', day: 1, place: closed });
+  // Later than the actions of day 1 above: the list holds a hundred, and those of one time come in any order.
+  const id = await act({ by: ana, employee: null, name: 'wiki_write', params: { slug: page.slug, content: 'Words' }, status: 'pending', day: 2, place: closed });
   await q('UPDATE spaces SET is_archived=true WHERE id=$1', [closed]);
   try {
     assert.deepEqual([await holds(ana, id, false), await holds(olga, id, false)], [true, false]);

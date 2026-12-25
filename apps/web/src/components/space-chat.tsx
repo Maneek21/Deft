@@ -70,7 +70,7 @@ import { EmptyState } from './empty-state';
 import { RichComposer, SCHEDULE_WITH_DOCUMENTS, type SendTurn } from './rich-composer';
 import { SpaceMembersPanel } from './space-members-panel';
 import { PinnedBar } from './pinned-messages';
-import { MenuKeys, moveInToolbar } from './message-tools';
+import { MenuKeys, moveInToolbar, useTimesInView } from './message-tools';
 import { SidePanelPlace, type PanelLies } from './side-panel-place';
 import { usePins, type PinnedMessage } from '@/hooks/use-pins';
 import { ScheduledPanel } from './scheduled-panel';
@@ -811,12 +811,7 @@ export function SpaceChat({
     } else sayFailed(pin ? "Couldn't pin the message. Try again." : "Couldn't unpin the message. Try again.");
   };
 
-  // Opening the times makes the menu taller: bring the first one into view when it opens past the menu's edge.
-  useEffect(() => {
-    if (!reminderMenuId) return;
-    const frame = window.requestAnimationFrame(() => document.querySelector('[data-reminder-first]')?.scrollIntoView({ block: 'nearest' }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [reminderMenuId]);
+  useTimesInView(reminderMenuId, '[data-reminder-first]');
 
   const saveMessageToKnowledge = async (msg: Message) => {
     const res = await api.post(`/api/spaces/${spaceId}/knowledge`, knowledgeSaveRequest(msg));
