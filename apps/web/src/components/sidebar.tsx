@@ -946,7 +946,7 @@ export function Sidebar({
     if (pathname.startsWith('/tasks')) {
       return <TasksSidebarContent onNav={handleNav} />;
     }
-    if (pathname.startsWith('/drive') || pathname.startsWith('/d/')) {
+    if (pathname.startsWith('/drive') || isDriveNavActive(pathname, '/drive')) {
       return <DriveSidebarContent role={user?.role} pathname={pathname} onNav={handleNav} />;
     }
     if (pathname.startsWith('/modules') || pathname.startsWith('/dashboard')) {

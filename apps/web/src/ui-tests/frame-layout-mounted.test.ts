@@ -475,6 +475,14 @@ for (const [theme, raised] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(42
   assert.equal(rest, 'rgba(0, 0, 0, 0)');
 });
 
+test('the Drive part of the menu shows on every Drive page, for a document and for a file', async (t) => {
+  for (const at of ['/drive', '/drive/one', '/d/one', '/f/one']) {
+    const { page } = await open(t, { at });
+    await page.locator('aside').getByRole('navigation', { name: 'Quick access' }).waitFor();
+    await page.close();
+  }
+});
+
 test('the menu folds and opens from its own button and from the keyboard', async (t) => {
   const { page } = await open(t, {});
   const menu = page.locator('aside');
