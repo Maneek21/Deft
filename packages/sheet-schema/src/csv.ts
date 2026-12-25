@@ -216,7 +216,7 @@ const DELIMITER_SAMPLE_LINES = 10;
 /**
  * What separates the values of a CSV: the comma, semicolon or tab that comes equally often, and most often, in each of
  * the first lines. When no one does, the one most common in the first line. A comma when there is none. Where every comma
- * marks the decimals of a number, it separates only when nothing else does.
+ * may mark the decimals of a number, it gives way to another one that is as steady, or when it is not steady itself.
  */
 export function detectCsvDelimiter(text: string): CsvDelimiter {
   const lines: Array<Record<CsvDelimiter, number>> = [];
@@ -244,11 +244,12 @@ export function detectCsvDelimiter(text: string): CsvDelimiter {
   }
   const first = lines[0];
   if (!first) return ',';
-  const present = (['\t', ';', ','] as const).filter((d) => lines.some((each) => each[d] > 0));
-  const usable: readonly CsvDelimiter[] = onlyDecimalCommas && present.length > 1 && present.includes(',')
-    ? present.filter((d) => d !== ',')
+  const isSteady = (d: CsvDelimiter) => first[d] > 0 && lines.every((each) => each[d] === first[d]);
+  const others = (['\t', ';'] as const).filter((d) => lines.some((each) => each[d] > 0));
+  const usable: readonly CsvDelimiter[] = onlyDecimalCommas && others.length > 0 && (others.some(isSteady) || !isSteady(','))
+    ? others
     : ['\t', ';', ','];
-  const steady = usable.filter((d) => first[d] > 0 && lines.every((each) => each[d] === first[d]));
+  const steady = usable.filter(isSteady);
   // On a tie the later one separates: a comma before a semicolon, that before a tab.
   return (steady.length > 0 ? steady : usable).reduce((best, d) => (first[d] >= first[best] ? d : best));
 }
