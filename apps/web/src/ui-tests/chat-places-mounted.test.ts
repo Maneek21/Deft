@@ -348,6 +348,14 @@ test('820 px: with no room for both, the thread takes all of it', async (t) => {
   assert.deepEqual([panel.x, panel.x + panel.width], [240, 820]);
 });
 
+test('the card saved with a link is there when the room is opened, for links the message still has', async (t) => {
+  const page = await open(t, { at: '/chat?space=space-b' });
+  await page.getByText('The yard plan').waitFor();
+  assert.equal(await page.locator('a[href="https://yard.example/plan?a=1&b=2"]').count(), 2, 'the link and its card');
+  assert.equal(await page.getByText('A link that was taken out').count(), 0);
+  assert.equal(await page.getByText('No link').count(), 0);
+});
+
 test('forwarding a message with files says that they stay', async (t) => {
   const page = await open(t, { pictures: [159] });
   await menu(page, 'a159', 'Forward');

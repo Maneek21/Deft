@@ -123,6 +123,7 @@ import { filesBack, MESSAGE_POST_TIMEOUT_MS, type BoxQuote } from '@/lib/room-ou
 import { useRoomOutbox } from '@/hooks/use-room-outbox';
 import { ChatLoadError } from './chat-load-error';
 import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { savedLinkPreviews, type LinkPreview } from '@/lib/saved-link-previews';
 import { MESSAGE_TEXT } from './message-text';
 import { EditBox } from './message-edit-box';
 import { useMessageEdit } from '@/hooks/use-message-edit';
@@ -156,15 +157,6 @@ type FileAttachment = {
   /** A picture's size, once known (ProtectedImage keeps its place). */
   width?: number;
   height?: number;
-};
-
-type LinkPreview = {
-  url: string;
-  title: string | null;
-  description: string | null;
-  image: string | null;
-  favicon: string | null;
-  siteName: string | null;
 };
 
 async function apiErrorMessage(res: Response, fallback: string) {
@@ -2850,7 +2842,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
@@ -3022,7 +3014,7 @@ const MessageRow = memo(function MessageRow({
                         <KnowledgeDotLine mark={knowledgeMark} />
                         <SentBySchedule metadata={meta} />
                         <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} setLightboxSrc={setLightboxSrc} />
-                        {messageLinkPreviews(previews, meta, msg.content).map((preview, pi) => (
+                        {messageLinkPreviews(previews ?? savedLinkPreviews(meta, msg.content), meta, msg.content).map((preview, pi) => (
                           <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                         ))}
                         <MessageDocuments
