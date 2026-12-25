@@ -48,6 +48,7 @@ import {
   moduleQueryFilterToFieldFilter,
   moduleSavedViewSortToRecordSort,
   moduleSavedViewToView,
+  usableModuleSort,
   type ModuleSavedView,
 } from '@/lib/module-saved-views';
 import {
@@ -118,7 +119,7 @@ export function ModuleWorkspace() {
     window.history.replaceState(null, '', moduleSearchHref(window.location.href, bounded));
   };
   const filters = useSavedViewDefaults ? activeSavedView!.config.filters : parsedListContext.filters;
-  const sort = useSavedViewDefaults ? activeSavedView!.config.sort : parsedListContext.sort;
+  const sort = usableModuleSort(collection, useSavedViewDefaults ? activeSavedView!.config.sort : parsedListContext.sort);
   const [today, setToday] = useState(moduleTaskCalendarDay);
   useEffect(() => {
     const update = () => setToday(moduleTaskCalendarDay());
