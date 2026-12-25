@@ -1,262 +1,56 @@
 name: Phone Apps
 on:
   push:
-    branches: ['claude/phone-app*']
-    paths: ['mobile/**', '.github/workflows/phone-apps.yml', 'apps/web/src/lib/deft-app*.ts', 'apps/web/src/ui-tests/deft-app*.ts', 'apps/web/src/lib/api.ts', 'apps/web/src/lib/auth-context.tsx', 'apps/web/src/components/browser-notification-settings.tsx', 'apps/api/src/lib/push-endpoint.ts', 'apps/api/src/lib/web-push.ts', 'apps/api/src/routes/push.ts']
-  # From any branch: the builds, the unit tests and the relay. The UI tests take most of an hour on phones of their own,
-  # and run on the branches above.
-  pull_request:
-    paths: ['mobile/**', '.github/workflows/phone-apps.yml']
+    branches: ['claude/phone-app-counter']
 permissions:
   contents: read
-concurrency:
-  group: phone-apps-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  # Made-up values: with them the debug build runs against mobile/testing instead of Apple and Google. The tokens have
-  # the shape of real ones, because the relay takes no others.
-  TEST_RELAY: https://push.deft-phone.test
-  TEST_APPLE_TOKEN: ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12
-  TEST_GOOGLE_TOKEN: deftPhoneUiTestToken01:APA91bZz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_-Zz9_
-
 jobs:
-  relay:
-    name: Push relay tests
+  counter:
+    name: Tests with one fix taken out
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults: { run: { working-directory: mobile/push-relay } }
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        names:
+          - 'none'
+          - 'same-again renews stays-removed lost-renewal'
+          - 'late-enable signout-at-once remove-both removed-elsewhere'
+          - 'replaces expired ask-the-phone forget-replaced'
+          - 'removed-while-away press-before-known unsure unsure-kept leave-list'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: npm test
-      - run: npm run typecheck
-
-  # A production build of the web app and a database with two made-up people, for both UI test jobs.
-  deft:
-    name: Deft for the UI tests
-    if: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: deft_phone
-        ports: ['5432:5432']
-        options: --name deft-postgres --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_phone
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@v6.1.1
         with: { version: 11.10.0 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @deft/app-kit build
-      - name: Build the web app
-        env:
-          NEXT_PUBLIC_APP_URL: http://localhost:4010
-          NEXT_PUBLIC_API_URL: http://localhost:4010
-          NEXT_PUBLIC_WS_URL: http://localhost:4010
-          NEXT_PUBLIC_FEATURE_HUDDLES: 'true'
-          NEXT_TELEMETRY_DISABLED: '1'
-        run: |
-          pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
-          pnpm --filter @deft/web exec node scripts/agent-bridge/build.mjs
-          pnpm --filter @deft/web exec next build --webpack
-      - name: Sign up the made-up people
-        run: |
-          mobile/testing/stack.sh prepare
-          docker exec deft-postgres pg_dump -U postgres --no-owner deft_phone > deft_phone.sql
-          rm -rf apps/web/.next/cache
-          tar czf deft-built.tgz deft_phone.sql apps/web/.next apps/web/public packages/app-kit/dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: deft-built, path: deft-built.tgz, retention-days: 1, if-no-files-found: error }
-
-  android-build:
-    name: Android build and unit tests
-    if: ${{ !endsWith(github.ref_name, '-ios') }}
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: python3 .github/workflows/counter.py web ${{ matrix.names }}
+  server:
+    name: Server tests with one fix taken out
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults: { run: { working-directory: mobile/android } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: { distribution: temurin, java-version: 21, cache: gradle }
-      - name: Unit tests, lint and the test build
-        run: |
-          set -o pipefail
-          ./gradlew --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleDebug :uitest:assembleDebug \
-            -PdeftPushRelay="$TEST_RELAY" -PdeftTestDeviceToken="$TEST_GOOGLE_TOKEN" 2>&1 | tee build.log \
-            || { grep -E "^e: |FAILED|error:|Error:|What went wrong" -A2 build.log | head -40 | while read -r line; do echo "::error title=Android build::$line"; done; exit 1; }
-      - name: A release builds without any account, and has none of the test's doors
-        run: |
-          ./gradlew --console=plain :app:assembleRelease
-          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
-          manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/release/app-release-unsigned.apk)
-          for word in DebugPushReceiver DEBUG_PUSH local_http FirebaseInitProvider networkSecurityConfig; do
-            if grep -q "$word" <<< "$manifest"; then echo "::error title=Release manifest::it contains $word"; exit 1; fi
-          done
-          # Neither may be anything but false; clear-text traffic has to say so.
-          open_doors() { grep -E ':debuggable\(' <<< "$1" | grep -v '=false' || true; grep -qE ':usesCleartextTraffic\([^)]*\)=false' <<< "$1" || echo "clear-text traffic is not refused"; }
-          doors=$(open_doors "$manifest")
-          if [ -n "$doors" ]; then echo "::error title=Release manifest::$doors"; exit 1; fi
-          # The check itself: it has to find the debug build's door.
-          debug=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/debug/app-debug.apk)
-          open_doors "$debug" | grep -q debuggable || { echo "::error title=Release manifest::the check does not see a debuggable app"; exit 1; }
-          echo "$manifest" | grep -E "uses-permission|exported" -A2 | grep -E "name|exported" || true
-      - name: Count
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as tree
-          total = [0, 0, 0]
-          for path in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
-              suite = tree.parse(path).getroot()
-              bad = int(suite.get('failures')) + int(suite.get('errors')); skipped = int(suite.get('skipped'))
-              total = [total[0] + int(suite.get('tests')) - bad - skipped, total[1] + bad, total[2] + skipped]
-              for case in suite.iter('testcase'):
-                  for failure in list(case.findall('failure')) + list(case.findall('error')):
-                      print(f"::error title=Android {case.get('name')}::{(failure.get('message') or '')[:600]}")
-          print(f'::notice title=Android unit tests::{total[0]} passed, {total[1]} failed, {total[2]} skipped')
-          PY
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-apks
-          path: |
-            mobile/android/app/build/outputs/apk/debug/*.apk
-            mobile/android/uitest/build/outputs/apk/debug/*.apk
-          retention-days: 14
-          if-no-files-found: error
-
-  android-ui:
-    name: Android UI tests, round ${{ matrix.round }}
-    if: ${{ !endsWith(github.ref_name, '-ios') }}
-    needs: [deft, android-build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # Twice, each on a phone of its own: a step that only sometimes passes shows itself on the commit that brought it.
-    strategy: { fail-fast: false, matrix: { round: [1, 2] } }
+    timeout-minutes: 15
     services:
       postgres:
-        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: deft_phone
+        image: mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: deft_test }
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_phone
-      LOGS: /tmp/deft-phone-logs
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@v6.1.1
         with: { version: 11.10.0 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: { name: deft-built }
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: { name: android-apks, path: apks }
-      - name: Put the built Deft in place
-        run: |
-          tar xzf deft-built.tgz
-          psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f deft_phone.sql > /dev/null
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Start an emulator
-        run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
-          image='system-images;android-35;google_apis;x86_64'
-          (yes || true) | sdkmanager --install "$image" emulator platform-tools > sdk.log 2>&1 || { tail -5 sdk.log; exit 1; }
-          echo no | avdmanager create avd --force --name phone --package "$image" --device pixel_7 > /dev/null
-          # Its output goes to a file: whatever holds a step's output open keeps the step from ending.
-          nohup emulator -avd phone -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated -memory 4096 \
-            > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
-          for _ in $(seq 1 150); do
-            [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2
-          done
-          [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { echo "::error title=emulator::it did not start"; tail -20 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          adb shell input keyevent 82
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-      - name: Run the journey
-        run: mobile/testing/android-ui.sh apks/app/build/outputs/apk/debug/app-debug.apk apks/uitest/build/outputs/apk/debug/uitest-debug.apk "$RUNNER_TEMP/android-results"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: 'android-ui-results-${{ matrix.round }}', path: '${{ runner.temp }}/android-results', retention-days: 14, if-no-files-found: warn }
-
-  ios-build:
-    name: iPhone build and unit tests
-    if: ${{ !endsWith(github.ref_name, '-android') }}
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Build for the simulator
-        run: mobile/testing/ios.sh build "$RUNNER_TEMP/ios"
-      - name: Unit tests
-        run: mobile/testing/ios.sh unit "$RUNNER_TEMP/ios"
-      - name: A release builds without any account, and has none of the test's doors
-        run: mobile/testing/ios.sh release "$RUNNER_TEMP/ios"
-      - name: Pack the test build
-        run: tar czf ios-built.tgz -C "$RUNNER_TEMP/ios" products
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: ios-built, path: ios-built.tgz, retention-days: 1, if-no-files-found: error }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: ios-unit-results, path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
-
-  ios-ui:
-    name: iPhone UI tests, round ${{ matrix.round }}
-    if: ${{ !endsWith(github.ref_name, '-android') }}
-    needs: [deft, ios-build]
-    runs-on: macos-26
-    timeout-minutes: 50
-    # Twice, each on a phone of its own, as for Android.
-    strategy: { fail-fast: false, matrix: { round: [1, 2] } }
-    env:
-      DATABASE_URL: postgres://postgres@localhost:5432/deft_phone
-      LOGS: /tmp/deft-phone-logs
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with: { version: 11.10.0 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: { name: deft-built }
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: { name: ios-built }
-      - name: Database and the built Deft
-        run: |
-          brew install --quiet pgvector
-          # The Postgres this pgvector was built for.
-          postgres=$(ls "$(brew --prefix pgvector)/share" | grep '^postgresql@' | sort -V | tail -1)
-          brew install --quiet "$postgres"
-          export PATH="$(brew --prefix "$postgres")/bin:$PATH"
-          echo "$(brew --prefix "$postgres")/bin" >> "$GITHUB_PATH"
-          initdb -D "$RUNNER_TEMP/pg" -U postgres --auth=trust > /dev/null
-          pg_ctl -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
-          createdb -U postgres -h localhost deft_phone
-          tar xzf deft-built.tgz
-          psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f deft_phone.sql > /dev/null
-          mkdir -p "$RUNNER_TEMP/ios" && tar xzf ios-built.tgz -C "$RUNNER_TEMP/ios"
-      - name: Run in the simulator
-        run: mobile/testing/ios.sh ui "$RUNNER_TEMP/ios"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: 'ios-ui-results-${{ matrix.round }}', path: '${{ runner.temp }}/ios/results', retention-days: 14, if-no-files-found: warn }
+      - run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - run: pnpm --filter @deft/db push-full
+      - run: python3 .github/workflows/counter.py api none phones-only phones-only-new renew-own renew-again renew-ignored
