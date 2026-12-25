@@ -3910,3 +3910,64 @@ test('a project archived in one tab leaves the other tab too, and archiving the 
   }
   assert.deepEqual([errors, otherErrors], [[], []]);
 });
+
+test('the places that come with one move leave a card alone that is moved at the same time', async (t) => {
+  const tasks = [1, 2, 3, 4].map((number) => ({ ...task(number, `Step ${number}`, 'todo'), sort_order: 0 }));
+  const { page, errors } = await open(t, { keeps: true, tasks });
+  await card(page, 't4').waitFor();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__go = {};
+    w.__deftHold = Object.fromEntries(['t3', 't4'].map((id) => [`PATCH /api/tasks/${id}`, new Promise((resolve) => { w.__go[id] = resolve; })]));
+    // Each answer is made from what its own request sent.
+    const server = w.__deftApiOverride;
+    w.__deftApiOverride = async (method: string, bare: string, full: string) => {
+      const patch = w.__deftLastPatch;
+      const held = method === 'PATCH' ? w.__deftHold?.[`${method} ${bare}`] : undefined;
+      if (!held) return server(method, bare, full);
+      await held;
+      delete w.__deftHold[`${method} ${bare}`];
+      w.__deftLastPatch = patch;
+      return server(method, bare, full);
+    };
+  });
+  await dropOn(page, 't4', 't2');
+  await page.waitForTimeout(200);
+  await dropOn(page, 't3', 't4');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
+  await page.evaluate(() => (window as any).__go.t4());
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2'], 'its own answer is still on its way');
+  await page.evaluate(() => (window as any).__go.t3());
+  await page.waitForTimeout(300);
+  assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
+  assert.deepEqual(errors, []);
+});
+
+test('the board of My Tasks shows the main person of a task, and a subtask moves to another column without a place', async (t) => {
+  const mine = { assignee_id: 'u-priya', sort_order: 0 };
+  const tasks = [{ ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, parent_task_id: 't9' }, { ...task(3, 'Print run on Press 2', 'in_progress'), ...mine }, { ...task(7, 'Spot-check colour', 'in_progress'), ...mine }];
+  const { page, errors } = await open(t, { at: '/tasks?view=my', tasks, keeps: true, answers: { 'GET /api/members': [{ id: 'u-priya', name: 'Priya Shah', avatar_url: null, kind: 'human' }] } });
+  await card(page, 't3').getByTitle('Priya Shah').first().waitFor();
+  await dropOn(page, 't4', 't7');
+  await page.waitForFunction(() => (window as any).__deftLastPatch);
+  const { expected_updated_at: _version, ...change } = await page.evaluate(() => (window as any).__deftLastPatch);
+  assert.deepEqual(change, { status: 'in_progress' });
+  assert.deepEqual(errors, []);
+});
+
+test('the export of the table of My Tasks has the order on the screen', async (t) => {
+  const { page } = await open(t, { at: '/tasks?view=my&layout=table', tasks: TASKS.map((row) => ({ ...row, assignee_id: 'u-priya' })) });
+  await page.getByRole('columnheader').getByRole('button', { name: 'Title' }).click();
+  await page.getByRole('button', { name: /^Views/ }).click();
+  await page.getByRole('button', { name: 'Group rows' }).click();
+  await page.getByRole('menuitemradio', { name: 'Status', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await answerExport(page);
+  await page.getByRole('button', { name: 'Export CSV' }).click();
+  await page.getByRole('button', { name: 'Exporting...' }).waitFor();
+  const { tz: _tz, ...asked } = await exportQuery(page);
+  assert.deepEqual(asked, { mine: 'true', group: 'project:asc', sort: 'status:asc:last,title:asc:last' });
+});

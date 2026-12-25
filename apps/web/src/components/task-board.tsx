@@ -324,12 +324,11 @@ export function TaskBoard({
 
     if (!over) return;
 
-    const { status, sortOrder, afterId } = boardDrop({
-      draggedId,
-      originalStatus: tasks.find((t) => t?.id === draggedId)?.status,
-      overId: String(over.id),
-      columns: columnTasks,
-    });
+    const dragged = tasks.find((t) => t?.id === draggedId);
+    const drop = boardDrop({ draggedId, originalStatus: dragged?.status, overId: String(over.id), columns: columnTasks });
+    const { status, sortOrder } = drop;
+    // The server makes no room for a subtask, which My Tasks shows as a card: it only changes column.
+    const afterId = dragged?.parent_task_id ? undefined : drop.afterId;
     if (!status && sortOrder === null && !afterId) return;
     onMove(draggedId, { ...(status ? { status } : {}), ...(sortOrder !== null ? { sort_order: sortOrder } : {}), ...(afterId ? { after_task_id: afterId } : {}) });
   }
