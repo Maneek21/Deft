@@ -3,7 +3,7 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useId, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
 import { newlineInCode } from '@tiptap/pm/commands';
 import { addAtStart, draftSession, giveBack, joinTexts, keepDraft, keptDraft, leaveCameBack, movedEnd, olderOnItsWay, onGivenBack, takeCameBack, takePlace, takeText, type Place } from '@/lib/composer-text';
 import { draftWaitsForItsPerson } from '@/lib/chat-drafts';
@@ -13,6 +13,7 @@ import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { registerChatCommands } from '@/lib/editor/chat-commands';
 import { forwardMenuCommand, interceptsBare, interceptsWithArgs, offersCommand } from '@/lib/slash-command-gate';
 import { CodeBlock } from '@/lib/editor/blocks/code-block';
+import { linkAddress } from '@/lib/editor/link-address';
 import { sentHtml } from '@/lib/editor/sent-html';
 import { onTouchKeyboard } from '@/lib/editor/touch-keyboard';
 import { useBottomDock, useDockPopup } from '@/lib/bottom-dock';
@@ -61,6 +62,14 @@ const MentionNode = Node.create({
   },
   renderText({ node }) {
     return `<@${node.attrs.uuid}|${node.attrs.name}>`;
+  },
+});
+
+/** The shortcut the button names. The editor's own, Mod+Shift+S, goes on working. */
+const StrikeShortcut = Extension.create({
+  name: 'strikeShortcut',
+  addKeyboardShortcuts() {
+    return { 'Mod-Shift-x': () => this.editor.commands.toggleStrike() };
   },
 });
 import {
@@ -283,6 +292,7 @@ export function RichComposer({
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkProblem, setLinkProblem] = useState(false);
   const linkFieldRef = useRef<HTMLInputElement>(null);
   // The text is where the person was, whichever button opened the dialog.
   const linkReturnRef = useRef<HTMLElement | null>(null);
@@ -362,6 +372,7 @@ export function RichComposer({
       }),
       MentionNode,
       CodeBlock,
+      StrikeShortcut,
     ],
     editorProps: {
       attributes: {
@@ -680,6 +691,7 @@ export function RichComposer({
     send(isoTime);
   };
 
+  const openLinkDialogRef = useRef(() => {});
   // Ctrl/Cmd+K with text selected in the composer is Link; anywhere else it stays Search. Heard in the capture
   // phase: Search listens on the same document, was set up first, and would otherwise open before this ran.
   useEffect(() => {
@@ -687,21 +699,33 @@ export function RichComposer({
       // Empty when either the editor or the browser says so: the editor takes the browser's selection a moment later.
       if (!editor?.isFocused || !isComposerLinkShortcut(e, editor.state.selection.empty || Boolean(window.getSelection()?.isCollapsed))) return;
       e.preventDefault();
-      const existing = editor.getAttributes('link').href;
-      setLinkUrl(existing || '');
-      setLinkDialogOpen(true);
+      openLinkDialogRef.current();
     }
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
   }, [editor]);
 
+  const openLinkDialog = () => {
+    setLinkUrl(editor?.getAttributes('link').href || '');
+    setLinkProblem(false);
+    setLinkDialogOpen(true);
+  };
+  openLinkDialogRef.current = openLinkDialog;
+
   const applyLink = () => {
     if (!editor) return;
-    if (linkUrl) {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: linkUrl }).run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    const typed = linkUrl.trim();
+    const href = linkAddress(typed);
+    if (typed && !href) {
+      setLinkProblem(true);
+      return;
     }
+    const chain = editor.chain().focus();
+    if (!href) chain.extendMarkRange('link').unsetLink().run();
+    // Nothing to put it on: the address itself is the link.
+    else if (editor.state.selection.empty && !editor.isActive('link')) {
+      chain.insertContent([{ type: 'text', text: typed, marks: [{ type: 'link', attrs: { href } }] }, { type: 'text', text: ' ' }]).run();
+    } else chain.extendMarkRange('link').setLink({ href }).run();
     setLinkDialogOpen(false);
     setLinkUrl('');
   };
@@ -858,11 +882,7 @@ export function RichComposer({
 
           <ToolbarBtn
             active={editor.isActive('link')}
-            onClick={() => {
-              const existing = editor.getAttributes('link').href;
-              setLinkUrl(existing || '');
-              setLinkDialogOpen(true);
-            }}
+            onClick={openLinkDialog}
             title={shortcutHint('Link', 'Mod+K', isMac)}
           >
             <LinkIcon size={16} strokeWidth={1.7} />
@@ -1065,12 +1085,7 @@ export function RichComposer({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const existing = editor.getAttributes('link').href;
-                setLinkUrl(existing || '');
-                setFormatSheetOpen(false);
-                setLinkDialogOpen(true);
-              }}
+              onClick={() => { setFormatSheetOpen(false); openLinkDialog(); }}
               aria-label="Link"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-[var(--radius-md)]"
               style={{
@@ -1272,11 +1287,7 @@ export function RichComposer({
               </ToolbarBtn>
               <ToolbarBtn
                 active={editor.isActive('link')}
-                onClick={() => {
-                  const existing = editor.getAttributes('link').href;
-                  setLinkUrl(existing || '');
-                  setLinkDialogOpen(true);
-                }}
+                onClick={openLinkDialog}
                 title={shortcutHint('Link', 'Mod+K', isMac)}
               >
                 <LinkIcon size={16} strokeWidth={1.7} />
@@ -1464,11 +1475,13 @@ export function RichComposer({
             id={linkFieldId}
             ref={linkFieldRef}
             value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
+            onChange={(e) => { setLinkUrl(e.target.value); setLinkProblem(false); }}
             placeholder="https://..."
             className="deft-input"
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } }}
+            aria-invalid={linkProblem || undefined}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); applyLink(); } }}
           />
+          {linkProblem && <p role="alert" className="mt-1.5 text-[13px]" style={{ color: 'var(--danger)' }}>This address can’t be a link.</p>}
         </AppDialog>
       )}
     </div>
