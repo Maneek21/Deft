@@ -82,3 +82,30 @@ for (const [how, leave] of [['Cancel', (tab: any) => tab.getByRole('button', { n
     assert.equal(sent.some((one) => one.path.endsWith('/enrol/confirm')), false);
   });
 }
+
+test('Escape leaves the change of the app from anywhere on the page, but not while something above it is closed', async () => {
+  const { tab, button } = await security({ enabled: true, required: true });
+  const code = tab.getByLabel('Current code or a recovery code');
+  await button('Replace authenticator').click();
+  await code.waitFor();
+  await tab.evaluate(() => {
+    (document.activeElement as HTMLElement).blur();
+    // First a menu that takes the key, then a drawer that only closes itself.
+    document.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+  });
+  await tab.keyboard.press('Escape');
+  await tab.waitForTimeout(100);
+  assert.equal(await code.count(), 1, 'a menu took the key');
+  await tab.evaluate(() => {
+    const drawer = Object.assign(document.createElement('aside'), { textContent: 'Navigation' });
+    drawer.setAttribute('aria-modal', 'true');
+    document.body.append(drawer);
+    document.addEventListener('keydown', () => drawer.remove(), { once: true });
+  });
+  await tab.keyboard.press('Escape');
+  await tab.waitForTimeout(100);
+  assert.equal(await tab.getByText('Navigation').count(), 0);
+  assert.equal(await code.count(), 1, 'the drawer closed');
+  await tab.keyboard.press('Escape');
+  await tab.getByText(/^On since/).waitFor();
+});

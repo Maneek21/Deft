@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib/two-step';
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
@@ -131,6 +131,26 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
     }
   };
 
+  // Escape cancels from anywhere on the page, unless something above the page has it. Heard on the window, after every
+  // menu and dialog; whether one was open is noted before, because it can be gone by then.
+  const above = useRef(false);
+  const cancelable = Boolean(onCancel) && !busy && step !== 'codes';
+  useEffect(() => {
+    if (!cancelable) return;
+    const note = () => { above.current = document.querySelector('[aria-modal="true"], .deft-menu-surface') !== null; };
+    const leave = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.shiftKey || event.isComposing || event.defaultPrevented || above.current) return;
+      event.preventDefault();
+      onCancel?.();
+    };
+    window.addEventListener('keydown', note, true);
+    window.addEventListener('keydown', leave);
+    return () => {
+      window.removeEventListener('keydown', note, true);
+      window.removeEventListener('keydown', leave);
+    };
+  }, [cancelable, onCancel]);
+
   if (step === 'codes') return <RecoveryCodesOnce codes={recoveryCodes} onSaved={onFinished} doneLabel={doneLabel} />;
 
   // Nothing is saved until the first code is accepted, so leaving before that leaves two-step verification as it was.
@@ -139,11 +159,7 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
   );
 
   return (
-    <div className="flex flex-col gap-4" onKeyDown={(event) => {
-      if (event.key !== 'Escape' || !onCancel || busy || event.nativeEvent.isComposing) return;
-      event.preventDefault();
-      onCancel();
-    }}>
+    <div className="flex flex-col gap-4">
       {error && (
         <AuthAlert role="alert">
           {error}
