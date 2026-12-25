@@ -234,6 +234,72 @@ test('an inactive API key points to takeover instead of offering to turn it on',
   }
 });
 
+test("an agent's key is ended after a question, and an ended key points to a new one", async () => {
+  const page = await bundle('src/app/(app)/settings/api-access/page.tsx');
+  const browser = await launch();
+  try {
+    const robin = agent('robin', 'Robin'), left = agent('left', 'Left', { owner_left: true });
+    const key = (id: string, name: string, agentId: string | null, extra: Record<string, unknown> = {}) => ({
+      id, name, key_prefix: id, agent_employee_id: agentId, management: robin.management, permissions: ['read:tasks'],
+      is_active: true, agent_key: true, request_count: 0, created_at: '2026-11-01T00:00:00Z', ...extra,
+    });
+    const keys = [
+      key('on', 'Robin on', 'robin'), key('off', 'Robin off', 'robin', { is_active: false }), key('left', 'Left off', 'left', { is_active: false }),
+      key('gone', 'Gone off', 'deleted-agent', { is_active: false }), key('person', 'Script', null, { agent_key: false }),
+    ];
+    let refuse = true;
+    const { tab, calls } = await mount(browser, page, 'admin', {}, ({ method, path: at }) => {
+      if (at === '/api/agent-employees') return [robin, left];
+      if (at === '/api/api-keys') return keys;
+      if (method === 'PUT' && at === '/api/api-keys/on') {
+        if (refuse) { refuse = false; return [403, { error: 'Not yours to end.', code: 'FORBIDDEN' }]; }
+        const { management: _management, ...answer } = keys[0]!;
+        return { ...answer, is_active: false };
+      }
+      // The server's answer decides what the page shows.
+      if (method === 'PUT' && at === '/api/api-keys/person') return { ...keys[4], name: 'Script renamed' };
+      return undefined;
+    });
+    const row = (name: string) => tab.locator('.deft-soft-card').filter({ has: tab.getByText(name, { exact: true }) });
+    await row('Robin on').waitFor();
+    assert.match(await tab.locator('body').textContent(), /End or delete any key that was pasted into an unsafe place\. To stop an agent altogether, pause it\./);
+    assert.equal(await tab.getByRole('switch').count(), 1);
+    assert.equal(await row('Script').getByRole('switch').count(), 1);
+    assert.equal(await tab.getByRole('button', { name: 'End key' }).count(), 1);
+    const newKey = (name: string) => row(name).getByRole('link', { name: 'Make a new key' });
+    assert.equal(await newKey('Robin off').getAttribute('href'), '/settings/agent-employees/robin/developer');
+    assert.equal(await row('Robin off').getByText('Inactive', { exact: true }).count(), 1);
+    assert.equal(await row('Left off').getByRole('link', { name: 'Take over' }).count(), 1);
+    assert.deepEqual([await newKey('Robin on').count(), await newKey('Left off').count(), await newKey('Gone off').count()], [0, 0, 0]);
+
+    const question = "This key stops working at once and can't be turned on again. The agent needs a new key.";
+    await row('Robin on').getByRole('button', { name: 'End key' }).click();
+    await row('Robin on').getByText(question, { exact: true }).waitFor();
+    await row('Robin on').getByRole('button', { name: 'Keep this key' }).click();
+    assert.equal(await tab.getByText(question).count(), 0);
+    assert.deepEqual(calls, []);
+
+    for (const refused of [true, false]) {
+      await row('Robin on').getByRole('button', { name: 'End key' }).click();
+      await row('Robin on').getByRole('button', { name: 'Confirm' }).click();
+      if (!refused) break;
+      // Refused: the key is still on, and can still be ended.
+      await row('Robin on').getByRole('button', { name: 'End key' }).waitFor();
+      assert.equal(await newKey('Robin on').count(), 0);
+    }
+    await newKey('Robin on').waitFor();
+    assert.equal(await row('Robin on').getByText('Inactive', { exact: true }).count(), 1);
+    assert.equal(await row('Robin on').getByRole('button', { name: 'End key' }).count(), 0);
+    assert.deepEqual(calls.map(({ path: at, body }) => [at, body]), Array(2).fill(['/api/api-keys/on', { is_active: false }]));
+
+    await row('Script').getByRole('switch').click();
+    await row('Script renamed').waitFor();
+    assert.equal(await row('Script renamed').getByRole('switch').getAttribute('aria-checked'), 'true');
+  } finally {
+    await browser.close();
+  }
+});
+
 test('removing a person names the agents that stop and counts every key that ends', async () => {
   const page = await bundle('src/app/(app)/settings/members/page.tsx');
   const browser = await launch();

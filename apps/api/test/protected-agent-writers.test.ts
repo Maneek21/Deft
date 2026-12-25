@@ -24,6 +24,8 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'lib/mcp-token.ts|function issueScopedEmployeeMcpToken|update mcp_tokens': { n: 1, why: 'issuer; callers are checked' },
   'lib/mcp-token.ts|function issueScopedEmployeeMcpToken|insert mcp_tokens': { n: 1, why: 'issuer; callers are checked' },
   'lib/mcp-token.ts|function issueScopedEmployeeMcpToken|update agent_employees': { n: 1, why: 'issuer; callers are checked' },
+  'lib/mcp-token.ts|function endEmployeeKeyInTx|update mcp_tokens': { n: 1, why: 'ends one key; callers are checked' },
+  'lib/mcp-token.ts|function endEmployeeKeyInTx|update agent_employees': { n: 1, why: 'ends one key; callers are checked' },
   'routes/agent-employees.ts|function issueMcpToken|issue mcp_tokens': { n: 1, why: 'issuer; callers are checked' },
   'routes/agent-employees.ts|function issueMcpToken|update api_keys': { n: 1, why: 'issuer; callers are checked' },
   'routes/agent-employees.ts|function issueMcpToken|insert api_keys': { n: 1, why: 'issuer; callers are checked' },

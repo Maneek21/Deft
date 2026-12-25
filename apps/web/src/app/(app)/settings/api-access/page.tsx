@@ -21,6 +21,8 @@ type ApiKey = {
   last_used_at: string | null;
   request_count: number;
   is_active: boolean;
+  /** Signs an agent in. It can be ended, for good, and not switched. */
+  agent_key?: boolean;
   expires_at: string | null;
   created_at: string;
   /** Sent with each key, including keys of deleted agents. */
@@ -39,7 +41,7 @@ type AgentEmployee = {
 export default function ApiAccessPage() {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ id: string; what: 'delete' | 'end' } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState<{ refused: boolean } | null>(null);
   const toast = useToast();
@@ -61,17 +63,18 @@ export default function ApiAccessPage() {
 
   const handleDelete = async (id: string) => {
     const deleted = await send(api.delete(`/api/api-keys/${id}`));
-    setConfirmDelete(null);
+    setConfirming(null);
     if (deleted.ok) setKeys(prev => prev.filter(k => k.id !== id));
     else failed('Could not delete the key.', deleted.reason);
   };
 
   const handleToggleActive = async (key: ApiKey) => {
-    const changed = await send(api.fetch(`/api/api-keys/${key.id}`, {
+    const changed = await read<Partial<ApiKey>>(api.fetch(`/api/api-keys/${key.id}`, {
       method: 'PUT',
       body: JSON.stringify({ is_active: !key.is_active }),
     }));
-    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, is_active: !k.is_active } : k));
+    setConfirming(null);
+    if (changed.ok) setKeys(prev => prev.map(k => k.id === key.id ? { ...k, ...changed.data } : k));
     else failed(`Could not change ${key.name}.`, changed.reason);
   };
 
@@ -121,7 +124,7 @@ export default function ApiAccessPage() {
         <AccessNote
           icon={ShieldCheck}
           title="Rotate on exposure"
-          body="Turn off or delete any key that was pasted into an unsafe place."
+          body="End or delete any key that was pasted into an unsafe place. To stop an agent altogether, pause it."
         />
       </div>
 
@@ -201,6 +204,29 @@ export default function ApiAccessPage() {
               <div className="flex items-center gap-3 flex-shrink-0">
                 {!k.is_active && employees.some(agent => agent.id === k.agent_employee_id && agent.owner_left) ? (
                   <Link className="deft-btn deft-btn-secondary deft-btn-sm" href={`/settings/agent-employees/${k.agent_employee_id}/access`}>Take over</Link>
+                ) : k.agent_key && !k.is_active ? (
+                  // A deleted agent has no page to make one on.
+                  employees.some(agent => agent.id === k.agent_employee_id) && (
+                    <Link className="deft-btn deft-btn-secondary deft-btn-sm" href={`/settings/agent-employees/${k.agent_employee_id}/developer`}>Make a new key</Link>
+                  )
+                ) : k.agent_key ? (
+                  confirming?.id === k.id && confirming.what === 'end' ? (
+                    <div className="flex items-center gap-1">
+                      <p className="max-w-[260px] text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        This key stops working at once and can&apos;t be turned on again. The agent needs a new key.
+                      </p>
+                      <button onClick={() => handleToggleActive(k)} className="deft-btn deft-btn-danger deft-btn-sm">
+                        Confirm
+                      </button>
+                      <button className="deft-icon-button" onClick={() => setConfirming(null)} aria-label="Keep this key">
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirming({ id: k.id, what: 'end' })} className="deft-btn deft-btn-secondary deft-btn-sm">
+                      End key
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
@@ -224,7 +250,7 @@ export default function ApiAccessPage() {
                 )}
 
                 {/* Delete */}
-                {confirmDelete === k.id ? (
+                {confirming?.id === k.id && confirming.what === 'delete' ? (
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleDelete(k.id)}
@@ -232,13 +258,13 @@ export default function ApiAccessPage() {
                     >
                       Confirm
                     </button>
-                    <button className="deft-icon-button" onClick={() => setConfirmDelete(null)} aria-label="Keep this key">
+                    <button className="deft-icon-button" onClick={() => setConfirming(null)} aria-label="Keep this key">
                       <X size={12} />
                     </button>
                   </div>
                 ) : (
                   <button
-                    onClick={() => setConfirmDelete(k.id)}
+                    onClick={() => setConfirming({ id: k.id, what: 'delete' })}
                     className="deft-icon-button"
                     title="Delete key"
                   >

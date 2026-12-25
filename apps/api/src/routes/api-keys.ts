@@ -7,7 +7,8 @@ import { db } from '../lib/db.js';
 import { agentEmployees, apiKeys } from '@deft/db/schema';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { requireOrgAdmin } from '../lib/org-admin-guard.js';
-import { manageAgentIfBound, managementFor, ownerOnlyAgentUsers, requireCurrentOwner } from '../lib/agent-management.js';
+import { manageAgentIfBound, managementFor, ownerOnlyAgentUsers, refuseAgentManagement, requireCurrentOwner } from '../lib/agent-management.js';
+import { endEmployeeKeyInTx, isAgentKeySql, keyIsOnSql } from '../lib/mcp-token.js';
 
 export const apiKeyRoutes = new Hono();
 
@@ -97,7 +98,8 @@ apiKeyRoutes.get('/', async (c) => {
       rate_limit_per_day: apiKeys.rate_limit_per_day,
       last_used_at: apiKeys.last_used_at,
       request_count: apiKeys.request_count,
-      is_active: apiKeys.is_active,
+      is_active: keyIsOnSql,
+      agent_key: isAgentKeySql,
       expires_at: apiKeys.expires_at,
       created_by: apiKeys.created_by,
       created_at: apiKeys.created_at,
@@ -175,7 +177,10 @@ apiKeyRoutes.put('/:id', async (c) => {
   const changed = await manageAgentIfBound({
     userId: user.id, orgId: user.org_id, requiresOwner: body.is_active === true, changes: { updateKey: body },
   }, boundTo, async (tx, agent) => {
-    if (agent?.ownerLeft) {
+    const limits = body.permissions !== undefined || body.rate_limit_per_minute !== undefined
+      || body.rate_limit_per_day !== undefined || body.expires_at !== undefined;
+    // Only a change of limits locks the key here: a key that ends is locked after its agent and token.
+    if (agent?.ownerLeft && limits) {
       const [current] = await tx.select({
         permissions: apiKeys.permissions, minute: apiKeys.rate_limit_per_minute,
         day: apiKeys.rate_limit_per_day, expiry: apiKeys.expires_at,
@@ -186,6 +191,18 @@ apiKeyRoutes.put('/:id', async (c) => {
         (body.rate_limit_per_day !== undefined && body.rate_limit_per_day > current.day) ||
         (current.expiry && body.expires_at !== undefined &&
           (body.expires_at === null || new Date(body.expires_at) > current.expiry))) requireCurrentOwner(agent);
+    }
+    if (agent) {
+      const [key] = await tx.select({ hash: apiKeys.key_hash, signsIn: isAgentKeySql, on: keyIsOnSql }).from(apiKeys).where(target);
+      if (!key) return [];
+      if (key.signsIn && limits) refuseAgentManagement({
+        status: 409, code: 'AGENT_KEY_FIXED',
+        error: "This key follows the agent's own access. Change the agent, or make a new key on its page.",
+      });
+      if (key.signsIn && body.is_active && !key.on) refuseAgentManagement({
+        status: 409, code: 'AGENT_KEY_ENDED', error: "This key has ended. Make a new key on the agent's page.",
+      });
+      if (body.is_active === false) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
     }
     return tx
       .update(apiKeys)
@@ -209,7 +226,8 @@ apiKeyRoutes.put('/:id', async (c) => {
         rate_limit_per_day: apiKeys.rate_limit_per_day,
         last_used_at: apiKeys.last_used_at,
         request_count: apiKeys.request_count,
-        is_active: apiKeys.is_active,
+        is_active: keyIsOnSql,
+        agent_key: isAgentKeySql,
         expires_at: apiKeys.expires_at,
         created_by: apiKeys.created_by,
         created_at: apiKeys.created_at,
@@ -234,10 +252,15 @@ apiKeyRoutes.delete('/:id', async (c) => {
   const keyId = c.req.param('id');
   const boundTo = await keyAgent(user.org_id, keyId);
 
-  const removed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: false, changes: { removeKey: true } }, boundTo, (tx) => tx
-    .delete(apiKeys)
-    .where(and(eq(apiKeys.id, keyId), eq(apiKeys.org_id, user.org_id), boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id)))
-    .returning({ id: apiKeys.id }));
+  const target = and(eq(apiKeys.id, keyId), eq(apiKeys.org_id, user.org_id),
+    boundTo ? eq(apiKeys.agent_employee_id, boundTo) : isNull(apiKeys.agent_employee_id));
+  const removed = await manageAgentIfBound({ userId: user.id, orgId: user.org_id, requiresOwner: false, changes: { removeKey: true } }, boundTo, async (tx, agent) => {
+    if (agent) {
+      const [key] = await tx.select({ hash: apiKeys.key_hash }).from(apiKeys).where(target);
+      if (key) await endEmployeeKeyInTx(tx, { orgId: user.org_id, employeeId: agent.employeeId, keyHash: key.hash });
+    }
+    return tx.delete(apiKeys).where(target).returning({ id: apiKeys.id });
+  });
   if (!removed.ok) return c.json({ error: removed.error, code: removed.code }, removed.status);
   const [deleted] = removed.value;
 
