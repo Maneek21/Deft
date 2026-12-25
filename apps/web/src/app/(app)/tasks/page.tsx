@@ -14,7 +14,7 @@ import { createPastedTasks, pasteBoxKey, setPasteText, showPasteScreen, usePaste
 import { onProjectChange } from '@/lib/project-changes';
 import { readProjectList, type ListedProject as Project } from '@/lib/project-list';
 import { getSocket } from '@/lib/socket';
-import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
+import { taskEventConcernsList, taskEventIds, taskEventNeedsWholeList, taskEventTouches, taskOnlyMoved, type TaskEventPayload } from '@/lib/task-event-refetch';
 import { byPlace, createTaskListChanges, createTaskMarks, TASK_CHANGES_WINDOW_MS, TASK_TABLE_WINDOW_MS, withChangedTasks } from '@/lib/task-list-changes';
 import { boardsGeneration, forgetBoard, keepBoard, keepProjects, keptBoard, keptProjects, MY_TASKS_BOARD, onBoardsForgotten } from '@/lib/task-board-memory';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -79,6 +79,7 @@ import {
 import { deletedProjectText, projectDeletedText } from '@/lib/deleted-project';
 import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 import { taskCountNote } from '@/lib/task-count-note';
+import { blockedMark, tasksWaitingFor, type TaskBlocker } from '@/lib/task-blockers';
 import type { SignOffMark } from '@/lib/task-sign-offs';
 
 type Task = {
@@ -114,6 +115,9 @@ type Task = {
   subtask_done_count: number;
   estimation?: string | null;
   sign_off?: SignOffMark | null;
+  recurrence?: 'daily' | 'weekly' | 'biweekly' | 'monthly' | null;
+  /** What it waits for, finished or not (lib/task-blockers.ts). */
+  blockers?: TaskBlocker[];
   created_at: string;
   updated_at: string;
 };
@@ -670,7 +674,9 @@ export default function TasksPage() {
   const shownTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
   const countsSubtasksRef = useRef(false);
   const signedTaskIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const shownTasksRef = useRef(tasks);
   useEffect(() => {
+    shownTasksRef.current = tasks;
     shownTaskIdsRef.current = new Set(tasks.map((task) => task.id));
     countsSubtasksRef.current = tasks.some((task) => task.subtask_count > 0);
     signedTaskIdsRef.current = new Set(tasks.filter((task) => task.sign_off).map((task) => task.id));
@@ -697,7 +703,13 @@ export default function TasksPage() {
       shownIds: shownTaskIdsRef.current,
       countsSubtasks: countsSubtasksRef.current,
     });
+    /** The shown tasks that wait for one of these: the event of a task does not name them. */
+    const readWaiting = (payload: TaskEventPayload) => {
+      const waiting = view === 'table' ? [] : tasksWaitingFor(shownTasksRef.current, taskEventIds(payload));
+      if (waiting.length > 0) changes.changed(waiting);
+    };
     const onTaskEvent = (payload: TaskEventPayload) => {
+      if (taskEventTouches(payload, ['status'])) readWaiting(payload);
       if (!taskEventConcernsList(payload, scope())) return;
       // The table does not show the place on the board.
       if (view === 'table' && taskOnlyMoved(payload)) return;
@@ -712,6 +724,7 @@ export default function TasksPage() {
       const ids = new Set(taskEventIds(payload));
       if (ids.size === 0) return;
       marks.deleted(ids);
+      readWaiting(payload);
       setTasks((prev) => (prev.some((t) => ids.has(t.id)) ? prev.filter((t) => !ids.has(t.id)) : prev));
       changes.deleted(ids);
       // TaskDetail handles the same event and stays open when there is a draft to copy.
@@ -1010,6 +1023,7 @@ export default function TasksPage() {
       const isDefty = (id: string | null) => deftyUserId !== null && id === deftyUserId;
       return {
         ...task,
+        ...blockedMark(task),
         assignee_kind: task.assignee_kind ?? kind(task.assignee_id),
         assignee_is_defty: isDefty(task.assignee_id),
         additional_assignees: task.additional_assignees?.map((person) => ({ ...person, user_kind: person.user_kind ?? kind(person.user_id), user_is_defty: isDefty(person.user_id) })),

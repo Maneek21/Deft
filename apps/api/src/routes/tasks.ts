@@ -74,6 +74,7 @@ import { newTaskChanges, releaseTaskRules, startTaskRules, type TaskRuleChange }
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 import { signOffMarkSql, textVersionSql } from '../lib/task-sign-off-sql.js';
+import { blockersByTask } from '../lib/task-blockers.js';
 import { signOffsIfOpen } from '../lib/task-sign-offs.js';
 import { taskTimeIfOpen } from '../lib/task-time.js';
 
@@ -374,6 +375,7 @@ taskRoutes.get('/my', async (c) => {
       due_date: tasks.due_date,
       start_date: tasks.start_date,
       estimation: tasks.estimation,
+      recurrence: tasks.recurrence,
       sort_order: tasks.sort_order,
       project_id: tasks.project_id,
       source_message_id: tasks.source_message_id,
@@ -403,6 +405,8 @@ taskRoutes.get('/my', async (c) => {
     // Fetch labels
     const taskIds = result.map((t) => t.id);
     const labelsMap = await getLabelsForTasks(taskIds);
+    const blockers = new Map(taskIds.length === 0 ? [] : (await db.select()
+      .from(blockersByTask(user, (id) => sql`${id} = ANY(${sql.param(taskIds)}::text[])`))).map((row) => [row.task_id, row.blockers]));
 
     // Fetch subtask counts
     const subtaskCounts = taskIds.length > 0
@@ -429,6 +433,7 @@ taskRoutes.get('/my', async (c) => {
     const tasksWithLabels = result.map((t) => ({
       ...withoutTaskAssignmentMetadata(t),
       labels: labelsMap.get(t.id) ?? [],
+      blockers: blockers.get(t.id) ?? [],
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
       subtask_done_count: subtaskCountMap.get(t.id)?.done ?? 0,
     }));
@@ -3065,6 +3070,8 @@ taskRoutes.post('/:id/dependencies', async (c) => {
       type: type as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicates',
     }).returning();
 
+    // The lists show what a task waits for.
+    if (type === 'blocks') emitOrgTaskEvent(user.org_id, 'task:updated', { id: target_task_id, changed_fields: ['blockers'] });
     return c.json(rel, 201);
   } catch (err: any) {
     if (err?.code === '23505') {
@@ -3100,6 +3107,7 @@ taskRoutes.delete('/:id/dependencies/:relationId', async (c) => {
       return c.json({ error: 'Dependency not found', code: 'NOT_FOUND' }, 404);
     }
 
+    if (link.type === 'blocks') emitOrgTaskEvent(user.org_id, 'task:updated', { id: link.target_task_id, changed_fields: ['blockers'] });
     return c.json({ success: true });
   } catch (err) {
     console.error('Failed to delete dependency:');

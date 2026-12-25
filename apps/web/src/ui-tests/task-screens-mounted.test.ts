@@ -3608,3 +3608,27 @@ test('a card dropped between two tasks that share a place stays there, and a dro
   assert.deepEqual(await titlesIn(page, 'todo'), ['t1', 't3', 't4', 't2']);
   assert.deepEqual(errors, []);
 });
+
+test('a card says what its task waits for and that it repeats, and follows the task it waits for', async (t) => {
+  const waits = (open: boolean) => [{ id: 'away', key: 'BCN-2', open }];
+  const mine = { assignee_id: 'u-priya', assignee_name: 'Priya Shah' };
+  for (const at of ['/tasks?project=p1&view=board', '/tasks?view=my']) {
+    const { page, errors } = await open(t, { at, tasks: [
+      { ...task(4, 'Saddle stitch and trim', 'todo'), ...mine, blockers: waits(true), recurrence: 'weekly' },
+      { ...task(3, 'Print run on Press 2', 'in_progress'), ...mine, blockers: [...waits(true), { id: 'x', key: 'BCN-9', open: true }] },
+      { ...task(7, 'Spot-check colour', 'done'), ...mine, blockers: waits(true) },
+    ] });
+    await card(page, 't4').getByText('Blocked by BCN-2', { exact: true }).waitFor();
+    await card(page, 't4').getByText('Recurring', { exact: true }).waitFor();
+    await card(page, 't3').getByText('Blocked by 2 tasks', { exact: true }).waitFor();
+    assert.equal(await card(page, 't7').getByText(/^Blocked/).count(), 0, 'finished work waits for nothing');
+    await page.waitForTimeout(300);
+    // The other task, of a project that is not open here, was finished.
+    await page.evaluate((blockers: unknown) => {
+      (window as any).__deftTestData.tasks.find((row: any) => row.id === 't4').blockers = blockers;
+      (window as any).__deftDeliver('task:updated', { id: 'away', project_id: 'p2', changed_fields: ['status'] });
+    }, waits(false));
+    await card(page, 't4').getByText(/^Blocked/).waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  }
+});

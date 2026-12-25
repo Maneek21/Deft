@@ -28,6 +28,7 @@ import {
   getProjectResolvedConfig,
 } from '../lib/project-resolved-config.js';
 import { reserveNextTaskNumber } from '../lib/task-numbering.js';
+import { blockersByTask } from '../lib/task-blockers.js';
 import { newTaskPlaceSql } from '../lib/task-place.js';
 import { newTaskChanges, startTaskRules } from '../lib/task-rules.js';
 import { assigneeRefusal, resolveAssignableAssigneeId } from '../lib/resolve-assignee.js';
@@ -626,6 +627,7 @@ async function listProjectTasks(c: any) {
 
     // Fetch only top-level tasks (no subtasks)
     const creator = alias(users, 'creator');
+    const waits = blockersByTask(user, (id) => sql`${id} IN (SELECT waiting.id FROM tasks waiting WHERE waiting.org_id = ${user.org_id} AND waiting.project_id = ${projectId})`);
     const result = await db.select({
       id: tasks.id,
       number: tasks.number,
@@ -638,6 +640,7 @@ async function listProjectTasks(c: any) {
       due_date: tasks.due_date,
       start_date: tasks.start_date,
       estimation: tasks.estimation,
+      recurrence: tasks.recurrence,
       sort_order: tasks.sort_order,
       project_id: tasks.project_id,
       source_message_id: tasks.source_message_id,
@@ -650,11 +653,13 @@ async function listProjectTasks(c: any) {
       assignee_avatar: avatarInRows(c),
       assignee_kind: users.kind,
       creator_name: creator.name,
+      blockers: waits.blockers,
     })
       .from(tasks)
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .leftJoin(users, eq(tasks.assignee_id, users.id))
       .leftJoin(creator, eq(tasks.created_by, creator.id))
+      .leftJoin(waits, eq(waits.task_id, tasks.id))
       .where(
         and(
           eq(tasks.project_id, projectId),
@@ -697,6 +702,7 @@ async function listProjectTasks(c: any) {
     const tasksWithExtras = (await withAvatars(c, result, 'assignee_id', 'assignee_avatar')).map((t) => ({
       ...t,
       labels: labelsMap.get(t.id) ?? [],
+      blockers: t.blockers ?? [],
       project_prefix: project.prefix,
       project_name: project.name,
       subtask_count: subtaskCountMap.get(t.id)?.total ?? 0,
