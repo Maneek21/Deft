@@ -1,4 +1,4 @@
-// The videos: eleven short stories, each with what must be true at its end. Where two people take part, both screens
+// The videos: short stories, each with what must be true at its end. Where two people take part, both screens
 // are recorded and put next to each other.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync } from 'node:fs';
@@ -257,7 +257,8 @@ const STORIES = [
       await api[key].post(`/api/messages/${seed.spaces.random}`, { content: `<p>${text}</p>` });
       await sleep(900);
     }
-    await check('The newest message shows in the list', () => seen(list.page, 'Then soup it is.'));
+    // A row of the list itself: the pop-ups show the same words.
+    await check('The newest message shows in the list', () => list.page.locator('[data-notification]').filter({ hasText: '#random' }).filter({ hasText: 'Then soup it is.' }).first().waitFor());
     await sleep(1_500);
     report.fact('Rows for #random after six messages', await rows(), { onPurpose: true });
     await say([chat], 'open #random and read it');
@@ -267,6 +268,34 @@ const STORIES = [
     report.fact('Rows for #random after reading it', await rows(), { onPurpose: true });
     await say([list, chat], 'the list after reading');
     await sleep(2_000);
+  } },
+  { name: 'A direct message somebody takes on', seats: [[tilda, '/inbox?lane=needs_you'], [tilda, `/chat?space=${seed.spaces.support}`]], run: async (check, [list, chat]) => {
+    const all = () => list.page.locator('[data-notification]').filter({ hasText: 'sent you a message' });
+    const row = (text) => all().filter({ hasText: text }).first();
+    const post = (text) => api.omar.post(`/api/messages/${seed.spaces.dm}`, { content: `<p>${text}</p>` });
+    const { items } = await api.tilda.get('/api/attention?lane=needs_you&state=open&limit=100');
+    for (const item of items) if (item.source_type === 'message' && item.link?.includes(seed.spaces.dm)) await api.tilda.post(`/api/attention/${item.id}/resolve`);
+    await list.page.reload();
+    await say([list, chat], 'Notifications here, chat in another tab');
+    await post('Can you order the cups?');
+    await check('The message shows in the list', () => row('Can you order the cups?').waitFor());
+    await say([list], 'I take this one on');
+    await row('Can you order the cups?').getByRole('button', { name: 'Own this' }).click();
+    await check('It is marked as theirs', () => row('Can you order the cups?').getByText('Yours', { exact: true }).waitFor());
+    await sleep(1_500);
+    for (const text of ['The truck is here.', 'All boxes are inside.']) { await post(text); await sleep(900); }
+    await say([list], 'two more messages come');
+    await check('The newest message shows in the list', () => row('All boxes are inside.').waitFor());
+    await sleep(1_500);
+    report.fact('Rows for the direct chat after three messages', await all().count(), { onPurpose: true });
+    await say([chat], 'open the direct chat and read it');
+    await chat.page.goto(`/chat?space=${seed.spaces.dm}`);
+    await inChat(chat.page, 'All boxes are inside.').waitFor();
+    await sleep(4_000);
+    await check('After reading, what they took on is in the list, still theirs', () => row('Can you order the cups?').getByText('Yours', { exact: true }).waitFor());
+    report.fact('Rows for the direct chat after reading it', await all().count(), { onPurpose: true });
+    await say([list, chat], 'what I took on is still there');
+    await sleep(2_500);
   } },
 ];
 
